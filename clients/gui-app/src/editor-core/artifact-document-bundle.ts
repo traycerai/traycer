@@ -16,6 +16,7 @@ import {
   TableCell,
 } from "@tiptap/extension-table";
 import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
+import { liftArtifactImageBlocks } from "@traycer/protocol/common/artifact-image-blocks";
 import { createLowlight, common } from "lowlight";
 import type * as Y from "yjs";
 import { createIsolatedMarked } from "@/lib/markdown/isolated-marked";
@@ -127,6 +128,21 @@ export const artifactDocumentBundle = {
         throw new Error("Artifact document could not be serialized.");
       }
       return markdownManager.serialize(json);
+    },
+    /**
+     * The document `markdown` reads as: the manager's parse with every image
+     * lifted out of its paragraph, the shape the host's reader stores (see
+     * `liftArtifactImageBlocks`). Read artifact markdown through this, never
+     * through `markdownManager.parse` directly.
+     */
+    parse(markdown: string): JSONContent {
+      const lifted: unknown = liftArtifactImageBlocks(
+        markdownManager.parse(markdown),
+      );
+      if (!isJsonContent(lifted)) {
+        throw new Error("Artifact markdown could not be read.");
+      }
+      return lifted;
     },
   },
 };

@@ -884,6 +884,24 @@ function serializeOrderedList(
   return items.join("\n");
 }
 
+/**
+ * An item's children from the one its marker line holds. An item that opens
+ * with an empty paragraph and then an image (what `liftArtifactImageBlocks`
+ * makes of `- ![alt](src)`) writes the image on the marker line: the reader
+ * reads an image under an empty marker line as plain text, and the image on
+ * the marker line back as this same item.
+ */
+function itemChildrenFromMarkerLine(
+  children: readonly JsonContent[],
+): readonly JsonContent[] {
+  const [first, second] = children;
+  return first?.type === "paragraph" &&
+    (first.content?.length ?? 0) === 0 &&
+    second?.type === "image"
+    ? children.slice(1)
+    : children;
+}
+
 function serializeListItem(
   node: JsonContent,
   ctx: SerializerContext,
@@ -904,7 +922,7 @@ function serializeListItem(
   };
 
   if (node.content) {
-    for (const child of node.content) {
+    for (const child of itemChildrenFromMarkerLine(node.content)) {
       const serialized = serializeNode(child, itemCtx);
 
       if (firstLine) {

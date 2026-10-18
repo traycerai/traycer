@@ -417,7 +417,7 @@ async function pdfBytes(markdown: string): Promise<Uint8Array<ArrayBuffer>> {
   const pdfMake = await loadPdfMake();
   const definition: TDocumentDefinitions = {
     content: blockPdfContent(
-      artifactDocumentBundle.markdownManager.parse(markdown).content,
+      artifactDocumentBundle.markdown.parse(markdown).content,
     ),
     defaultStyle: { font: "Roboto", fontSize: 11, lineHeight: 1.25 },
     styles: PDF_HEADING_STYLES,
