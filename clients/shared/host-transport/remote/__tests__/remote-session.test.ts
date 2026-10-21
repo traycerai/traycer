@@ -4495,34 +4495,47 @@ describe("RemoteSession wake", () => {
     const lease = new MutableBearerLease("token", "user-1");
     // Three failures: the parked call rides the third and is rejected by it,
     // which is the moment the wake is earned. The fourth open succeeds.
-    relay.decideOpen = (_bearer, openIndex) =>
-      openIndex < 3
+    relay.decideOpen = (_bearer, openIndex) => {
+      if (openIndex === 1) {
+        // The relay holds the THIRD open unanswered, so the caller below
+        // parks on that attempt while it is provably in flight. Counting
+        // opens alone cannot say that: the second open is recorded the
+        // moment it arrives, before its failure is delivered, and a caller
+        // parked in that window rides the SECOND failure instead - its wake
+        // then spends the redial on an attempt that fails with nobody left
+        // parked to wake the next one.
+        relay.stallOpens = true;
+      }
+      return openIndex < 3
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
+    };
     const session = new RemoteSession({
       ...buildSessionOptions(relay, lease, null),
       rpcRegistry: statusRpcRegistry(),
     });
     try {
       session.start();
-      // Park while the second failure's backoff is armed, so this caller
-      // rides the third attempt and sees it fail.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 6_000,
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(3), {
+        timeout: 8_000,
         interval: 50,
       });
-      await expect(
-        session.sendUnary(
-          "host.status",
-          {},
-          null,
-          null,
-          null,
-          undefined,
-          false,
-          null,
-        ),
-      ).rejects.toBeInstanceOf(RetryableTransportError);
+      const parked = session.sendUnary(
+        "host.status",
+        {},
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      );
+      const rejected = expect(parked).rejects.toBeInstanceOf(
+        RetryableTransportError,
+      );
+      relay.stallOpens = false;
+      await relay.releaseStalledOpens();
+      await rejected;
       // Still pre-send, so the caller keeps its retry license - and the
       // failure it just proved has accelerated the NEXT redial rather than
       // leaving it on the tier that failure escalated to.
