@@ -255,10 +255,10 @@ epicHandle.store.setState({
   commentThreads: { byArtifactId: { [ARTIFACT_ID]: [THREAD_A, THREAD_B] } },
 });
 // `useFrameCommentsEnabled` also gates on this host having negotiated
-// `epic.createCommentThread` at `@1.2`; a real handshake records it, and
+// `epic.createCommentThread` at `@1.3` for canvas-point; a real handshake records it, and
 // this fixture's mock messenger never does, so it is recorded directly.
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createCommentThread": { major: 1, minor: 2 },
+  "epic.createCommentThread": { major: 1, minor: 3 },
 });
 
 const queryClient = createAppQueryClient();
