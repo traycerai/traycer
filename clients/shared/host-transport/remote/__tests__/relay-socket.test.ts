@@ -1108,9 +1108,9 @@ describe("RelaySocket attach URL", () => {
     );
   });
 
-  it("sends the code with an empty reason for a reason outside the known set", () => {
+  it("normalizes the previous leg reason before attaching", () => {
     expect(prevOf({ code: 1000, reason: "forced-reconnect:wake" })).toBe(
-      "1000:",
+      "1000:forced-reconnect-wake",
     );
   });
 });
