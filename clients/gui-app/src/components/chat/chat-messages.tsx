@@ -3672,14 +3672,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             list,
             index,
           ).rowPosition;
-          // `positionAtIndex` is typed `number` and does not always answer one
-          // - `expectedTimelineScrollTop` guards the same call the same way. An
+          // `positionAtIndex` can answer `undefined` before layout catches up.
+          // `expectedTimelineScrollTop` guards the same call. An
           // unknown reading says nothing about whether the target moved, and
           // subtracting it yields `NaN`, which fails the comparison below and
           // would be read as having HELD STILL: the restore would then accept
           // an unmeasured row, the very landing this check exists to defer.
           // Nor is it stored, or it would poison the next comparison too.
-          if (livePosition === null || !Number.isFinite(livePosition)) {
+          if (
+            typeof livePosition !== "number" ||
+            !Number.isFinite(livePosition)
+          ) {
             return true;
           }
           const previousPosition = rowPositionAtPreviousSettle;
