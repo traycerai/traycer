@@ -50,8 +50,17 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
       readonly command: string;
       readonly args: readonly string[];
     }> = [];
+    const bootedOutTargets = new Set<string>();
     const runner: ProcessRunner = async (command, args) => {
       calls.push({ command, args });
+      if (args[0] === "bootout") bootedOutTargets.add(args[1]);
+      if (args[0] === "print" && bootedOutTargets.has(args[1])) {
+        return {
+          stdout: "",
+          stderr: `Could not find service "${args[1]}" in domain for user gui: 501`,
+          exitCode: 113,
+        };
+      }
       return { stdout: "", stderr: "", exitCode: 0 };
     };
     const controller = createMacosController(runner);
@@ -72,7 +81,14 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
       expect(["print", "bootout"]).toContain(call.args[0]);
     }
     const verbs = calls.map((call) => call.args[0]);
-    expect(verbs).toEqual(["print", "print", "bootout", "bootout"]);
+    expect(verbs).toEqual([
+      "print",
+      "print",
+      "bootout",
+      "print",
+      "bootout",
+      "print",
+    ]);
 
     // pid.json is untouched: exists, byte-identical to what was there before
     // the call. `leaveForegroundRun` is not read by macOS's uninstall at all.
