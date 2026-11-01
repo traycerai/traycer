@@ -1,10 +1,8 @@
 import "../../../../../__tests__/test-browser-apis";
 
 /**
- * The mobile drawer's Home row is the phone's ONLY way back to the always-
- * available Home surface: the desktop tab strip, its route guard and its
- * keybinding chord are all hidden on the phone shell, so this row is the sole
- * entry point there. It exists only while the layout store's `homeTab.shown`
+ * The mobile drawer's Home row is the phone's way back to the always-
+ * available Home surface. It exists only while the layout store's `homeTab.shown`
  * value is on, and it must sit ABOVE "New task" - the drawer's one filled,
  * primary action - so a thumb reaching for the drawer's first row lands on
  * returning home before it lands on starting something new. A tap must both
@@ -144,6 +142,23 @@ vi.mock("@/lib/analytics", () => ({
     SignOutRequested: "SignOutRequested",
   },
   Analytics: { getInstance: () => ({ track: trackMock }) },
+}));
+
+// The Notifications row above Home reads merged notification and serving-host
+// state, which needs a host runtime this suite does not mount. Inert here:
+// nothing in this suite taps that row.
+vi.mock(
+  "@/stores/notifications/merged-notifications",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/stores/notifications/merged-notifications")
+    >()),
+    useMergedNotificationUnreadCount: () => 0,
+  }),
+);
+const openNotifications = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/notifications/use-open-mobile-notification-center", () => ({
+  useOpenMobileNotificationCenter: () => openNotifications,
 }));
 
 vi.mock("@/lib/host", () => ({
