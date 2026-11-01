@@ -388,7 +388,9 @@ function makeDeadSessionMeta(epicId: string): SnapshotMetaEpic {
 /**
  * A live, loaded Epic session with an EMPTY tree - the projection a remote
  * deletion leaves behind once it has synced. No `tuiAgents`/`chats` entry is
- * ever seeded for the closed row this suite proves dead.
+ * ever seeded for the closed row this suite proves dead. Death needs both a
+ * loaded empty doc AND an answered empty terminal-record list, so the list is
+ * marked authoritative after the snapshot.
  */
 function newDeadEpicSession(epicId: string, hostId: string): void {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
@@ -414,6 +416,7 @@ function newDeadEpicSession(epicId: string, hostId: string): void {
     makeDeadSessionMeta(epicId),
     Y.encodeStateAsUpdate(new Y.Doc()),
   );
+  handle.store.getState().markTuiAgentRecordListAuthoritative();
   getOpenEpicRegistry().acquireMounted(epicId, () => handle);
   const sessionHandle = getOpenEpicRegistry().peek(epicId);
   if (sessionHandle === null) throw new Error("expected a mounted session");
