@@ -53,7 +53,7 @@ export function createFakeEnvironmentCloudAuth(options: {
 /** Shared authn transport fake for the list join and settings reads. */
 export function createFakeEnvironmentCloudTransport(options: {
   readonly environments: () => readonly EnvironmentDescriptorV11[];
-  readonly onRequest?: (
+  readonly onRequest: (
     request: EnvironmentTransportRequest,
   ) =>
     | EnvironmentTransportAnswer
@@ -61,7 +61,7 @@ export function createFakeEnvironmentCloudTransport(options: {
     | Promise<EnvironmentTransportAnswer | null>;
 }): EnvironmentTransport {
   return async (request) => {
-    const customAnswer = await options.onRequest?.(request);
+    const customAnswer = await options.onRequest(request);
     if (customAnswer !== null && customAnswer !== undefined) {
       return customAnswer;
     }
