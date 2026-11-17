@@ -42,6 +42,11 @@ export const RPC_ERROR_CODES = [
   "host-left-environment",
   "profile-account-changed",
   "signed-out-by-person",
+  // A sign-in (an Add or a re-sign-in) named an account the environment holds,
+  // which is signed in through the environment, not here. Additive and
+  // degrade-safe: old peers narrow the unknown code to RPC_ERROR while
+  // preserving the response status and message.
+  "environment-managed",
   "SENDER_TUI_UNSUPPORTED",
   // Caller-supplied input is structurally valid but semantically rejected
   // (e.g. minting the reserved `traycer:system` agent id). Additive and
