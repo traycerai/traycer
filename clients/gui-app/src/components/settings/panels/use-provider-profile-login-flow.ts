@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
-import type {
+import {
   HostRpcError,
-  RequestOfMethod,
-  ResponseOfMethod,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { AwaitLoginVariables } from "@/hooks/providers/use-providers-await-login-mutation";
@@ -1160,6 +1160,18 @@ export function useProviderProfileLoginFlow(
           };
           const handleAwaitError = (error: unknown): void => {
             if (attemptAbandoned()) return;
+            // The host refused the account as held by the environment: its
+            // own sentence is the answer, not the generic did-not-finish
+            // line. The ambient banner reconnect stays quiet.
+            if (
+              error instanceof HostRpcError &&
+              error.code === "environment-managed" &&
+              !(mode === "reauth" && existingProfileId === null)
+            ) {
+              awaitOutcomeRef.current = "notAuthenticated";
+              fail(error.message, "authentication", null);
+              return;
+            }
             // The await rejected without a host verdict, so the attempt ends
             // on the "did not finish" copy; the reason is the only record of
             // why. A closed word set: the coordinator's control-flow reason,
