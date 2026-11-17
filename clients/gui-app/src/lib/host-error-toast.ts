@@ -721,6 +721,8 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   if (verdict !== null) {
     return verdict;
   }
+  // The host refused an account its environment holds, in its own words.
+  if (error.code === "environment-managed") return error.message;
   if (isLastOwnerRevokeError(error.message)) {
     return "Can't revoke the only Owner. Transfer ownership first.";
   }
