@@ -727,6 +727,7 @@ describe("<WindowHostModalHost />", () => {
         expiresAtMs: Date.now() + 3_600_000,
       },
       hostTokens.era(USER_A),
+      () => true,
     );
     const target = { ...mockLocalHostEntry, hostId, version: null };
     const client = buildHostStreamClient({
@@ -903,6 +904,7 @@ describe("<WindowHostModalHost />", () => {
         expiresAtMs: Date.now() + 3_600_000,
       },
       hostTokens.era("user-1"),
+      () => true,
     );
     const fetchMock = vi.fn<typeof fetch>(() =>
       Promise.resolve(

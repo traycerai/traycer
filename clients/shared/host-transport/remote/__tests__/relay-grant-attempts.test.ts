@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import {
+  defineVersionedRpcRegistry,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/index";
+import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import {
   CLIENT_REAUTH_INTERVAL_MS,
   CLIENT_REAUTH_JITTER_MS,
@@ -8,7 +12,10 @@ import {
   countWebCrypto,
   settleNoise,
 } from "@traycer/protocol/host-transport/remote/__tests__/web-crypto-completion-fixture";
-import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
+import type {
+  RevalidateOutcome,
+  StreamAuthRevalidator,
+} from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
 import {
   createHostTokenSource,
@@ -29,6 +36,30 @@ import { emptyStreamRegistry, FakeRelayHost } from "./fake-relay-host";
 const HOST_ID = "relay-grant-attempts-host";
 const USER_ID = "user-relay-grant-attempts";
 const SIGN_IN = "sign-in-token";
+const ROTATED_SIGN_IN = "sign-in-token-rotated";
+const RELEASED_HOST_ID = "relay-grant-attempts-released-host";
+/** What a released host says when its own check refuses a host-only token. */
+const RELEASED_REFUSAL: FatalErrorDetails = {
+  code: "UNAUTHORIZED",
+  reason: "released-host-token-refusal",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+};
+
+/** How a test's transport is built: its host, whether the row opens released, and its sign-in. */
+interface TransportSettings {
+  readonly hostId: string;
+  readonly releasedWay: boolean;
+  readonly confirmRow: (() => Promise<boolean>) | null;
+  readonly signIn: () => string;
+}
+
+const PLAIN_TRANSPORT: TransportSettings = {
+  hostId: HOST_ID,
+  releasedWay: false,
+  confirmRow: null,
+  signIn: () => SIGN_IN,
+};
 /** Short of the 15-minute standing bound, so the fake host's sign of life keeps the session. */
 const FEED_STROKE_MS = 5 * 60 * 1000;
 /** The re-auth cadence plus its jitter always covers the first fire. */
@@ -99,6 +130,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
   let authn: ScriptedAuthn;
   let states: string[];
   let revalidations: number;
+  let refreshGate: Promise<RevalidateOutcome> | null;
   let built: RemoteHostTransport<
     VersionedRpcRegistry,
     VersionedStreamRpcRegistry
@@ -119,6 +151,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     authn = scriptedAuthn();
     states = [];
     revalidations = 0;
+    refreshGate = null;
     built = null;
   });
 
@@ -131,20 +164,19 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     vi.restoreAllMocks();
   });
 
-  /** A sign-in refresh that always rotates, counted. */
+  /** A sign-in refresh that rotates at once, or when `refreshGate` answers; counted. */
   const recovery: StreamAuthRevalidator = {
     revalidateForReconnect: () => {
       revalidations += 1;
-      return Promise.resolve("rotated");
+      return refreshGate ?? Promise.resolve("rotated");
     },
   };
 
-  function openTransport(): RemoteHostTransport<
-    VersionedRpcRegistry,
-    VersionedStreamRpcRegistry
-  > {
+  function openTransport(
+    settings: TransportSettings,
+  ): RemoteHostTransport<VersionedRpcRegistry, VersionedStreamRpcRegistry> {
     const bearerSource: OpenFrameBearerSource = {
-      getBearerToken: () => SIGN_IN,
+      getBearerToken: settings.signIn,
       identity: { userId: USER_ID },
     };
     let nextRequestId = 0;
@@ -153,9 +185,9 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
       VersionedStreamRpcRegistry
     >({
       clientIdentity: TEST_CLIENT_IDENTITY,
-      opensReleasedWay: () => false,
-      confirmRowBeforeSignIn: null,
-      hostId: HOST_ID,
+      opensReleasedWay: () => settings.releasedWay,
+      confirmRowBeforeSignIn: settings.confirmRow,
+      hostId: settings.hostId,
       userId: USER_ID,
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
@@ -238,7 +270,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     readonly answerReauthMint: (answer: MintAnswer) => void;
   }> {
     const answerReauthMint = authn.hold(2);
-    const { session } = openTransport();
+    const { session } = openTransport(PLAIN_TRANSPORT);
     session.start();
     await advanceUntil(() => session.isReady(), 10_000);
     await advanceFeedingHost(() => authn.calls() === 2);
@@ -296,7 +328,7 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     // Request 2 is the ready leg's re-auth; request 4 is the next dial's.
     authn.script(2, "unauthorized");
     authn.script(4, "unauthorized");
-    const { session } = openTransport();
+    const { session } = openTransport(PLAIN_TRANSPORT);
     session.start();
     await advanceUntil(() => session.isReady(), 10_000);
     await advanceFeedingHost(() => authn.calls() === 3);
@@ -308,4 +340,101 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
 
     expect(revalidations).toBe(2);
   });
+
+  it("asks authn for no second mint when a sign-in refresh answers rotated after its attempt was retired", async () => {
+    authn.script(1, "unauthorized");
+    let answerRefresh: (outcome: RevalidateOutcome) => void = () => undefined;
+    refreshGate = new Promise<RevalidateOutcome>((resolve) => {
+      answerRefresh = resolve;
+    });
+    const { session } = openTransport(PLAIN_TRANSPORT);
+    session.start();
+    await advanceUntil(() => revalidations === 1, 10_000);
+
+    session.close();
+    retireAllRemoteSessions();
+    answerRefresh("rotated");
+    await advance(0);
+
+    expect(authn.calls()).toBe(1);
+  });
+
+  it("keeps the held host-only token when an adopted token's write is released after its attempt was retired", async () => {
+    const inner = createMemoryHostTokenPersistence();
+    let writes = 0;
+    let releaseWrite: () => void = () => undefined;
+    const writeHeld = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    tokens = createHostTokenSource({
+      persistence: {
+        load: () => inner.load(),
+        update: async (change) => {
+          writes += 1;
+          await writeHeld;
+          return inner.update(change);
+        },
+      },
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => Date.now(),
+    });
+    const { session } = openTransport(PLAIN_TRANSPORT);
+    session.start();
+    await advanceUntil(() => writes === 1, 10_000);
+
+    session.close();
+    retireAllRemoteSessions();
+    releaseWrite();
+    await advance(0);
+
+    expect(tokens.current(USER_ID, HOST_ID)?.token).not.toBe("host-token-1");
+  });
+
+  it("writes no sign-in in a credential update while the row's confirmation for the re-auth attach is pending", async () => {
+    let signIn = SIGN_IN;
+    let confirmations = 0;
+    let answerConfirmation: (confirmed: boolean) => void = () => undefined;
+    const pending = new Promise<boolean>((resolve) => {
+      answerConfirmation = resolve;
+    });
+    // The second confirmation is the re-auth's: the redial's was the first.
+    const confirmRow = (): Promise<boolean> => {
+      confirmations += 1;
+      return confirmations === 2 ? pending : Promise.resolve(true);
+    };
+    relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+    relay.decideOpen = (_bearer, openIndex) =>
+      relay.openAuthz[openIndex] === null
+        ? { kind: "ack" }
+        : { kind: "fatal", details: RELEASED_REFUSAL };
+    const { session } = openTransport({
+      hostId: RELEASED_HOST_ID,
+      releasedWay: true,
+      confirmRow,
+      signIn: () => signIn,
+    });
+    session.start();
+    await advanceUntil(() => session.isReady(), 15_000);
+    expect(relay.openBearers).toEqual(["", SIGN_IN]);
+    await advanceFeedingHost(() => confirmations === 2);
+
+    signIn = ROTATED_SIGN_IN;
+    session.notifyBearerRotated();
+    await advance(0);
+
+    expect(sentCredentialBearers()).not.toContain(ROTATED_SIGN_IN);
+    answerConfirmation(true);
+  });
+
+  /** The bearer of every credential update the fake host has received. */
+  function sentCredentialBearers(): string[] {
+    const bearers: string[] = [];
+    for (const update of relay.credentialUpdates) {
+      if (typeof update !== "object" || update === null) continue;
+      const bearer: unknown = Reflect.get(update, "bearer");
+      if (typeof bearer === "string") bearers.push(bearer);
+    }
+    return bearers;
+  }
 });

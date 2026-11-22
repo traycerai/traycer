@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
-import { UNARY_CAPABILITY_PERSISTENT_SESSION } from "@traycer/protocol/framework/index";
+import {
+  UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+  UNARY_CAPABILITY_PERSISTENT_SESSION,
+} from "@traycer/protocol/framework/index";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import {
@@ -31,7 +34,11 @@ import type {
   WebSocketMessageEvent,
   WebSocketOpenEvent,
 } from "@traycer/protocol/host-transport/websocket";
-import { HostRequestAbortedError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  HostRequestAbortedError,
+  isTargetAnswer,
+  mayHaveReachedHost,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
 import type { IWebSocketFactory } from "../ws-factory";
@@ -45,6 +52,11 @@ import {
   type ReleasedUnarySignOn,
 } from "../released-sign-on";
 import type { HostRequestAuthority, IHostMessenger } from "../host-messenger";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "../host-messenger";
+import { createRetryingMessenger } from "../retrying-messenger";
 import { WsRpcClient } from "../ws-rpc-client";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
 import type { RefusalAwareAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
@@ -101,6 +113,8 @@ const unaryRegistry = defineVersionedRpcRegistry({
 
 /** The method the call under test names; `host.echo2` is the one that degrades. */
 let calledMethod: "host.echo" | "host.echo2" = "host.echo";
+/** The idempotency key the driven call carries; none unless a test sets one. */
+let callKey: string | null = null;
 
 const USER_ID = AUTHENTICATED_USER_FIXTURE_ID;
 const SIGN_IN = "person-sign-in";
@@ -383,7 +397,7 @@ function requestEchoUntil(
       calledMethod,
       { message: "hi" },
       {
-        idempotencyKey: null,
+        idempotencyKey: callKey,
         replayMustBeKeyed: false,
         requiredHostMethodVersion: null,
         authority: {
@@ -559,6 +573,7 @@ let memory: ReleasedHostMemory = createReleasedHostMemory();
 beforeEach(() => {
   memory = createReleasedHostMemory();
   calledMethod = "host.echo";
+  callKey = null;
 });
 
 afterEach(() => {
@@ -2185,42 +2200,209 @@ describe("a frame from a host process that was since replaced crosses nothing", 
     expect(driven.sockets).toHaveLength(1);
   });
 
-  it.each([
+  /** The request frames every socket was sent, in the order the sockets were dialed. */
+  function requestFramesWritten(
+    driven: DrivenCall,
+  ): Array<Record<string, unknown>> {
+    return driven.sockets
+      .flatMap((socket) => socket.sent.map(readFrame))
+      .filter((frame) => frame.kind === "request");
+  }
+
+  /** Opens and acks each redial as a host with `capabilities` would, so a request re-sent on one is written. */
+  function servingRedials(
+    driven: DrivenCall,
+    capabilities: readonly string[],
+  ): () => void {
+    const opened = new Set<UnarySocket>();
+    const acked = new Set<UnarySocket>();
+    return () => {
+      for (const socket of driven.sockets.slice(1)) {
+        if (!opened.has(socket)) {
+          opened.add(socket);
+          socket.fireOpen();
+        } else if (!acked.has(socket) && socket.sent.length > 0) {
+          acked.add(socket);
+          socket.fireMessage(ackFrame(readFrame(socket.sent[0]), capabilities));
+        }
+      }
+    };
+  }
+
+  function rejectionOf(result: EchoResult): unknown {
+    if (result.kind !== "rejected") throw new Error("the call did not reject");
+    return result.error;
+  }
+
+  interface WrittenRequest {
+    readonly driven: DrivenCall;
+    /** The socket the request was written on. */
+    readonly socket: UnarySocket;
+    readonly written: Record<string, unknown>;
+    readonly outcome: Promise<EchoResult>;
+    /** What the host's ack advertised, and so what a redial is acked with. */
+    readonly capabilities: readonly string[];
+  }
+
+  /** A one-shot socket (a host without persistent sessions) carrying the request, written and unanswered. */
+  async function writtenOnOneShotSocket(): Promise<WrittenRequest> {
+    const { driven, first, open } = await firstDialUnderProcess100();
+    first.fireMessage(ackFrame(open, []));
+    await vi.waitFor(
+      () => expect(first.sent.length).toBeGreaterThanOrEqual(2),
+      WAIT,
+    );
+    return {
+      driven,
+      socket: first,
+      written: readFrame(first.sent[1]),
+      outcome: driven.settled,
+      capabilities: [],
+    };
+  }
+
+  async function writtenOnPersistentSession(): Promise<WrittenRequest> {
+    const { driven, session, second, written } =
+      await secondCallWrittenOnSession();
+    return {
+      driven,
+      socket: session,
+      written,
+      outcome: second,
+      capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+    };
+  }
+
+  const responseWithError = (
+    written: Record<string, unknown>,
+    error: Record<string, unknown>,
+  ): unknown => ({
+    kind: "response",
+    requestId: written.requestId,
+    method: written.method,
+    schemaVersion: written.schemaVersion,
+    result: null,
+    error,
+  });
+
+  const staleAfterWrite = [
     {
-      name: "a per-request door refusal",
-      frame: (written: Record<string, unknown>): unknown => ({
-        kind: "response",
-        requestId: written.requestId,
-        method: written.method,
-        schemaVersion: written.schemaVersion,
-        result: null,
-        error: {
+      name: "a fatal naming not_admitted",
+      frame: (): unknown => namedRefusal("not_admitted"),
+    },
+    {
+      name: "a retryable per-request door refusal",
+      frame: (written: Record<string, unknown>): unknown =>
+        responseWithError(written, {
           code: "UNAUTHORIZED",
           message: "not admitted",
           retryable: true,
           doorReason: "not_admitted",
-        },
-      }),
+        }),
     },
     {
-      name: "a fatal",
-      frame: (): unknown => namedRefusal("not_admitted"),
+      name: "a non-retryable per-request door refusal",
+      frame: (written: Record<string, unknown>): unknown =>
+        responseWithError(written, {
+          code: "UNAUTHORIZED",
+          message: "not admitted",
+          retryable: false,
+          doorReason: "not_admitted",
+        }),
     },
-  ])(
-    "redials once and tells the door nothing on $name after the request was written",
-    async ({ frame }) => {
-      const { driven, session, written } = await secondCallWrittenOnSession();
+  ];
+  const writtenOn = [
+    { socketKind: "a one-shot socket", stage: writtenOnOneShotSocket },
+    { socketKind: "a persistent session", stage: writtenOnPersistentSession },
+  ];
+
+  it.each(
+    staleAfterWrite.flatMap((stale) =>
+      writtenOn.map((on) => ({ ...stale, ...on })),
+    ),
+  )(
+    "ends as a socket loss and writes the request on no second socket when $name from a replaced process arrives on $socketKind after the write",
+    async ({ frame, stage }) => {
+      const { driven, socket, written, outcome, capabilities } = await stage();
+      let ended = false;
+      void outcome.then(() => {
+        ended = true;
+      });
+      const before = requestFramesWritten(driven).length;
       memory.observeInstance(HOST_ID, "200");
-      session.fireMessage(frame(written));
-      // The first call finished long ago, so only the redial of the second counts.
-      await vi.waitFor(
-        () => expect(driven.sockets.length).toBeGreaterThanOrEqual(2),
-        WAIT,
-      );
+      socket.fireMessage(frame(written));
+      const serveRedials = servingRedials(driven, capabilities);
+      await vi.waitFor(() => {
+        serveRedials();
+        expect(requestFramesWritten(driven).length > before || ended).toBe(
+          true,
+        );
+      }, WAIT);
+      // An unkeyed request that may have run is never sent a second time.
+      expect(requestFramesWritten(driven)).toHaveLength(before);
+      const error = rejectionOf(await outcome);
+      expect(error).toBeInstanceOf(HostTransportFailureError);
+      expect(error).not.toBeInstanceOf(RetryableTransportError);
+      expect(mayHaveReachedHost(error)).toBe(true);
+      expect(isTargetAnswer(error)).toBe(false);
       expect(driven.refusals).toEqual([]);
-      expect(driven.sockets.length).toBeGreaterThanOrEqual(2);
     },
   );
+
+  it("retries a keyed request with the same key when a fatal from a replaced process arrives after it was written", async () => {
+    callKey = "key-written-before-stale-fatal";
+    resetNegotiatedManifests();
+    memory.observeInstance(HOST_ID, "100");
+    const driven = driveCallThroughSignOn(
+      {
+        tokens: await usableTokens(),
+        readRow: () => PERSONAL_ROW,
+        recovery: null,
+        hosts: null,
+        abortSignal: new AbortController().signal,
+      },
+      (answerFromRow) => answerFromRow,
+      (client) =>
+        createRetryingMessenger(client, {
+          maxRetries: 2,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+          sleep: () => Promise.resolve(),
+          random: () => 0,
+        }),
+    );
+    clients.push(driven.client);
+    await vi.waitFor(
+      () => expect(driven.sockets.length).toBeGreaterThanOrEqual(1),
+      WAIT,
+    );
+    const first = driven.sockets[0];
+    if (first === undefined) throw new Error("first dial missing");
+    const open = await openAndRead(first);
+    first.fireMessage(ackFrame(open, [UNARY_CAPABILITY_IDEMPOTENCY_KEY]));
+    await vi.waitFor(
+      () => expect(first.sent.length).toBeGreaterThanOrEqual(2),
+      WAIT,
+    );
+    expect(readFrame(first.sent[1]).idempotencyKey).toBe(callKey);
+    memory.observeInstance(HOST_ID, "200");
+    first.fireMessage(namedRefusal("not_admitted"));
+    const serveRedials = servingRedials(driven, [
+      UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+    ]);
+    await vi.waitFor(() => {
+      serveRedials();
+      expect(requestFramesWritten(driven)).toHaveLength(2);
+    }, WAIT);
+    expect(
+      requestFramesWritten(driven).map((frame) => frame.idempotencyKey),
+    ).toEqual([callKey, callKey]);
+    const retry = driven.sockets[1];
+    if (retry === undefined) throw new Error("retry dial missing");
+    await answerEcho(retry);
+    expect(await driven.settled).toMatchObject({ kind: "fulfilled" });
+    expect(driven.refusals).toEqual([]);
+  });
 
   it("reports a per-request door refusal of the current owner to the door (control)", async () => {
     const { driven, session, written } = await secondCallWrittenOnSession();
