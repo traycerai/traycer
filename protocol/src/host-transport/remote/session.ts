@@ -931,6 +931,14 @@ interface ResumeExchange {
   answered: boolean;
 }
 
+/** A loss whose redial is due now, for the generation it was lost on. */
+interface ImmediateRedial {
+  readonly generation: number;
+  readonly reason: string;
+  /** The loss's scheduler pulled its wait to now. */
+  spent: boolean;
+}
+
 interface ActiveConnection {
   readonly generation: number;
   /** The grant this relay attach presented; `null` on a direct pool leg. */
@@ -1382,6 +1390,12 @@ export class RemoteSession<
    * phase timer) cannot strand the session on its old rung either way.
    */
   private pendingForceGeneration: number | null = null;
+  /**
+   * A redial due now that the loss being handled will arm, set only while
+   * {@link loseLegRedialingNow} runs: the scheduler pulls the wait it armed to
+   * zero before it says whether the streams wait.
+   */
+  private immediateRedial: ImmediateRedial | null = null;
   /**
    * How the last leg that CARRIED the session ended; sent as `prev`. Written
    * only through {@link recordReplacedLeg}, which is where the rule lives.
@@ -2396,12 +2410,12 @@ export class RemoteSession<
       // until an unrelated `host_attached`. Dropping it and redialling now is
       // what the caller asked for; the redial parks again if the host is
       // still away.
-      this.handleLegLost(
+      this.loseLegRedialingNow(
         connection.generation,
         `forced-reconnect:${reason}`,
         "not-host-evidence",
+        reason,
       );
-      this.pullRedialToNow(reason);
       return;
     }
     if (this.backoffTimer !== null) {
@@ -2909,17 +2923,21 @@ export class RemoteSession<
             this.connection.legEnd = { code: info.code, reason: info.reason };
           }
           const provenance = this.legEndProvenance(socket());
-          this.handleLegLost(
-            generation,
+          const cause =
             provenance === "host-transport-plane"
               ? describeSocketClose(this.phase, info)
-              : `${describeSocketClose(this.phase, info)} after its attach grant expired`,
-            provenance,
-          );
+              : `${describeSocketClose(this.phase, info)} after its attach grant expired`;
           if (immediateRedialEarned) {
             // A user is watching this recovery happen; sleeping out the
             // backoff rung the funnel armed would be pure added outage.
-            this.pullRedialToNow("wake-probe-failed");
+            this.loseLegRedialingNow(
+              generation,
+              cause,
+              provenance,
+              "wake-probe-failed",
+            );
+          } else {
+            this.handleLegLost(generation, cause, provenance);
           }
         });
       },
@@ -5082,7 +5100,13 @@ export class RemoteSession<
     connection.scheduler.resumeAfterResend(
       gap.frames,
       (muxFrame, reportSent) =>
-        this.writeResentFrame(generation, muxFrame, resentIndex++, reportSent),
+        this.writeResentFrame(
+          generation,
+          muxFrame,
+          resentIndex++,
+          reportSent,
+          exchange,
+        ),
       () => this.completeResume(connection, gap.frames.length),
     );
   }
@@ -5388,6 +5412,30 @@ export class RemoteSession<
       }
     }
     this.handleConnectionLost(generation, cause, provenance);
+  }
+
+  /**
+   * {@link handleLegLost} for a loss whose redial is due now: the scheduler it
+   * reaches pulls the rung it armed to zero before classifying the wait. A
+   * loss that armed nothing still pulls whatever wait stands, as before.
+   */
+  private loseLegRedialingNow(
+    generation: number,
+    cause: string,
+    provenance: ConnectionLossProvenance,
+    reason: string,
+  ): void {
+    const intent: ImmediateRedial = { generation, reason, spent: false };
+    const previous = this.immediateRedial;
+    this.immediateRedial = intent;
+    try {
+      this.handleLegLost(generation, cause, provenance);
+    } finally {
+      this.immediateRedial = previous;
+    }
+    if (!intent.spent) {
+      this.pullRedialToNow(reason);
+    }
   }
 
   private canRelink(connection: ActiveConnection): boolean {
@@ -6396,7 +6444,8 @@ export class RemoteSession<
    * THE reconnect scheduler for a failed attempt: arms the ordinary rung
    * (attempt accounting, jitter, and the failure log all see the ordinary
    * delay, which is returned for that log) and then spends a force recorded
-   * against exactly `generation` by pulling that newly armed wait to zero.
+   * against exactly `generation`, or a loss's own immediate redial, by pulling
+   * that newly armed wait to zero.
    * Every retryable failure lander must come through here - the loss funnel,
    * the grant-provision failure, the thrown connect path, and both
    * UNAUTHORIZED revalidation arms - so whether a recorded demand is honored
@@ -6406,13 +6455,22 @@ export class RemoteSession<
     generation: number,
     redial: "backoff" | "recovery",
   ): number {
-    const forced = this.pendingForceGeneration === generation;
     const retryInMs = this.scheduleReconnect();
     this.consumePendingForce(generation);
-    // Classifies the wait for the streams; it changes no delay. A recovery's
-    // own timed redial (a credential that moved on) and a redial pulled to
-    // now are not a wait.
-    if (redial === "backoff" && retryInMs > 0 && !forced)
+    const immediate = this.immediateRedial;
+    if (immediate !== null && immediate.generation === generation) {
+      immediate.spent = true;
+      this.pullRedialToNow(immediate.reason);
+    }
+    // Classifies the wait for the streams, as armed once every pull above has
+    // applied; it changes no delay. A recovery's own timed redial (a
+    // credential that moved on) and a redial pulled to now are not a wait.
+    if (
+      redial === "backoff" &&
+      retryInMs > 0 &&
+      this.backoffTimer !== null &&
+      this.backoffDelayMs > 0
+    )
       this.notifyBackoffEntered();
     return retryInMs;
   }
@@ -6746,6 +6804,7 @@ export class RemoteSession<
       sealedBearer,
       reportSent,
       null,
+      null,
     );
   }
 
@@ -6761,6 +6820,7 @@ export class RemoteSession<
     muxFrame: Uint8Array,
     index: number,
     reportSent: (bytes: number) => void,
+    exchange: ResumeExchange,
   ): Promise<void> {
     const connection = this.connection;
     if (!this.isCurrent(generation) || connection === null) {
@@ -6775,6 +6835,7 @@ export class RemoteSession<
         null,
         reportSent,
         null,
+        exchange,
       );
       return;
     }
@@ -6798,6 +6859,7 @@ export class RemoteSession<
       write.bearer,
       reportSent,
       rewritten ? index : null,
+      exchange,
     );
   }
 
@@ -6874,7 +6936,8 @@ export class RemoteSession<
   /**
    * Seals and sends `muxFrame`, reporting its bytes once it reaches the
    * socket. `replacesIndex` names the ledger entry the bytes rewrite, recorded
-   * in the same step as the send.
+   * in the same step as the send. `exchange` is the resume round a gap frame
+   * is resent for, `null` for a first write.
    */
   private async sealAndSend(
     generation: number,
@@ -6883,21 +6946,26 @@ export class RemoteSession<
     sealedBearer: string | null,
     reportSent: (bytes: number) => void,
     replacesIndex: number | null,
+    exchange: ResumeExchange | null,
   ): Promise<void> {
     const leg = connection.socket;
-    // A frame whose leg went while it sealed is in the ledger, sealed or not:
-    // the next exchange resends it, so neither ending here speaks for the leg
-    // that replaced it.
+    // A frame whose leg went, or whose resume round was cancelled, while it
+    // sealed is in the ledger, sealed or not: the next exchange resends it, so
+    // neither ending here speaks for the leg or the round that replaced it.
+    // The skipped seal's Noise counter is never reused.
+    const current = (): boolean =>
+      this.isLegCurrent(connection, leg) &&
+      (exchange === null || connection.resumeExchange === exchange);
     let sealed: Uint8Array;
     try {
       sealed = await connection.channel.encrypt(muxFrame);
     } catch (cause) {
-      if (!this.isLegCurrent(connection, leg)) {
+      if (!current()) {
         return;
       }
       throw cause;
     }
-    if (!this.isLegCurrent(connection, leg)) {
+    if (!current()) {
       return;
     }
     // A sealed `open` or credential update can be neither read again nor

@@ -24,6 +24,10 @@ import { createOutput } from "../../runner/output";
 import type { CommandContext } from "../../runner/runner";
 import { resolveRuntimeContext } from "../../runner/runtime";
 import {
+  nextCasePerson,
+  type CasePerson,
+} from "../../internal/__tests__/case-person-test-support";
+import {
   neuterActions,
   parseCommand,
   resolveCommandPath,
@@ -170,10 +174,23 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
   return {
     ...actual,
     createCliCredentialsStore: vi.fn(() => ({ dispose: disposeMock })),
-    createStoreBackedRevalidator: vi.fn(() => ({
-      revalidateCurrentContext: revalidateMock,
-      rotateSignIn: revalidateMock,
-    })),
+    createStoreBackedRevalidator: vi.fn(
+      ({ lease }: { readonly lease: { getBearerToken(): string } }) => ({
+        revalidateCurrentContext: revalidateMock,
+        adoptStoredSignIn: async () => undefined,
+        // The fake rotates no lease: a rotation it accepts installed the
+        // sign-in the lease holds, which the next mint is sent with.
+        rotateSignIn: async () => {
+          const outcome: unknown = await revalidateMock();
+          return {
+            outcome,
+            installed: outcome === "rotated" ? lease.getBearerToken() : null,
+            refused: outcome === "rejected" ? lease.getBearerToken() : null,
+            accepted: outcome === "rotated" ? lease.getBearerToken() : null,
+          };
+        },
+      }),
+    ),
   };
 });
 
@@ -243,6 +260,7 @@ function makeCommandContext(): CommandContext {
 function unauthorizedFatal() {
   return {
     kind: "fatalError" as const,
+    signInVerdict: null,
     details: {
       code: "UNAUTHORIZED" as const,
       reason: "invalid or expired token",
@@ -264,6 +282,7 @@ function refuseOpen(
   index: number,
   fatal: {
     readonly kind: "fatalError";
+    readonly signInVerdict: null;
     readonly details: FatalErrorDetails;
   },
 ): void {
@@ -280,6 +299,7 @@ function refuseOpen(
 function incompatibleFatal() {
   return {
     kind: "fatalError" as const,
+    signInVerdict: null,
     details: {
       code: "INCOMPATIBLE" as const,
       reason: "version mismatch",
@@ -314,7 +334,11 @@ function expectNoAckCall(): void {
   ).toBe(false);
 }
 
+// The person this case signs in as, one no earlier case used.
+let person: CasePerson = nextCasePerson();
+
 beforeEach(async () => {
+  person = nextCasePerson();
   testHome.path = await mkdtemp(join(tmpdir(), "traycer-cli-monitor-"));
   vi.useFakeTimers();
   sessions.length = 0;
@@ -346,7 +370,7 @@ beforeEach(async () => {
   resolveAuthMock.mockResolvedValue({
     token: "tok-1",
     authnBaseUrl: "https://authn.test",
-    userId: "u1",
+    userId: person.userId,
   });
   resolveAuthMock.mockClear();
   pidMock.mockReset();
@@ -539,6 +563,7 @@ describe("runMonitor recovery", () => {
       "closed",
       {
         kind: "fatalError",
+        signInVerdict: null,
         details: {
           code: "UNAUTHORIZED",
           reason: "agent session not admitted",
@@ -666,6 +691,7 @@ describe("runMonitor recovery", () => {
       await waitForSessions(1);
       refuseOpen(0, {
         kind: "fatalError",
+        signInVerdict: null,
         details: {
           code,
           reason: "legacy host refusal",

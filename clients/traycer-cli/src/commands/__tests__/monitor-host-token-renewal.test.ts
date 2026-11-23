@@ -10,6 +10,10 @@ import { runMonitor } from "../monitor";
 import { resolveHostAuth } from "../../internal/host-auth";
 import { readHostPidMetadata } from "../../host/pid-metadata";
 import { CLI_ERROR_CODES } from "../../runner/errors";
+import {
+  nextCasePerson,
+  type CasePerson,
+} from "../../internal/__tests__/case-person-test-support";
 
 type FakeSession = {
   statusChange: ((status: string, reason: unknown) => void) | null;
@@ -152,10 +156,32 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
   return {
     ...actual,
     createCliCredentialsStore: vi.fn(() => ({ dispose: vi.fn() })),
-    createStoreBackedRevalidator: vi.fn(() => ({
-      revalidateCurrentContext: state.revalidate,
-      rotateSignIn: state.revalidate,
-    })),
+    createStoreBackedRevalidator: vi.fn(
+      ({
+        lease,
+      }: {
+        readonly lease: {
+          getBearerToken(): string;
+          rotate(token: string): void;
+        };
+      }) => ({
+        revalidateCurrentContext: state.revalidate,
+        adoptStoredSignIn: async () => undefined,
+        // A rotation it accepts installs a distinct sign-in, which the next mint is sent with.
+        rotateSignIn: async () => {
+          const tried = lease.getBearerToken();
+          const outcome: unknown = await state.revalidate();
+          const installed = outcome === "rotated" ? `${tried}+rotated` : null;
+          if (installed !== null) lease.rotate(installed);
+          return {
+            outcome,
+            installed,
+            refused: outcome === "rejected" ? tried : null,
+            accepted: installed,
+          };
+        },
+      }),
+    ),
   };
 });
 
@@ -172,6 +198,7 @@ const pidMock = vi.mocked(readHostPidMetadata);
 function unauthorizedFatal(doorReason: "token_expired" | "not_admitted") {
   return {
     kind: "fatalError" as const,
+    signInVerdict: null,
     details: {
       code: "UNAUTHORIZED" as const,
       reason: "expired",
@@ -194,6 +221,7 @@ function refuseOpen(
   options: StreamOptions,
   fatal: {
     readonly kind: "fatalError";
+    readonly signInVerdict: null;
     readonly details: FatalErrorDetails;
   },
 ): void {
@@ -220,7 +248,11 @@ async function waitForMintCount(count: number) {
   await vi.waitFor(() => expect(state.mint).toHaveBeenCalledTimes(count));
 }
 
+// The person this case signs in as, one no earlier case used.
+let person: CasePerson = nextCasePerson();
+
 beforeEach(() => {
+  person = nextCasePerson();
   vi.useFakeTimers();
   state.sessions.length = 0;
   state.streamOptions.length = 0;
@@ -235,7 +267,7 @@ beforeEach(() => {
   resolveAuthMock.mockResolvedValue({
     token: "signin",
     authnBaseUrl: "https://authn.test",
-    userId: "user-1",
+    userId: person.userId,
   });
   pidMock.mockResolvedValue({
     pid: 1,

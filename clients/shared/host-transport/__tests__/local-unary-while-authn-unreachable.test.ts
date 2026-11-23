@@ -14,7 +14,9 @@ import {
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
+  hostSignInKey,
   type HostTokenMintOutcome,
+  type HostTokenPersistence,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -50,6 +52,7 @@ import {
   type ReleasedSignOnRow,
   type ReleasedUnaryCause,
   type ReleasedUnarySignOn,
+  type SignInRecovery,
 } from "../released-sign-on";
 import type { HostRequestAuthority, IHostMessenger } from "../host-messenger";
 import {
@@ -466,7 +469,7 @@ type SignOnFor = (
 function driveCallOnRow(input: {
   readonly tokens: TrackedHostTokens;
   readonly readRow: () => ReleasedSignOnRow | null;
-  readonly recovery: StreamAuthRevalidator | null;
+  readonly recovery: SignInRecovery | null;
   readonly hosts: ReleasedHostMemory | null;
   readonly abortSignal: AbortSignal;
 }): DrivenCall {
@@ -482,7 +485,7 @@ function driveCallThroughSignOn(
   input: {
     readonly tokens: TrackedHostTokens;
     readonly readRow: () => ReleasedSignOnRow | null;
-    readonly recovery: StreamAuthRevalidator | null;
+    readonly recovery: SignInRecovery | null;
     readonly hosts: ReleasedHostMemory | null;
     readonly abortSignal: AbortSignal;
   },
@@ -877,6 +880,66 @@ describe("local unary while authn cannot mint", () => {
     });
     // No release after the call settled: the one made during the mint is the
     // only one, and the close of the minted socket is what the test waits on.
+    await vi.waitFor(() => expect(retried.closed).not.toBeNull(), WAIT);
+  });
+
+  it("closes the call's socket when an idle release lands while the stored tokens are still loading", async () => {
+    const stored = createMemoryHostTokenPersistence();
+    let finishLoad: () => void = () => undefined;
+    const loadHeld = new Promise<void>((resolve) => {
+      finishLoad = resolve;
+    });
+    const persistence: HostTokenPersistence = {
+      load: () => loadHeld.then(() => stored.load()),
+      update: (change) => stored.update(change),
+    };
+    const minted = "host-token-minted-after-the-load";
+    const source = createHostTokenSource({
+      persistence,
+      mint: () =>
+        Promise.resolve({
+          kind: "ok",
+          token: { token: minted, expiresAtMs: Date.now() + 3_600_000 },
+        }),
+      signIn: () => SIGN_IN,
+      now: () => Date.now(),
+    });
+    const driven = driveCall(trackHostTokenMints(source, memory), null);
+    clients.push(driven.client);
+
+    // The call waits for the stored tokens and holds no slot yet, so the
+    // release finds nothing of it to arm; its own claim must learn of it.
+    driven.client.releaseIdleLocalSessions();
+    finishLoad();
+    await vi.waitFor(
+      () => expect(driven.sockets.length).toBeGreaterThanOrEqual(1),
+      WAIT,
+    );
+    const probe = driven.sockets[0];
+    if (probe === undefined) throw new Error("probe dial missing");
+    expect((await openAndRead(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    probe.fireMessage(namedRefusal("not_admitted"));
+    await vi.waitFor(
+      () => expect(driven.sockets.length).toBeGreaterThanOrEqual(2),
+      WAIT,
+    );
+    const retried = driven.sockets[1];
+    if (retried === undefined) throw new Error("minted dial missing");
+    const open = await openAndRead(retried);
+    expect(open.token).toBe(minted);
+    // The host admits persistent sessions, so only an armed release closes
+    // the socket once the call leaves it.
+    retried.fireMessage({
+      kind: "openAck",
+      manifest: open.manifest,
+      optionalManifest: open.optionalManifest,
+      capabilities: [UNARY_CAPABILITY_PERSISTENT_SESSION],
+    });
+    await answerEcho(retried);
+    expect(await driven.settled).toEqual({
+      kind: "fulfilled",
+      value: { echoed: "hi" },
+    });
     await vi.waitFor(() => expect(retried.closed).not.toBeNull(), WAIT);
   });
 
@@ -1388,6 +1451,325 @@ describe("a sign-in is written only where its row and its host still allow it", 
       WAIT,
     );
   }
+
+  describe("a refusal's recovery is told the sign-in the call presented", () => {
+    /** Answers `adopted`, as the CLI's recovery does for a refusal of a sign-in it no longer stores. */
+    function adoptingRecovery(): {
+      readonly recovery: SignInRecovery;
+      readonly asked: string[];
+    } {
+      const asked: string[] = [];
+      return {
+        asked,
+        recovery: {
+          revalidateForReconnect: (_owner, refusal) => {
+            asked.push(refusal === null ? "null" : refusal.signIn);
+            return Promise.resolve("adopted");
+          },
+        },
+      };
+    }
+
+    /** Keeps the call's own sign-in lease, so the test can rotate it as a sibling's refresh does. */
+    function keepingLease(): {
+      readonly through: (answerFromRow: SignOnFor) => SignOnFor;
+      readonly lease: () => MutableBearerLease;
+    } {
+      const kept: { current: MutableBearerLease | null } = { current: null };
+      return {
+        through: (answerFromRow) => (authority, cause) => {
+          if (authority.bearer instanceof MutableBearerLease)
+            kept.current = authority.bearer;
+          return answerFromRow(authority, cause);
+        },
+        lease: () => {
+          if (kept.current === null) throw new Error("no sign-in lease seen");
+          return kept.current;
+        },
+      };
+    }
+
+    it.each([
+      {
+        name: "released refusal",
+        planned: planReleasedSignIn,
+        refusal: releasedRefusal,
+        tokens: heldExpiredReleasedHost,
+      },
+      {
+        name: "owner-sign-in refusal",
+        planned: planOwnerSignIn,
+        refusal: () => namedRefusal("token_expired"),
+        tokens: () => Promise.resolve(blackHoledTokens().tokens),
+      },
+    ])(
+      "tells it the sign-in the host's $name was for when the lease still holds it",
+      async ({ planned, refusal, tokens }) => {
+        const adopting = adoptingRecovery();
+        const keeping = keepingLease();
+        const driven = driveCallThroughSignOn(
+          {
+            tokens: await tokens(),
+            readRow: () => PERSONAL_ROW,
+            recovery: adopting.recovery,
+            hosts: null,
+            abortSignal: new AbortController().signal,
+          },
+          keeping.through,
+          (client) => client,
+        );
+        clients.push(driven.client);
+        await planned(driven);
+        const signInSocket = driven.sockets[1];
+        if (signInSocket === undefined) throw new Error("sign-in dial missing");
+        expect((await openAndRead(signInSocket)).token).toBe(SIGN_IN);
+
+        signInSocket.fireMessage(refusal());
+        await vi.waitFor(() => expect(adopting.asked).toHaveLength(1), WAIT);
+
+        expect(adopting.asked).toEqual([hostSignInKey(SIGN_IN)]);
+      },
+    );
+
+    it.each([
+      {
+        name: "released refusal",
+        planned: planReleasedSignIn,
+        refusal: releasedRefusal,
+        tokens: heldExpiredReleasedHost,
+        retryToken: "sign-in-of-a-sibling",
+      },
+      {
+        name: "owner-sign-in refusal",
+        planned: planOwnerSignIn,
+        refusal: () => namedRefusal("token_expired"),
+        tokens: () => Promise.resolve(blackHoledTokens().tokens),
+        // The invitation is spent by the sign-in it invited: the retry asks
+        // for a host-only token, and the placeholder goes with none.
+        retryToken: "no-host-only-token",
+      },
+    ])(
+      "answers the host's $name adopted without asking the recovery when a sibling replaced the lease's sign-in, and retries once",
+      async ({ planned, refusal, tokens, retryToken }) => {
+        const adopting = adoptingRecovery();
+        const keeping = keepingLease();
+        const driven = driveCallThroughSignOn(
+          {
+            tokens: await tokens(),
+            readRow: () => PERSONAL_ROW,
+            recovery: adopting.recovery,
+            hosts: null,
+            abortSignal: new AbortController().signal,
+          },
+          keeping.through,
+          (client) => client,
+        );
+        clients.push(driven.client);
+        await planned(driven);
+        const signInSocket = driven.sockets[1];
+        if (signInSocket === undefined) throw new Error("sign-in dial missing");
+        expect((await openAndRead(signInSocket)).token).toBe(SIGN_IN);
+
+        keeping.lease().rotate("sign-in-of-a-sibling");
+        signInSocket.fireMessage(refusal());
+        await vi.waitFor(() => expect(driven.sockets).toHaveLength(3), WAIT);
+        const retry = driven.sockets[2];
+        if (retry === undefined) throw new Error("retry dial missing");
+        expect((await openAndRead(retry)).token).toBe(retryToken);
+
+        expect(adopting.asked).toEqual([]);
+        expect(driven.sockets).toHaveLength(3);
+      },
+    );
+
+    it("asks the recovery, for the sign-in the call presented, when the lease holds no bearer", async () => {
+      const adopting = adoptingRecovery();
+      const keeping = keepingLease();
+      const driven = driveCallThroughSignOn(
+        {
+          tokens: await heldExpiredReleasedHost(),
+          readRow: () => PERSONAL_ROW,
+          recovery: adopting.recovery,
+          hosts: null,
+          abortSignal: new AbortController().signal,
+        },
+        keeping.through,
+        (client) => client,
+      );
+      clients.push(driven.client);
+      await planReleasedSignIn(driven);
+      const signInSocket = driven.sockets[1];
+      if (signInSocket === undefined) throw new Error("sign-in dial missing");
+      expect((await openAndRead(signInSocket)).token).toBe(SIGN_IN);
+
+      keeping.lease().rotate("");
+      signInSocket.fireMessage(releasedRefusal());
+      await vi.waitFor(() => expect(adopting.asked).toHaveLength(1), WAIT);
+
+      expect(adopting.asked).toEqual([hostSignInKey(SIGN_IN)]);
+    });
+
+    describe("every refusal of a sign-in the lease has replaced is answered adopted, however many follow", () => {
+      /** The call is on SIGN_IN with its first sign-in dial open and unanswered. */
+      async function onSignIn(recovery: SignInRecovery): Promise<{
+        readonly driven: DrivenCall;
+        readonly lease: () => MutableBearerLease;
+      }> {
+        const keeping = keepingLease();
+        const driven = driveCallThroughSignOn(
+          {
+            tokens: await heldExpiredReleasedHost(),
+            readRow: () => PERSONAL_ROW,
+            recovery,
+            hosts: null,
+            abortSignal: new AbortController().signal,
+          },
+          keeping.through,
+          (client) => client,
+        );
+        clients.push(driven.client);
+        await planReleasedSignIn(driven);
+        const signInSocket = driven.sockets[1];
+        if (signInSocket === undefined) throw new Error("sign-in dial missing");
+        expect((await openAndRead(signInSocket)).token).toBe(SIGN_IN);
+        return { driven, lease: keeping.lease };
+      }
+
+      /** The socket dialed at `index` presents `token`; the host refuses it as released. */
+      async function refusedOnToken(
+        driven: DrivenCall,
+        index: number,
+      ): Promise<void> {
+        await vi.waitFor(
+          () => expect(driven.sockets.length).toBeGreaterThan(index),
+          WAIT,
+        );
+        const socket = driven.sockets[index];
+        if (socket === undefined) throw new Error("dial missing");
+        socket.fireMessage(releasedRefusal());
+      }
+
+      it("asks no recovery and spends no allowance when both older sign-ins are refused, and completes on the third", async () => {
+        const adopting = adoptingRecovery();
+        // The recovery rotates nothing: the lease moves as siblings' refreshes do.
+        const { driven, lease } = await onSignIn({
+          revalidateForReconnect: (_owner, refusal) => {
+            adopting.asked.push(refusal === null ? "null" : refusal.signIn);
+            return Promise.resolve("rotated");
+          },
+        });
+
+        lease().rotate("sign-in-b");
+        await refusedOnToken(driven, 1);
+        // The retry presents what the lease holds, and a sibling moves it on
+        // while that dial is out.
+        await vi.waitFor(() => expect(driven.sockets).toHaveLength(3), WAIT);
+        expect((await openAndRead(driven.sockets[2])).token).toBe("sign-in-b");
+        lease().rotate("sign-in-c");
+        await refusedOnToken(driven, 2);
+        await vi.waitFor(() => expect(driven.sockets).toHaveLength(4), WAIT);
+        const last = driven.sockets[3];
+        if (last === undefined) throw new Error("last dial missing");
+        const open = await openAndRead(last);
+        expect(open.token).toBe("sign-in-c");
+        ackAndEcho(last, open);
+        await answerEcho(last);
+
+        expect(adopting.asked).toEqual([]);
+        expect(await driven.settled).toMatchObject({ kind: "fulfilled" });
+      });
+
+      it("retries a stale refusal on the held sign-in after the call's one refresh was spent, and throws nothing stale", async () => {
+        const asked: string[] = [];
+        const { driven, lease } = await onSignIn({
+          revalidateForReconnect: (_owner, refusal) => {
+            asked.push(refusal === null ? "null" : refusal.signIn);
+            // The refresh authn answered: the lease holds its result.
+            lease().rotate("sign-in-b");
+            return Promise.resolve("rotated");
+          },
+        });
+
+        // The first refusal is of the sign-in the lease still holds: it earns the refresh.
+        await refusedOnToken(driven, 1);
+        await vi.waitFor(() => expect(driven.sockets).toHaveLength(3), WAIT);
+        expect((await openAndRead(driven.sockets[2])).token).toBe("sign-in-b");
+        // A sibling then moves the lease on, and the refusal of the refreshed one arrives stale.
+        lease().rotate("sign-in-c");
+        await refusedOnToken(driven, 2);
+        await vi.waitFor(() => expect(driven.sockets).toHaveLength(4), WAIT);
+        const last = driven.sockets[3];
+        if (last === undefined) throw new Error("last dial missing");
+        const open = await openAndRead(last);
+        expect(open.token).toBe("sign-in-c");
+        ackAndEcho(last, open);
+        await answerEcho(last);
+
+        expect(asked).toEqual([hostSignInKey(SIGN_IN)]);
+        expect(await driven.settled).toMatchObject({ kind: "fulfilled" });
+      });
+    });
+
+    describe("a call aborted as the host's refusal reaches it", () => {
+      async function refusedThenAborted(input: {
+        readonly plan: (driven: DrivenCall) => Promise<void>;
+        readonly tokens: TrackedHostTokens;
+        readonly refusal: () => Parameters<UnarySocket["fireMessage"]>[0];
+      }): Promise<{
+        readonly calls: () => number;
+        readonly driven: DrivenCall;
+      }> {
+        let calls = 0;
+        const abort = new AbortController();
+        const driven = driveCallOnRow({
+          tokens: input.tokens,
+          readRow: () => PERSONAL_ROW,
+          recovery: {
+            revalidateForReconnect: () => {
+              calls += 1;
+              return Promise.resolve("rotated");
+            },
+          },
+          hosts: null,
+          abortSignal: abort.signal,
+        });
+        clients.push(driven.client);
+        await input.plan(driven);
+        const signInSocket = driven.sockets[1];
+        if (signInSocket === undefined) throw new Error("sign-in dial missing");
+        expect((await openAndRead(signInSocket)).token).toBe(SIGN_IN);
+
+        // The call's owner ends in the same turn the refusal is delivered, before
+        // the call's own handling of the refusal runs.
+        signInSocket.fireMessage(input.refusal());
+        abort.abort();
+        await driven.settled;
+        return { calls: () => calls, driven };
+      }
+
+      it("starts no rotation for the host's released refusal of its sign-in", async () => {
+        const { calls, driven } = await refusedThenAborted({
+          plan: planReleasedSignIn,
+          tokens: await heldExpiredReleasedHost(),
+          refusal: releasedRefusal,
+        });
+
+        expect(calls()).toBe(0);
+        expect(await driven.settled).toMatchObject({ kind: "rejected" });
+      });
+
+      it("starts no rotation for the host's owner-sign-in refusal", async () => {
+        const { calls, driven } = await refusedThenAborted({
+          plan: planOwnerSignIn,
+          tokens: blackHoledTokens().tokens,
+          refusal: () => namedRefusal("token_expired"),
+        });
+
+        expect(calls()).toBe(0);
+        expect(await driven.settled).toMatchObject({ kind: "rejected" });
+      });
+    });
+  });
 
   it("writes no sign-in on any socket when the row moves to a team between the released plan and the OPEN", async () => {
     let row: ReleasedSignOnRow = PERSONAL_ROW;
@@ -2020,6 +2402,7 @@ describe("a held token's refusal", () => {
       );
     }
 
+    expect(tokens.current(USER_ID, hostId)?.token).toBe("newer-host-token");
     heldTokenRefused(
       tokens,
       USER_ID,
@@ -2033,6 +2416,7 @@ describe("a held token's refusal", () => {
       "older-host-token",
     );
 
+    expect(tokens.current(USER_ID, hostId)?.token).toBe("newer-host-token");
     expect(tokens.heldRefused(USER_ID, hostId)).toBe(true);
   });
 });
@@ -2183,10 +2567,7 @@ describe("a frame from a host process that was since replaced crosses nothing", 
     memory.observeInstance(HOST_ID, "200");
     first.fireMessage(ackFrame(open, []));
     // The next call, before anything is said about a redial of the stale one.
-    let nextSettled = false;
-    void requestEcho(driven.client).then(() => {
-      nextSettled = true;
-    });
+    const nextCall = requestEcho(driven.client);
     await vi.waitFor(
       () => expect(driven.sockets.length).toBeGreaterThanOrEqual(2),
       WAIT,
@@ -2215,8 +2596,12 @@ describe("a frame from a host process that was since replaced crosses nothing", 
     };
     await vi.waitFor(() => {
       answerNewRequests();
-      expect(nextSettled).toBe(true);
+      expect(answered.size).toBeGreaterThan(0);
     }, WAIT);
+    await expect(nextCall).resolves.toEqual({
+      kind: "fulfilled",
+      value: { echoed: "hi" },
+    });
     // A third call rides the same session: one socket does not serve one call.
     const writtenBefore = session.sent.length;
     void requestEcho(driven.client);

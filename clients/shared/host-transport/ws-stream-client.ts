@@ -117,9 +117,11 @@ import {
   type ReleasedSignOn,
   type SignInAuthority,
   type SignInRecovery,
+  type SignInVerdict,
   type SignInWriteCheck,
 } from "./released-sign-on";
 import { NO_MINT_CALLER, type MintCaller } from "../auth/host-token-lease";
+import { hostSignInKey } from "../auth/host-token-source";
 
 /** The credential a socket selected for `hostId` presents, or `null` for none. A mint the read starts reports only while `caller` is live. */
 export type HostBearerSourceProvider = (
@@ -360,6 +362,7 @@ function createInertStreamSession(closedReason: string): IStreamSession {
               incompatibleMethods: null,
               upgradeGuidance: null,
             },
+            signInVerdict: null,
           },
           null,
           null,
@@ -1260,7 +1263,6 @@ export class WsStreamClient<
     );
   }
 
-  /** Drops one held credential and disarms its timer. Safe to call twice. */
   /**
    * Re-asks for a credential once the wait a `pending-elsewhere` answer named
    * has passed.
@@ -1359,6 +1361,7 @@ export class WsStreamClient<
     this.provisionRetryTimers.clear();
   }
 
+  /** Drops one held credential and disarms its timer. Safe to call twice. */
   private discardPendingProvision(hostId: string): void {
     const pending = this.pendingProvisions.get(hostId);
     if (pending === undefined) {
@@ -1871,8 +1874,26 @@ const WAKE_PROBE_TIMEOUT_MS = 5_000;
 interface DialSequence {
   readonly owner: HostInstance | null;
   spent: boolean;
-  running: Promise<RevalidateOutcome> | null;
+  running: Promise<SignInRefusalAnswer> | null;
 }
+
+/**
+ * How a refusal recovered, in the stream's own names. `adopted`: the lease now
+ * presents a sign-in other than the refused one, which authn did not rotate,
+ * so it redials as a rotation does and counts nothing toward the no-progress
+ * bound. `refusal-unjudged`: a spent recovery judged the refusal neither
+ * rejected nor outlived; it backs off with the streak untouched. A
+ * `SignInVerdict` is a rejection of the sign-in it names, which the terminal
+ * close carries.
+ */
+type SignInRefusalAnswer =
+  | RevalidateOutcome
+  | "adopted"
+  | "refusal-unjudged"
+  | SignInVerdict;
+
+/** A refusal's recovery, as `revalidateThenReconnect` awaits it. */
+type RefusalRecovery = () => Promise<SignInRefusalAnswer>;
 
 /** The host instance whose answer made `authority`. */
 function authorityOwner(authority: SignInAuthority): HostInstance {
@@ -2647,7 +2668,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         return;
       if (readiness.kind === "reprobe") {
         this.grantMintAbort = null;
-        if (this.grantReprobed) this.goTerminal(readiness.fatal);
+        if (this.grantReprobed) this.goTerminal(readiness.fatal, null);
         else {
           this.grantReprobed = true;
           this.connect();
@@ -2661,7 +2682,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
           return;
         }
         this.grantMintAbort = null;
-        if (readiness.kind === "refused") this.goTerminal(readiness.fatal);
+        if (readiness.kind === "refused")
+          this.goTerminal(readiness.fatal, null);
         else
           this.dropAndReconnect(
             readiness.retryCause ?? teamMembershipUnavailable(),
@@ -2692,7 +2714,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       }
       this.grantMintAbort = null;
       if (provision.kind === "refused") {
-        this.goTerminal(provision.fatal);
+        this.goTerminal(provision.fatal, null);
         return;
       }
       if (provision.kind === "unavailable") {
@@ -2730,6 +2752,9 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       dialPriorityForMethod(this.config.method),
     );
     this.activeSocket = socket;
+    // The instance this dial is for, observed as the socket is committed to
+    // it: an instance observed later never answered this connection.
+    this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
     this.openFrameHostId = selected.hostId;
@@ -2805,13 +2830,18 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
     const hostId = this.openFrameHostId;
     if (hostId === null) return;
-    // The owner of this socket's answers is the instance current as its open
-    // frame is written. The sign-in goes only where it still may, asked again
-    // here, synchronously before the write, because the dial can wait for a
-    // slot: the plan's owner, the row, a reason another transport heard, and
-    // the invitation.
-    const owner = this.config.hosts.currentInstance(hostId);
-    this.socketOwner = owner;
+    // A dial whose instance the host has since left writes no open frame: its
+    // socket is lost like one an earlier instance answers, and the next dial
+    // asks the instance now observed. The sign-in goes only where it still
+    // may, asked again here, synchronously before the write, because the dial
+    // can wait for a slot: the plan's owner, the row, a reason another
+    // transport heard, and the invitation.
+    const owner = this.socketOwner;
+    if (owner === null || !this.config.hosts.isCurrent(owner)) {
+      this.teardownSocket(1000, "earlier-host-instance");
+      this.onTransportDrop();
+      return;
+    }
     if (this.releasedPlan !== "host-token" && this.signInWithdrawn(true))
       this.releasedPlan = "host-token";
     // A queued dial must still belong to its signed-in user at OPEN. Keep a
@@ -3149,7 +3179,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.teardownSocket(1000, "mirror-incompatible");
       this.transitionTo(
         "closed",
-        { kind: "fatalError", details: compat.details },
+        { kind: "fatalError", details: compat.details, signInVerdict: null },
         null,
       );
       return;
@@ -3363,30 +3393,69 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   /**
    * Refreshes the sign-in the host instance `refusedBy` refused, within its
-   * dial sequence's budget. Once spent it answers `rotated` with no refresh,
-   * which counts as no progress for a refused sign-in
-   * (`revalidateThenReconnect`), so the bound ends the sequence without a
-   * report. A refusal while the sequence's refresh runs joins it. Only an
+   * dial sequence's budget. Once spent, a recovery that judges sign-ins answers
+   * through that judgement (`judgeSpentRefusal`); one that does not answers
+   * `rotated` with no refresh, which counts as no progress for a refused
+   * sign-in (`revalidateThenReconnect`), so the bound ends the sequence without
+   * a report. A refusal while the sequence's refresh or judgement runs joins
+   * it. Only an
    * answer from authn spends it, and only for the sequence it started under:
    * a sibling's rotation adopted from the store is redialed on like a
-   * rotation, and the next refusal may still make one real refresh.
+   * rotation, and the next refusal may still make one real refresh. A refresh
+   * starts only while the refusal still owns this stream (`askedAt`, the dial
+   * count it was heard at): after a close or a newer dial it starts nothing,
+   * and its answer is one `revalidateThenReconnect` discards.
    */
   private refreshSignInWithinBudget(
     refusedBy: HostInstance | null,
+    refused: string | null,
+    askedAt: number,
     recovery: SignInRecovery,
-  ): Promise<RevalidateOutcome> {
+  ): Promise<SignInRefusalAnswer> {
     const current = this.dialSequence;
     const sequence: DialSequence =
       current !== null && current.owner === refusedBy
         ? current
         : { owner: refusedBy, spent: false, running: null };
     this.dialSequence = sequence;
-    if (sequence.spent) return Promise.resolve("rotated");
     if (sequence.running !== null) return sequence.running;
-    const running: Promise<RevalidateOutcome> = Promise.resolve()
-      .then(() => recovery.revalidateForReconnect())
-      .then((outcome): RevalidateOutcome => {
-        if (outcome === "adopted") return "rotated";
+    const judge = recovery.signInRejectedFor;
+    if (sequence.spent && judge === undefined)
+      return Promise.resolve("rotated");
+    const stillWanted = (): boolean =>
+      !this.disposed && this.dialsStarted === askedAt;
+    // A host's refusal of the person's sign-in, not a mint: no mint order.
+    const signIn = hostSignInKey(refused);
+    const refusal = signIn === null ? null : { signIn, order: null };
+    if (sequence.spent && judge !== undefined) {
+      const judging = Promise.resolve()
+        .then(() =>
+          stillWanted() && refusedBy !== null
+            ? this.judgeSpentRefusal(sequence, refused, stillWanted, () =>
+                judge(refusal),
+              )
+            : ("network-error" as const),
+        )
+        .finally(() => {
+          if (sequence.running === judging) sequence.running = null;
+        });
+      sequence.running = judging;
+      return judging;
+    }
+    const running: Promise<SignInRefusalAnswer> = Promise.resolve()
+      .then(() =>
+        stillWanted() && refusedBy !== null
+          ? recovery.revalidateForReconnect(refusedBy, refusal, stillWanted)
+          : ("network-error" as const),
+      )
+      .then((outcome): SignInRefusalAnswer => {
+        // An adoption the lease does not present is no progress: it is
+        // answered as a rotation that left the sign-in where it was.
+        if (outcome === "adopted")
+          return this.heldSignInMovedFrom(refused) ? "adopted" : "rotated";
+        // The refusing process was replaced while the recovery ran: the redial
+        // reads the current one, and nothing is spent.
+        if (outcome === "process-replaced") return "network-error";
         if (outcome !== "network-error") sequence.spent = true;
         return outcome;
       })
@@ -3395,6 +3464,42 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       });
     sequence.running = running;
     return running;
+  }
+
+  /**
+   * Answers a refusal after its sequence's refresh was spent, by the
+   * recovery's own judgement of the refused sign-in, which adopts the stored
+   * sign-in before it judges. `adopted` when the lease now holds a sign-in
+   * other than the one refused. A refusal judged neither rejected nor outlived
+   * is `refusal-unjudged`: the sequence is released, so the next attempt makes
+   * its one refresh. Rotations alone count toward the bound. A judgement that
+   * throws is judged not rejected.
+   */
+  private async judgeSpentRefusal(
+    sequence: DialSequence,
+    refused: string | null,
+    stillWanted: () => boolean,
+    judge: () => Promise<boolean> | boolean,
+  ): Promise<SignInRefusalAnswer> {
+    const rejected = await Promise.resolve()
+      .then(judge)
+      .catch(() => false);
+    if (!stillWanted()) return "network-error";
+    if (rejected) {
+      const signIn = hostSignInKey(refused);
+      return signIn === null
+        ? "rejected"
+        : { kind: "sign-in-rejected", signIn };
+    }
+    if (this.heldSignInMovedFrom(refused)) return "adopted";
+    if (this.dialSequence === sequence) this.dialSequence = null;
+    return "refusal-unjudged";
+  }
+
+  /** Whether the lease now holds a sign-in, and one other than `refused`. */
+  private heldSignInMovedFrom(refused: string | null): boolean {
+    const held = this.heldSignIn();
+    return refused !== null && held !== null && held !== refused;
   }
 
   private answerInvitedSignIn(): void {
@@ -3604,10 +3709,13 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       !this.usesSessionGrant &&
       this.config.auth !== null
     ) {
-      this.handleUnauthorizedFatalError(details, this.config.auth);
+      const auth = this.config.auth;
+      this.handleUnauthorizedFatalError(details, () =>
+        revalidateStream(auth, details),
+      );
       return;
     }
-    this.goTerminal(details);
+    this.goTerminal(details, null);
   }
 
   /**
@@ -3661,15 +3769,11 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // ends the stream on that refusal, and its surface shows it.
     markReleasedSignInRefusal(details);
     this.planNext("sign-in-next");
-    const refusedBy = this.socketOwner;
     if (recovery === null) {
-      this.goTerminal(details);
+      this.goTerminal(details, null);
       return;
     }
-    this.handleUnauthorizedFatalError(details, {
-      revalidateForReconnect: () =>
-        this.refreshSignInWithinBudget(refusedBy, recovery),
-    });
+    this.answerSignInRefusal(details, this.socketOwner, recovery);
   }
 
   /**
@@ -3721,15 +3825,76 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     // Refused as expired, the invited sign-in is the person's: no door hears it.
     if (recovery === null) {
-      this.goTerminal(details);
+      this.goTerminal(details, null);
       return;
     }
     // Reads the refused plan as a refused sign-in before the plan moves on.
-    this.handleUnauthorizedFatalError(details, {
-      revalidateForReconnect: () =>
-        this.refreshSignInWithinBudget(refusedBy, recovery),
-    });
+    this.answerSignInRefusal(details, refusedBy, recovery);
     this.releasedPlan = "host-token";
+  }
+
+  /**
+   * A refusal of the sign-in, read before the teardown clears what this
+   * connection presented. When this client's sign-in lease now holds a
+   * different sign-in than the one refused, the refusal was not of it: no
+   * recovery runs, the refresh budget and the no-progress count stay as they
+   * are, and one redial presents the held sign-in after the ordinary
+   * reconnect delay. Otherwise the sign-in recovers.
+   */
+  private answerSignInRefusal(
+    details: FatalErrorDetails,
+    refusedBy: HostInstance | null,
+    recovery: SignInRecovery,
+  ): void {
+    const refused = this.usesSessionGrant ? null : this.presentedToken;
+    if (this.heldSignInMovedFrom(refused)) {
+      this.teardownSocket(1000, "sign-in-adopted");
+      this.slowClientReconnectStreak = 0;
+      this.lastCloseWasSlowClient = false;
+      this.resetForReconnect(null);
+      this.scheduleReconnect();
+      return;
+    }
+    this.handleUnauthorizedFatalError(
+      details,
+      this.signInRefusalRecovery(refusedBy, recovery),
+    );
+  }
+
+  /** The sign-in this client's lease holds now, or `null` when it holds none. */
+  private heldSignIn(): string | null {
+    try {
+      return extractBearerForOpenFrame(
+        this.config.releasedSignOn?.signIn() ?? null,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * How a refusal of the sign-in recovers, read before the teardown clears
+   * what this connection presented.
+   *
+   * After a `credentialUpdate` wrote a different sign-in on this connection,
+   * the refusal may have judged either: the host never answers an update. It
+   * refreshes nothing. It answers `rotated`, which a refused sign-in counts
+   * against the no-progress bound, and the redial carries the stored sign-in,
+   * whose refusal names it.
+   *
+   * Otherwise the refresh names the sign-in refused, or `null` under a session
+   * grant, where the sign-in was not on the wire.
+   */
+  private signInRefusalRecovery(
+    refusedBy: HostInstance | null,
+    recovery: SignInRecovery,
+  ): RefusalRecovery {
+    if (!this.usesSessionGrant && this.presentedToken === null)
+      return () => Promise.resolve("rotated");
+    const refused = this.usesSessionGrant ? null : this.presentedToken;
+    const askedAt = this.dialsStarted;
+    return () =>
+      this.refreshSignInWithinBudget(refusedBy, refused, askedAt, recovery);
   }
 
   /**
@@ -3822,7 +3987,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    */
   private handleUnauthorizedFatalError(
     details: FatalErrorDetails,
-    auth: StreamAuthRevalidator,
+    recover: RefusalRecovery,
   ): void {
     if (this.disposed) {
       return;
@@ -3851,7 +4016,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.resetForReconnect(null);
 
     void this.revalidateThenReconnect(
-      auth,
+      recover,
       details,
       rejectedToken,
       rejectedHostId,
@@ -3861,7 +4026,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   private async revalidateThenReconnect(
-    auth: StreamAuthRevalidator,
+    recover: RefusalRecovery,
     details: FatalErrorDetails,
     rejectedToken: string | null,
     rejectedHostId: string | null,
@@ -3874,7 +4039,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     refusedSignIn: boolean,
   ): Promise<void> {
     const askedAt = this.dialsStarted;
-    const outcome = await this.revalidateWithinBudget(auth, details);
+    const outcome = await this.revalidateWithinBudget(recover);
     // A dial started meanwhile (a wake) owns the stream now: its own answers
     // decide, never this refresh's.
     if (this.disposed || this.dialsStarted !== askedAt) {
@@ -3883,15 +4048,17 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // Wake-recovery trace: which way the overnight-expired-bearer revalidation
     // resolved, so an on-device wake shows whether the fresh bearer landed.
     console.debug(
-      `[stream] UNAUTHORIZED revalidate outcome=${outcome} method=${String(
-        this.config.method,
-      )}`,
+      `[stream] UNAUTHORIZED revalidate outcome=${
+        typeof outcome === "object" ? outcome.kind : outcome
+      } method=${String(this.config.method)}`,
     );
     // The streak counts one host's refusals. If the endpoint now names another,
     // that host has not been dialed yet: redial without counting.
     const countsForDialedHost =
       this.config.endpoint()?.hostId === this.noProgressHostId;
-    if (outcome === "rejected") {
+    // A verdict names the sign-in it judged, and the terminal close carries it.
+    const signInVerdict = typeof outcome === "object" ? outcome : null;
+    if (outcome === "rejected" || signInVerdict !== null) {
       // A rejection that left this client's person signed in is an answer
       // about the instance that refused. Once that instance is replaced, it
       // ends nothing by itself: it counts toward the host's bound like any
@@ -3918,7 +4085,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
                   this.config.method,
                 )}); reload required`,
             );
-            this.goTerminal(details);
+            this.goTerminal(details, signInVerdict);
             return;
           }
         }
@@ -3927,7 +4094,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       }
       // The credential was rejected (revoked / dead refresh token); the
       // revalidator has already signed out. Stop retrying.
-      this.goTerminal(details);
+      this.goTerminal(details, signInVerdict);
       return;
     }
     if (outcome === "local-plane-retained") {
@@ -3956,9 +4123,15 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
             `UNAUTHORIZED reconnects on a session with no cloud verdict ` +
             `(method=${String(this.config.method)}); reload required`,
         );
-        this.goTerminal(details);
+        this.goTerminal(details, null);
         return;
       }
+      this.enterBackoff();
+      return;
+    }
+    if (outcome === "refusal-unjudged") {
+      // No rotation happened, and none was lost to the network: the streak
+      // neither moves nor resets.
       this.enterBackoff();
       return;
     }
@@ -3972,7 +4145,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       this.enterBackoff();
       return;
     }
-    // outcome === "rotated": authn accepts the credential. If the bearer the
+    // outcome === "rotated" or "adopted": authn accepts the credential, or the
+    // lease took a sibling's newer sign-in. If the bearer the
     // NEXT dial will carry is still the one the host just rejected, no
     // progress was made (authn validates it but the host keeps rejecting —
     // clock skew / config mismatch). Bound that loop so we don't hammer authn
@@ -4000,7 +4174,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         this.enterBackoff();
         return;
       }
-      this.noProgressUnauthorizedReconnects += 1;
+      // An adoption the lease presents asked authn nothing and counts nothing.
+      if (outcome === "rotated") this.noProgressUnauthorizedReconnects += 1;
       if (
         this.noProgressUnauthorizedReconnects >=
         MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
@@ -4013,7 +4188,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
               this.config.method,
             )}); reload required`,
         );
-        this.goTerminal(details);
+        this.goTerminal(details, null);
         return;
       }
       // A refused sign-in authn rotated is counted, yet its redial carries the
@@ -4037,11 +4212,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * it as transient and let the normal reconnect backoff retry.
    */
   private async revalidateWithinBudget(
-    auth: StreamAuthRevalidator,
-    refusal: FatalErrorDetails,
-  ): Promise<RevalidateOutcome> {
+    recover: RefusalRecovery,
+  ): Promise<SignInRefusalAnswer> {
     let timer: TimerHandle | null = null;
-    const budget = new Promise<RevalidateOutcome>((resolve) => {
+    const budget = new Promise<SignInRefusalAnswer>((resolve) => {
       timer = setTimeout(() => resolve("network-error"), REVALIDATE_TIMEOUT_MS);
     });
     // Invoke inside a promise chain, never bare — see the twin in
@@ -4050,8 +4224,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // budget timer, and surface as an unhandled rejection instead of the
     // "network-error" this method promises for a thrown revalidation.
     const revalidation = Promise.resolve()
-      .then(() => revalidateStream(auth, refusal))
-      .catch((): RevalidateOutcome => "network-error");
+      .then(recover)
+      .catch((): SignInRefusalAnswer => "network-error");
     try {
       return await Promise.race([revalidation, budget]);
     } finally {
@@ -4188,7 +4362,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * close the socket, and surface the close reason. Used for non-recoverable
    * fatalErrors and the bounded/rejected `UNAUTHORIZED` outcomes.
    */
-  private goTerminal(details: FatalErrorDetails): void {
+  private goTerminal(
+    details: FatalErrorDetails,
+    signInVerdict: SignInVerdict | null,
+  ): void {
     if (this.disposed) return;
     // Denial stays terminal until an explicit membership/ownership change.
     // Retain only the caller's subscription so that signal can restart it.
@@ -4200,7 +4377,16 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     this.teardownTimers();
     this.teardownSocket(1000, "host-fatal-error");
-    this.transitionTo("closed", { kind: "fatalError", details }, null);
+    this.transitionTo(
+      "closed",
+      {
+        kind: "fatalError",
+        details,
+        signInVerdict:
+          signInVerdict === null ? null : { signIn: signInVerdict.signIn },
+      },
+      null,
+    );
   }
 
   private handleSocketError(): void {
@@ -4384,7 +4570,18 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private signalBackoff(): void {
     if (this.disposed) return;
-    for (const listener of Array.from(this.backoffListeners)) listener();
+    // Guarded per listener: a throwing consumer must not skip the redial that
+    // follows, nor the other listeners.
+    for (const listener of Array.from(this.backoffListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        console.error(
+          `[stream] backoff listener threw (method=${String(this.config.method)})`,
+          error,
+        );
+      }
+    }
   }
 
   /** Redials at once, with no timer, to hand over the sign-in this dial just planned. */

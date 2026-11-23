@@ -9,10 +9,11 @@ import {
 import type { WsRpcClientOptions } from "../../../../shared/host-transport/ws-rpc-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { CLI_ERROR_CODES } from "../../runner/errors";
-import { MutableBearerLease } from "../../../../shared/auth/bearer-source";
-import { createCliHostTokens } from "../cli-host-tokens";
+import type { BearerLease } from "../../../../shared/auth/bearer-source";
+import { acquireCliSignIn, type CliSignInHandle } from "../cli-host-tokens";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
+import { nextCasePerson } from "./case-person-test-support";
 
 const state = vi.hoisted(() => {
   const requests = vi.fn();
@@ -104,10 +105,29 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
   return {
     ...actual,
     createCliCredentialsStore: vi.fn(() => ({ dispose: state.dispose })),
-    createStoreBackedRevalidator: vi.fn(() => ({
-      revalidateCurrentContext: state.revalidate,
-      rotateSignIn: state.revalidate,
-    })),
+    createStoreBackedRevalidator: vi.fn(
+      ({
+        lease,
+      }: {
+        readonly lease: BearerLease & { rotate(token: string): void };
+      }) => ({
+        revalidateCurrentContext: state.revalidate,
+        adoptStoredSignIn: async () => undefined,
+        // A rotation it accepts installs a distinct sign-in, which the next mint is sent with.
+        rotateSignIn: async () => {
+          const tried = lease.getBearerToken();
+          const outcome: unknown = await state.revalidate();
+          const installed = outcome === "rotated" ? `${tried}+rotated` : null;
+          if (installed !== null) lease.rotate(installed);
+          return {
+            outcome,
+            installed,
+            refused: outcome === "rejected" ? tried : null,
+            accepted: installed,
+          };
+        },
+      }),
+    ),
   };
 });
 vi.mock("../logger", () => ({
@@ -141,7 +161,11 @@ const params = {
   scope: "user" as const,
 };
 
+// A person no earlier case used: the process-scope judge of a sign-in is kept per person.
+let userId = "";
+
 beforeEach(() => {
+  userId = nextCasePerson().userId;
   state.mintOutcomes.length = 0;
   state.table = new Map();
   state.requests.mockReset();
@@ -151,11 +175,12 @@ beforeEach(() => {
   resolveAuthMock.mockResolvedValue({
     token: "signin",
     authnBaseUrl: "https://authn.test",
-    userId: "user-1",
+    userId,
   });
 });
 
 afterEach(() => {
+  for (const handle of handles.splice(0)) handle.dispose();
   vi.clearAllMocks();
 });
 
@@ -221,24 +246,33 @@ describe("callHostRpc host-token mint recovery", () => {
   );
 });
 
+/** The handles a case took on its person's tokens; each is ended with the case. */
+const handles: CliSignInHandle[] = [];
+
+async function signedInHandle(): Promise<CliSignInHandle> {
+  const handle = await acquireCliSignIn(
+    { token: "signin", authnBaseUrl: "https://authn.test", userId },
+    null,
+  );
+  handles.push(handle);
+  return handle;
+}
+
 describe("createCliHostTokens refusals that end a command", () => {
   it("ends the command on a not-admitted mint begun in the same millisecond as the admission before it, once that connection has left", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     try {
       nameReason("host-same-millisecond");
-      const tokens = createCliHostTokens({
-        lease: new MutableBearerLease("signin", "user-1"),
-        refresh: async () => "network-error",
-        signal: null,
-      });
-      await tokens.whenLoaded();
+      const { tokens } = await signedInHandle();
       const ending: string[] = [];
-      tokens.onRefusalEndingCommand((hostId, failure) => {
-        ending.push(`${hostId}:${failure.kind}`);
+      tokens.onRefusalEndingCommand((evidence) => {
+        ending.push(`${evidence.hostId}:${evidence.failure.kind}`);
       });
       // An open is admitted and its connection leaves; a mint then starts in
       // the same millisecond and authn has no row for it.
-      tokens.admitted("host-same-millisecond")();
+      tokens.admitted(
+        processReleasedHosts.currentInstance("host-same-millisecond"),
+      )();
       state.mintOutcomes.push({ kind: "not-admitted" });
 
       await tokens.mintFresh("host-same-millisecond", null);
@@ -253,14 +287,9 @@ describe("createCliHostTokens refusals that end a command", () => {
     const hostId = "host-replaced-before-mint";
     processReleasedHosts.observeInstance(hostId, "process-a");
     const ending: string[] = [];
-    const tokens = createCliHostTokens({
-      lease: new MutableBearerLease("signin", "user-1"),
-      refresh: async () => "network-error",
-      signal: null,
-    });
-    await tokens.whenLoaded();
-    tokens.onRefusalEndingCommand((id, failure) => {
-      ending.push(`${id}:${failure.kind}`);
+    const { tokens } = await signedInHandle();
+    tokens.onRefusalEndingCommand((evidence) => {
+      ending.push(`${evidence.hostId}:${evidence.failure.kind}`);
     });
 
     // The host is replaced after the wrapper read the process it asks for and

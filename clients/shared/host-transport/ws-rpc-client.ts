@@ -39,10 +39,12 @@ import {
   type HostInstance,
   type SignInAuthority,
   type SignInRecovery,
+  type SignInRefusal,
   type ReleasedHostMemory,
   type ReleasedUnaryCause,
   type ReleasedUnarySignOn,
 } from "./released-sign-on";
+import { hostSignInKey } from "../auth/host-token-source";
 import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
@@ -330,12 +332,16 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
 interface ReleasedSignIn {
   readonly signIn: Extract<SignInAuthority, { readonly kind: "released" }>;
   readonly recovery: SignInRecovery | null;
+  /** The sign-in lease itself, ungated: what a refusal of it is compared with. */
+  readonly lease: OpenFrameBearerSource;
 }
 
 /** The sign-in a current host invited: the invitation as its probe heard it, and its recovery while unspent. */
 interface InvitedSignIn {
   readonly signIn: Extract<SignInAuthority, { readonly kind: "invited" }>;
   readonly recovery: SignInRecovery | null;
+  /** The sign-in lease itself, ungated: what a refusal of it is compared with. */
+  readonly lease: OpenFrameBearerSource;
 }
 
 /**
@@ -473,6 +479,12 @@ export class WsRpcClient<
   private readonly releasedRefusals = new WeakSet<HostRpcError>();
   /** A released host refused the sign-in, a recovery is left, and the door has not heard of it. */
   private readonly signInRefusals = new WeakSet<HostRpcError>();
+  /**
+   * The sign-in the refused OPEN carried, for a refusal of the sign-in or the
+   * invited sign-in: the recovery refreshes only that one, never a lease read
+   * after it may have rotated. Absent when a session grant was on the wire.
+   */
+  private readonly refusedSignIns = new WeakMap<HostRpcError, string>();
   /** The host instance that gave each refusal: its OPEN's, or that of the published session it came on. */
   private readonly refusedBy = new WeakMap<HostRpcError, HostInstance>();
   /** The host instance each published session was admitted by: it is reused only while that one is current. */
@@ -574,8 +586,12 @@ export class WsRpcClient<
             "no-host-token",
           );
     for (;;) {
-      const releasedBeforeClaim = this.localReleases !== releasesSeen;
-      releasesSeen = this.localReleases;
+      // A probe dials its own socket and claims no slot, so a release it sees
+      // is left for the next iteration's claim.
+      const probing = this.probeAuthorities.has(hostOptions.authority);
+      const releasedBeforeClaim =
+        !probing && this.localReleases !== releasesSeen;
+      if (!probing) releasesSeen = this.localReleases;
       try {
         return await this.requestWithResponseTimeoutInternal(
           method,
@@ -617,6 +633,7 @@ export class WsRpcClient<
           this.signInAuthorities.set(authority, {
             signIn: { kind: "released", owner },
             recovery: signIn.recovery,
+            lease: signIn.bearer,
           });
           hostOptions = { ...options, authority };
           continue;
@@ -626,15 +643,42 @@ export class WsRpcClient<
           this.ownerSignInRefusals.has(cause)
         ) {
           const authority = hostOptions.authority;
-          if (signInRefreshSpent || hostBearerFor === undefined) throw cause;
-          const recovery =
-            this.ownerSignInAuthorities.get(authority)?.recovery ?? null;
+          if (hostBearerFor === undefined) throw cause;
+          const invited = this.ownerSignInAuthorities.get(authority);
+          const recovery = invited?.recovery ?? null;
+          const adopted =
+            recovery !== null &&
+            cause.fatalDetails !== null &&
+            this.holdsNewerSignIn(invited, cause);
+          if (!adopted && signInRefreshSpent) throw cause;
+          // A call whose caller ended starts no rotation: it fails as it
+          // would after one.
+          throwIfAuthorityAborted(options.authority, cause.requestId, method);
+          const owner = this.refusedBy.get(cause);
           const outcome =
-            recovery === null || cause.fatalDetails === null
+            recovery === null ||
+            cause.fatalDetails === null ||
+            owner === undefined
               ? "rejected"
-              : await recovery
-                  .revalidateForReconnect()
-                  .catch(() => "network-error" as const);
+              : adopted
+                ? "adopted"
+                : await recovery
+                    .revalidateForReconnect(
+                      owner,
+                      this.signInRefusalOf(cause),
+                      () => !options.authority.abortSignal.aborted,
+                    )
+                    .then((answer) =>
+                      // A replaced refusing process: the call fails with the
+                      // refusal, as with a refresh that did not reach authn. A
+                      // verdict on the sign-in fails it as a rejection does.
+                      answer === "process-replaced"
+                        ? ("network-error" as const)
+                        : typeof answer === "object"
+                          ? ("rejected" as const)
+                          : answer,
+                    )
+                    .catch(() => "network-error" as const);
           throwIfAuthorityAborted(options.authority, cause.requestId, method);
           // A refusal of the person's sign-in never reaches the door; the
           // call fails with it.
@@ -695,15 +739,41 @@ export class WsRpcClient<
         }
         if (cause instanceof HostRpcError && this.signInRefusals.has(cause)) {
           const authority = hostOptions.authority;
-          if (signInRefreshSpent) throw cause;
-          const recovery =
-            this.signInAuthorities.get(authority)?.recovery ?? null;
+          const released = this.signInAuthorities.get(authority);
+          const recovery = released?.recovery ?? null;
+          const adopted =
+            recovery !== null &&
+            cause.fatalDetails !== null &&
+            this.holdsNewerSignIn(released, cause);
+          if (!adopted && signInRefreshSpent) throw cause;
+          // A call whose caller ended starts no rotation: it fails as it
+          // would after one.
+          throwIfAuthorityAborted(options.authority, cause.requestId, method);
+          const owner = this.refusedBy.get(cause);
           const outcome =
-            recovery === null || cause.fatalDetails === null
+            recovery === null ||
+            cause.fatalDetails === null ||
+            owner === undefined
               ? "rejected"
-              : await recovery
-                  .revalidateForReconnect()
-                  .catch(() => "network-error" as const);
+              : adopted
+                ? "adopted"
+                : await recovery
+                    .revalidateForReconnect(
+                      owner,
+                      this.signInRefusalOf(cause),
+                      () => !options.authority.abortSignal.aborted,
+                    )
+                    .then((answer) =>
+                      // A replaced refusing process: the call fails with the
+                      // refusal, as with a refresh that did not reach authn. A
+                      // verdict on the sign-in fails it as a rejection does.
+                      answer === "process-replaced"
+                        ? ("network-error" as const)
+                        : typeof answer === "object"
+                          ? ("rejected" as const)
+                          : answer,
+                    )
+                    .catch(() => "network-error" as const);
           throwIfAuthorityAborted(options.authority, cause.requestId, method);
           // A refusal of the person's sign-in never reaches the door; the
           // call fails with it.
@@ -747,6 +817,7 @@ export class WsRpcClient<
                 invitation: this.releasedHosts.invitationHeard(instance),
               },
               recovery: invited.recovery,
+              lease: invited.bearer,
             });
             hostOptions = { ...options, authority };
             continue;
@@ -864,6 +935,30 @@ export class WsRpcClient<
       return this.releasedSignOnFor?.(authority, cause) ?? null;
     } catch {
       return null;
+    }
+  }
+
+  /** The sign-in `cause` refused, for its recovery: a host's refusal, not a mint, so no order. */
+  private signInRefusalOf(cause: HostRpcError): SignInRefusal | null {
+    const signIn = hostSignInKey(this.refusedSignIns.get(cause) ?? null);
+    return signIn === null ? null : { signIn, order: null };
+  }
+
+  /**
+   * Whether the sign-in lease of the refused authority now holds a different
+   * sign-in than the one `cause` refused. A lease that holds none holds no
+   * newer one.
+   */
+  private holdsNewerSignIn(
+    signIn: { readonly lease: OpenFrameBearerSource } | undefined,
+    cause: HostRpcError,
+  ): boolean {
+    const refused = this.refusedSignIns.get(cause);
+    if (refused === undefined || signIn === undefined) return false;
+    try {
+      return extractBearerForOpenFrame(signIn.lease) !== refused;
+    } catch {
+      return false;
     }
   }
 
@@ -1417,6 +1512,8 @@ export class WsRpcClient<
           markReleasedSignInRefusal(error);
         }
         if (ownerSignInRefused) this.ownerSignInRefusals.add(error);
+        if ((signInRefused || ownerSignInRefused) && sessionGrant === null)
+          this.refusedSignIns.set(error, liveBearer);
         if (heldRefused) this.heldRefusals.add(error);
         if (
           usesSessionGrant &&

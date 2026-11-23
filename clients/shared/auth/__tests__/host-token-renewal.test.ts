@@ -11,12 +11,14 @@ import {
   hostTokenUnaryRevalidator,
   trackHostTokenMints,
   type HostTokenAccess,
+  type HostTokenRecoveryOutcome,
 } from "../host-token-lease";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
   type HostTokenRenewal,
   type HostTokenMintOutcome,
+  type HostTokenPersistence,
   type HostTokenSource,
 } from "../host-token-source";
 import { mintHostTokenViaHttp } from "../../host-transport/remote/grant-client";
@@ -496,9 +498,11 @@ describe("host-token revalidation after an era changes", () => {
       signIn: (userId) => (userId === USER_A ? "sign-in-a" : null),
       now: () => Date.now(),
     });
+    const hosts = createReleasedHostMemory();
     const revalidator = hostTokenRevalidator({
-      tokens,
-      hosts: createReleasedHostMemory(),
+      tokens: trackHostTokenMints(tokens, hosts),
+      signInKey: () => tokens.signInKey(USER_A),
+      hosts,
       currentUserId: () => USER_A,
       hostId: "era-retry-host",
       signInRecovery: null,
@@ -506,14 +510,17 @@ describe("host-token revalidation after an era changes", () => {
       now: () => Date.now(),
     });
 
-    const pending = revalidator.revalidateRefused({
-      code: "UNAUTHORIZED",
-      reason: "the host says the token expired",
-      retryable: false,
-      doorReason: "token_expired",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    });
+    const pending = revalidator.revalidateRefused(
+      {
+        code: "UNAUTHORIZED",
+        reason: "the host says the token expired",
+        retryable: false,
+        doorReason: "token_expired",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      () => true,
+    );
     await firstStarted.promise;
     await tokens.forgetUser(USER_A);
     firstAnswer.resolve({
@@ -543,9 +550,11 @@ describe("host-token revalidation after an era changes", () => {
       signIn: (userId) => (userId === USER_A ? "sign-in-a" : null),
       now: () => Date.now(),
     });
+    const hosts = createReleasedHostMemory();
     const revalidator = hostTokenRevalidator({
-      tokens,
-      hosts: createReleasedHostMemory(),
+      tokens: trackHostTokenMints(tokens, hosts),
+      signInKey: () => tokens.signInKey(USER_A),
+      hosts,
       currentUserId: () => currentUserId,
       hostId: "era-retry-host",
       signInRecovery: null,
@@ -553,14 +562,17 @@ describe("host-token revalidation after an era changes", () => {
       now: () => Date.now(),
     });
 
-    const pending = revalidator.revalidateRefused({
-      code: "UNAUTHORIZED",
-      reason: "the host says the token expired",
-      retryable: false,
-      doorReason: "token_expired",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    });
+    const pending = revalidator.revalidateRefused(
+      {
+        code: "UNAUTHORIZED",
+        reason: "the host says the token expired",
+        retryable: false,
+        doorReason: "token_expired",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      () => true,
+    );
     await firstStarted.promise;
     currentUserId = "user-b";
     await tokens.forgetUser(USER_A);
@@ -981,6 +993,58 @@ describe("a recovery's bounds across host process instances", () => {
     expect(mints).toHaveLength(2);
     expect(reports).toEqual([]);
   });
+
+  it("leaves the replacement process's spent bounds alone when an admission of the process it replaced arrives late", async () => {
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance(HOST_ID, "process-p");
+    const instanceP = hosts.currentInstance(HOST_ID);
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "sign-in-rejected" }),
+      signIn: (userId) => (userId === USER_ID ? SIGN_IN_BEFORE : null),
+      now: () => Date.now(),
+    });
+    await source.adopt(
+      USER_ID,
+      HOST_ID,
+      { token: "held-host-token", expiresAtMs: Date.now() + 3_600_000 },
+      source.era(USER_ID),
+      () => true,
+    );
+    // Every refresh authn is asked for answers rotated at once: it spends the sequence's allowance.
+    let refreshes = 0;
+    const stream = hostTokenStreamAuth(
+      {
+        tokens: trackHostTokenMints(source, hosts),
+        hosts,
+        currentUserId: () => USER_ID,
+        hostId: HOST_ID,
+        signInRecovery: {
+          revalidateForReconnect: () => {
+            refreshes += 1;
+            return Promise.resolve("rotated");
+          },
+        },
+        onState: () => undefined,
+        now: () => Date.now(),
+      },
+      null,
+    );
+    const revalidator = stream.auth(() => true);
+    // P's sequence refreshes once.
+    await revalidator.revalidateRefused(REFUSED_NOT_ADMITTED);
+    expect(refreshes).toBe(1);
+    // P is replaced by Q, whose sequence spends its own allowance.
+    hosts.observeInstance(HOST_ID, "process-q");
+    await revalidator.revalidateRefused(REFUSED_NOT_ADMITTED);
+    expect(refreshes).toBe(2);
+
+    // P's admission arrives late: it is not Q's, and resets nothing of Q's.
+    stream.door.admitted(instanceP);
+    await revalidator.revalidateRefused(REFUSED_NOT_ADMITTED);
+
+    expect(refreshes).toBe(2);
+  });
 });
 
 describe("an owned ask while a renewal's mint is running", () => {
@@ -1190,6 +1254,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
 
   interface Rig {
     readonly source: HostTokenSource;
+    readonly persistence: HostTokenPersistence;
     readonly mints: Array<{
       readonly answer: (outcome: HostTokenMintOutcome) => void;
     }>;
@@ -1216,7 +1281,7 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
       signIn: (userId) => (userId === USER_ID ? SIGN_IN_BEFORE : null),
       now: () => 1_000,
     });
-    return { source, mints };
+    return { source, mints, persistence: inner };
   }
 
   const NO_FILE_WRITER = { onWrite: () => null };
@@ -1250,6 +1315,12 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
   it("does not overwrite a later-issued token another process wrote to the file between the mint and its write, and answers with the one held", async () => {
     let writeForeignToken: () => Promise<void> | null = () => null;
     const rig = sourceOverSharedFile({ onWrite: () => writeForeignToken() });
+    const competingSource = createHostTokenSource({
+      persistence: rig.persistence,
+      mint: () => Promise.resolve({ kind: "unavailable", detail: "unused" }),
+      signIn: () => SIGN_IN_BEFORE,
+      now: () => 1_000,
+    });
     const asking = rig.source.obtain(USER_ID, HOST_ID, true, {
       signal: null,
       owner: null,
@@ -1258,14 +1329,26 @@ describe("a minted token's write, ordered by the second authn issued it", () => 
     // Another process wrote a later-issued token to the shared file.
     writeForeignToken = () => {
       writeForeignToken = () => null;
-      return rig.source
-        .adopt(USER_ID, HOST_ID, LATER, rig.source.era(USER_ID), () => true)
-        .then(() => undefined);
+      return competingSource
+        .adopt(
+          USER_ID,
+          HOST_ID,
+          LATER,
+          competingSource.era(USER_ID),
+          () => true,
+        )
+        .then(() => {
+          expect(rig.source.current(USER_ID, HOST_ID)).toBeNull();
+          return undefined;
+        });
     };
     rig.mints[0].answer({ kind: "ok", token: EARLIER });
 
     await expect(asking).resolves.toEqual({ kind: "ok", token: LATER });
     expect(rig.source.current(USER_ID, HOST_ID)).toEqual(LATER);
+    expect((await rig.persistence.load()).get(USER_ID)?.get(HOST_ID)).toEqual(
+      LATER,
+    );
   });
 
   it("replaces the held token with a fresh mint's token issued a second earlier, once the ask was sent to replace it", async () => {
@@ -1605,5 +1688,397 @@ describe("a minted token that the ask which started its mint is still saving", (
 
     expect(r.mints()).toBe(1);
     expect(announced).toEqual([HOST_ID]);
+  });
+});
+
+describe("a mint's refusal belongs to the sign-in the mint was sent with", () => {
+  const HOST_ID = "computer-refusal-belongs-to-sign-in";
+  const SIGN_IN_A = signInToken(2_000_000);
+  const SIGN_IN_B = signInToken(2_100_000);
+  const TOKEN = hostTokenIssuedAt("bought-on-b", 2_000);
+  const hosts = createReleasedHostMemory();
+  const owner = hosts.currentInstance(HOST_ID);
+  const ask = { signal: null, owner, observedNow: () => owner.observed };
+
+  /**
+   * Every mint waits for the test, and says which sign-in it was sent with.
+   * With a sign-in to rotate to, the source's bound sync waits for the test
+   * (`releaseSync`) and then moves the stored sign-in there; with none, the
+   * source stays unbound.
+   */
+  function rig(rotateTo: string | null) {
+    let stored = SIGN_IN_A;
+    const sync = deferred<void>();
+    const syncCalls: string[] = [];
+    const mints: Array<{
+      readonly signIn: string;
+      readonly answer: (outcome: HostTokenMintOutcome) => void;
+    }> = [];
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, sentWith) =>
+        new Promise<HostTokenMintOutcome>((resolve) => {
+          mints.push({ signIn: sentWith, answer: resolve });
+        }),
+      signIn: (userId) => (userId === USER_ID ? stored : null),
+      now: () => Date.now(),
+    });
+    if (rotateTo !== null)
+      tokens.bindSignInSync(async () => {
+        syncCalls.push("called");
+        await sync.promise;
+        stored = rotateTo;
+        syncCalls.push("moved");
+      });
+    return {
+      tokens,
+      mints,
+      syncCalls,
+      releaseSync: (): void => sync.resolve(),
+      moveSignInTo: (next: string): void => {
+        stored = next;
+      },
+    };
+  }
+
+  it("is seen by an ask on the same sign-in, and by none once the stored sign-in moved", async () => {
+    const { tokens, mints, moveSignInTo } = rig(null);
+    await tokens.whenLoaded();
+    const refused = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await expect(refused).resolves.toEqual({ kind: "sign-in-rejected" });
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBe("sign-in-rejected");
+
+    moveSignInTo(SIGN_IN_B);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+
+    const next = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2));
+    mints[1].answer({ kind: "ok", token: TOKEN });
+    await expect(next).resolves.toEqual({ kind: "ok", token: TOKEN });
+    expect(mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_A, SIGN_IN_B]);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+  });
+
+  it("is not set for the sign-in that replaced the one a late refusal arrives for, while that sign-in's retry is still pending", async () => {
+    const { tokens, mints, moveSignInTo } = rig(null);
+    await tokens.whenLoaded();
+    const onA = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    moveSignInTo(SIGN_IN_B);
+    const retryOnB = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2));
+
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await expect(onA).resolves.toEqual({ kind: "sign-in-rejected" });
+
+    expect(mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_A, SIGN_IN_B]);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+    mints[1].answer({ kind: "ok", token: TOKEN });
+    await expect(retryOnB).resolves.toEqual({ kind: "ok", token: TOKEN });
+  });
+
+  it("brings the sign-in up to date before it compares a refusal, and records none for the sign-in it moved to", async () => {
+    const { tokens, mints, syncCalls, releaseSync, moveSignInTo } =
+      rig(SIGN_IN_B);
+    await tokens.whenLoaded();
+    const refused = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await vi.waitFor(() => expect(syncCalls).toEqual(["called"]));
+    releaseSync();
+    await expect(refused).resolves.toEqual({ kind: "sign-in-rejected" });
+
+    expect(syncCalls).toEqual(["called", "moved"]);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+    moveSignInTo(SIGN_IN_A);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+    moveSignInTo(SIGN_IN_B);
+
+    const next = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2));
+    mints[1].answer({ kind: "ok", token: TOKEN });
+    await expect(next).resolves.toEqual({ kind: "ok", token: TOKEN });
+    expect(mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_A, SIGN_IN_B]);
+  });
+
+  it("records the refusal under the sign-in it was sent with when the source has no hook", async () => {
+    const { tokens, mints } = rig(null);
+    await tokens.whenLoaded();
+    const refused = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await expect(refused).resolves.toEqual({ kind: "sign-in-rejected" });
+
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBe("sign-in-rejected");
+  });
+});
+
+describe("a sign-in is identified by itself, never by its end", () => {
+  const HOST_ID = "computer-sign-in-identity";
+  const TOKEN = hostTokenIssuedAt("bought-on-b", 2_000);
+  const hosts = createReleasedHostMemory();
+  const owner = hosts.currentInstance(HOST_ID);
+  const ask = { signal: null, owner, observedNow: () => owner.observed };
+  /** Two sign-ins of one person with the same `exp` and different content. */
+  const withEnd = (claim: string): string =>
+    `header.${Buffer.from(JSON.stringify({ exp: 2_000_000, iat: claim })).toString("base64url")}.signature`;
+  const SIGN_IN_A = withEnd("issued-a");
+  const SIGN_IN_B = withEnd("issued-b");
+
+  function rig(first: string | null) {
+    let stored = first;
+    const mints: Array<{
+      readonly signIn: string;
+      readonly answer: (outcome: HostTokenMintOutcome) => void;
+    }> = [];
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, sentWith) =>
+        new Promise<HostTokenMintOutcome>((resolve) => {
+          mints.push({ signIn: sentWith, answer: resolve });
+        }),
+      signIn: (userId) => (userId === USER_ID ? stored : null),
+      now: () => Date.now(),
+    });
+    return {
+      tokens,
+      mints,
+      moveSignInTo: (next: string | null): void => {
+        stored = next;
+      },
+    };
+  }
+
+  it("reads no refusal of one sign-in once another with the same end is current, and mints with the current one", async () => {
+    const { tokens, mints, moveSignInTo } = rig(SIGN_IN_A);
+    await tokens.whenLoaded();
+    const refused = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await expect(refused).resolves.toEqual({ kind: "sign-in-rejected" });
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBe("sign-in-rejected");
+
+    moveSignInTo(SIGN_IN_B);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+
+    const next = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2));
+    mints[1].answer({ kind: "ok", token: TOKEN });
+    await expect(next).resolves.toEqual({ kind: "ok", token: TOKEN });
+    expect(mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_A, SIGN_IN_B]);
+  });
+
+  it("asks authn with the sign-in an asker presents, and does not join a mint held for another with the same end", async () => {
+    const { tokens, mints, moveSignInTo } = rig(SIGN_IN_A);
+    await tokens.whenLoaded();
+    const onA = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    moveSignInTo(SIGN_IN_B);
+
+    const onB = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2));
+    expect(mints.map((mint) => mint.signIn)).toEqual([SIGN_IN_A, SIGN_IN_B]);
+
+    mints[0].answer({ kind: "sign-in-rejected" });
+    mints[1].answer({ kind: "ok", token: TOKEN });
+    await expect(onA).resolves.toEqual({ kind: "sign-in-rejected" });
+    await expect(onB).resolves.toEqual({ kind: "ok", token: TOKEN });
+  });
+
+  it("shares no mint and reads no refusal across sign-ins whose content cannot be read", async () => {
+    const { tokens, mints, moveSignInTo } = rig("opaque-sign-in-one");
+    await tokens.whenLoaded();
+    const first = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    moveSignInTo("opaque-sign-in-two");
+    const second = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2));
+    expect(mints.map((mint) => mint.signIn)).toEqual([
+      "opaque-sign-in-one",
+      "opaque-sign-in-two",
+    ]);
+
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await expect(first).resolves.toEqual({ kind: "sign-in-rejected" });
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+    mints[1].answer({ kind: "sign-in-rejected" });
+    await expect(second).resolves.toEqual({ kind: "sign-in-rejected" });
+  });
+
+  it("reads no refusal when there is no sign-in", async () => {
+    const { tokens, mints, moveSignInTo } = rig(SIGN_IN_A);
+    await tokens.whenLoaded();
+    const refused = tokens.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1));
+    mints[0].answer({ kind: "sign-in-rejected" });
+    await expect(refused).resolves.toEqual({ kind: "sign-in-rejected" });
+
+    moveSignInTo(null);
+    expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
+  });
+});
+
+describe("a sign-in recovery's allowance across ordinary attempts", () => {
+  const HOST_ID = "computer-allowance-across-attempts";
+  const REFUSED_NOT_ADMITTED: FatalErrorDetails = {
+    code: "UNAUTHORIZED",
+    reason: "current-host-refusal",
+    doorReason: "not_admitted",
+    retryable: false,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+
+  /**
+   * A CLI-shaped recovery over a source whose every mint authn refuses the
+   * sign-in for. Each refresh authn answers rotates the stored sign-in, or
+   * (`landsOnStore` false) rotates nothing the lease can present, as a
+   * refresh whose adopting read failed. The recovery judges no sign-in
+   * rejected, so a spent sequence answers transient.
+   */
+  async function recoveryRefusedOnEveryMint(landsOnStore: boolean) {
+    let storedSignIn = "sign-in-0";
+    let mints = 0;
+    let refreshes = 0;
+    const hosts = createReleasedHostMemory();
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => {
+        mints += 1;
+        return Promise.resolve({ kind: "sign-in-rejected" });
+      },
+      signIn: (userId) => (userId === USER_ID ? storedSignIn : null),
+      now: () => Date.now(),
+    });
+    await source.adopt(
+      USER_ID,
+      HOST_ID,
+      { token: "held-host-token", expiresAtMs: Date.now() + 3_600_000 },
+      source.era(USER_ID),
+      () => true,
+    );
+    const revalidator = hostTokenRevalidator({
+      tokens: trackHostTokenMints(source, hosts),
+      signInKey: () => source.signInKey(USER_ID),
+      hosts,
+      currentUserId: () => USER_ID,
+      hostId: HOST_ID,
+      signInRecovery: {
+        revalidateForReconnect: () => {
+          refreshes += 1;
+          if (landsOnStore) storedSignIn = `sign-in-${refreshes}`;
+          return Promise.resolve("rotated");
+        },
+        signInRejectedFor: () => Promise.resolve(false),
+      },
+      onState: () => undefined,
+      now: () => Date.now(),
+    });
+    return {
+      mints: () => mints,
+      refreshes: () => refreshes,
+      refused: () =>
+        revalidator.revalidateRefused(REFUSED_NOT_ADMITTED, () => true),
+    };
+  }
+
+  it("gives the next ordinary attempt its own recovery after the spent branch answered transient for a refusal that was not rejected", async () => {
+    const rig = await recoveryRefusedOnEveryMint(true);
+
+    // The first attempt spends the allowance, and its re-ask is refused too:
+    // the spent branch answers transient, the refusal not being rejected.
+    await expect(rig.refused()).resolves.toBe("network-error");
+    expect(rig.refreshes()).toBe(1);
+
+    // No admission occurred. The monitor's next lap, or a redial, asks again.
+    await expect(rig.refused()).resolves.toBe("network-error");
+
+    expect(rig.refreshes()).toBe(2);
+  });
+
+  it("sends no retry mint when the recovery answered rotated but the sign-in the lease would present has not changed", async () => {
+    const rig = await recoveryRefusedOnEveryMint(false);
+
+    await expect(rig.refused()).resolves.toBe("network-error");
+
+    expect(rig.refreshes()).toBe(1);
+    expect(rig.mints()).toBe(1);
+  });
+});
+
+describe("a spent recovery's verdict on a refused sign-in", () => {
+  const HOST_ID = "computer-spent-verdict";
+  const REFUSED_NOT_ADMITTED: FatalErrorDetails = {
+    code: "UNAUTHORIZED",
+    reason: "current-host-refusal",
+    doorReason: "not_admitted",
+    retryable: false,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+
+  it("awaits the recovery's own judgement, which adopts the stored sign-in first, and answers transient when it says the refusal is not rejected", async () => {
+    let storedSignIn = "sign-in-0";
+    let installedByJudgement = false;
+    const judgementGate = deferred<void>();
+    let judgements = 0;
+    const hosts = createReleasedHostMemory();
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "sign-in-rejected" }),
+      signIn: (userId) => (userId === USER_ID ? storedSignIn : null),
+      now: () => Date.now(),
+    });
+    await source.adopt(
+      USER_ID,
+      HOST_ID,
+      { token: "held-host-token", expiresAtMs: Date.now() + 3_600_000 },
+      source.era(USER_ID),
+      () => true,
+    );
+    const revalidator = hostTokenRevalidator({
+      tokens: trackHostTokenMints(source, hosts),
+      signInKey: () => source.signInKey(USER_ID),
+      hosts,
+      currentUserId: () => USER_ID,
+      hostId: HOST_ID,
+      signInRecovery: {
+        // The refresh landed, and the lease presents what it landed.
+        revalidateForReconnect: () => {
+          storedSignIn = "sign-in-1";
+          return Promise.resolve("rotated");
+        },
+        // The retry's refusal reaches the spent branch: the judgement adopts
+        // a sibling's newer sign-in from the store, then reads the refusal
+        // as outlived.
+        signInRejectedFor: async () => {
+          judgements += 1;
+          await judgementGate.promise;
+          storedSignIn = "sign-in-2";
+          installedByJudgement = true;
+          return false;
+        },
+      },
+      onState: () => undefined,
+      now: () => Date.now(),
+    });
+
+    let answered: HostTokenRecoveryOutcome | null = null;
+    const pending = revalidator
+      .revalidateRefused(REFUSED_NOT_ADMITTED, () => true)
+      .then((outcome) => {
+        answered = outcome;
+        return outcome;
+      });
+    await vi.waitFor(() => expect(judgements).toBe(1));
+    // Nothing is answered while the judgement is still adopting.
+    expect(answered).toBeNull();
+
+    judgementGate.resolve();
+    await expect(pending).resolves.toBe("network-error");
+    expect(installedByJudgement).toBe(true);
   });
 });

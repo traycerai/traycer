@@ -22,15 +22,85 @@ export type HostTokenRevalidator = StreamAuthRevalidator & {
   ) => Promise<RevalidateOutcome>;
 };
 
-export type HostTokenSessionRevalidator = HostTokenRevalidator & {
+/**
+ * A session's recovery, asked with the transport's own `stillWanted`: whether
+ * the session that asked still wants the answer. A sign-in recovery it starts
+ * reads it last, after every await, and starts no rotation once it is false.
+ */
+export type HostTokenSessionRevalidator = {
+  readonly revalidateForReconnect: (
+    stillWanted: () => boolean,
+  ) => Promise<RevalidateOutcome>;
+  readonly revalidateRefused: (
+    refusal: FatalErrorDetails,
+    stillWanted: () => boolean,
+  ) => Promise<RevalidateOutcome>;
   readonly admitted: () => void;
 };
+
+/**
+ * A recovery's outcome before it leaves the lease. `"process-replaced"` is a
+ * mint lost to a replacement of the host process it was for, told apart from
+ * a mint that could not reach authn. `"sign-in-rejected"` is a rejection whose
+ * reason is the person's sign-in, told apart from one about the host. Only the
+ * CLI's revalidator hands them out; every other entry answers them as
+ * `"network-error"` and `"rejected"`.
+ */
+export type HostTokenRecoveryOutcome =
+  | RevalidateOutcome
+  | "process-replaced"
+  | "sign-in-rejected";
+
+/** The CLI's session revalidator: {@link HostTokenSessionRevalidator}, with a mint lost to a replacement and a rejected sign-in told apart. */
+export type CliHostTokenSessionRevalidator = {
+  readonly revalidateForReconnect: (
+    stillWanted: () => boolean,
+  ) => Promise<HostTokenRecoveryOutcome>;
+  readonly revalidateRefused: (
+    refusal: FatalErrorDetails,
+    stillWanted: () => boolean,
+  ) => Promise<HostTokenRecoveryOutcome>;
+  readonly admitted: () => void;
+};
+
+/** One caller's recovery inside the lease, before a transport reads it. */
+interface RecoveringRevalidator {
+  readonly revalidateForReconnect: () => Promise<HostTokenRecoveryOutcome>;
+  readonly revalidateRefused: (
+    refusal: FatalErrorDetails,
+  ) => Promise<HostTokenRecoveryOutcome>;
+}
+
+// A transport reads a mint lost to a replacement as it reads any mint that
+// produced nothing (it redials, and the redial reads the current process), and
+// a rejected sign-in as any rejection.
+function transportOutcome(
+  outcome: HostTokenRecoveryOutcome,
+): RevalidateOutcome {
+  if (outcome === "process-replaced") return "network-error";
+  if (outcome === "sign-in-rejected") return "rejected";
+  return outcome;
+}
+
+function transportRevalidator(
+  recovery: RecoveringRevalidator,
+): HostTokenRevalidator {
+  return {
+    revalidateForReconnect: () =>
+      recovery.revalidateForReconnect().then(transportOutcome),
+    revalidateRefused: (refusal) =>
+      recovery.revalidateRefused(refusal).then(transportOutcome),
+  };
+}
 import type {
   HostInstance,
   ReleasedHostMemory,
   SignInRecovery,
+  SignInRecoveryOutcome,
+  SignInRefusal,
 } from "../host-transport/released-sign-on";
 import type {
+  HostTokenAsk,
   HostTokenMintFailure,
   HostTokenMintOutcome,
   HostTokenSource,
@@ -59,6 +129,17 @@ export interface TrackedHostTokens extends Pick<
   "current" | "obtain" | "loaded" | "whenLoaded"
 > {
   readonly hosts: HostInstanceOwners;
+  /**
+   * {@link obtain}, with the refusal its outcome stands for and the host
+   * process the outcome was recorded on (the replacement, where the mint was
+   * re-owned). `signIn` and `order` are set only on a refusal that counts.
+   */
+  readonly obtainIdentified: (
+    userId: string,
+    hostId: string,
+    fresh: boolean,
+    ask: HostTokenAsk,
+  ) => Promise<IdentifiedHostTokenMint>;
   /** `lastFailureOf` for the host's current instance. */
   readonly lastFailure: (
     userId: string,
@@ -85,6 +166,18 @@ export interface TrackedHostTokens extends Pick<
   readonly forgetHeldRefused: (userId: string, hostId: string) => void;
 }
 
+/**
+ * A mint's outcome with what it stands for: `signIn` (a sign-in key) and
+ * `order` on a counting `sign-in-rejected` only, and the host process it was
+ * recorded on. Lives only in the frame that asked for it.
+ */
+export interface IdentifiedHostTokenMint {
+  readonly outcome: HostTokenMintOutcome;
+  readonly signIn: string | null;
+  readonly order: number | null;
+  readonly owner: HostInstance;
+}
+
 export function trackHostTokenMints(
   tokens: HostTokenAccess,
   hosts: HostInstanceOwners,
@@ -97,6 +190,13 @@ export function trackHostTokenMints(
     whenLoaded: () => tokens.whenLoaded(),
     obtain: (userId, hostId, fresh, ask) =>
       tokens.obtain(userId, hostId, fresh, ask),
+    // A door's tokens identify no refusal: their recoveries judge none.
+    obtainIdentified: async (userId, hostId, fresh, ask) => ({
+      outcome: await tokens.obtain(userId, hostId, fresh, ask),
+      signIn: null,
+      order: null,
+      owner: hosts.currentInstance(hostId),
+    }),
     lastFailure: (userId, hostId) =>
       tokens.lastFailureOf(userId, hosts.currentInstance(hostId)),
     noteHeldRefused: (instance, userId, presented) => {
@@ -186,8 +286,6 @@ export type MintCaller = () => boolean;
 
 /** For a read made on no caller's behalf: a mint it starts reports nothing. */
 export const NO_MINT_CALLER: MintCaller = () => false;
-
-const ALWAYS_LIVE: MintCaller = () => true;
 
 // A mint's report: delivered only while the process instance it started under
 // is still the host's and a caller that asked for it is live.
@@ -404,11 +502,23 @@ interface ReplacementBounds {
    * refresh that authn answered (rotated or refused), until an admission, and
    * a caller that asks while one runs joins it and shares its outcome; each
    * unary recovery spends its own. A sibling's rotation taken from the store
-   * (`adopted`) was not authn's answer, and spends nothing.
+   * (`adopted`) was not authn's answer, and spends nothing. `owner` is the
+   * host process the refusal was recorded on and `refusal` what it refused,
+   * both passed on to the recovery as asked. `stillWanted` is the asking
+   * caller's: the recovery reads it last before it rotates.
    */
   readonly refreshSignIn: (
     recovery: SignInRecovery,
-  ) => Promise<RevalidateOutcome | "adopted"> | null;
+    owner: HostInstance,
+    refusal: SignInRefusal | null,
+    stillWanted: () => boolean,
+  ) => Promise<SignInRecoveryOutcome> | null;
+  /**
+   * Gives the next attempt its own refresh: asked when a spent recovery
+   * answers transient for a refusal not judged rejected. The allowance is one
+   * attempt's, not the host process's for ever.
+   */
+  readonly releaseSignInRefresh: () => void;
 }
 
 type HostTokenRevalidatorDeps = {
@@ -423,6 +533,74 @@ type HostTokenRevalidatorDeps = {
   readonly now: () => number;
 };
 
+/** The CLI's: its tracker identifies each refusal, and its lease names the sign-in a mint would present. */
+type IdentifyingRevalidatorDeps = Omit<HostTokenRevalidatorDeps, "tokens"> & {
+  readonly tokens: Pick<
+    TrackedHostTokens,
+    "current" | "obtain" | "obtainIdentified"
+  >;
+  /** The sign-in key a mint started now would present. */
+  readonly signInKey: () => string | null;
+};
+
+/** How a revalidator mints: identified, and with the sign-in a mint would present. */
+interface RevalidatorMints {
+  readonly obtainIdentified: (
+    userId: string,
+    hostId: string,
+    ask: HostTokenAsk & { readonly owner: HostInstance },
+  ) => Promise<IdentifiedHostTokenMint>;
+  readonly signInKey: () => string | null;
+  /**
+   * Whether the sign-in a mint would present has moved from `presented`, so
+   * another pass is no repeat of one nothing changed.
+   */
+  readonly moved: (presented: string | null) => boolean;
+}
+
+// Tokens that identify no refusal (the app's, desktop main's, a relay's): an
+// outcome stands for nothing beyond itself, on the process asked for.
+function unidentifiedMints(
+  tokens: Pick<HostTokenAccess, "obtain">,
+): RevalidatorMints {
+  return {
+    obtainIdentified: async (userId, hostId, ask) => ({
+      outcome: await tokens.obtain(userId, hostId, true, ask),
+      signIn: null,
+      order: null,
+      owner: ask.owner,
+    }),
+    signInKey: () => null,
+    // Nothing here names a sign-in to compare: the recovery's own rotation is
+    // its answer, as it always was.
+    moved: () => true,
+  };
+}
+
+function identifiedMints(deps: IdentifyingRevalidatorDeps): RevalidatorMints {
+  return {
+    obtainIdentified: (userId, hostId, ask) =>
+      deps.tokens.obtainIdentified(userId, hostId, true, ask),
+    signInKey: deps.signInKey,
+    moved: (presented) => deps.signInKey() !== presented,
+  };
+}
+
+/** A session's entry points over one recovery, each asked with the transport's `stillWanted`. */
+function sessionRevalidator(
+  deps: HostTokenRevalidatorDeps,
+  mints: RevalidatorMints,
+): CliHostTokenSessionRevalidator {
+  const recovery = boundedRecovery(deps, mints);
+  return {
+    revalidateForReconnect: (stillWanted) =>
+      recovery.forCaller(stillWanted).revalidateForReconnect(),
+    revalidateRefused: (refusal, stillWanted) =>
+      recovery.forCaller(stillWanted).revalidateRefused(refusal),
+    admitted: recovery.admitted,
+  };
+}
+
 const NOTHING_TO_RELEASE: DoorAdmissionRelease = () => undefined;
 
 /** A remote session's: its door is `deps.hostId`'s. */
@@ -433,7 +611,14 @@ export function hostTokenSessionAuth(
   readonly auth: HostTokenSessionRevalidator;
   readonly door: HostDoorObserver;
 } {
-  const auth = hostTokenRevalidator(deps);
+  const recovery = sessionRevalidator(deps, unidentifiedMints(deps.tokens));
+  const auth: HostTokenSessionRevalidator = {
+    revalidateForReconnect: (stillWanted) =>
+      recovery.revalidateForReconnect(stillWanted).then(transportOutcome),
+    revalidateRefused: (refusal, stillWanted) =>
+      recovery.revalidateRefused(refusal, stillWanted).then(transportOutcome),
+    admitted: recovery.admitted,
+  };
   return {
     auth,
     door: {
@@ -449,8 +634,9 @@ export function hostTokenSessionAuth(
 }
 
 /**
- * A local stream's: its door hears which host each answer came from, and only
- * `deps.hostId`'s admission resets the recovery's bounds for that host. Its
+ * A local stream's: its door hears which host process each answer came from,
+ * and only the admission of the process a sequence recovers resets it: a late
+ * admission of a replaced process leaves its replacement's bounds. Its
  * recovery is built per stream session, the caller of every mint it starts;
  * every session of the client shares one set of bounds.
  */
@@ -461,15 +647,15 @@ export function hostTokenStreamAuth(
   readonly auth: (caller: MintCaller) => HostTokenRevalidator;
   readonly door: StreamDoorObserver;
 } {
-  const recovery = boundedRecovery(deps);
+  const recovery = boundedRecovery(deps, unidentifiedMints(deps.tokens));
   return {
-    auth: recovery.forCaller,
+    auth: (caller) => transportRevalidator(recovery.forCaller(caller)),
     door: {
       refused: (details, instance) => {
         door?.refused(details, instance);
       },
       admitted: (instance) => {
-        if (instance.hostId === deps.hostId) recovery.admitted();
+        recovery.admittedBy(instance);
         return door?.admitted(instance) ?? NOTHING_TO_RELEASE;
       },
     },
@@ -481,10 +667,9 @@ export function hostTokenStreamAuth(
 // `hostTokenSessionAuth`, or its bounds never reset. Its reports go to
 // `deps.onState` whoever is still waiting: its owner fences them itself.
 export function hostTokenRevalidator(
-  deps: HostTokenRevalidatorDeps,
-): HostTokenSessionRevalidator {
-  const recovery = boundedRecovery(deps);
-  return { ...recovery.forCaller(ALWAYS_LIVE), admitted: recovery.admitted };
+  deps: IdentifyingRevalidatorDeps,
+): CliHostTokenSessionRevalidator {
+  return sessionRevalidator(deps, identifiedMints(deps));
 }
 
 // A session's recovery sequence for one host process: its bounds and its
@@ -498,20 +683,25 @@ interface RecoverySequence extends ReplacementBounds {
 
 function recoverySequence(owner: HostInstance): RecoverySequence {
   let spent = false;
-  let running: Promise<RevalidateOutcome | "adopted"> | null = null;
+  let running: Promise<SignInRecoveryOutcome> | null = null;
   return {
     owner,
     expiry: untilAdmittedBound(),
     notAdmitted: untilAdmittedBound(),
-    refreshSignIn: (recovery) => {
+    refreshSignIn: (recovery, asked, refusal, stillWanted) => {
       if (running !== null) return running;
       if (spent) return null;
       const refresh = recovery
-        .revalidateForReconnect()
+        .revalidateForReconnect(asked, refusal, stillWanted)
         .then((outcome) => {
           // Only a refresh authn answered spends: one that never reached
-          // it, or a sibling's rotation adopted from the store, does not.
-          if (outcome !== "network-error" && outcome !== "adopted")
+          // it, a sibling's rotation adopted from the store, or one declined
+          // for a replaced process, does not.
+          if (
+            outcome !== "network-error" &&
+            outcome !== "adopted" &&
+            outcome !== "process-replaced"
+          )
             spent = true;
           return outcome;
         })
@@ -521,12 +711,20 @@ function recoverySequence(owner: HostInstance): RecoverySequence {
       running = refresh;
       return refresh;
     },
+    releaseSignInRefresh: () => {
+      if (running === null) spent = false;
+    },
   };
 }
 
-function boundedRecovery(deps: HostTokenRevalidatorDeps): {
-  readonly forCaller: (caller: MintCaller) => HostTokenRevalidator;
+function boundedRecovery(
+  deps: HostTokenRevalidatorDeps,
+  mints: RevalidatorMints,
+): {
+  readonly forCaller: (caller: MintCaller) => RecoveringRevalidator;
   readonly admitted: () => void;
+  /** `instance`'s admission: it ends only the sequence recovering `instance`. */
+  readonly admittedBy: (instance: HostInstance) => void;
 } {
   // `null` until the next recovery starts one for the process it recovers.
   let sequence: RecoverySequence | null = null;
@@ -535,9 +733,13 @@ function boundedRecovery(deps: HostTokenRevalidatorDeps): {
     return sequence;
   };
   return {
-    forCaller: (caller) => revalidatorWithBounds(deps, sequenceOf, caller),
+    forCaller: (caller) =>
+      revalidatorWithBounds(deps, mints, sequenceOf, caller),
     admitted: () => {
       sequence = null;
+    },
+    admittedBy: (instance) => {
+      if (sequence?.owner === instance) sequence = null;
     },
   };
 }
@@ -547,9 +749,10 @@ function boundedRecovery(deps: HostTokenRevalidatorDeps): {
 // dropped once either is gone.
 function revalidatorWithBounds(
   deps: HostTokenRevalidatorDeps,
+  mints: RevalidatorMints,
   boundsOf: (owner: HostInstance) => ReplacementBounds,
   caller: MintCaller,
-): HostTokenRevalidator {
+): RecoveringRevalidator {
   const mintFresh = async (
     userId: string,
     signInRetried: boolean,
@@ -557,34 +760,75 @@ function revalidatorWithBounds(
     bounds: ReplacementBounds,
     owner: HostInstance,
     report: HostTokenStateSink,
-  ): Promise<RevalidateOutcome> => {
+  ): Promise<HostTokenRecoveryOutcome> => {
     const held = deps.tokens.current(userId, deps.hostId);
-    const outcome = await deps.tokens.obtain(userId, deps.hostId, true, {
+    const presented = mints.signInKey();
+    const answered = await mints.obtainIdentified(userId, deps.hostId, {
       signal: null,
       owner,
       observedNow: () => deps.hosts.currentInstance(deps.hostId).observed,
     });
+    // Recorded for another process (the mint was re-owned): nothing here acts
+    // on it, and the redial reads the current process. Lost to the
+    // replacement, never to an outage.
+    if (answered.owner !== owner) return "process-replaced";
+    const outcome = answered.outcome;
     if (outcome.kind === "ok") return "rotated";
-    // No mint started for a replaced process: the redial reads the current one.
-    if (outcome.kind === "no-sign-in" || outcome.kind === "process-replaced")
-      return "network-error";
+    // No mint for a replaced process: the redial reads the current one.
+    if (outcome.kind === "process-replaced") return "process-replaced";
+    if (outcome.kind === "no-sign-in") return "network-error";
     // The era ended: only the same person, signed in again, gets one more ask.
     if (outcome.kind === "superseded")
       return !eraRetried && deps.currentUserId() === userId
         ? mintFresh(userId, signInRetried, true, bounds, owner, report)
         : "rejected";
     if (outcome.kind === "sign-in-rejected") {
-      if (signInRetried || deps.signInRecovery === null) return "rejected";
-      const refresh = bounds.refreshSignIn(deps.signInRecovery);
-      if (refresh === null) return "rejected";
+      const recovery = deps.signInRecovery;
+      // Nothing can judge or recover the refusal: it ends here, as ever.
+      if (recovery === null) return "rejected";
+      const refusal: SignInRefusal | null =
+        answered.signIn === null
+          ? null
+          : { signIn: answered.signIn, order: answered.order };
+      // A spent recovery ends terminally only on the recovery's own judgement,
+      // which adopts the stored sign-in first and is read after every await;
+      // otherwise it reports and writes nothing, and the next attempt gets
+      // its own refresh. Only the CLI judges a sign-in: every other recovery
+      // keeps the terminal answer it gave before the judgement existed.
+      const spent = async (): Promise<HostTokenRecoveryOutcome> => {
+        const judged =
+          recovery.signInRejectedFor === undefined
+            ? true
+            : await recovery.signInRejectedFor(refusal);
+        if (judged) return "sign-in-rejected";
+        bounds.releaseSignInRefresh();
+        return "network-error";
+      };
+      if (signInRetried) return spent();
+      const refresh = bounds.refreshSignIn(recovery, owner, refusal, caller);
+      if (refresh === null) return spent();
       const recovered = await refresh;
-      // An adopted rotation mints as a rotated one does, and leaves the
-      // refresh to the next refusal of the sign-in.
-      if (recovered === "adopted")
-        return mintFresh(userId, false, eraRetried, bounds, owner, report);
-      return recovered === "rotated"
-        ? mintFresh(userId, true, eraRetried, bounds, owner, report)
-        : recovered;
+      // A rotation, adopted or the recovery's own, mints again only once the
+      // sign-in a mint presents has moved, so no pass repeats with nothing
+      // changed. An adopted one leaves the refresh to the next refusal.
+      if (recovered === "adopted" || recovered === "rotated")
+        return mints.moved(presented)
+          ? mintFresh(
+              userId,
+              recovered === "rotated",
+              eraRetried,
+              bounds,
+              owner,
+              report,
+            )
+          : spent();
+      // The refresh refused, or the recovery judged the sign-in rejected: the
+      // sign-in is the reason.
+      if (recovered === "rejected" || typeof recovered === "object")
+        return "sign-in-rejected";
+      // A refresh declined for a replaced process answers as a mint lost to
+      // it does.
+      return recovered;
     }
     const state = stateOfFailedMint(
       outcome,
@@ -597,11 +841,11 @@ function revalidatorWithBounds(
   const recover = async (
     userId: string,
     refusal: FatalErrorDetails | null,
-  ): Promise<RevalidateOutcome> => {
+  ): Promise<HostTokenRecoveryOutcome> => {
     const owner = deps.hosts.currentInstance(deps.hostId);
     const bounds = boundsOf(owner);
     const report = mintReport(deps.onState, deps.hosts, owner, caller);
-    const mint = (): Promise<RevalidateOutcome> =>
+    const mint = (): Promise<HostTokenRecoveryOutcome> =>
       mintFresh(userId, false, false, bounds, owner, report);
     if (refusal === null) return mint();
     const reason = readDoorReason(refusal.doorReason);
@@ -640,14 +884,15 @@ function revalidatorWithBounds(
         );
       return outcome;
     }
+    // No refusal in hand: the recovery reads, for this process, what it holds.
     if (reason === "session_revoked" && deps.signInRecovery !== null)
-      await deps.signInRecovery.revalidateForReconnect();
+      await deps.signInRecovery.revalidateForReconnect(owner, null, caller);
     return "rejected";
   };
 
   const recoverFor = async (
     refusal: FatalErrorDetails | null,
-  ): Promise<RevalidateOutcome> => {
+  ): Promise<HostTokenRecoveryOutcome> => {
     const userId = deps.currentUserId();
     return userId === null ? "rejected" : recover(userId, refusal);
   };
@@ -689,8 +934,10 @@ export function hostTokenUnaryRevalidator(deps: {
         bounds: {
           expiry,
           notAdmitted,
-          refreshSignIn: (signInRecovery) =>
-            signInRecovery.revalidateForReconnect(),
+          refreshSignIn: (signInRecovery, asked, refusal, stillWanted) =>
+            signInRecovery.revalidateForReconnect(asked, refusal, stillWanted),
+          // `signInRetried` bounds a call; there is no sequence to release.
+          releaseSignInRefresh: () => undefined,
         },
       };
       boundsByOwner.set(owner, own);
@@ -704,11 +951,14 @@ export function hostTokenUnaryRevalidator(deps: {
       if (userId !== expected.identity.userId) return "superseded";
       if (refusal === null) return "rejected";
       // The call whose refusal it recovers is the caller of every mint it starts.
-      return revalidatorWithBounds(
-        { ...deps, hostId },
-        boundsOf,
-        () => !callSignal.aborted,
-      ).revalidateRefused(refusal);
+      return transportOutcome(
+        await revalidatorWithBounds(
+          { ...deps, hostId },
+          unidentifiedMints(deps.tokens),
+          boundsOf,
+          () => !callSignal.aborted,
+        ).revalidateRefused(refusal),
+      );
     },
     // Read as the call starts, with the host process the call is for: a token
     // minted while it ran is cleared only by a call that starts with it.

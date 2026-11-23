@@ -34,6 +34,7 @@ import {
 } from "../host-messenger";
 import type { IWebSocketFactory } from "../ws-factory";
 import type { IStreamWebSocketFactory } from "../ws-stream-factory";
+import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
 import {
@@ -56,16 +57,23 @@ import {
   trackHostTokenMints,
   type TrackedHostTokens,
 } from "../../auth/host-token-lease";
-import type { HostTokenMintOutcome } from "../../auth/host-token-source";
+import {
+  createHostTokenSource,
+  createMemoryHostTokenPersistence,
+  type HostTokenMintOutcome,
+  hostSignInKey,
+} from "../../auth/host-token-source";
 import type { HostToken } from "../../auth/host-token-store";
 import {
   createReleasedHostMemory,
   releasedSignOnForLocalRow,
   signInForLocalRow,
+  type HostInstance,
   type ReleasedHostMemory,
   type ReleasedSignOn,
   type ReleasedSignOnRow,
   type SignInRecovery,
+  type SignInRefusal,
 } from "../released-sign-on";
 import {
   makeStubSocketFactory,
@@ -520,6 +528,103 @@ afterEach(() => {
   resetNegotiatedManifests();
   resetStreamMethodSupportMemo();
   vi.useRealTimers();
+});
+
+describe("a late refusal of an earlier sign-in, on the real token source", () => {
+  const HOST_ID = mockLocalHostEntry.hostId;
+  const jwtExpiring = (exp: number): string =>
+    `header.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
+  const SIGN_IN_A = jwtExpiring(2_000_000);
+  const SIGN_IN_B = jwtExpiring(2_100_000);
+
+  /**
+   * No usable host-only token (or an expired held one); a mint on sign-in A
+   * is in flight and the stored sign-in moves to B; B's retry is pending when
+   * A's late 401 arrives; then a stream dials.
+   */
+  async function dialAfterTheLate401(held: HostToken | null): Promise<{
+    readonly sockets: StubStreamWebSocket[];
+  }> {
+    const hosts = createReleasedHostMemory();
+    const owner = hosts.currentInstance(HOST_ID);
+    let stored = SIGN_IN_A;
+    const mints: Array<(outcome: HostTokenMintOutcome) => void> = [];
+    const source = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () =>
+        new Promise<HostTokenMintOutcome>((resolve) => {
+          mints.push(resolve);
+        }),
+      signIn: (userId) => (userId === USER_ID ? stored : null),
+      now: () => Date.now(),
+    });
+    if (held !== null)
+      await source.adopt(
+        USER_ID,
+        HOST_ID,
+        held,
+        source.era(USER_ID),
+        () => true,
+      );
+    await source.whenLoaded();
+    const tracked = trackHostTokenMints(source, hosts);
+    const ask = { signal: null, owner, observedNow: () => owner.observed };
+    const onA = source.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(1), WAIT);
+    stored = SIGN_IN_B;
+    void source.obtain(USER_ID, HOST_ID, true, ask);
+    await vi.waitFor(() => expect(mints).toHaveLength(2), WAIT);
+    mints[0]({ kind: "sign-in-rejected" });
+    await onA;
+
+    const signInLease = new MutableBearerLease(SIGN_IN, USER_ID);
+    const { factory, sockets } = makeStubSocketFactory();
+    const { door } = recordingDoor();
+    const client = makeStreamClientAt({
+      factory,
+      endpoint: () => mockLocalHostEntry,
+      hostId: HOST_ID,
+      bearer: hostTokenBearer(
+        tracked,
+        () => signInLease,
+        HOST_ID,
+        () => undefined,
+      ),
+      userId: USER_ID,
+      releasedSignOn: releasedSignOnForLocalRow(
+        () => PERSONAL_ROW,
+        HOST_ID,
+        USER_ID,
+        () => signInLease,
+        null,
+        tracked,
+        hosts,
+      ),
+      auth: null,
+      door,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    subscribe(client);
+    return { sockets };
+  }
+
+  it("probes the door, since authn has refused nothing of the sign-in now stored", async () => {
+    const { sockets } = await dialAfterTheLate401(null);
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+    expect((await openFrame(sockets[0])).token).toBe(NO_HOST_TOKEN_PROBE);
+  });
+
+  it("still presents an expired held host-only token during the wait", async () => {
+    const held: HostToken = {
+      token: "expired-held-host-token",
+      expiresAtMs: Date.now() - 60_000,
+    };
+    const { sockets } = await dialAfterTheLate401(held);
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+    expect((await openFrame(sockets[0])).token).toBe(held.token);
+  });
 });
 
 describe("released personal host, local stream", () => {
@@ -1526,11 +1631,20 @@ describe("released personal host, local stream", () => {
       };
     }
 
+    interface ReleasedStreamRig {
+      readonly client: WsStreamClient<typeof hostStreamRpcRegistry>;
+      readonly sockets: StubStreamWebSocket[];
+      readonly session: IStreamSession;
+      readonly statuses: string[];
+    }
+
     function releasedStream(
       signIn: MutableBearerLease,
       recovery: SignInRecovery,
     ): {
+      readonly client: WsStreamClient<typeof hostStreamRpcRegistry>;
       readonly sockets: StubStreamWebSocket[];
+      readonly session: IStreamSession;
       readonly statuses: string[];
     } {
       const { factory, sockets } = makeStubSocketFactory();
@@ -1548,7 +1662,7 @@ describe("released personal host, local stream", () => {
         ),
         recordingDoor().door,
       );
-      return { sockets, ...subscribe(client) };
+      return { client, sockets, ...subscribe(client) };
     }
 
     it("runs the refresh once when the host refuses every sign-in bare and each refresh answers rotated with a new bearer", async () => {
@@ -1602,6 +1716,497 @@ describe("released personal host, local stream", () => {
       await vi.waitFor(() => expect(sockets).toHaveLength(4), WAIT);
       expect((await openFrame(sockets[3])).token).toBe("sign-in-refreshed");
       expect(calls).toBe(2);
+    });
+
+    it("tells the recovery the sign-in the host refused, and presents the sibling's rotation it adopts next", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+      const asked: Array<string | null> = [];
+      const { sockets } = releasedStream(signIn, {
+        revalidateForReconnect: (_owner, refusal) => {
+          asked.push(refusal === null ? null : refusal.signIn);
+          // The store held a sibling's sign-in: it is taken, authn is not asked.
+          signIn.rotate("sign-in-of-a-sibling");
+          return Promise.resolve("adopted");
+        },
+      });
+      await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+      expect((await openFrame(sockets[0])).token).toBe(HOST_TOKEN);
+      sockets[0].fireText(releasedRefusal());
+      await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+      expect((await openFrame(sockets[1])).token).toBe(SIGN_IN);
+
+      sockets[1].fireText(releasedRefusal());
+      await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+
+      expect(asked).toEqual([hostSignInKey(SIGN_IN)]);
+      expect((await openFrame(sockets[2])).token).toBe("sign-in-of-a-sibling");
+    });
+
+    describe("a refused sign-in whose recovery adopts a sign-in each time", () => {
+      /** Every dial is refused the released way as it appears; the token each open carried is returned, in order. */
+      async function refuseEveryDial(
+        sockets: StubStreamWebSocket[],
+        refusals: number,
+      ): Promise<string[]> {
+        const tokens: string[] = [];
+        const opened = new Set<StubStreamWebSocket>();
+        for (
+          let round = 0;
+          round < 400 && tokens.length < refusals;
+          round += 1
+        ) {
+          await vi.advanceTimersByTimeAsync(50);
+          for (const socket of sockets) {
+            if (opened.has(socket)) continue;
+            socket.fireOpen();
+            if (socket.textSent.length === 0) continue;
+            opened.add(socket);
+            tokens.push(String(readFrame(socket.textSent[0]).token));
+            socket.fireText(releasedRefusal());
+          }
+        }
+        return tokens;
+      }
+
+      it("keeps redialling while each recovery adopts a different sibling's sign-in, asks authn for no refresh, and stays open", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        let adoptions = 0;
+        const { sockets, statuses } = releasedStream(signIn, {
+          revalidateForReconnect: () => {
+            adoptions += 1;
+            // A sibling process saved its own, newer sign-in; the store's value is taken.
+            signIn.rotate(`sibling-${adoptions}`);
+            return Promise.resolve("adopted");
+          },
+        });
+
+        const tokens = await refuseEveryDial(sockets, 6);
+
+        expect(tokens.slice(0, 6)).toEqual([
+          HOST_TOKEN,
+          SIGN_IN,
+          "sibling-1",
+          "sibling-2",
+          "sibling-3",
+          "sibling-4",
+        ]);
+        expect(statuses).not.toContain("closed");
+      });
+
+      it("still ends at the bound when the adoption leaves the sign-in where it was", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        const { sockets, statuses } = releasedStream(signIn, {
+          revalidateForReconnect: () => Promise.resolve("adopted"),
+        });
+
+        const tokens = await refuseEveryDial(sockets, 4);
+
+        expect(tokens).toEqual([HOST_TOKEN, SIGN_IN, SIGN_IN, SIGN_IN]);
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+      });
+    });
+
+    describe("a spent refusal is judged by the recovery before the stream answers it", () => {
+      /** A released stream whose door's reports are recorded. */
+      function judgedStream(
+        signIn: MutableBearerLease,
+        recovery: SignInRecovery,
+      ): {
+        readonly sockets: StubStreamWebSocket[];
+        readonly statuses: string[];
+        readonly refusals: FatalErrorDetails[];
+      } {
+        const { factory, sockets } = makeStubSocketFactory();
+        const { door, refusals } = recordingDoor();
+        const client = makeStreamClient(
+          factory,
+          new MutableBearerLease(HOST_TOKEN, USER_ID),
+          releasedSignOnForLocalRow(
+            () => PERSONAL_ROW,
+            mockLocalHostEntry.hostId,
+            USER_ID,
+            () => signIn,
+            recovery,
+            NO_MINTS,
+            createReleasedHostMemory(),
+          ),
+          door,
+        );
+        return { sockets, refusals, ...subscribe(client) };
+      }
+
+      /** The host refuses every open the released way, answered as each dial appears, until the session ends. */
+      async function refuseEveryDialUntilClosed(
+        sockets: StubStreamWebSocket[],
+        statuses: string[],
+      ): Promise<void> {
+        const opened = new Set<StubStreamWebSocket>();
+        const refused = new Set<StubStreamWebSocket>();
+        await vi.waitFor(() => {
+          for (const socket of sockets) {
+            if (!opened.has(socket)) {
+              opened.add(socket);
+              socket.fireOpen();
+            } else if (!refused.has(socket) && socket.textSent.length > 0) {
+              refused.add(socket);
+              socket.fireText(releasedRefusal());
+            }
+          }
+          expect(statuses).toContain("closed");
+        }, WAIT);
+      }
+
+      it("awaits the judgement, which installs a newer sign-in, and redials presenting it with no second refresh, after a refresh that rotated nothing the stream could present", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        let refreshes = 0;
+        let judgements = 0;
+        let release = (): void => undefined;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const { sockets, statuses } = releasedStream(signIn, {
+          // The rotation landed in the store, and the lease has not installed it.
+          revalidateForReconnect: () => {
+            refreshes += 1;
+            return Promise.resolve("rotated");
+          },
+          signInRejectedFor: async () => {
+            judgements += 1;
+            await gate;
+            signIn.rotate("B");
+            return false;
+          },
+        });
+        await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+        expect((await openFrame(sockets[0])).token).toBe(HOST_TOKEN);
+        sockets[0].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+        expect((await openFrame(sockets[1])).token).toBe(SIGN_IN);
+        sockets[1].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+        expect((await openFrame(sockets[2])).token).toBe(SIGN_IN);
+
+        sockets[2].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(judgements).toBe(1), WAIT);
+        // Nothing redials while the judgement is still adopting; held under the stream's 10 s recovery budget.
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(sockets).toHaveLength(3);
+
+        release();
+        await vi.waitFor(() => expect(sockets).toHaveLength(4), WAIT);
+        expect((await openFrame(sockets[3])).token).toBe("B");
+        expect(refreshes).toBe(1);
+        expect(statuses).not.toContain("closed");
+      });
+
+      it("ends at the bound, after three refreshes and two judgements, when the host refuses every sign-in and each judgement says the refusal is not rejected", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        let refreshes = 0;
+        let judgements = 0;
+        const { sockets, statuses, refusals } = judgedStream(signIn, {
+          revalidateForReconnect: () => {
+            refreshes += 1;
+            signIn.rotate(`sign-in-${refreshes}`);
+            return Promise.resolve("rotated");
+          },
+          signInRejectedFor: async () => {
+            judgements += 1;
+            return false;
+          },
+        });
+
+        await refuseEveryDialUntilClosed(sockets, statuses);
+
+        expect(sockets.map((socket) => tokensOf(socket)[0])).toEqual([
+          HOST_TOKEN,
+          SIGN_IN,
+          "sign-in-1",
+          "sign-in-1",
+          "sign-in-2",
+          "sign-in-2",
+        ]);
+        expect(refreshes).toBe(3);
+        expect(judgements).toBe(2);
+        const opensAtClose = sockets.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sockets).toHaveLength(opensAtClose);
+        expect(refusals).toEqual([]);
+      });
+
+      it("ends at the spent refusal when the judgement says the sign-in is rejected", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        let refreshes = 0;
+        let judgements = 0;
+        const { sockets, statuses } = judgedStream(signIn, {
+          revalidateForReconnect: () => {
+            refreshes += 1;
+            signIn.rotate(`sign-in-${refreshes}`);
+            return Promise.resolve("rotated");
+          },
+          signInRejectedFor: async () => {
+            judgements += 1;
+            return true;
+          },
+        });
+
+        await refuseEveryDialUntilClosed(sockets, statuses);
+
+        expect(sockets.map((socket) => tokensOf(socket)[0])).toEqual([
+          HOST_TOKEN,
+          SIGN_IN,
+          "sign-in-1",
+        ]);
+        expect(refreshes).toBe(1);
+        expect(judgements).toBe(1);
+      });
+
+      it("ends at once when authn refuses the second refresh, with no further dial", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        let refreshes = 0;
+        const { sockets, statuses } = judgedStream(signIn, {
+          revalidateForReconnect: () => {
+            refreshes += 1;
+            if (refreshes > 1) return Promise.resolve("rejected");
+            signIn.rotate(`sign-in-${refreshes}`);
+            return Promise.resolve("rotated");
+          },
+          signInRejectedFor: async () => false,
+        });
+
+        await refuseEveryDialUntilClosed(sockets, statuses);
+
+        expect(sockets.map((socket) => tokensOf(socket)[0])).toEqual([
+          HOST_TOKEN,
+          SIGN_IN,
+          "sign-in-1",
+          "sign-in-1",
+        ]);
+        expect(refreshes).toBe(2);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sockets).toHaveLength(4);
+      });
+    });
+
+    describe("a refusal of a sign-in the lease has already replaced", () => {
+      /** The stream presents SIGN_IN to a released host, which refuses it bare. */
+      async function refusedOnSignIn(
+        signIn: MutableBearerLease,
+        asked: Array<string | null>,
+      ): Promise<ReleasedStreamRig> {
+        const rig = releasedStream(signIn, {
+          revalidateForReconnect: (_owner, refusal) => {
+            asked.push(refusal === null ? null : refusal.signIn);
+            return Promise.resolve("rotated");
+          },
+        });
+        await vi.waitFor(() => expect(rig.sockets).toHaveLength(1), WAIT);
+        expect((await openFrame(rig.sockets[0])).token).toBe(HOST_TOKEN);
+        rig.sockets[0].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(rig.sockets).toHaveLength(2), WAIT);
+        expect((await openFrame(rig.sockets[1])).token).toBe(SIGN_IN);
+        return rig;
+      }
+
+      it("is answered adopted without asking the recovery, and redials once on the lease's bearer", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        const asked: Array<string | null> = [];
+        const { sockets } = await refusedOnSignIn(signIn, asked);
+
+        signIn.rotate("sign-in-of-a-sibling");
+        sockets[1].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+        expect((await openFrame(sockets[2])).token).toBe(
+          "sign-in-of-a-sibling",
+        );
+        expect(asked).toEqual([]);
+        expect(sockets).toHaveLength(3);
+      });
+
+      it("spends no refresh and no no-progress count, so the lease's own sign-in refused later still gets one real refresh", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        const asked: Array<string | null> = [];
+        const { sockets, statuses } = await refusedOnSignIn(signIn, asked);
+
+        // More stale refusals in a row than the no-progress bound allows: each
+        // judged a sign-in the lease had already replaced with a newer one.
+        let presented = SIGN_IN;
+        for (let round = 1; round <= 4; round += 1) {
+          const next = `sign-in-of-a-sibling-${round}`;
+          signIn.rotate(next);
+          sockets[round].fireText(releasedRefusal());
+          await vi.waitFor(() => expect(sockets).toHaveLength(round + 2), WAIT);
+          expect((await openFrame(sockets[round + 1])).token).toBe(next);
+          presented = next;
+        }
+        expect(asked).toEqual([]);
+
+        // The sign-in the lease holds is now refused itself: the recovery is asked,
+        // for that sign-in, and its refresh is the sequence's first.
+        sockets[5].fireText(releasedRefusal());
+        await vi.waitFor(
+          () => expect(asked).toEqual([hostSignInKey(presented)]),
+          WAIT,
+        );
+        await vi.waitFor(() => expect(sockets).toHaveLength(7), WAIT);
+        expect(statuses).not.toContain("closed");
+      });
+
+      it("answers a stale refusal adopted and redials on the held sign-in after the dial sequence's refresh was spent, then again for a third sign-in", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        const asked: Array<string | null> = [];
+        const { sockets } = await refusedOnSignIn(signIn, asked);
+
+        // The sign-in the lease holds is refused: the sequence's one refresh is spent.
+        sockets[1].fireText(releasedRefusal());
+        await vi.waitFor(
+          () => expect(asked).toEqual([hostSignInKey(SIGN_IN)]),
+          WAIT,
+        );
+        await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+        expect((await openFrame(sockets[2])).token).toBe(SIGN_IN);
+
+        // Two sign-ins later the older ones are refused, both stale.
+        signIn.rotate("sign-in-b");
+        sockets[2].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(4), WAIT);
+        expect((await openFrame(sockets[3])).token).toBe("sign-in-b");
+        signIn.rotate("sign-in-c");
+        sockets[3].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(5), WAIT);
+        expect((await openFrame(sockets[4])).token).toBe("sign-in-c");
+
+        expect(asked).toEqual([hostSignInKey(SIGN_IN)]);
+      });
+
+      it("asks the recovery as it does today when the lease holds no bearer", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        const asked: Array<string | null> = [];
+        const { sockets } = await refusedOnSignIn(signIn, asked);
+
+        signIn.rotate("");
+        sockets[1].fireText(releasedRefusal());
+
+        await vi.waitFor(
+          () => expect(asked).toEqual([hostSignInKey(SIGN_IN)]),
+          WAIT,
+        );
+      });
+    });
+
+    it("starts no rotation when the consumer closes the stream as the sign-in's refusal moves it to reconnecting", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+      let calls = 0;
+      const { sockets, session, statuses } = releasedStream(signIn, {
+        revalidateForReconnect: () => {
+          calls += 1;
+          signIn.rotate("sign-in-refreshed");
+          return Promise.resolve("rotated");
+        },
+      });
+      await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+      expect((await openFrame(sockets[0])).token).toBe(HOST_TOKEN);
+      sockets[0].fireText(releasedRefusal());
+      await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+      expect((await openFrame(sockets[1])).token).toBe(SIGN_IN);
+      // The consumer ends the stream in the status callback of the refusal's
+      // own move to reconnecting, while the recovery's owner stays alive.
+      session.onStatusChange((status) => {
+        statuses.push(status);
+        if (status === "reconnecting") session.close();
+      });
+
+      sockets[1].fireText(releasedRefusal());
+      await vi.waitFor(() => expect(statuses).toContain("reconnecting"), WAIT);
+      // Past the longest redial backoff: nothing follows the end.
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_BACKOFF_MS);
+
+      expect(calls).toBe(0);
+      expect(sockets).toHaveLength(2);
+      expect(statuses).not.toContain("open");
+    });
+
+    describe("a refusal judged against a sign-in a credential update has since replaced", () => {
+      const REPLACED_BY = "sign-in-renewed";
+
+      /**
+       * The stream is admitted on sign-in A, the renewal installs B and the
+       * stream writes the credential update (never acked), then the host's
+       * fatal sign-in refusal arrives: it may be of A or of B.
+       */
+      async function ambiguousRefusal(): Promise<{
+        readonly sockets: StubStreamWebSocket[];
+        readonly statuses: string[];
+        readonly asked: Array<string | null>;
+      }> {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
+        const asked: Array<string | null> = [];
+        const { client, sockets, statuses } = releasedStream(signIn, {
+          revalidateForReconnect: (_owner, refusal) => {
+            asked.push(refusal === null ? null : refusal.signIn);
+            signIn.rotate("sign-in-refreshed");
+            return Promise.resolve("rotated");
+          },
+        });
+        await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+        expect((await openFrame(sockets[0])).token).toBe(HOST_TOKEN);
+        sockets[0].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+        const open = await openFrame(sockets[1]);
+        expect(open.token).toBe(SIGN_IN);
+        ack(sockets[1], open, ["credentialUpdate"]);
+        await untilStatus(statuses, "open");
+        signIn.rotate(REPLACED_BY);
+        client.notifyBearerRotated();
+        await vi.waitFor(
+          () =>
+            expect(credentialUpdateTokens(sockets[1])).toEqual([REPLACED_BY]),
+          WAIT,
+        );
+
+        sockets[1].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+        // One reconnect, on the renewed sign-in, and no rotation for it.
+        expect(asked).toEqual([]);
+        expect((await openFrame(sockets[2])).token).toBe(REPLACED_BY);
+        return { sockets, statuses, asked };
+      }
+
+      it("reconnects once on the stored sign-in with no rotation, and spends none when that one is admitted", async () => {
+        const { sockets, statuses, asked } = await ambiguousRefusal();
+        const open = readFrame(sockets[2].textSent[0]);
+
+        ack(sockets[2], open, ["credentialUpdate"]);
+        await vi.waitFor(
+          () => expect(statuses.filter((s) => s === "open")).toHaveLength(2),
+          WAIT,
+        );
+
+        expect(asked).toEqual([]);
+        expect(sockets).toHaveLength(3);
+      });
+
+      it("rotates exactly once, for the renewed sign-in, when the one reconnect is refused too", async () => {
+        const { sockets, asked } = await ambiguousRefusal();
+
+        sockets[2].fireText(releasedRefusal());
+        await vi.waitFor(() => expect(sockets).toHaveLength(4), WAIT);
+
+        expect(asked).toEqual([hostSignInKey(REPLACED_BY)]);
+        expect((await openFrame(sockets[3])).token).toBe("sign-in-refreshed");
+      });
     });
 
     it("lets a new sequence spend one again once the host admitted a connection", async () => {
@@ -2258,6 +2863,37 @@ describe("released personal host, local stream", () => {
       expect(refusals).toEqual([]);
     });
 
+    it("writes no open, and credits nothing, on a socket dialed to the earlier process when the replacement is observed before the socket opens", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const hosts = createReleasedHostMemory();
+      hosts.observeInstance(HOST_ID, "100");
+      const { factory, sockets } = makeStubSocketFactory();
+      const { door, admitted } = streamRecordingDoor();
+      const client = makeStreamClient(
+        factory,
+        new MutableBearerLease(HOST_TOKEN, USER_ID),
+        signOnWithMemory(
+          PERSONAL_ROW,
+          new MutableBearerLease(SIGN_IN, USER_ID),
+          hosts,
+        ),
+        door,
+      );
+      subscribe(client);
+      // The socket is dialed to the first process and has not opened yet.
+      await vi.waitFor(() => expect(sockets).toHaveLength(1), WAIT);
+
+      hosts.observeInstance(HOST_ID, "200");
+      sockets[0].fireOpen();
+
+      // Nothing is written to a socket dialed to a process no longer current:
+      // the redial, after the loss delay, is the replacement's own open.
+      expect(sockets[0].textSent).toEqual([]);
+      await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
+      expect((await openFrame(sockets[1])).token).toBe(HOST_TOKEN);
+      expect(admitted).toEqual([]);
+    });
+
     it("writes the host-only token, never the sign-in, when the host is replaced between the bare refusal that planned the sign-in and its open", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const hosts = createReleasedHostMemory();
@@ -2280,7 +2916,9 @@ describe("released personal host, local stream", () => {
       // The sign-in dial is planned for the first process and waits for its slot.
       await vi.waitFor(() => expect(sockets).toHaveLength(2), WAIT);
       hosts.observeInstance(HOST_ID, "200");
-      expect((await openFrame(sockets[1])).token).toBe(HOST_TOKEN);
+      await vi.waitFor(() => expect(sockets).toHaveLength(3), WAIT);
+      expect(sockets[1].textSent).toEqual([]);
+      expect((await openFrame(sockets[2])).token).toBe(HOST_TOKEN);
     });
 
     it("raises no cover for a retryable named fatal that an invited stream's earlier-process socket delivers after the replacement was observed", async () => {
@@ -3721,7 +4359,7 @@ describe("released personal host, local unary", () => {
     const recoveryCalls: string[] = [];
     const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
     const driven = driveUnaryRefresh(signIn, {
-      revalidateForReconnect: () => {
+      revalidateForReconnect: (): Promise<RevalidateOutcome> => {
         recoveryCalls.push("revalidateForReconnect");
         signIn.rotate(ROTATED_SIGN_IN);
         return Promise.resolve("rotated");
@@ -3781,7 +4419,7 @@ describe("released personal host, local unary", () => {
     const recoveryCalls: string[] = [];
     const signIn = new MutableBearerLease(SIGN_IN, USER_ID);
     const driven = driveUnaryRefresh(signIn, {
-      revalidateForReconnect: () => {
+      revalidateForReconnect: (): Promise<RevalidateOutcome> => {
         recoveryCalls.push("revalidateForReconnect");
         return Promise.resolve("rejected");
       },
@@ -4427,6 +5065,36 @@ describe("released personal host, local unary", () => {
       expect(driven.refusals).toEqual([]);
     },
   );
+
+  it("hands the recovery a still-wanted check that reads the call's abort, so a recovery that awaited first sees the call ended", async () => {
+    const heldRead: { release: () => void } = { release: () => undefined };
+    const readHeld = new Promise<void>((resolve) => {
+      heldRead.release = resolve;
+    });
+    let started = 0;
+    const wanted: boolean[] = [];
+    const driven = driveUnaryRefresh(new MutableBearerLease(SIGN_IN, USER_ID), {
+      // A recovery that reads the stored sign-in before it rotates asks last, after that await.
+      revalidateForReconnect: async (
+        _owner: HostInstance,
+        _refusal: SignInRefusal | null,
+        stillWanted: () => boolean,
+      ): Promise<RevalidateOutcome> => {
+        started += 1;
+        await readHeld;
+        wanted.push(stillWanted());
+        return "network-error";
+      },
+    });
+    await refuseHostTokenThenSignIn(driven);
+    await vi.waitFor(() => expect(started).toBe(1), WAIT);
+
+    driven.abort();
+    heldRead.release();
+    await vi.waitFor(() => expect(driven.finished).toBe(true), WAIT);
+
+    expect(wanted).toEqual([false]);
+  });
 });
 
 /** Waits for the dial at `index`, opens it, and answers its OPEN with `frame`. */
@@ -4452,7 +5120,7 @@ function openTokensOf(sockets: readonly UnarySocket[]): unknown[] {
 
 function driveUnaryRefresh(
   signIn: MutableBearerLease,
-  recovery: StreamAuthRevalidator,
+  recovery: StreamAuthRevalidator | SignInRecovery,
 ): {
   readonly client: WsRpcClient<typeof echoRegistry>;
   readonly sockets: UnarySocket[];

@@ -158,13 +158,16 @@ const mocks = vi.hoisted(() => {
     (_options: {
       readonly signal: AbortSignal | null;
       readonly onUnauthorized: (() => void) | null;
+      readonly bearer: () => string | null;
     }) => mintFlowMock,
   );
 
   const readHostPidMetadataMock = vi.fn(
     async (): Promise<HostPidMetadata | null> => null,
   );
-  const isValidLocalHostWebsocketUrlMock = vi.fn((): boolean => true);
+  const isValidLocalHostWebsocketUrlMock = vi.fn(
+    (_url: string): boolean => true,
+  );
 
   // The credentials store is mocked wholesale: the real one resolves paths
   // under the operator's actual `~/.traycer` and its `rotate` spends a
@@ -179,11 +182,60 @@ const mocks = vi.hoisted(() => {
   }));
   // Same rationale as `createMintFlowMock` above: typed just wide enough to
   // expose `signal` from `.mock.calls`.
+  const providedLease: {
+    current: {
+      readonly rotate: (token: string) => void;
+      readonly getBearerToken: () => string;
+    } | null;
+  } = { current: null };
+  const siblingSave: { signIn: string | null } = { signIn: null };
+  // When set, the next adopting read of the revalidator is held until `release` settles.
+  const adoptHold: {
+    current: {
+      readonly reached: () => void;
+      readonly release: Promise<void>;
+    } | null;
+  } = { current: null };
+  // When set, run once the gate has judged, before the lap loop gets its answer.
+  const gateJudged: { after: (() => Promise<void>) | null } = { after: null };
   const createStoreBackedRevalidatorMock = vi.fn(
-    (_args: { readonly signal: AbortSignal | null }) => ({
-      revalidateCurrentContext: revalidateCurrentContextMock,
-      rotateSignIn: revalidateCurrentContextMock,
-    }),
+    (args: {
+      readonly signal: AbortSignal | null;
+      readonly lease: {
+        readonly rotate: (token: string) => void;
+        readonly getBearerToken: () => string;
+      };
+    }) => {
+      providedLease.current = args.lease;
+      return {
+        revalidateCurrentContext: revalidateCurrentContextMock,
+        // A sibling's sign-in, once saved, reaches the lease through the adopting read.
+        adoptStoredSignIn: async () => {
+          const hold = adoptHold.current;
+          if (hold !== null) {
+            adoptHold.current = null;
+            hold.reached();
+            await hold.release;
+          }
+          if (siblingSave.signIn !== null)
+            args.lease.rotate(siblingSave.signIn);
+        },
+        // The fake rotates no lease: a rotation it accepts installed the
+        // sign-in the lease holds, which the next mint is sent with.
+        rotateSignIn: async () => {
+          // The sign-in the rotation tries, read before it runs, as the store reads `current`.
+          const tried = args.lease.getBearerToken();
+          const outcome: unknown = await revalidateCurrentContextMock();
+          return {
+            outcome,
+            installed:
+              outcome === "rotated" ? args.lease.getBearerToken() : null,
+            refused: outcome === "rejected" ? tried : null,
+            accepted: null,
+          };
+        },
+      };
+    },
   );
 
   return {
@@ -193,6 +245,10 @@ const mocks = vi.hoisted(() => {
     hostTokenTable: new Map() as HostTokenTable,
     hostTokenMintMock: vi.fn(),
     hostTokenRecoveryResult: null as string | null,
+    providedLease,
+    siblingSave,
+    adoptHold,
+    gateJudged,
     // Fired synchronously from inside `subscribe()`, once per lap, with the
     // just-created session and its 1-based lap index. Tests use it to
     // schedule (via `setTimeout(..., 0)`) their simulated ack/status
@@ -234,6 +290,34 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     ...actual,
     createCliCredentialsStore: mocks.createCliCredentialsStoreMock,
     createStoreBackedRevalidator: mocks.createStoreBackedRevalidatorMock,
+  };
+});
+
+vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-host-tokens")>();
+  return {
+    ...actual,
+    acquireCliSignIn: async (
+      ...args: Parameters<typeof actual.acquireCliSignIn>
+    ) => {
+      const handle = await actual.acquireCliSignIn(...args);
+      return {
+        ...handle,
+        tokens: {
+          ...handle.tokens,
+          refusalEndingCommandNow: async (hostId: string) => {
+            const ending = await handle.tokens.refusalEndingCommandNow(hostId);
+            const after = mocks.gateJudged.after;
+            if (after !== null) {
+              mocks.gateJudged.after = null;
+              await after();
+            }
+            return ending;
+          },
+        },
+      };
+    },
   };
 });
 
@@ -293,6 +377,7 @@ import {
 } from "../credential-provisioning";
 import { noopLogger } from "../../logger";
 import { formatCredentialProvisionNote } from "../install-auth";
+import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -333,12 +418,22 @@ function capturedClientOptions(): CapturedStreamClientOptions {
 function capturedMintFlowOptions(): {
   readonly signal: AbortSignal | null;
   readonly onUnauthorized: (() => void) | null;
+  readonly bearer: () => string | null;
 } {
   const call = mocks.createMintFlowMock.mock.calls[0];
   if (call === undefined) {
     throw new Error("createCliHostCredentialMintFlow was never called");
   }
   return call[0];
+}
+
+/** The probe's own lease, which the credentials store rotates in place. */
+function capturedProbeLease(): { readonly rotate: (token: string) => void } {
+  const call = mocks.createStoreBackedRevalidatorMock.mock.calls[0];
+  if (call === undefined) {
+    throw new Error("the credentials revalidator was never created");
+  }
+  return call[0].lease;
 }
 
 function makeOptions(
@@ -349,7 +444,7 @@ function makeOptions(
     auth: {
       token: "test-bearer-token",
       authnBaseUrl: "https://authn.test",
-      userId: "user-1",
+      userId: caseUserId,
     },
     deadlineMs: 2_000,
     progress: () => undefined,
@@ -405,6 +500,7 @@ function probeSignal(): AbortSignal {
 function fatalReason(reason: string, code: string): StreamCloseReason {
   return {
     kind: "fatalError",
+    signInVerdict: null,
     details: {
       code,
       reason,
@@ -416,13 +512,17 @@ function fatalReason(reason: string, code: string): StreamCloseReason {
 
 let clearIntervalSpy: MockInstance;
 
+// A person no earlier case used: the process-scope judge of a sign-in is kept per person.
+let caseUserId = "";
+
 beforeEach(() => {
+  caseUserId = nextCasePerson().userId;
   mocks.callOrder = [];
   mocks.sessions = [];
   mocks.capturedOptions = null;
   mocks.hostTokenTable = new Map([
     [
-      "user-1",
+      caseUserId,
       new Map([
         [
           "host-1",
@@ -440,6 +540,10 @@ beforeEach(() => {
     },
   });
   mocks.hostTokenRecoveryResult = null;
+  mocks.providedLease.current = null;
+  mocks.siblingSave.signIn = null;
+  mocks.adoptHold.current = null;
+  mocks.gateJudged.after = null;
   mocks.onSessionCreated = null;
 
   mocks.subscribeMock.mockClear();
@@ -563,7 +667,7 @@ describe("provisionInstalledHostCredential", () => {
             void revalidateRefused(refusal).catch(() => undefined);
             session.emitStatus(
               "closed",
-              { kind: "fatalError", details: refusal },
+              { kind: "fatalError", signInVerdict: null, details: refusal },
               undefined,
             );
           })();
@@ -724,7 +828,7 @@ describe("provisionInstalledHostCredential", () => {
     });
     mocks.hostTokenTable = new Map([
       [
-        "user-1",
+        caseUserId,
         new Map([
           [hostA, held("token-for-a")],
           [hostB, held("token-for-b")],
@@ -744,16 +848,15 @@ describe("provisionInstalledHostCredential", () => {
         void (async (): Promise<void> => {
           const options = capturedClientOptions();
           // A dial to host A is waiting; the poll now reads host B's pid file.
-          const readsBefore = mocks.readHostPidMetadataMock.mock.calls.length;
-          mocks.readHostPidMetadataMock.mockResolvedValue({
-            ...localHostMetadata(),
-            hostId: hostB,
+          // The test goes on at the poll's second read of it: an event, not a time budget.
+          const secondRead = createDeferred<void>();
+          let readsOfB = 0;
+          mocks.readHostPidMetadataMock.mockImplementation(async () => {
+            readsOfB += 1;
+            if (readsOfB === 2) secondRead.resolve();
+            return { ...localHostMetadata(), hostId: hostB };
           });
-          await vi.waitFor(() =>
-            expect(
-              mocks.readHostPidMetadataMock.mock.calls.length,
-            ).toBeGreaterThanOrEqual(readsBefore + 2),
-          );
+          await secondRead.promise;
           // The poll reads again only after its previous read is recorded, so
           // the second read after the change proves the first was.
           presented.a = options.bearer(hostA)?.getBearerToken() ?? null;
@@ -1046,6 +1149,56 @@ describe("provisionInstalledHostCredential", () => {
       kind: "active",
       minted: false,
     });
+  });
+
+  it("keeps the process whose ack is pending current when a later poll reads a PID row whose URL is rejected", async () => {
+    const hostId = "host-pid-row-rejected";
+    const rowA: HostPidMetadata = { ...localHostMetadata(), hostId };
+    const rowB: HostPidMetadata = {
+      ...rowA,
+      pid: rowA.pid + 1,
+      startedAt: "2026-11-15T01:00:00.000Z",
+      websocketUrl: "ws://not-loopback.example/rpc",
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(rowA);
+    mocks.isValidLocalHostWebsocketUrlMock.mockImplementation(
+      (url: string): boolean => url === rowA.websocketUrl,
+    );
+    const readOfRowB = createDeferred<void>();
+    let instanceA: HostInstance | null = null;
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        void (async (): Promise<void> => {
+          const options = capturedClientOptions();
+          instanceA = processReleasedHosts.currentInstance(hostId);
+          // A's ack is pending: the poll now reads B under the same host id,
+          // and the poll after that proves B's read was recorded.
+          let readsOfRowB = 0;
+          mocks.readHostPidMetadataMock.mockImplementation(async () => {
+            readsOfRowB += 1;
+            if (readsOfRowB === 2) readOfRowB.resolve();
+            return rowB;
+          });
+          await readOfRowB.promise;
+          options.onHostCredentialState(hostId, "active");
+        })();
+      }, 0);
+    };
+
+    try {
+      const outcome = await provisionInstalledHostCredential(
+        makeOptions({ deadlineMs: 5_000, progress: vi.fn() }),
+      );
+
+      if (instanceA === null) throw new Error("the probe opened no session");
+      expect(processReleasedHosts.isCurrent(instanceA)).toBe(true);
+      expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+        kind: "active",
+        minted: false,
+      });
+    } finally {
+      mocks.isValidLocalHostWebsocketUrlMock.mockImplementation(() => true);
+    }
   });
 
   it("cancels the recovery's fresh-token mint with the probe", async () => {
@@ -1921,8 +2074,10 @@ describe("provisionInstalledHostCredential", () => {
     // churn credentials far more than it used to.
     const hostId = "host-1";
     mocks.mintFlowMock.mockImplementation(async () => {
-      // Mirrors the real flow: authn's 401 fires the hook synchronously,
-      // before the mint promise settles as `unavailable`.
+      // Mirrors the real flow: it reads the sign-in to send, and authn's 401
+      // then fires the hook synchronously, before the mint promise settles as
+      // `unavailable`.
+      capturedMintFlowOptions().bearer();
       capturedMintFlowOptions().onUnauthorized?.();
       return { kind: "unavailable" };
     });
@@ -1954,6 +2109,54 @@ describe("provisionInstalledHostCredential", () => {
     expect(mocks.revalidateCurrentContextMock).toHaveBeenCalledTimes(1);
     expectCleanTeardown();
   }, 15_000);
+
+  it("spends no refresh confirming a mint 401 when the lease rotated to another sign-in after the mint was sent", async () => {
+    // A refusal refreshes only the sign-in it was refused for. The mint was
+    // sent on the sign-in the probe held; a sibling rotated the lease before
+    // authn answered 401, so authn never refused the sign-in held now.
+    const hostId = "host-1";
+    const sentWith: Array<string | null> = [];
+    const held = createDeferred<undefined>();
+    mocks.mintFlowMock.mockImplementation(async () => {
+      sentWith.push(capturedMintFlowOptions().bearer());
+      // Only the first mint is held and refused; a later lap's is merely unavailable.
+      if (sentWith.length > 1) return { kind: "unavailable" };
+      await held.promise;
+      // Mirrors the real flow: authn's 401 fires the hook before the mint settles.
+      capturedMintFlowOptions().onUnauthorized?.();
+      return { kind: "unavailable" };
+    });
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        void (async (): Promise<void> => {
+          const options = capturedClientOptions();
+          const minting = options
+            .hostCredentialMint({ hostId, reason: "missing" })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
+          await vi.waitFor(() => expect(sentWith.length).toBeGreaterThan(0));
+          // The mint is held on the first sign-in; the lease rotates to another.
+          capturedProbeLease().rotate("sibling-rotated-sign-in");
+          held.resolve(undefined);
+          await minting;
+          options.onHostCredentialState(hostId, "missing");
+        })();
+      }, 0);
+    };
+
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 3_000, progress: vi.fn() }),
+    );
+
+    expect(sentWith[0]).toBe("test-bearer-token");
+    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+      kind: "mint-unavailable",
+    });
+    expect(mocks.revalidateCurrentContextMock).not.toHaveBeenCalled();
+    expectCleanTeardown();
+  }, 10_000);
 
   it("reports an authorization confirmation error when the host fatally closes before any mint", async () => {
     // A fatal `closed` frame proves the host answered, but it does not tell
@@ -2178,6 +2381,331 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   }, 10_000);
 
+  // P6: the exit's verdict is read after an adopting read of the credentials file.
+  it("does not report unauthorized when a sibling's sign-in landed after the host-token judge refused the one this lease held", async () => {
+    const recoverySettled = createDeferred<void>();
+
+    mocks.readHostPidMetadataMock.mockResolvedValue(localHostMetadata());
+    mocks.hostTokenMintMock.mockResolvedValueOnce({
+      kind: "sign-in-rejected",
+    });
+    mocks.revalidateCurrentContextMock.mockResolvedValue("rejected");
+    mocks.onSessionCreated = (session, lapIndex): void => {
+      if (lapIndex !== 1) {
+        return;
+      }
+      const auth = capturedClientOptions().auth;
+      if (auth === null) {
+        throw new Error("probe wired no reconnect revalidator");
+      }
+      setTimeout(() => {
+        void auth.revalidateForReconnect().then(() => {
+          // The recovery has answered; another process saves a sign-in before the exit reads the file.
+          mocks.siblingSave.signIn = "sibling-sign-in";
+          session.emitStatus(
+            "closed",
+            fatalReason(
+              "host closed after the token judge refused sign-in",
+              "UNAUTHORIZED",
+            ),
+            null,
+          );
+          recoverySettled.resolve(undefined);
+        });
+      }, 0);
+    };
+
+    const [outcome] = await Promise.all([
+      provisionInstalledHostCredential(
+        makeOptions({ deadlineMs: 5_000, progress: vi.fn() }),
+      ),
+      recoverySettled.promise,
+    ]);
+
+    expect(outcome).not.toEqual<HostCredentialProvisionOutcome>({
+      kind: "unauthorized",
+    });
+    expectCleanTeardown();
+  }, 10_000);
+
+  // P7: the confirmation's verdict is about the sign-in stored when it is read, not a latch.
+  it("does not report unauthorized when a sibling's sign-in landed while the confirming rotation of the refused one was refused", async () => {
+    const hostId = "host-1";
+    mocks.revalidateCurrentContextMock.mockImplementation(async () => {
+      // authn refuses the refresh of the sign-in this lease held; meanwhile another process saved a new one.
+      mocks.providedLease.current?.rotate("sibling-sign-in");
+      return "rejected" as const;
+    });
+    mocks.mintFlowMock.mockImplementationOnce(
+      async (): Promise<HostCredentialMintOutcome> => {
+        const options = capturedMintFlowOptions();
+        options.bearer();
+        if (options.onUnauthorized !== null) {
+          options.onUnauthorized();
+        }
+        return { kind: "unavailable" };
+      },
+    );
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        const options = capturedClientOptions();
+        void options.hostCredentialMint({ hostId, reason: "missing" }).then(
+          () => undefined,
+          () => undefined,
+        );
+        options.onHostCredentialState(hostId, "missing");
+      }, 0);
+    };
+
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 2_000, progress: vi.fn() }),
+    );
+
+    expect(outcome).not.toEqual<HostCredentialProvisionOutcome>({
+      kind: "unauthorized",
+    });
+    expectCleanTeardown();
+  });
+
+  // A sibling's sign-in saved after the failure was reported, before the probe settles on it: the probe settles on the sign-in now stored.
+  it("does not report unauthorized when a sibling's sign-in is saved after the refusal of the one this lease held was reported", async () => {
+    const SIBLING = "sibling-sign-in";
+    const warned: string[] = [];
+    // The failure is reported through the provisioning's own log line; from then on the store serves the sibling's sign-in.
+    const logger: typeof noopLogger = {
+      ...noopLogger,
+      warn: (message, fields) => {
+        warned.push(message);
+        mocks.siblingSave.signIn = SIBLING;
+        noopLogger.warn(message, fields);
+      },
+    };
+    mocks.hostTokenTable = new Map();
+    mocks.readHostPidMetadataMock.mockResolvedValue(localHostMetadata());
+    // authn refuses the first mint, sent on A, and the refresh of A; the sibling's sign-in is good.
+    const sentWith: string[] = [];
+    mocks.hostTokenMintMock.mockImplementation(
+      async (_authnBaseUrl: string, _hostId: string, signIn: string) => {
+        sentWith.push(signIn);
+        return sentWith.length === 1
+          ? { kind: "sign-in-rejected" }
+          : {
+              kind: "ok",
+              token: {
+                token: "host-token-on-sibling",
+                expiresAtMs: Date.now() + 3_600_000,
+              },
+            };
+      },
+    );
+    mocks.revalidateCurrentContextMock.mockResolvedValue("rejected");
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        // The dial asks for its host-only token: the mint runs for the host the socket was selected for.
+        capturedClientOptions().bearer("host-1");
+      }, 0);
+    };
+
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 5_000, progress: vi.fn(), logger }),
+    );
+
+    expect(
+      warned.filter(
+        (message) =>
+          message === "Host credential provisioning token mint refused",
+      ),
+    ).toHaveLength(1);
+    expect(mocks.providedLease.current?.getBearerToken()).toBe(SIBLING);
+    expect(sentWith).toEqual(["test-bearer-token", SIBLING]);
+    expect(outcome).not.toEqual<HostCredentialProvisionOutcome>({
+      kind: "unauthorized",
+    });
+    expectCleanTeardown();
+  }, 10_000);
+
+  // Evidence may wait; a verdict may not: a verdict the file's sign-in withdraws is no terminal effect.
+  it("goes on to a new lap on the sibling's sign-in when it is saved before the gate's first adopting read of a refused mint woke the lap", async () => {
+    const SIGN_IN_A = "test-bearer-token";
+    const SIBLING = "sibling-sign-in";
+    const sentWith: string[] = [];
+    const readReached = createDeferred<void>();
+    const readReleased = createDeferred<void>();
+    // The refusal's report wakes the lap; the adopting read that follows it is held.
+    const logger: typeof noopLogger = {
+      ...noopLogger,
+      warn: (message, fields) => {
+        if (message === "Host credential provisioning token mint refused")
+          mocks.adoptHold.current = {
+            reached: () => readReached.resolve(undefined),
+            release: readReleased.promise,
+          };
+        noopLogger.warn(message, fields);
+      },
+    };
+    mocks.hostTokenTable = new Map();
+    mocks.readHostPidMetadataMock.mockResolvedValue(localHostMetadata());
+    // authn refuses the first mint, sent on A, and the refresh of A.
+    mocks.hostTokenMintMock.mockImplementation(
+      async (_authnBaseUrl: string, _hostId: string, signIn: string) => {
+        sentWith.push(signIn);
+        return sentWith.length === 1
+          ? { kind: "sign-in-rejected" }
+          : {
+              kind: "ok",
+              token: {
+                token: "host-token-on-sibling",
+                expiresAtMs: Date.now() + 3_600_000,
+              },
+            };
+      },
+    );
+    mocks.revalidateCurrentContextMock.mockResolvedValue("rejected");
+    mocks.onSessionCreated = (_session, lapIndex): void => {
+      setTimeout(() => {
+        const options = capturedClientOptions();
+        // The dial asks for its host-only token: the mint runs for the host the socket was selected for.
+        options.bearer("host-1");
+        if (lapIndex === 1) return;
+        void vi
+          .waitFor(() => expect(sentWith).toHaveLength(2))
+          .then(() => options.onHostCredentialState("host-1", "active"));
+      }, 0);
+    };
+
+    const probe = provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 5_000, progress: vi.fn(), logger }),
+    );
+    const observed = probe.then(
+      (outcome) => ({ status: "resolved" as const, outcome }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+    await readReached.promise;
+    // The sibling's save lands inside the held read: the file and the lease are on its sign-in.
+    mocks.siblingSave.signIn = SIBLING;
+    mocks.providedLease.current?.rotate(SIBLING);
+    expect(mocks.providedLease.current?.getBearerToken()).toBe(SIBLING);
+    readReleased.resolve(undefined);
+
+    expect(await observed).toEqual({
+      status: "resolved",
+      outcome: { kind: "active", minted: false },
+    });
+    expect(sentWith).toEqual([SIGN_IN_A, SIBLING]);
+    expect(mocks.subscribeMock).toHaveBeenCalledTimes(2);
+    expectCleanTeardown();
+  }, 10_000);
+
+  // The guard for the case above: with no sibling's save, the refusal still stands and ends the probe at once.
+  it("ends unauthorized at the wake, with no new lap, when the sign-in a refused mint woke the lap on is still the one stored", async () => {
+    const SIGN_IN_A = "test-bearer-token";
+    const sentWith: string[] = [];
+    const deadlineMs = 5_000;
+    mocks.hostTokenTable = new Map();
+    mocks.readHostPidMetadataMock.mockResolvedValue(localHostMetadata());
+    mocks.hostTokenMintMock.mockImplementation(
+      async (_authnBaseUrl: string, _hostId: string, signIn: string) => {
+        sentWith.push(signIn);
+        return { kind: "sign-in-rejected" };
+      },
+    );
+    mocks.revalidateCurrentContextMock.mockResolvedValue("rejected");
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        // The dial asks for its host-only token: the mint runs for the host the socket was selected for.
+        capturedClientOptions().bearer("host-1");
+      }, 0);
+    };
+
+    const startedAt = Date.now();
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs, progress: vi.fn() }),
+    );
+
+    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+      kind: "unauthorized",
+    });
+    expect(Date.now() - startedAt).toBeLessThan(deadlineMs);
+    expect(sentWith).toEqual([SIGN_IN_A]);
+    expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
+    expectCleanTeardown();
+  }, 10_000);
+
+  // A verdict may not wait: a refusal reported once the gate has judged is judged before the next lap.
+  it("ends at once on a standing refusal reported after the gate answered a withdrawn one, without opening another lap", async () => {
+    const SIGN_IN_A = "test-bearer-token";
+    const SIBLING = "sibling-sign-in";
+    const deadlineMs = 2_000;
+    const sentWith: string[] = [];
+    const readReached = createDeferred<void>();
+    const readReleased = createDeferred<void>();
+    const secondReported = createDeferred<void>();
+    let reports = 0;
+    // The first report wakes the lap and arms the held read; the second is the standing refusal.
+    const logger: typeof noopLogger = {
+      ...noopLogger,
+      warn: (message, fields) => {
+        if (message === "Host credential provisioning token mint refused") {
+          reports += 1;
+          if (reports === 1)
+            mocks.adoptHold.current = {
+              reached: () => readReached.resolve(undefined),
+              release: readReleased.promise,
+            };
+          else secondReported.resolve(undefined);
+        }
+        noopLogger.warn(message, fields);
+      },
+    };
+    mocks.hostTokenTable = new Map();
+    mocks.readHostPidMetadataMock.mockResolvedValue(localHostMetadata());
+    // The first mint, on A, is refused with its refresh; the next, on the sibling's sign-in, is a refusal that stands.
+    mocks.hostTokenMintMock.mockImplementation(
+      async (_authnBaseUrl: string, _hostId: string, signIn: string) => {
+        sentWith.push(signIn);
+        return sentWith.length === 1
+          ? { kind: "sign-in-rejected" }
+          : { kind: "not-a-member" };
+      },
+    );
+    mocks.revalidateCurrentContextMock.mockResolvedValue("rejected");
+    mocks.onSessionCreated = (_session, lapIndex): void => {
+      // Only the first lap's dial asks; a later lap has nothing to say.
+      if (lapIndex !== 1) return;
+      setTimeout(() => {
+        // The dial asks for its host-only token: the mint runs for the host the socket was selected for.
+        capturedClientOptions().bearer("host-1");
+      }, 0);
+    };
+    // The gate has judged the first refusal withdrawn; before the loop gets that answer, a second mint is refused.
+    mocks.gateJudged.after = async () => {
+      capturedClientOptions().bearer("host-1");
+      await secondReported.promise;
+    };
+
+    const startedAt = Date.now();
+    const probe = provisionInstalledHostCredential(
+      makeOptions({ deadlineMs, progress: vi.fn(), logger }),
+    );
+    await readReached.promise;
+    // The sibling's save lands inside the gate's held read: the first gate answers null.
+    mocks.siblingSave.signIn = SIBLING;
+    mocks.providedLease.current?.rotate(SIBLING);
+    expect(mocks.providedLease.current?.getBearerToken()).toBe(SIBLING);
+    readReleased.resolve(undefined);
+
+    const outcome = await probe;
+
+    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+      kind: "error",
+      message: NOT_A_MEMBER_MESSAGE,
+    });
+    expect(mocks.subscribeMock).toHaveBeenCalledTimes(1);
+    expect(Date.now() - startedAt).toBeLessThan(deadlineMs);
+    expect(sentWith).toEqual([SIGN_IN_A, SIBLING]);
+    expectCleanTeardown();
+  }, 10_000);
+
   it("reports a refused mint when a fatal close follows it", async () => {
     const mint = createDeferred<{
       readonly kind: "not-a-member";
@@ -2390,6 +2918,8 @@ describe("provisionInstalledHostCredential", () => {
     mocks.mintFlowMock.mockImplementationOnce(
       async (): Promise<HostCredentialMintOutcome> => {
         const options = capturedMintFlowOptions();
+        // The real flow reads the sign-in it sends before authn can answer 401.
+        options.bearer();
         if (options.onUnauthorized !== null) {
           options.onUnauthorized();
         }
@@ -2428,6 +2958,8 @@ describe("provisionInstalledHostCredential", () => {
     mocks.mintFlowMock.mockImplementationOnce(
       async (): Promise<HostCredentialMintOutcome> => {
         const options = capturedMintFlowOptions();
+        // The real flow reads the sign-in it sends before authn can answer 401.
+        options.bearer();
         if (options.onUnauthorized !== null) {
           options.onUnauthorized();
         }

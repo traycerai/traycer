@@ -25,6 +25,7 @@ import {
   REQUEST_ID,
   userRow,
 } from "./bot-test-support";
+import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 
 /**
  * Each command here runs its real code over the real stream client, against a
@@ -33,7 +34,9 @@ import {
  * finding its credential; after the first `open` it is a drop.
  */
 
-const USER_ID = "pre-open-user";
+// The person this case signs in as, one no earlier case used: the process-scope
+// judge of a sign-in is kept per person.
+let USER_ID = nextCasePerson().userId;
 const SIGN_IN = "pre-open-sign-in";
 const HELD_TOKEN = "pre-open-held-host-token";
 const WAIT = { timeout: 2_000, interval: 10 };
@@ -184,9 +187,24 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
   return {
     ...actual,
     createCliCredentialsStore: () => ({ dispose: () => undefined }),
-    createStoreBackedRevalidator: () => ({
+    createStoreBackedRevalidator: ({
+      lease,
+    }: {
+      readonly lease: { getBearerToken(): string };
+    }) => ({
       revalidateCurrentContext: async () => harness.state.refresh,
-      rotateSignIn: async () => harness.state.refresh,
+      adoptStoredSignIn: async () => undefined,
+      // The fake rotates no lease: a rotation it accepts installed the
+      // sign-in the lease holds, which the next mint is sent with.
+      rotateSignIn: async () => ({
+        outcome: harness.state.refresh,
+        installed:
+          harness.state.refresh === "rotated" ? lease.getBearerToken() : null,
+        refused:
+          harness.state.refresh === "rejected" ? lease.getBearerToken() : null,
+        accepted:
+          harness.state.refresh === "rotated" ? lease.getBearerToken() : null,
+      }),
     }),
   };
 });
@@ -240,6 +258,7 @@ type Socket = InstanceType<typeof harness.ScriptSocket>;
 let hostCount = 0;
 
 beforeEach(() => {
+  USER_ID = nextCasePerson().userId;
   vi.useFakeTimers();
   harness.sockets.splice(0);
   harness.state.hostTokenTable = new Map();

@@ -22,6 +22,9 @@ import { NO_ISSUED_HOST_TOKEN_ERA } from "../../ipc-contracts/host-token-types";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
 import { createDesktopHostTokenSource } from "../desktop-host-tokens";
 
+/** A sign-in key as main reports it: the lowercase hex SHA-256 of a sign-in. */
+const FIXED_SIGN_IN_KEY = "a".repeat(64);
+
 const USER_ID = "user-a";
 const HOST_ID = "computer-a";
 const HOST_TOKEN = { token: "host-token", expiresAtMs: 10_000 };
@@ -56,10 +59,13 @@ function bridgeFixture(): {
   let listener: ((change: HostTokenBridgeChange) => void) | null = null;
   const bridge: HostTokensBridgeSurface = {
     era: () => mainEra,
+    signIn: () => FIXED_SIGN_IN_KEY,
     obtain: async () => ({
       outcome: { kind: "ok", token: HOST_TOKEN },
       era: mainEra,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     }),
     renew: async () => ({ renewal: { kind: "already-current" }, era: mainEra }),
     adopt: async () => ({ era: mainEra, kept: true }),
@@ -95,11 +101,14 @@ describe("desktop host-token source eras", () => {
       outcome: HostTokenMintOutcome;
       era: number;
       held: boolean;
+      recorded: boolean;
+      signIn: string | null;
     }>();
     let obtainCalls = 0;
     let mainEra = 0;
     const bridge: HostTokensBridgeSurface = {
       era: () => mainEra,
+      signIn: () => FIXED_SIGN_IN_KEY,
       obtain: () => {
         obtainCalls += 1;
         return answer.promise;
@@ -130,6 +139,8 @@ describe("desktop host-token source eras", () => {
       },
       era: 0,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     });
 
     await expect(pending).resolves.toEqual({ kind: "superseded" });
@@ -143,10 +154,13 @@ describe("desktop host-token source eras", () => {
     let mainEra = 0;
     const bridge: HostTokensBridgeSurface = {
       era: () => mainEra,
+      signIn: () => FIXED_SIGN_IN_KEY,
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: mainEra,
         held: false,
+        recorded: false,
+        signIn: FIXED_SIGN_IN_KEY,
       }),
       renew: () => answer.promise,
       adopt: async () => ({ era: mainEra, kept: true }),
@@ -172,6 +186,8 @@ describe("desktop host-token source eras", () => {
       outcome: HostTokenMintOutcome;
       era: number;
       held: boolean;
+      recorded: boolean;
+      signIn: string | null;
     }>();
     const { bridge, emit, setEra } = bridgeFixture();
     setEra(1);
@@ -194,6 +210,8 @@ describe("desktop host-token source eras", () => {
       outcome: { kind: "unavailable", detail: "authn answered HTTP 503" },
       era: 1,
       held: false,
+      recorded: false,
+      signIn: FIXED_SIGN_IN_KEY,
     });
 
     await expect(pending).resolves.toEqual({ kind: "superseded" });
@@ -204,6 +222,8 @@ describe("desktop host-token source eras", () => {
       outcome: HostTokenMintOutcome;
       era: number;
       held: boolean;
+      recorded: boolean;
+      signIn: string | null;
     }>();
     const { bridge, emit, setEra } = bridgeFixture();
     setEra(1);
@@ -229,6 +249,8 @@ describe("desktop host-token source eras", () => {
       },
       era: 1,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     });
 
     await expect(pending).resolves.toEqual({ kind: "superseded" });
@@ -400,6 +422,8 @@ describe("desktop host-token source eras", () => {
           outcome: { kind: "ok", token: HOST_TOKEN },
           era: 0,
           held: true,
+          recorded: true,
+          signIn: FIXED_SIGN_IN_KEY,
         };
       });
       const tokens = createDesktopHostTokenSource(bridge);
@@ -423,6 +447,8 @@ describe("desktop host-token source eras", () => {
         outcome: { kind: "ok", token: HOST_TOKEN },
         era,
         held: true,
+        recorded: true,
+        signIn: FIXED_SIGN_IN_KEY,
       }));
       const tokens = createDesktopHostTokenSource(bridge);
 
@@ -620,24 +646,28 @@ describe("desktop host-token source across windows asking for different host pro
    * One window's bridge into `main`, as the auth IPC makes it: an ask crosses
    * with the process its window observed, and main asks its mint with that.
    */
-  function bridgeInto(main: HostTokenSource): HostTokensBridgeSurface {
+  function bridgeInto(
+    main: HostTokenSource,
+    observedNow: () => string | null,
+  ): HostTokensBridgeSurface {
     return {
       era: (userId) => main.era(userId),
+      signIn: (userId) => main.signInKey(userId),
       obtain: async (userId, hostId, fresh, expectedEra, owner) => {
         const asked: unknown = owner;
         const observed =
           typeof asked === "object" && asked !== null
             ? Reflect.get(asked, "observed")
             : undefined;
+        // Main's own owner object: its records are keyed by that identity.
+        const askOwner =
+          typeof observed === "string" ? { hostId, observed } : null;
         const outcome =
           main.era(userId) === expectedEra
             ? await main.obtain(userId, hostId, fresh, {
                 signal: null,
-                ...(typeof observed === "string"
-                  ? {
-                      owner: { hostId, observed },
-                      observedNow: () => observed,
-                    }
+                ...(askOwner !== null && typeof observed === "string"
+                  ? { owner: askOwner, observedNow }
                   : { owner: null }),
               })
             : ({ kind: "superseded" } satisfies HostTokenMintOutcome);
@@ -645,6 +675,11 @@ describe("desktop host-token source across windows asking for different host pro
           outcome,
           era: main.era(userId),
           held: outcome.kind === "ok",
+          recorded:
+            askOwner !== null &&
+            (outcome.kind === "ok" ||
+              main.lastFailureOf(userId, askOwner) === outcome.kind),
+          signIn: main.signInKey(userId),
         };
       },
       renew: async (userId, hostIds, expectedEra) => ({
@@ -673,7 +708,7 @@ describe("desktop host-token source across windows asking for different host pro
     };
   }
 
-  it("makes main mint for each window's own process, and tells each window its own outcome", async () => {
+  it("makes main mint for each current process and refuses a stale window against one shared observation", async () => {
     const answers = [
       deferred<HostTokenMintOutcome>(),
       deferred<HostTokenMintOutcome>(),
@@ -682,35 +717,51 @@ describe("desktop host-token source across windows asking for different host pro
     const main = createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
       mint: () => {
-        const own = answers[mintRequests];
         mintRequests += 1;
+        const own = answers[mintRequests - 1];
+        if (own === undefined) throw new Error("unexpected mint request");
         return own.promise;
       },
-      signIn: (userId) => (userId === USER_ID ? "sign-in-token" : null),
+      signIn: (userId) =>
+        userId === USER_ID
+          ? `header.${Buffer.from(JSON.stringify({ exp: 2_000_000 })).toString("base64url")}.signature`
+          : null,
       now: () => Date.now(),
     });
+    let mainObserved = "100";
+    const observedNow = (): string => mainObserved;
     const hostsA = createReleasedHostMemory();
     hostsA.observeInstance(HOST_ID, "100");
     const ownerA = hostsA.currentInstance(HOST_ID);
     const hostsB = createReleasedHostMemory();
     hostsB.observeInstance(HOST_ID, "200");
     const ownerB = hostsB.currentInstance(HOST_ID);
-    const windowA = createDesktopHostTokenSource(bridgeInto(main));
-    const windowB = createDesktopHostTokenSource(bridgeInto(main));
+    const windowA = createDesktopHostTokenSource(bridgeInto(main, observedNow));
+    const windowB = createDesktopHostTokenSource(bridgeInto(main, observedNow));
 
     const askA = windowA.obtain(USER_ID, HOST_ID, true, {
       signal: null,
       owner: ownerA,
-      observedNow: () => ownerA.observed,
+      observedNow,
     });
     await vi.waitFor(() => expect(mintRequests).toBe(1));
+    mainObserved = "200";
     const askB = windowB.obtain(USER_ID, HOST_ID, true, {
       signal: null,
       owner: ownerB,
-      observedNow: () => ownerB.observed,
+      observedNow,
     });
-    // Window A's ask is still held: window B's ask is not its answer.
     await vi.waitFor(() => expect(mintRequests).toBe(2));
+    const staleWindow = createDesktopHostTokenSource(
+      bridgeInto(main, observedNow),
+    );
+    const staleAsk = staleWindow.obtain(USER_ID, HOST_ID, true, {
+      signal: null,
+      owner: ownerA,
+      observedNow,
+    });
+    await expect(staleAsk).resolves.toEqual({ kind: "process-replaced" });
+    expect(mintRequests).toBe(2);
 
     answers[0].resolve({ kind: "not-admitted" });
     answers[1].resolve({ kind: "ok", token: HOST_TOKEN });
@@ -742,6 +793,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
     outcome: HostTokenMintOutcome;
     era: number;
     held: boolean;
+    recorded: boolean;
+    signIn: string | null;
   };
 
   /** A window already holding `REFUSED`, whose next ask to main is held. */
@@ -751,6 +804,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
       outcome: { kind: "ok", token: REFUSED },
       era: 0,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     }));
     const tokens = createDesktopHostTokenSource(rig.bridge);
     await tokens.obtain(USER_ID, HOST_ID, false, {
@@ -771,6 +826,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
     outcome: { kind: "ok", token: REPLACEMENT },
     era: 0,
     held: true,
+    recorded: true,
+    signIn: FIXED_SIGN_IN_KEY,
   };
 
   it("replaces the refused cached token with the one main's change event announces, issued a second earlier, then takes the reply", async () => {
@@ -830,6 +887,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
       outcome: { kind: "ok", token: OLDER },
       era: 0,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     });
     await asking;
 
@@ -843,6 +902,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
       outcome: { kind: "ok", token: NEWER },
       era: 0,
       held: false,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     }));
     const tokens = createDesktopHostTokenSource(bridge);
 
@@ -859,6 +920,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
       outcome: { kind: "ok", token: NEWER },
       era: 0,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     }));
     const tokens = createDesktopHostTokenSource(bridge);
     await tokens.obtain(USER_ID, HOST_ID, true, { signal: null, owner: null });
@@ -882,6 +945,8 @@ describe("desktop host-token source ordering by the second authn issued each tok
       outcome: { kind: "ok", token: NEWER },
       era: 0,
       held: true,
+      recorded: true,
+      signIn: FIXED_SIGN_IN_KEY,
     }));
     const tokens = createDesktopHostTokenSource(bridge);
     await tokens.obtain(USER_ID, HOST_ID, true, { signal: null, owner: null });
@@ -895,4 +960,37 @@ describe("desktop host-token source ordering by the second authn issued each tok
 
     expect(tokens.current(USER_ID, HOST_ID)).toEqual(NEWER);
   });
+});
+
+describe("a window records a refused mint only when main kept it under main's current sign-in", () => {
+  it.each([
+    { name: "kept", recorded: true, failure: "sign-in-rejected" },
+    { name: "not kept", recorded: false, failure: null },
+  ])(
+    "answers lastFailureOf for the refusal main says it $name",
+    async ({ recorded, failure }) => {
+      const { bridge } = bridgeFixture();
+      Reflect.set(bridge, "obtain", async () => ({
+        outcome: { kind: "sign-in-rejected" },
+        era: 0,
+        held: false,
+        recorded,
+        signIn: FIXED_SIGN_IN_KEY,
+      }));
+      const tokens = createDesktopHostTokenSource(bridge);
+      const hosts = createReleasedHostMemory();
+      hosts.observeInstance(HOST_ID, "100");
+      const owner = hosts.currentInstance(HOST_ID);
+
+      await expect(
+        tokens.obtain(USER_ID, HOST_ID, true, {
+          signal: null,
+          owner,
+          observedNow: () => owner.observed,
+        }),
+      ).resolves.toEqual({ kind: "sign-in-rejected" });
+
+      expect(tokens.lastFailureOf(USER_ID, owner)).toBe(failure);
+    },
+  );
 });

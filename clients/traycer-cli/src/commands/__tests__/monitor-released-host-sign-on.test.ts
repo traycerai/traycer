@@ -1,13 +1,29 @@
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nameReason } from "../../internal/__tests__/released-memory-test-support";
 import { buildProgramWithAgentRoles } from "../../index";
+import {
+  SIGN_OUT_ARMS,
+  standSignOutArm,
+} from "../../internal/__tests__/sign-out-arms-test-support";
+import { completeCredentialsReserve } from "../../internal/__tests__/credentials-reserve-test-support";
+import type { AuthTokenRefreshResult } from "../../../../shared/auth/auth-validation";
+import type { Environment } from "../../runner/environment";
+import { createCliCredentialsStore } from "../../store/credentials-store";
 import { runMonitor } from "../monitor";
 import { CLI_ERROR_CODES } from "../../runner/errors";
+import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 
-const USER_ID = "monitor-test-user";
+// A person no earlier case used: the process-scope judge of a sign-in is kept per person, so
+// cases that share sign-in values stay apart by their person.
+let USER_ID = "";
 let hostCount = 0;
 
 /** A computer id no earlier test used: a named reason is remembered per computer for the whole process. */
@@ -20,6 +36,9 @@ const TEAM_REFUSAL = "the host has not admitted this sign-in";
 const WAIT = { timeout: 2_000, interval: 10 };
 /** When the proactive upkeep refreshes the sign-in, after the command starts (never before 60 s). */
 const UPKEEP_FIRES_AT_MS = 68_500;
+
+/** What the test queues in `refreshed` for authn refusing the refresh. */
+const REFRESH_REJECTED = "refresh-rejected";
 
 const monitorHarness = vi.hoisted(() => {
   class ScriptSocket {
@@ -91,6 +110,36 @@ const monitorHarness = vi.hoisted(() => {
       realRevalidator: false,
       /** What the scripted credentials store answered each `rotate`, in order: the first is a sibling's pair adopted, later ones refresh. */
       rotations: [] as string[],
+      /** What the scripted credentials store reads: the pair its last `rotate` answered, `null` before one. */
+      scriptedFile: null as StoredCredentials | null,
+      /** The command's proactive upkeep, as its scheduler was given it: run when a test chooses, not at its own time. */
+      upkeep: null as (() => Promise<unknown>) | null,
+      /** The stored sign-in the command holds, as its revalidator was given it. */
+      lease: null as MutableBearerLease | null,
+      /** When set, the credentials store is the real one, over the file at `credentialsPath`. */
+      credentialsPath: "",
+      /** The sign-ins authn's refresh hands out to the real store, in the order asked; `REFRESH_REJECTED` is its refusal. */
+      refreshed: [] as string[],
+      /** When set, the real store's rotations and reads in flight are kept here until they settle. */
+      storeWork: null as Set<Promise<unknown>> | null,
+      /** When set, a real rotation is held after its locked result, until the test releases it. */
+      rotationHold: null as {
+        readonly reached: () => void;
+        readonly release: Promise<void>;
+      } | null,
+      /** When set, the next adopting read of the scripted revalidator is held until the test releases it; one read takes it. */
+      adoptHold: null as {
+        /** Adopting reads let through before the one held. */
+        skip: number;
+        readonly reached: () => void;
+        readonly release: Promise<void>;
+      } | null,
+      /** Set once the monitor's stream recovery has returned its answer to the monitor. */
+      recovered: false,
+      /** Run by the next adopting read of the scripted revalidator after `recovered`: the monitor's own, before it judges the exit. */
+      afterRecovery: null as
+        | ((lease: MutableBearerLease) => Promise<void>)
+        | null,
       /** What refreshing the stored sign-in answers. */
       refresh: "network-error" as "network-error" | "rotated" | "rejected",
       /** What authn answers a host-token mint with. */
@@ -166,37 +215,224 @@ vi.mock("../../host/pid-metadata", async (importOriginal) => {
   };
 });
 
+vi.mock(
+  "../../../../shared/auth/token-refresh-scheduler",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../../shared/auth/token-refresh-scheduler")
+      >();
+    return {
+      ...actual,
+      createProactiveRefreshScheduler: <THandle>(
+        options: Parameters<
+          typeof actual.createProactiveRefreshScheduler<THandle>
+        >[0],
+      ) => {
+        monitorHarness.state.upkeep = options.revalidate;
+        return actual.createProactiveRefreshScheduler(options);
+      },
+    };
+  },
+);
+
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return {
+    ...actual,
+    cliCredentialsPath: (environment: Environment): string =>
+      monitorHarness.state.credentialsPath === ""
+        ? actual.cliCredentialsPath(environment)
+        : monitorHarness.state.credentialsPath,
+  };
+});
+
+vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../../../shared/auth/auth-validation")
+    >();
+  return {
+    ...actual,
+    refreshOnceAbortable: async (
+      args: Parameters<typeof actual.refreshOnceAbortable>[0],
+    ): Promise<AuthTokenRefreshResult> => {
+      if (monitorHarness.state.credentialsPath === "")
+        return actual.refreshOnceAbortable(args);
+      const token = monitorHarness.state.refreshed.shift();
+      if (token === undefined)
+        throw new Error("authn was asked for a refresh no test expected");
+      if (token === REFRESH_REJECTED)
+        return {
+          kind: "rejected",
+          rejection: { kind: "credential", revocation: null },
+        };
+      return { kind: "refreshed", token, refreshToken: `rt-${token}` };
+    },
+  };
+});
+
 vi.mock("../../store/credentials-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../store/credentials-store")>();
+  const { MutableBearerLease: Lease } =
+    await import("@traycer-clients/shared/auth/bearer-source");
   return {
     ...actual,
-    createCliCredentialsStore: () => ({
-      dispose: () => undefined,
-      rotate: async () => {
-        const adopted =
-          monitorHarness.state.rotations.length === 0 &&
-          monitorHarness.state.firstRotation === "superseded";
-        monitorHarness.state.rotations.push(adopted ? "superseded" : "applied");
+    createCliCredentialsStore: () => {
+      if (monitorHarness.state.credentialsPath === "")
         return {
-          outcome: adopted ? "superseded" : "applied",
-          credentials: {
-            token: adopted
+          dispose: () => undefined,
+          rotate: async () => {
+            const adopted =
+              monitorHarness.state.rotations.length === 0 &&
+              monitorHarness.state.firstRotation === "superseded";
+            monitorHarness.state.rotations.push(
+              adopted ? "superseded" : "applied",
+            );
+            const token = adopted
               ? "adopted-expired-token"
-              : monitorHarness.state.refreshedSignIn,
+              : monitorHarness.state.refreshedSignIn;
+            monitorHarness.state.scriptedFile = {
+              token,
+              refreshToken: `rt-${token}`,
+              savedAt: "2026-01-01T00:00:00.000Z",
+              user: { id: USER_ID, email: "user@example.test", name: "User" },
+            };
+            return {
+              outcome: adopted ? "superseded" : "applied",
+              credentials: { token },
+            };
           },
+          read: async () => monitorHarness.state.scriptedFile,
         };
-      },
-    }),
+      const actualStore = actual.createCliCredentialsStore();
+      const work = monitorHarness.state.storeWork;
+      const inFlight = <T>(promise: Promise<T>): Promise<T> => {
+        if (work === null) return promise;
+        work.add(promise);
+        const settled = (): void => {
+          work.delete(promise);
+        };
+        promise.then(settled, settled);
+        return promise;
+      };
+      const real = {
+        ...actualStore,
+        rotate: (args: Parameters<typeof actualStore.rotate>[0]) =>
+          inFlight(actualStore.rotate(args)),
+        read: () => inFlight(actualStore.read()),
+      };
+      const hold = monitorHarness.state.rotationHold;
+      return hold === null
+        ? real
+        : {
+            ...real,
+            rotate: async (args: Parameters<typeof real.rotate>[0]) => {
+              const result = await real.rotate(args);
+              hold.reached();
+              await hold.release;
+              return result;
+            },
+          };
+    },
     createStoreBackedRevalidator: (
       args: Parameters<typeof actual.createStoreBackedRevalidator>[0],
-    ) =>
-      monitorHarness.state.realRevalidator
+    ) => {
+      if (args.lease instanceof Lease) monitorHarness.state.lease = args.lease;
+      return monitorHarness.state.realRevalidator
         ? actual.createStoreBackedRevalidator(args)
         : {
             revalidateCurrentContext: async () => monitorHarness.state.refresh,
-            rotateSignIn: async () => monitorHarness.state.refresh,
+            adoptStoredSignIn: async () => {
+              const after = monitorHarness.state.afterRecovery;
+              if (
+                after !== null &&
+                monitorHarness.state.recovered &&
+                args.lease instanceof Lease
+              ) {
+                monitorHarness.state.afterRecovery = null;
+                await after(args.lease);
+                return;
+              }
+              const hold = monitorHarness.state.adoptHold;
+              if (hold === null) return;
+              if (hold.skip > 0) {
+                hold.skip -= 1;
+                return;
+              }
+              monitorHarness.state.adoptHold = null;
+              hold.reached();
+              await hold.release;
+            },
+            // A rotation it accepts installs a distinct sign-in, which the next mint is sent with.
+            rotateSignIn: async () => {
+              const outcome = monitorHarness.state.refresh;
+              if (outcome === "rotated") {
+                const installed = `${args.lease.getBearerToken()}+rotated`;
+                if (args.lease instanceof Lease) args.lease.rotate(installed);
+                return {
+                  outcome,
+                  installed,
+                  refused: null,
+                  accepted: installed,
+                };
+              }
+              if (outcome === "rejected")
+                return {
+                  outcome,
+                  installed: null,
+                  refused: args.lease.getBearerToken(),
+                  accepted: null,
+                };
+              return {
+                outcome,
+                installed: null,
+                refused: null,
+                accepted: null,
+              };
+            },
+          };
+    },
+  };
+});
+
+// The stream recovery the monitor asks, observed: `recovered` says it has returned its answer, so a test
+// can act in the monitor's own adopting read that comes after it.
+vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-host-tokens")>();
+  return {
+    ...actual,
+    acquireCliSignIn: async (
+      ...args: Parameters<typeof actual.acquireCliSignIn>
+    ) => {
+      const handle = await actual.acquireCliSignIn(...args);
+      const tokens = handle.tokens;
+      return {
+        ...handle,
+        tokens: {
+          ...tokens,
+          streamRecovery: (hostId: string) => {
+            const recovery = tokens.streamRecovery(hostId);
+            return {
+              ...recovery,
+              revalidateRefused: async (
+                refusal: Parameters<typeof recovery.revalidateRefused>[0],
+                stillWanted: Parameters<typeof recovery.revalidateRefused>[1],
+              ) => {
+                const outcome = await recovery.revalidateRefused(
+                  refusal,
+                  stillWanted,
+                );
+                monitorHarness.state.recovered = true;
+                return outcome;
+              },
+            };
           },
+        },
+      };
+    },
   };
 });
 
@@ -411,6 +647,11 @@ beforeEach(() => {
   monitorHarness.state.grants = 0;
   monitorHarness.state.refresh = "network-error";
   monitorHarness.state.realRevalidator = false;
+  monitorHarness.state.lease = null;
+  monitorHarness.state.upkeep = null;
+  monitorHarness.state.credentialsPath = "";
+  monitorHarness.state.refreshed.splice(0);
+  monitorHarness.state.storeWork = null;
   monitorHarness.state.rotations.splice(0);
   monitorHarness.state.signIn = SIGN_IN;
   monitorHarness.state.firstRotation = "superseded";
@@ -418,6 +659,11 @@ beforeEach(() => {
   monitorHarness.state.pid = 1;
   monitorHarness.state.startedAt = "2026-01-01T00:00:00.000Z";
   monitorHarness.state.hostId = nextHostId();
+  USER_ID = nextCasePerson().userId;
+  monitorHarness.state.scriptedFile = null;
+  monitorHarness.state.adoptHold = null;
+  monitorHarness.state.recovered = false;
+  monitorHarness.state.afterRecovery = null;
   monitorHarness.state.grantResponse = () =>
     Promise.resolve(new Response("authn unavailable", { status: 503 }));
   processReleasedHosts.forgetAll();
@@ -1116,6 +1362,118 @@ describe("traycer monitor local released-host sign-in", () => {
       });
     });
 
+    /**
+     * Four laps, each a host-token refusal whose mint authn refuses (a known refusal), with the host
+     * replaced while the `skipReads + 1`th adopting read after that refusal is held, then released.
+     */
+    async function lapsWithHostReplacedInRead(
+      skipReads: number,
+    ): Promise<void> {
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      monitorHarness.state.refresh = "rotated";
+      const mints = holdMints();
+      startMonitor();
+      let answered = 0;
+      for (let attempt = 0; attempt < 4 && ended === null; attempt += 1) {
+        // Each lap's redial comes on the stream's own cadence: advance to it, answering what is asked.
+        for (
+          let step = 0;
+          step < 400 &&
+          ended === null &&
+          monitorHarness.sockets.length <= attempt;
+          step += 1
+        ) {
+          await vi.advanceTimersByTimeAsync(250);
+          if (monitorHarness.grantHosts.length > answered) {
+            mints.answer(answered, grantedToken(`fresh-${answered}`));
+            answered += 1;
+          }
+        }
+        if (ended !== null) break;
+        const socket = await socketAt(attempt);
+        await readOpen(socket);
+        socket.fireFrame(fatal("token_expired", "host token expired"));
+        await vi.waitFor(
+          () => expect(monitorHarness.grantHosts).toHaveLength(answered + 1),
+          WAIT,
+        );
+        // The refusal is the person's sign-in refused: its recovery reads the file first, held here.
+        let reachedHold = false;
+        let releaseHold = (): void => undefined;
+        monitorHarness.state.adoptHold = {
+          skip: skipReads,
+          reached: () => {
+            reachedHold = true;
+          },
+          release: new Promise<void>((resolve) => {
+            releaseHold = resolve;
+          }),
+        };
+        mints.answer(answered, new Response("rejected", { status: 401 }));
+        answered += 1;
+        // The recovery waits in its read, or (nothing to wait on) has gone on to ask again.
+        await vi.waitFor(
+          () =>
+            expect(
+              reachedHold || monitorHarness.grantHosts.length > answered,
+            ).toBe(true),
+          WAIT,
+        );
+        await replaceHostProcess();
+        releaseHold();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      for (let step = 0; step < 400 && ended === null; step += 1) {
+        await vi.advanceTimersByTimeAsync(250);
+        if (monitorHarness.grantHosts.length > answered) {
+          mints.answer(answered, grantedToken(`fresh-${answered}`));
+          answered += 1;
+        }
+      }
+
+      expect(ended?.error).toMatchObject({
+        message: expect.stringContaining("session rejected after 4 refreshes"),
+      });
+    }
+
+    it("ends on the refresh bound after the same laps when the host is replaced in the tracker's read after each known refusal (owner-mismatch path)", async () => {
+      await lapsWithHostReplacedInRead(0);
+    });
+
+    it("ends on the refresh bound after the same laps when the host is replaced in the recovery's own read after each counted known refusal (isCurrent re-check)", async () => {
+      await lapsWithHostReplacedInRead(1);
+    });
+
+    it("keeps retrying through four laps whose mints fail with an outage, and does not end on the refresh bound", async () => {
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      const mints = holdMints();
+      startMonitor();
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        // Each lap's redial comes on the stream's own cadence, which grows: advance to it.
+        for (
+          let step = 0;
+          step < 400 && monitorHarness.sockets.length <= attempt;
+          step += 1
+        ) {
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        const socket = await socketAt(attempt);
+        await readOpen(socket);
+        socket.fireFrame(fatal("token_expired", "host token expired"));
+        await vi.waitFor(
+          () => expect(monitorHarness.grantHosts).toHaveLength(attempt + 1),
+          WAIT,
+        );
+        // The process is the same one: only authn is unreachable.
+        mints.answer(attempt, new Response("unavailable", { status: 503 }));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(ended).toBeNull();
+      expect(await outcomeOf()).toBe("running");
+      expect(monitorHarness.exits).toEqual([]);
+    });
+
     it("ends for a replaced process when the person's sign-in itself is rejected", async () => {
       holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
       monitorHarness.state.refresh = "rejected";
@@ -1131,6 +1489,23 @@ describe("traycer monitor local released-host sign-in", () => {
       await replaceHostProcess();
 
       mints.answer(0, new Response("rejected", { status: 401 }));
+
+      // The same recovery asks again for the replacement at once: its own authn request is refused too, and so is the refresh.
+      await vi.waitFor(
+        () => expect(monitorHarness.grantHosts).toHaveLength(2),
+        WAIT,
+      );
+      mints.answer(1, new Response("rejected", { status: 401 }));
+      // The lap lost to the replacement is counted and the monitor re-subscribes after its own retry delay.
+      await vi.advanceTimersByTimeAsync(5_000);
+      const replacement = await socketAt(1);
+      await readOpen(replacement);
+      replacement.fireFrame(fatal("token_expired", "host token expired"));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantHosts).toHaveLength(3),
+        WAIT,
+      );
+      mints.answer(2, new Response("rejected", { status: 401 }));
 
       await vi.waitFor(() => expect(ended).not.toBeNull(), WAIT);
       expect(ended?.error).toMatchObject({
@@ -1511,6 +1886,49 @@ describe("traycer monitor local released-host sign-in", () => {
       expect(monitorHarness.exits).toEqual([1]);
     });
 
+    it("redials on the sign-in a sibling saves before the monitor's fresh read, and prints no failure line, when authn refused the refresh of the sign-in a released host refused", async () => {
+      monitorHarness.state.refresh = "rejected";
+      startMonitorCommand();
+      const probe = await socketAt(0);
+      expect((await readOpen(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
+      probe.fireFrame(bareRefusal());
+      const signIn = await socketAt(1);
+      expect((await readOpen(signIn)).token).toBe(SIGN_IN);
+      // The adopting reads of the recovery that authn's refusal ends are let
+      // through; the monitor's own, the last, is held so a sibling's sign-in
+      // lands before it.
+      let reached = (): void => undefined;
+      const atMonitorsRead = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let release = (): void => undefined;
+      monitorHarness.state.adoptHold = {
+        skip: 2,
+        reached,
+        release: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      };
+
+      signIn.fireFrame(releasedRefusalWith(RELEASED_REASONS[0]));
+      await atMonitorsRead;
+      monitorHarness.state.lease?.rotate("sibling-sign-in");
+      release();
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(fatalLinesPrinted()).toEqual([]);
+      // The withdrawn verdict reopens a new stream, whose dial sequence on
+      // this machine's door opens with the host-only token probe; the sign-in
+      // goes only after that sequence's own refusal, bare as the released host's.
+      const reopened = await socketAt(2);
+      expect((await readOpen(reopened)).token).toBe(NO_HOST_TOKEN_PROBE);
+      reopened.fireFrame(bareRefusal());
+      const redial = await socketAt(3);
+      expect((await readOpen(redial)).token).toBe("sibling-sign-in");
+      expect(ended).toBeNull();
+      expect(monitorHarness.exits).toEqual([]);
+    });
+
     it("prints the session-expired line when authn refuses the first host-only mint after a released host refused the placeholder bare", async () => {
       monitorHarness.state.refresh = "rotated";
       const mint = holdMint();
@@ -1661,6 +2079,111 @@ describe("traycer monitor local released-host sign-in", () => {
     });
   });
 
+  describe("a verdict the monitor's own adopting read withdraws or outlives (P2, P5)", () => {
+    const SIBLING = "sibling-sign-in";
+
+    /** Host X's held token is refused as expired and its mint is held; returns the held mints. */
+    async function refuseHeldTokenOnX(): Promise<{
+      readonly answer: (index: number, response: Response) => void;
+    }> {
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      const mints = holdMints();
+      startMonitor();
+      const socket = await socketAt(0);
+      await readOpen(socket);
+      socket.fireFrame(fatal("token_expired", "host token expired"));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantHosts).toHaveLength(1),
+        WAIT,
+      );
+      return mints;
+    }
+
+    it("does not exit, and redials on the live sign-in, when the adopting read after a rejected verdict withdraws it", async () => {
+      monitorHarness.state.refresh = "rejected";
+      const mints = await refuseHeldTokenOnX();
+      // A sibling's sign-in lands in the monitor's own read, after the recovery answered "rejected".
+      monitorHarness.state.recovered = false;
+      monitorHarness.state.afterRecovery = async (lease) => {
+        lease.rotate(SIBLING);
+      };
+
+      mints.answer(0, new Response("rejected", { status: 401 }));
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(ended?.error).toBeUndefined();
+      expect(monitorHarness.exits).toEqual([]);
+      await socketAt(1);
+      expect(await outcomeOf()).toBe("running");
+    });
+
+    // A guard: a refusal tied to the host, not to the sign-in, ends with the host's door line when the sign-in is not rejected.
+    it("still ends with the host's door line on a final the host itself gave, though the sign-in is not rejected", async () => {
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      const mints = holdMints();
+      startMonitor();
+      const first = await socketAt(0);
+      await readOpen(first);
+      first.fireFrame(teamRefusal("not_admitted"));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantHosts).toHaveLength(1),
+        WAIT,
+      );
+      mints.answer(0, grantedToken("fresh-1"));
+      const second = await socketAt(1);
+      await readOpen(second);
+      second.fireFrame(teamRefusal("not_admitted"));
+
+      await vi.waitFor(() => expect(ended).not.toBeNull(), WAIT);
+      expect(ended?.error).toMatchObject({
+        message: "traycer monitor: host closed the stream: team admission",
+      });
+    });
+
+    it("never charges a host the monitor has left across its adopting read, and dials the new host before any bound", async () => {
+      // Host X's refresh budget fills through three laps, each on a process that is then replaced.
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      const mints = holdMints();
+      startMonitor();
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const socket = await socketAt(attempt);
+        await readOpen(socket);
+        socket.fireFrame(fatal("token_expired", "host token expired"));
+        await vi.waitFor(
+          () => expect(monitorHarness.grantHosts).toHaveLength(attempt + 1),
+          WAIT,
+        );
+        await replaceHostProcess();
+        mints.answer(attempt, grantedToken(`fresh-${attempt + 1}`));
+        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      // Lap 4: X's person-level refusal; in the monitor's own read the poll moves to host Y and a sibling's sign-in lands.
+      monitorHarness.state.refresh = "rejected";
+      const socket = await socketAt(3);
+      await readOpen(socket);
+      socket.fireFrame(fatal("token_expired", "host token expired"));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantHosts).toHaveLength(4),
+        WAIT,
+      );
+      const hostY = nextHostId();
+      monitorHarness.state.recovered = false;
+      monitorHarness.state.afterRecovery = async (lease) => {
+        monitorHarness.state.hostId = hostY;
+        await letPollRead();
+        lease.rotate(SIBLING);
+      };
+
+      mints.answer(3, new Response("rejected", { status: 401 }));
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(ended?.error).toBeUndefined();
+      expect(monitorHarness.exits).toEqual([]);
+      expect(await outcomeOf()).toBe("running");
+    });
+  });
+
   describe("a team host that refuses a non-member", () => {
     // A guard: the monitor's line for this refusal is the one c8b3e988 printed.
     it("ends at once with the c8b3e988 line when the refusal names membership_removed", async () => {
@@ -1770,6 +2293,401 @@ describe("traycer monitor local released-host sign-in", () => {
         exitCode: 1,
       });
     });
+  });
+
+  describe("a refusal of a sign-in another process has since saved over", () => {
+    const SIBLING_SIGN_IN = "sibling-sign-in";
+    const REFRESHED_SIGN_IN = "refreshed-token";
+    let workDir = "";
+
+    beforeEach(async () => {
+      workDir = await mkdtemp(join(tmpdir(), "traycer-monitor-sibling-"));
+      monitorHarness.state.credentialsPath = join(workDir, "credentials");
+      monitorHarness.state.realRevalidator = true;
+      // The reserve is filled under real timers: a store waiting for the file's lock polls on a clock the fake one would never advance.
+      vi.useRealTimers();
+      await completeCredentialsReserve(monitorHarness.state.credentialsPath);
+      vi.useFakeTimers();
+    });
+
+    afterEach(async () => {
+      await rm(workDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 50,
+      });
+    });
+
+    const credentialsOf = (token: string): StoredCredentials => ({
+      token,
+      refreshToken: `rt-${token}`,
+      savedAt: "2026-01-01T00:00:00.000Z",
+      user: { id: USER_ID, email: "user@example.test", name: "User" },
+    });
+
+    /** The file as it stood before the command started, saved by a handle that is then disposed. */
+    async function seedCredentials(token: string): Promise<void> {
+      const seeding = createCliCredentialsStore();
+      try {
+        await seeding.signIn(credentialsOf(token), false, null);
+      } finally {
+        seeding.dispose();
+      }
+    }
+
+    /** The command's own handle on the file holds what it last saved; this one is another process's. */
+    async function saveFromAnotherProcess(token: string): Promise<void> {
+      const otherProcess = createCliCredentialsStore();
+      try {
+        await otherProcess.signIn(credentialsOf(token), false, null);
+      } finally {
+        otherProcess.dispose();
+      }
+    }
+
+    function leaseSignIn(): string {
+      const lease = monitorHarness.state.lease;
+      if (lease === null) throw new Error("the command held no sign-in");
+      return lease.getBearerToken();
+    }
+
+    it("goes on with the sign-in on disk when the proactive upkeep's mint is refused after another process saved a newer one", async () => {
+      // The upkeep refreshes the sign-in and buys a token with the refreshed one.
+      const oldSignIn = expiredJwt(Date.now() + 60 * 60 * 1000);
+      const refreshed = expiredJwt(Date.now() + 8 * 60 * 60 * 1000);
+      monitorHarness.state.signIn = oldSignIn;
+      monitorHarness.state.refreshed.push(refreshed);
+      await seedCredentials(oldSignIn);
+      const mints = holdMints();
+      startMonitor();
+      await socketAt(0);
+      const upkeep = monitorHarness.state.upkeep;
+      if (upkeep === null) throw new Error("the command started no upkeep");
+      const upkeepRun = upkeep();
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns).toContain(refreshed),
+        WAIT,
+      );
+      const upkeepMint = monitorHarness.grantSignIns.indexOf(refreshed);
+
+      // Another process saves a newer sign-in while the upkeep's mint is out; this lease still holds the refreshed one.
+      await saveFromAnotherProcess(SIBLING_SIGN_IN);
+      expect(leaseSignIn()).toBe(refreshed);
+      mints.answer(upkeepMint, new Response("rejected", { status: 401 }));
+
+      // The command takes the sign-in on disk and asks again on it; nothing is judged.
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns.at(-1)).toBe(SIBLING_SIGN_IN),
+        WAIT,
+      );
+      expect(leaseSignIn()).toBe(SIBLING_SIGN_IN);
+      expect(await outcomeOf()).toBe("running");
+      expect(monitorHarness.state.refreshed).toEqual([]);
+      mints.answer(
+        monitorHarness.grantSignIns.length - 1,
+        grantedToken("fresh-on-sibling"),
+      );
+      await upkeepRun;
+      expect(await outcomeOf()).toBe("running");
+    });
+
+    it("goes on with the sign-in on disk when the retry after a rotation is refused after another process saved a newer one", async () => {
+      monitorHarness.state.refreshed.push(REFRESHED_SIGN_IN);
+      await seedCredentials(SIGN_IN);
+      const mints = holdMints();
+      startMonitor();
+      await socketAt(0);
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns).toEqual([SIGN_IN]),
+        WAIT,
+      );
+
+      // The first refusal rotates the sign-in under the lock and the retry goes out on the rotated one.
+      mints.answer(0, new Response("rejected", { status: 401 }));
+      await vi.waitFor(
+        () =>
+          expect(monitorHarness.grantSignIns).toEqual([
+            SIGN_IN,
+            REFRESHED_SIGN_IN,
+          ]),
+        WAIT,
+      );
+      // Another process saves a newer sign-in while the retry is out; this lease still holds the rotated one.
+      await saveFromAnotherProcess(SIBLING_SIGN_IN);
+      expect(leaseSignIn()).toBe(REFRESHED_SIGN_IN);
+      mints.answer(1, new Response("rejected", { status: 401 }));
+
+      await vi.waitFor(
+        () =>
+          expect(monitorHarness.grantSignIns).toEqual([
+            SIGN_IN,
+            REFRESHED_SIGN_IN,
+            SIBLING_SIGN_IN,
+          ]),
+        WAIT,
+      );
+      expect(leaseSignIn()).toBe(SIBLING_SIGN_IN);
+      expect(await outcomeOf()).toBe("running");
+      expect(monitorHarness.state.refreshed).toEqual([]);
+      mints.answer(2, grantedToken("fresh-on-sibling"));
+      expect(await outcomeOf()).toBe("running");
+    });
+
+    it("goes on with the sign-in on disk when the stream recovery's retry after a rotation is refused after another process saved a newer one", async () => {
+      // The host refuses the held token as expired: the stream's bounded recovery mints a fresh one.
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      monitorHarness.state.refreshed.push(REFRESHED_SIGN_IN);
+      await seedCredentials(SIGN_IN);
+      const mints = holdMints();
+      startMonitor();
+      const socket = await socketAt(0);
+      expect((await readOpen(socket)).token).toBe("held-token");
+      socket.fireFrame(fatal("token_expired", "host token expired"));
+
+      // The first mint is refused; the recovery rotates under the lock and retries on the rotated sign-in.
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns).toEqual([SIGN_IN]),
+        WAIT,
+      );
+      mints.answer(0, new Response("rejected", { status: 401 }));
+      await vi.waitFor(
+        () =>
+          expect(monitorHarness.grantSignIns).toEqual([
+            SIGN_IN,
+            REFRESHED_SIGN_IN,
+          ]),
+        WAIT,
+      );
+      // Another process saves a newer sign-in while the retry is out, and the retry is refused.
+      await saveFromAnotherProcess(SIBLING_SIGN_IN);
+      mints.answer(1, new Response("rejected", { status: 401 }));
+
+      // The recovery is not answered "rejected": it mints on the sign-in on disk, and the monitor runs on.
+      await vi.waitFor(
+        () =>
+          expect(monitorHarness.grantSignIns).toEqual([
+            SIGN_IN,
+            REFRESHED_SIGN_IN,
+            SIBLING_SIGN_IN,
+          ]),
+        WAIT,
+      );
+      expect(leaseSignIn()).toBe(SIBLING_SIGN_IN);
+      expect(await outcomeOf()).toBe("running");
+      expect(monitorHarness.state.refreshed).toEqual([]);
+      mints.answer(2, grantedToken("fresh-on-sibling"));
+      expect(await outcomeOf()).toBe("running");
+    });
+
+    it("goes on with the host token the upkeep bought when the recovery's retry on the rotated sign-in is refused after the upkeep moved the sign-in on", async () => {
+      const signInA = expiredJwt(Date.now() + 60 * 60 * 1000);
+      const signInB = expiredJwt(Date.now() + 2 * 60 * 60 * 1000);
+      const signInC = expiredJwt(Date.now() + 3 * 60 * 60 * 1000);
+      monitorHarness.state.signIn = signInA;
+      monitorHarness.state.refreshed.push(signInB, signInC);
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      await seedCredentials(signInA);
+      const mints = holdMints();
+      startMonitor();
+      const socket = await socketAt(0);
+      expect((await readOpen(socket)).token).toBe("held-token");
+      // The host refuses the held token as expired: the recovery's mint on A is refused, it rotates to B and retries on B, held.
+      socket.fireFrame(fatal("token_expired", "host token expired"));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns).toEqual([signInA]),
+        WAIT,
+      );
+      mints.answer(0, new Response("rejected", { status: 401 }));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns).toEqual([signInA, signInB]),
+        WAIT,
+      );
+
+      // The upkeep advances the sign-in to C and buys a token with it: a newer mint for the same host process, which does not join B's.
+      const upkeep = monitorHarness.state.upkeep;
+      if (upkeep === null) throw new Error("the command started no upkeep");
+      const upkeepRun = upkeep();
+      await vi.waitFor(
+        () =>
+          expect(monitorHarness.grantSignIns).toEqual([
+            signInA,
+            signInB,
+            signInC,
+          ]),
+        WAIT,
+      );
+      mints.answer(2, grantedToken("host-token-c"));
+      await upkeepRun;
+
+      // B's 401 arrives, outlived by the upkeep's mint: nothing is judged or reported, and the monitor goes on with C's token.
+      mints.answer(1, new Response("rejected", { status: 401 }));
+      expect(await outcomeOf()).toBe("running");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await outcomeOf()).toBe("running");
+      expect(
+        monitorHarness.state.hostTokenTable
+          .get(USER_ID)
+          ?.get(monitorHarness.state.hostId)?.token,
+      ).toBe("host-token-c");
+      expect(monitorHarness.state.refreshed).toEqual([]);
+    });
+
+    it("refreshes a sign-in that revoked after a lap bought on it, on a later lap, and ends, with authn's requests bounded", async () => {
+      // One host. Lap 1: the held token is refused as expired, the mint on A is refused, A is
+      // refreshed to B and the retry buys a token on B. B is then revoked at authn, and the host
+      // refuses that token as not_admitted before any admission. Every later mint on B is refused.
+      const SIGN_IN_B = "revoked-later-sign-in";
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      monitorHarness.state.refreshed.push(SIGN_IN_B, REFRESH_REJECTED);
+      // The file is written, and its reserve filled in the background, under real timers. The refill
+      // after each rotation is scheduled with `setImmediate`, which stays real here: a fake one would
+      // advance it only as the test advances the clock, and each rotation would wait on it.
+      vi.useRealTimers();
+      await seedCredentials(SIGN_IN);
+      await completeCredentialsReserve(monitorHarness.state.credentialsPath);
+      vi.useFakeTimers({
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+          "performance",
+        ],
+      });
+      const storeWork = new Set<Promise<unknown>>();
+      monitorHarness.state.storeWork = storeWork;
+      let requests = 0;
+      monitorHarness.state.grantResponse = () => {
+        requests += 1;
+        return Promise.resolve(
+          requests === 2
+            ? grantedToken("bought-on-b")
+            : new Response("rejected", { status: 401 }),
+        );
+      };
+      startMonitor();
+      const first = await socketAt(0);
+      expect((await readOpen(first)).token).toBe("held-token");
+      first.fireFrame(fatal("token_expired", "host token expired"));
+      const second = await socketAt(1);
+      expect((await readOpen(second)).token).toBe("bought-on-b");
+      second.fireFrame(teamRefusal("not_admitted"));
+
+      // Later laps, each on the ordinary redial: the same token, the same refusal.
+      for (let lap = 0; lap < 6 && ended === null; lap += 1) {
+        for (
+          let step = 0;
+          step < 400 &&
+          ended === null &&
+          monitorHarness.sockets.length <= lap + 2;
+          step += 1
+        ) {
+          await vi.advanceTimersByTimeAsync(250);
+          // The store's file work is real: wait for the rotation or read in flight to settle, which
+          // is the event the redial follows. `waitFor` advances the fake clock while it waits, so a
+          // lock poll the work sleeps on still runs.
+          await vi.waitFor(() => expect(storeWork.size).toBe(0), WAIT);
+        }
+        if (ended !== null) break;
+        const redial = await socketAt(lap + 2);
+        await readOpen(redial);
+        redial.fireFrame(teamRefusal("not_admitted"));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      // The refresh of B happened (the queue is spent) and authn refused it.
+      expect(monitorHarness.state.refreshed).toEqual([]);
+      await vi.waitFor(() => expect(ended).not.toBeNull(), WAIT);
+      expect(ended?.error).toMatchObject({
+        message: expect.stringContaining("re-authenticate"),
+      });
+      // The requests are not a loop.
+      expect(requests).toBeLessThanOrEqual(8);
+    });
+
+    it("goes on with the sign-in on disk when another process saves one before the monitor reads a rotation authn refused", async () => {
+      // The host refuses the held token as expired: the recovery's mint on A is refused and its rotation is
+      // refused by authn. The locked rotation is held after it answered "rejected" for A.
+      holdUsableTokens(new Map([[monitorHarness.state.hostId, "held-token"]]));
+      monitorHarness.state.refreshed.push(REFRESH_REJECTED);
+      await seedCredentials(SIGN_IN);
+      let reached = (): void => undefined;
+      const rejectedForA = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let open = (): void => undefined;
+      const released = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      monitorHarness.state.rotationHold = { reached, release: released };
+      const mints = holdMints();
+      startMonitor();
+      const socket = await socketAt(0);
+      expect((await readOpen(socket)).token).toBe("held-token");
+      socket.fireFrame(fatal("token_expired", "host token expired"));
+      await vi.waitFor(
+        () => expect(monitorHarness.grantSignIns).toEqual([SIGN_IN]),
+        WAIT,
+      );
+      mints.answer(0, new Response("rejected", { status: 401 }));
+      await rejectedForA;
+
+      // Another process saves B before the monitor reads the verdict: it is not signed out, and it asks again on B.
+      await saveFromAnotherProcess(SIBLING_SIGN_IN);
+      open();
+      await vi.waitFor(
+        () =>
+          expect(monitorHarness.grantSignIns).toEqual([
+            SIGN_IN,
+            SIBLING_SIGN_IN,
+          ]),
+        WAIT,
+      );
+      expect(await outcomeOf()).toBe("running");
+      mints.answer(1, grantedToken("fresh-on-sibling"));
+      expect(await outcomeOf()).toBe("running");
+    });
+
+    // A guard: the monitor's exit line for a sign-in nothing can refresh is the one it printed before.
+    it.each(SIGN_OUT_ARMS)(
+      "ends with the stored-credential line when the file is in the %s arm",
+      async (arm) => {
+        holdUsableTokens(
+          new Map([[monitorHarness.state.hostId, "held-token"]]),
+        );
+        await seedCredentials(SIGN_IN);
+        const otherProcess = createCliCredentialsStore();
+        try {
+          await standSignOutArm(arm, {
+            credentialsPath: monitorHarness.state.credentialsPath,
+            otherProcess,
+            credentials: credentialsOf(SIGN_IN),
+          });
+        } finally {
+          otherProcess.dispose();
+        }
+        const mints = holdMints();
+        startMonitor();
+        const socket = await socketAt(0);
+        expect((await readOpen(socket)).token).toBe("held-token");
+        socket.fireFrame(fatal("token_expired", "host token expired"));
+        await vi.waitFor(
+          () => expect(monitorHarness.grantSignIns).toEqual([SIGN_IN]),
+          WAIT,
+        );
+        mints.answer(0, new Response("rejected", { status: 401 }));
+
+        await vi.waitFor(() => expect(ended).not.toBeNull(), WAIT);
+        expect(ended?.error).toMatchObject({
+          code: CLI_ERROR_CODES.AUTH_REJECTED,
+          message:
+            "The stored credential was rejected. Run `traycer login` to re-authenticate.",
+          exitCode: 1,
+        });
+      },
+    );
   });
 });
 

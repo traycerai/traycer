@@ -4,6 +4,7 @@ import {
   type RevalidateOutcome,
   type StreamAuthRevalidator,
 } from "@traycer-clients/shared/auth/bearer-revalidator";
+import type { HostTokenSessionRevalidator } from "@traycer-clients/shared/auth/host-token-lease";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
   RemoteSession as ProtocolRemoteSession,
@@ -197,7 +198,7 @@ export interface RemoteSessionOptions<
    * {@link releasedSignOn}.
    */
   readonly hostToken: () => string | null;
-  readonly auth: StreamAuthRevalidator | null;
+  readonly auth: HostTokenSessionRevalidator | null;
   readonly door: HostDoorObserver | null;
   readonly evidence: TransportEvidenceReporter;
   /**
@@ -430,11 +431,16 @@ interface AttachOwners {
 interface AttachTracking {
   readonly grantProvider: AttemptGrantProvider;
   /**
-   * The live sequence for an answer from `owner`: begun at once where there is
-   * none, or where its instance was replaced. `null` for an answer from an
-   * instance that is no longer current, which spends nothing.
+   * The sequence an answer from `owner` spends: the admitted connection's own
+   * for a refusal of a connection the host admitted, else the live one; either
+   * begun at once where there is none, or where its instance was replaced.
+   * `null` for an answer from an instance that is no longer current, which
+   * spends nothing.
    */
-  readonly sequence: (owner: HostInstance) => DialSequence | null;
+  readonly sequence: (
+    owner: HostInstance,
+    ofAdmittedConnection: boolean,
+  ) => DialSequence | null;
   readonly admitted: (owner: HostInstance) => DoorAdmissionRelease;
 }
 
@@ -491,7 +497,12 @@ function trackAttaches(
         leg: attempt.leg,
       });
     },
-    sequence: (owner) => (owner === owners.current() ? liveSequence() : null),
+    sequence: (owner, ofAdmittedConnection) =>
+      owner !== owners.current()
+        ? null
+        : ofAdmittedConnection
+          ? legSequence()
+          : liveSequence(),
     admitted: (owner) => {
       // An admission ends the sequence of the instance that gave it.
       if (live !== null && live.owner === owner && owner === owners.current())
@@ -509,11 +520,24 @@ function trackAttaches(
   };
 }
 
+// A host-token recovery is asked with the session's own liveness: one it starts
+// rotates nothing once the session has closed.
+function revalidateHostToken(
+  auth: HostTokenSessionRevalidator,
+  refusal: FatalErrorDetails | null,
+  lifetime: SessionLifetime,
+): Promise<RevalidateOutcome> {
+  const stillWanted = (): boolean => !lifetime.closed();
+  return refusal === null
+    ? auth.revalidateForReconnect(stillWanted)
+    : auth.revalidateRefused(refusal, stillWanted);
+}
+
 function createHostTokenRemoteSessionAuth(
   hostId: string,
   grantProvider: SignInBudgetedGrantProvider,
   readHostToken: () => string | null,
-  auth: StreamAuthRevalidator | null,
+  auth: HostTokenSessionRevalidator | null,
   door: HostDoorObserver | null,
   releasedSignOn: RemoteReleasedSignOn | null,
   lifetime: SessionLifetime,
@@ -528,11 +552,19 @@ function createHostTokenRemoteSessionAuth(
       releasedSignOn,
       lifetime,
     );
+  /**
+   * The host instance the latest open was dialed to, read with it: its
+   * admission ends that instance's sequence and credits that instance alone.
+   */
+  let dialOwner: HostInstance = processReleasedHosts.currentInstance(hostId);
   const tracking = trackAttaches(
     grantProvider,
     {
       current: () => processReleasedHosts.currentInstance(hostId),
-      credit: () => door?.admitted() ?? NOTHING_ADMITTED,
+      credit: (owner) =>
+        processReleasedHosts.isCurrent(owner)
+          ? (door?.admitted() ?? NOTHING_ADMITTED)
+          : NOTHING_ADMITTED,
     },
     lifetime,
     () => Promise.resolve(),
@@ -541,21 +573,23 @@ function createHostTokenRemoteSessionAuth(
     grantProvider: tracking.grantProvider,
     auth: {
       missingOpenAuthCause: "missing-host-token",
-      readOpenAuth: () => hostTokenOpenAuth(readHostToken),
+      readOpenAuth: () => {
+        dialOwner = processReleasedHosts.currentInstance(hostId);
+        return hostTokenOpenAuth(readHostToken);
+      },
       readCredentialUpdateBearer: readHostToken,
       currentFingerprint: readHostToken,
       // A wrapper over nothing would turn "no revalidator" into an endless retry.
       revalidateForReconnect:
         auth === null || auth === undefined
           ? null
-          : (refusal) => revalidateStream(auth, refusal),
+          : (refusal) => revalidateHostToken(auth, refusal, lifetime),
       // Present with no observer too: an admission ends the dial sequence.
       door: {
         refused: (details: FatalErrorDetails) => {
           door?.refused(details);
         },
-        admitted: () =>
-          tracking.admitted(processReleasedHosts.currentInstance(hostId)),
+        admitted: () => tracking.admitted(dialOwner),
       },
     },
   };
@@ -588,7 +622,7 @@ function createReleasedSignOnSessionAuth(
   hostId: string,
   grantProvider: SignInBudgetedGrantProvider,
   readHostToken: () => string | null,
-  auth: StreamAuthRevalidator | null,
+  auth: HostTokenSessionRevalidator | null,
   door: HostDoorObserver | null,
   releasedSignOn: RemoteReleasedSignOn,
   lifetime: SessionLifetime,
@@ -664,8 +698,11 @@ function createReleasedSignOnSessionAuth(
   // Asked at attach start, before the open is read: only an attach whose open
   // would carry the sign-in waits for the row to be read again. An attach
   // begun under a sign-in plan counts: its recovery may still answer before
-  // the open is read, and plan the sign-in for it.
+  // the open is read, and plan the sign-in for it. The answer is the attach's
+  // own: its open carries the sign-in only if it was asked yes here, so no
+  // admission heard during the grant sends the sign-in on an unread row.
   const confirmRow = releasedSignOn.confirmRow;
+  let attachMayPresentSignIn = false;
   const tracking = trackAttaches(
     grantProvider,
     {
@@ -678,6 +715,7 @@ function createReleasedSignOnSessionAuth(
         releasedSignOn.opensReleasedWay() &&
         !hosts.namedReason(hostId) &&
         (plan.kind === "sign-in" || signInPlanned() || remembered() !== null);
+      attachMayPresentSignIn = wouldPresentSignIn;
       if (confirmRow === null || !wouldPresentSignIn) return;
       await confirmRow(attach).catch(() => undefined);
     },
@@ -706,7 +744,19 @@ function createReleasedSignOnSessionAuth(
     const stillAsked = (): boolean =>
       dialsStarted === askedAt && !lifetime.closed();
     const answered = await sequence.spend(
-      () => recovery.revalidateForReconnect(),
+      // The relay hands over no refusal: none of its sign-ins is identified.
+      // One declined for a replaced process is answered as an outage: it
+      // spends nothing, and the redial reads the current process.
+      () =>
+        recovery
+          .revalidateForReconnect(sequence.owner, null, stillAsked)
+          .then((outcome) =>
+            outcome === "process-replaced"
+              ? "network-error"
+              : typeof outcome === "object"
+                ? "rejected"
+                : outcome,
+          ),
       stillAsked,
     );
     // Spent: the redial presents the sign-in it holds, and the session's
@@ -727,7 +777,7 @@ function createReleasedSignOnSessionAuth(
     plan = HOST_TOKEN_PLAN;
     return auth === null
       ? Promise.resolve("rejected")
-      : revalidateStream(auth, refusal);
+      : revalidateHostToken(auth, refusal, lifetime);
   };
   /**
    * The sign-in values given to frames (an `open`, a credential update) since
@@ -748,13 +798,17 @@ function createReleasedSignOnSessionAuth(
       signInsGiven.clear();
       dialOwner = hosts.currentInstance(hostId);
       openAdmitted = false;
+      const asked = attachMayPresentSignIn;
+      attachMayPresentSignIn = false;
       signInFromMemory =
-        releasedSignOn.opensReleasedWay() && remembered() !== null;
-      const authority: SignInAuthority | null = signInPlanned()
-        ? plannedAuthority()
-        : signInFromMemory
-          ? { kind: "remembered", owner: dialOwner }
-          : null;
+        asked && releasedSignOn.opensReleasedWay() && remembered() !== null;
+      const authority: SignInAuthority | null = !asked
+        ? null
+        : signInPlanned()
+          ? plannedAuthority()
+          : signInFromMemory
+            ? { kind: "remembered", owner: dialOwner }
+            : null;
       // Asked at the write: another transport may have heard this host name a
       // reason since the refusal that planned the sign-in.
       if (
@@ -803,7 +857,7 @@ function createReleasedSignOnSessionAuth(
       // No sequence for an instance this process has since seen replaced:
       // nothing its refusal says plans, refreshes or mints for the new one,
       // which answers its own open first.
-      const sequence = tracking.sequence(dialOwner);
+      const sequence = tracking.sequence(dialOwner, openAdmitted);
       if (sequence === null) {
         signInFromMemory = false;
         plan = HOST_TOKEN_PLAN;

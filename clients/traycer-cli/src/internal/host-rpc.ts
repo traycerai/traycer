@@ -8,16 +8,18 @@ import {
 import { localTeamAdmissionCliError } from "./local-open-auth";
 import {
   requireCliHostSession,
-  type CliHostTokenFailure,
+  type CliRefusalEvidence,
+  type SignInRejection,
 } from "./cli-host-tokens";
 import {
   isReleasedSignInRefusal,
+  processReleasedHosts,
   type ReleasedSignOn,
   type ReleasedUnaryCause,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
   hostDoorRefusalCliError,
-  hostTokenFailureCliError,
+  refusalEndingCliError,
   signedOutCliError,
 } from "./host-door-words";
 import {
@@ -35,10 +37,7 @@ import {
 import { getLatestContract } from "@traycer/protocol/framework/versioned-rpc";
 import type { OpenFrameBearerSource } from "../../../shared/auth/bearer-source";
 import type { RefusalAwareAuthRevalidator } from "../../../shared/auth/bearer-revalidator";
-import {
-  isRefusalAfterRejectedSignIn,
-  markRefusalAfterRejectedSignIn,
-} from "./sign-in-rejection";
+import { markRefusalAfterRejectedSignIn } from "./sign-in-rejection";
 import {
   createAuthAwareMessenger,
   type AuthRecoveryScope,
@@ -342,7 +341,6 @@ export async function callHostRpcWithAgentCredential<
         ? NO_RETRY_TRANSPORT_POLICY
         : DEFAULT_TRANSPORT_RETRY_POLICY,
       dispatch,
-      () => false,
     );
   } catch (err) {
     const refusal = finalRefusalOf(err);
@@ -469,15 +467,13 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     endpoint.hostId,
     dispatch.signal,
   );
-  // The call dials at once and the mint runs beside it. A refusal that ends
-  // the command fails it as it did when the mint came first, unless the call
-  // was answered anyway.
-  const ended: { refusal: CliHostTokenFailure | null } = { refusal: null };
-  const stopRefusals = session.tokens.onRefusalEndingCommand(
-    (hostId, failure) => {
-      if (hostId === endpoint.hostId) ended.refusal ??= failure;
-    },
-  );
+  // The call dials at once and the mint runs beside it. A refusal that may
+  // end the command is kept as evidence only: unless the call was answered
+  // anyway, the gate decides what ends it.
+  const ended: { refusal: CliRefusalEvidence | null } = { refusal: null };
+  const stopRefusals = session.tokens.onRefusalEndingCommand((evidence) => {
+    if (evidence.hostId === endpoint.hostId) ended.refusal ??= evidence;
+  });
   try {
     return await requestWithHostToken(
       method,
@@ -489,30 +485,59 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
         releasedSignOn: session.releasedSignOn,
         hostBearerFor: (waitForMint) =>
           session.tokens.hostBearerFor(endpoint.hostId, waitForMint),
-        admitted: () => session.tokens.admitted(endpoint.hostId),
+        // The unary door names no process: the one current as the fence lets
+        // the admission through.
+        admitted: () =>
+          session.tokens.admitted(
+            processReleasedHosts.currentInstance(endpoint.hostId),
+          ),
       },
       retryPolicy,
       dispatch,
-      () => session.tokens.signInRejected(),
     );
   } catch (err) {
-    const refusal = ended.refusal;
-    if (refusal === null) throw err;
+    // The one judgement for this exit, and the exit in the same turn as it.
+    // With no refusal reported, the gate's verdict on the stored sign-in rides
+    // on the refusal thrown now, to its synchronous mapping.
+    if (ended.refusal === null) {
+      const refusal = finalRefusalOf(err);
+      if (refusal instanceof HostRpcError) {
+        const rejection = await session.tokens.signInRejectionNow(null);
+        if (rejection !== null) {
+          markRefusalAfterRejectedSignIn(refusal);
+          rejectionOfRefusal.set(refusal, rejection);
+        }
+      }
+      throw err;
+    }
+    const ending = await session.tokens.refusalEndingCommandNow(
+      endpoint.hostId,
+    );
+    if (ending === null) throw err;
     createCliLogger(config.environment).warn(
       "Host RPC blocked: no host-only token",
       {
         environment: config.environment,
         method,
         hostId: endpoint.hostId,
-        mintOutcome: refusal.kind,
+        mintOutcome:
+          ending.kind === "sign-in-rejected"
+            ? ending.kind
+            : ending.failure.kind,
       },
     );
-    throw hostTokenFailureCliError(refusal);
+    throw refusalEndingCliError(ending);
   } finally {
     stopRefusals();
     session.dispose();
   }
 }
+
+/**
+ * The gate's judgement for a refusal the call threw in the same turn: only a
+ * refusal judged so is worded as a rejected sign-in.
+ */
+const rejectionOfRefusal = new WeakMap<HostRpcError, SignInRejection>();
 
 /** This machine's host, reached with this CLI's host-only token. */
 interface LocalHostDoor {
@@ -536,7 +561,6 @@ async function requestWithHostToken<
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
   dispatch: HostRpcDispatch,
-  signInRejected: () => boolean,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
   const client = new WsRpcClient<HostRpcRegistry>({
@@ -640,10 +664,6 @@ async function requestWithHostToken<
     });
     return response;
   } catch (err) {
-    const refusal = finalRefusalOf(err);
-    if (signInRejected() && refusal instanceof HostRpcError) {
-      markRefusalAfterRejectedSignIn(refusal);
-    }
     const error = errorFromUnknown(err);
     logger.debug("Host RPC failed; propagating to command boundary", {
       environment: config.environment,
@@ -1002,10 +1022,10 @@ export function releasedSignInRefusalCliError(reason: string): CliError {
  *     is preserved so the user still sees what went wrong.
  */
 function mapHostRpcError(err: HostRpcError): CliError {
-  const signInRejected = isRefusalAfterRejectedSignIn(err);
+  const rejection = rejectionOfRefusal.get(err) ?? null;
   // A released host refused this person's sign-in: its own sentence, as the
   // released CLI printed it. Only a dead sign-in says more.
-  if (!signInRejected && isReleasedSignInRefusal(err))
+  if (rejection === null && isReleasedSignInRefusal(err))
     return releasedSignInRefusalCliError(err.message);
   // A capability cannot be repaired by the stored sign-in or a host-token mint.
   const doorRefusal = isRefusalOfAgentSessionCapability(err)
@@ -1014,7 +1034,7 @@ function mapHostRpcError(err: HostRpcError): CliError {
   const doorError =
     doorRefusal === null
       ? null
-      : hostDoorRefusalCliError(doorRefusal, signInRejected, () =>
+      : hostDoorRefusalCliError(doorRefusal, rejection, () =>
           unexpectedHostCliError(err),
         );
   if (doorError !== null) return doorError;

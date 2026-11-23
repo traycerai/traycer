@@ -9,19 +9,26 @@ import type {
   RefusalAwareAuthRevalidator,
   RevalidateOutcome,
 } from "@traycer-clients/shared/auth/bearer-revalidator";
+import { drawHostMintOrder } from "@traycer-clients/shared/auth/host-mint-order";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import {
   heldWhileAuthnUnreachable,
   hostTokenRevalidator,
   trackHostTokenMints,
-  type HostTokenSessionRevalidator,
+  type CliHostTokenSessionRevalidator,
+  type HostTokenRecoveryOutcome,
   type TrackedHostTokens,
 } from "@traycer-clients/shared/auth/host-token-lease";
 import {
   createHostTokenSource,
+  hostSignInKey,
+  type HostTokenAsk,
   type HostTokenMintOutcome,
-  type HostTokenSource,
-  type VerifiedSignIn,
+  type IdentifiedMintOutcome,
+  type IdentifyingHostTokenSource,
+  type HostTokenPersistence,
+  type MintPurchase,
+  type OrderedMintAnswer,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
 import type { DoorAdmissionRelease } from "@traycer-clients/shared/host-transport/host-door-state";
@@ -32,14 +39,19 @@ import {
   ownerSignInEligible,
   type HostInstance,
   type ReleasedSignOn,
+  type SignInRecovery,
+  type SignInRecoveryOutcome,
+  type SignInRefusal,
   processReleasedHosts,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
+import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
 import { config } from "../config";
 import {
   CREDENTIALS_LOCK_WAIT_MS,
   createCliCredentialsStore,
   createStoreBackedRevalidator,
   type SignInRotation,
+  type SignInRotationResult,
 } from "../store/credentials-store";
 import type { HostAuth } from "./host-auth";
 
@@ -47,9 +59,9 @@ const LOCK_POLL_INTERVAL_MS = 50;
 
 /**
  * The held host-only token each person had refused by a host, for this
- * process: every unary call builds its own tokens, and one call's refusal must
- * still keep the next call from presenting that token. Kept on the host
- * process that refused it, so a restarted host is asked afresh.
+ * process: one call's refusal must keep every later call from presenting that
+ * token. Kept on the host process that refused it, so a restarted host is
+ * asked afresh.
  */
 const heldRefusals = new WeakMap<HostInstance, Map<string, string>>();
 function processHeldRefusals(instance: HostInstance): Map<string, string> {
@@ -62,20 +74,67 @@ function processHeldRefusals(instance: HostInstance): Map<string, string> {
 }
 
 /**
- * One mint request per host process and sign-in at a time for this process: every
- * unary call builds its own tokens, so without it each call that found no
- * usable token sent its own. The request ends when its last asker stops
- * waiting, or on its own timeout. Each asker stops on its own signal, as when
- * the request was its own, or, with none, when the call that asked ends; it is
- * not cut short by another call's. A signal outlives its call only where the
- * command means it to (a give's budget, which its next try joins); no request
- * outlives every asker that wants it. Kept on the host process observed when
- * the mint starts, so a replacement never joins its predecessor's.
+ * One mint request per host process and sign-in at a time for this process:
+ * every handle's asks share the person's one source, and the request is
+ * shared further by sign-in. The request ends when the person's last ask for
+ * its host id stops waiting (see `waitForMint`), or on its own timeout. Kept
+ * on the host process observed when the mint starts, so a replacement never
+ * joins its predecessor's.
  */
 interface MintFlight {
   readonly answer: Promise<HostTokenMintOutcome>;
-  readonly controller: AbortController;
-  askers: number;
+  /** The order drawn as this flight's request was sent; every joiner gets it. */
+  readonly order: number;
+  /** Aborts the request, and no later ask joins it. */
+  readonly abort: (reason: unknown) => void;
+}
+
+/**
+ * The one count of asks waiting on a person's mints for one host id in this
+ * process, and the requests running for them. Every ask enters in `askFor`,
+ * above the source's join, so a joiner the source answers from another's
+ * request counts as its starter does. Each leaves exactly once: on its
+ * answer, or on its own exit (see `askSignal`: its own signal, else its
+ * caller's, else, with none, its handle's dispose; never another handle's).
+ * A signal outlives its call only where the command means it to (a give's
+ * budget, which its next try joins). When the count reaches zero, for any
+ * reason, every request still running for that person and host id is
+ * aborted, on every sign-in and every host process: no request outlives
+ * every ask that wants it. Keyed by host id, not sign-in, since the source
+ * reads the sign-in it sends with only after its table load: a request sent
+ * with an earlier sign-in runs on while an ask on a later one still waits.
+ */
+interface MintWaiters {
+  count: number;
+  readonly running: Set<MintFlight>;
+}
+const mintWaiters = new Map<string, MintWaiters>();
+const waitersKey = (userId: string, hostId: string): string =>
+  `${userId}\u0000${hostId}`;
+
+/** Enters one ask; the returned leave counts only its first call. */
+function waitForMint(
+  userId: string,
+  hostId: string,
+): (exit: AbortSignal | null) => void {
+  const key = waitersKey(userId, hostId);
+  let waiting = mintWaiters.get(key);
+  if (waiting === undefined) {
+    waiting = { count: 0, running: new Set() };
+    mintWaiters.set(key, waiting);
+  }
+  const entered = waiting;
+  entered.count += 1;
+  let left = false;
+  return (exit) => {
+    if (left) return;
+    left = true;
+    entered.count -= 1;
+    if (entered.count > 0) return;
+    if (mintWaiters.get(key) === entered) mintWaiters.delete(key);
+    for (const flight of Array.from(entered.running))
+      flight.abort(exit?.reason);
+  };
 }
 const mintFlightsByProcess = new WeakMap<
   HostInstance,
@@ -90,6 +149,61 @@ function processMintFlights(instance: HostInstance): Map<string, MintFlight> {
   return flights;
 }
 
+/**
+ * The request order of the newest purchase for each host process: a token a
+ * live asker's own write kept, for a current owner. Kept on the host process,
+ * so every handle reads one watermark. It only moves forward, and an answer to
+ * an earlier request is outlived by it.
+ */
+const purchaseOrderByProcess = new WeakMap<HostInstance, number>();
+const outlived = (owner: HostInstance, order: number): boolean =>
+  (purchaseOrderByProcess.get(owner) ?? 0) > order;
+
+/**
+ * What this process has learned of each of a person's sign-ins, by sign-in
+ * key ({@link hostSignInKey}). Every set only grows, so every order of the
+ * same facts gives the same judgement, and a late fact counts whenever it
+ * arrives. Kept for the process, as `processMintFlights` is, so every
+ * handle in it reads one judge; held in memory only.
+ * - `refused`: a mint refusal of it counted (see the tracker).
+ * - `rotatedIn`: authn accepted this process's own refresh, which installed it.
+ * - `bought`: authn answered a token to a mint request sent with it.
+ * - `refreshRefused`: authn refused this process's refresh of it.
+ */
+interface SignInFacts {
+  readonly refused: Set<string>;
+  readonly rotatedIn: Set<string>;
+  readonly bought: Set<string>;
+  readonly refreshRefused: Set<string>;
+}
+const signInFactsByUser = new Map<string, SignInFacts>();
+function processSignInFacts(userId: string): SignInFacts {
+  let facts = signInFactsByUser.get(userId);
+  if (facts === undefined) {
+    facts = {
+      refused: new Set(),
+      rotatedIn: new Set(),
+      bought: new Set(),
+      refreshRefused: new Set(),
+    };
+    signInFactsByUser.set(userId, facts);
+  }
+  return facts;
+}
+const noteSignIn = (facts: Set<string>, signInToken: string): void => {
+  const key = hostSignInKey(signInToken);
+  if (key !== null) facts.add(key);
+};
+// Refused after this process's own refresh installed it, with nothing bought
+// on it since: no further refresh can answer it.
+const finalFor = (facts: SignInFacts, signIn: string): boolean =>
+  facts.refused.has(signIn) &&
+  facts.rotatedIn.has(signIn) &&
+  !facts.bought.has(signIn);
+// The one terminal predicate: its refresh refused, or final.
+const rejectedFor = (facts: SignInFacts, signIn: string): boolean =>
+  facts.refreshRefused.has(signIn) || finalFor(facts, signIn);
+
 // What an asker whose signal ended was told when the request was its own.
 const abandonedMint = (signal: AbortSignal): HostTokenMintOutcome => ({
   kind: "unavailable",
@@ -98,84 +212,80 @@ const abandonedMint = (signal: AbortSignal): HostTokenMintOutcome => ({
   })`,
 });
 
+// An ask that sends no request: no order of ours, and nothing bought.
+const unsentMint = (exit: AbortSignal): OrderedMintAnswer => ({
+  outcome: abandonedMint(exit),
+  order: null,
+});
+
+/**
+ * Each ask's exit (see `askSignal`), mapped to its handle's stop: a NEW
+ * request starts only while its asker's exit and its handle are both live; a
+ * running one may still be joined, by a handle that has ended too.
+ */
+const startGates = new WeakMap<AbortSignal, AbortSignal>();
+
+// `signal` is the ask's exit. Its asker counts in `waitForMint`, which alone
+// ends the request; an exit that has ended neither joins nor starts one.
 function sharedMint(
+  userId: string,
   hostId: string,
   signInToken: string,
   signal: AbortSignal | null,
-  callEnded: AbortSignal,
-): Promise<HostTokenMintOutcome> {
-  const exits = [signal ?? callEnded];
-  const gone = exits.find((exit) => exit.aborted);
-  if (gone !== undefined) return Promise.resolve(abandonedMint(gone));
+): Promise<OrderedMintAnswer> {
+  if (signal?.aborted === true) return Promise.resolve(unsentMint(signal));
   const mintFlights = processMintFlights(
     processReleasedHosts.currentInstance(hostId),
   );
   const key = `${hostId}\u0000${signInToken}`;
   let flight = mintFlights.get(key);
   if (flight === undefined) {
+    const gate = signal === null ? undefined : startGates.get(signal);
+    if (gate?.aborted === true) return Promise.resolve(unsentMint(gate));
+    const waiting = mintWaiters.get(waitersKey(userId, hostId));
     const controller = new AbortController();
     const started: MintFlight = {
-      controller,
-      askers: 0,
+      order: drawHostMintOrder(),
       answer: mintHostTokenViaHttp(
         config.authnBaseUrl,
         hostId,
         signInToken,
         controller.signal,
-      ).finally(() => {
+      )
+        .then((outcome) => {
+          // Bought, in the turn authn's answer arrives: before any asker's
+          // write of it, and whether or not any asker is still waiting. It
+          // can only spare a sign-in a final verdict, never make one.
+          if (outcome.kind === "ok")
+            noteSignIn(processSignInFacts(userId).bought, signInToken);
+          return outcome;
+        })
+        .finally(() => {
+          if (mintFlights.get(key) === started) mintFlights.delete(key);
+          waiting?.running.delete(started);
+        }),
+      abort: (reason) => {
         if (mintFlights.get(key) === started) mintFlights.delete(key);
-      }),
+        controller.abort(reason);
+      },
     };
     // Settled for nobody once every asker has left.
     started.answer.catch(() => undefined);
     mintFlights.set(key, started);
+    waiting?.running.add(started);
     flight = started;
   }
-  const joined = flight;
-  joined.askers += 1;
-  return new Promise<HostTokenMintOutcome>((resolve, reject) => {
-    const listeners = new Map<AbortSignal, () => void>();
-    const detach = (): void => {
-      for (const [exit, listener] of listeners)
-        exit.removeEventListener("abort", listener);
-    };
-    for (const exit of exits) {
-      const leave = (): void => {
-        detach();
-        joined.askers -= 1;
-        if (joined.askers === 0) {
-          if (mintFlights.get(key) === joined) mintFlights.delete(key);
-          joined.controller.abort(exit.reason);
-        }
-        resolve(abandonedMint(exit));
-      };
-      listeners.set(exit, leave);
-      exit.addEventListener("abort", leave, { once: true });
-    }
-    joined.answer.then(
-      (outcome) => {
-        detach();
-        resolve(outcome);
-      },
-      (cause: unknown) => {
-        detach();
-        reject(cause);
-      },
-    );
-  });
-}
-
-export interface CliSignIn {
-  readonly lease: BearerLease;
-  /** Refreshes the sign-in under the credentials lock and rotates `lease`. */
-  readonly refresh: () => Promise<SignInRotation>;
-  /** Cancels this process's own mints, so an abandoned one cannot hold the CLI open; `null` lives as long as the command. */
-  readonly signal: AbortSignal | null;
+  const running = flight;
+  return running.answer.then((outcome) => ({
+    outcome,
+    order: running.order,
+  }));
 }
 
 export interface SignInRevalidator {
   revalidateCurrentContext(): Promise<RevalidateOutcome>;
-  rotateSignIn(): Promise<SignInRotation>;
+  rotateSignIn(): Promise<SignInRotationResult>;
+  adoptStoredSignIn(): Promise<void>;
 }
 
 /** Why no host-only token could be had: authn's answer, after any one refresh. */
@@ -185,13 +295,30 @@ export type CliHostTokenFailure = Exclude<
 >;
 
 /**
- * Told of a mint refusal that ends a command dialing this machine's host (see
- * `CliHostTokens.onRefusalEndingCommand`).
+ * Evidence of a refusal that may end a command: what the refused request
+ * carried, whose process refused it, and its request order. Evidence may wait;
+ * it is never a verdict. A command turns it into an effect only through
+ * `refusalEndingCommandNow`.
  */
-export type CliMintRefusalListener = (
-  hostId: string,
-  failure: CliHostTokenFailure,
-) => void;
+export interface CliRefusalEvidence {
+  readonly hostId: string;
+  /** The host process the refusal was recorded on (the one observed after a replacement). */
+  readonly owner: HostInstance;
+  /**
+   * The key ({@link hostSignInKey}) of the sign-in a refused sign-in was
+   * sent with; `null` for every other failure, which concerns the host.
+   */
+  readonly signIn: string | null;
+  /** The refused request's order on the process clock; `null` when no request was sent. */
+  readonly order: number | null;
+  readonly failure: CliHostTokenFailure;
+}
+
+/**
+ * Told of a mint refusal that may end a command dialing this machine's host
+ * (see `CliHostTokens.onRefusalEndingCommand`).
+ */
+export type CliMintRefusalListener = (evidence: CliRefusalEvidence) => void;
 
 /** authn's answers about the host that a later mint would repeat. */
 function isHostRefusal(
@@ -207,6 +334,53 @@ function isHostRefusal(
   );
 }
 
+// Made only here, by a judgement after its adopting read: its private field
+// keeps any other module from building one.
+class SignInRejectionJudged {
+  readonly #signIn: string;
+  constructor(signIn: string) {
+    this.#signIn = signIn;
+  }
+  /** The key ({@link hostSignInKey}) of the sign-in judged rejected. */
+  get signIn(): string {
+    return this.#signIn;
+  }
+}
+/** A judged rejection of the stored sign-in. Only this module can make one. */
+export type SignInRejection = SignInRejectionJudged;
+
+/** The failures other than a sign-in verdict that a command may end with. */
+export type CliHostRefusal = Exclude<
+  CliHostTokenFailure,
+  { readonly kind: "sign-in-rejected" }
+>;
+
+/** The one judgement of a terminal effect on a host, made after its adopting read. */
+export type CliRefusalEnding =
+  | { readonly kind: "sign-in-rejected"; readonly rejection: SignInRejection }
+  | { readonly kind: "host-refusal"; readonly failure: CliHostRefusal };
+
+/** The CLI's recovery always judges a spent refusal by its sign-in's facts. */
+export type JudgedSignInRecovery = SignInRecovery & {
+  readonly signInRejectedFor: (
+    refusal: SignInRefusal | null,
+  ) => Promise<boolean>;
+};
+
+/**
+ * The CLI's one mapping of the lease's two internal values for every caller
+ * but the monitor: a recovery lost to a host process replacement answers as
+ * an unreachable authn does, and a sign-in verdict as any rejection does.
+ */
+export const replacedAsNetworkError = (
+  outcome: HostTokenRecoveryOutcome,
+): RevalidateOutcome =>
+  outcome === "process-replaced"
+    ? "network-error"
+    : outcome === "sign-in-rejected"
+      ? "rejected"
+      : outcome;
+
 export type CliHostBearer =
   | { readonly kind: "ok"; readonly bearer: OpenFrameBearerSource }
   | { readonly kind: "failed"; readonly failure: CliHostTokenFailure };
@@ -215,7 +389,8 @@ export type CliHostBearer =
  * The only credential this CLI presents to a host. Kept in `host-tokens` beside the
  * credentials file, under its lock, shared with the desktop. authn is asked only when
  * none is held or it ran out, at `traycer login`, and once after a sign-in refresh.
- * No dial waits for a mint authn has not answered.
+ * No dial waits for a mint authn has not answered. One instance per person per
+ * process, reached through a handle (see {@link acquireCliSignIn}).
  */
 export interface CliHostTokens {
   /** Settles once the tokens on disk are read; nothing is minted. Await it before the first dial. */
@@ -239,14 +414,15 @@ export interface CliHostTokens {
   /** Unary recovery for calls to `hostId`, read from the host's refusal. */
   unaryRecovery(hostId: string): RefusalAwareAuthRevalidator;
   /** Recovery of a stream's refused token; {@link admitted} resets its bounds. */
-  streamRecovery(hostId: string): HostTokenSessionRevalidator;
+  streamRecovery(hostId: string): CliHostTokenSessionRevalidator;
   /**
-   * The host admitted an open: a second refusal is final only between two
-   * admissions, and a `not-admitted` ends nothing while that connection is
-   * admitted, nor when its mint began before now. Call the release when the
+   * `instance` admitted an open: a second refusal is final only between two
+   * of its admissions, and a `not-admitted` ends nothing while that
+   * connection is admitted, nor when its mint began before now. Another
+   * process's bounds and counts are its own. Call the release when the
    * admitted connection leaves.
    */
-  admitted(hostId: string): DoorAdmissionRelease;
+  admitted(instance: HostInstance): DoorAdmissionRelease;
   /**
    * A usable token the host has not refused, or a held one of any age while
    * authn has not answered and the host has not refused it; else `null`, and
@@ -254,32 +430,53 @@ export interface CliHostTokens {
    */
   streamBearer(hostId: string): BearerSourceProvider;
   /**
-   * Tells `listener` of every mint refusal that ends the command, the ones a
-   * recovery makes among them, until the returned stop is called. One rule for
-   * every command: `not-a-member`, `sandbox-frozen`, a `sign-in-rejected` its
-   * refresh could not answer, and `no-sign-in` end it at once. `not-admitted` (authn has no
-   * row) ends it only when no sign-in can follow: the host named a reason in
-   * this process and no sign-in it invited is on the wire unanswered, or it
-   * declined this person's probe. Once authn answered `not-admitted` no new
-   * invited sign-in is written, so only one already on the wire can still be
-   * admitted. It ends nothing while an open of that host is admitted, or once
-   * one was admitted after that mint started, and otherwise waits in
-   * {@link deferredNotAdmitted}; the next mint is judged again.
+   * Tells `listener` the evidence of every mint refusal this handle's asks
+   * met that may end the command, until the returned stop is called. It is
+   * evidence, never a verdict: the command acts only on
+   * {@link refusalEndingCommandNow}'s judgement. One rule for every command:
+   * `not-a-member`, `sandbox-frozen`, a `sign-in-rejected` its refresh could
+   * not answer, and `no-sign-in` are told at once. `not-admitted` (authn has
+   * no row) is told only when no sign-in can follow: the host named a reason
+   * in this process and no sign-in it invited is on the wire unanswered, or
+   * it declined this person's probe. It is told nothing while an open of that
+   * host is admitted, or once one was admitted after that mint started, and
+   * otherwise waits in {@link deferredNotAdmitted}; the next mint is judged
+   * again.
    */
   onRefusalEndingCommand(listener: CliMintRefusalListener): () => void;
-  /** The `not-admitted` the command went on past, while no open was admitted after its mint started. */
-  deferredNotAdmitted(hostId: string): CliHostTokenFailure | null;
   /**
-   * Authn refused the refresh, or a mint again right after an accepted refresh. Until
-   * then a refused mint is the sign-in recovering.
+   * The ending a command makes now for `hostId`, or `null` when nothing ends
+   * it: judged after its adopting read of the credentials file, so the
+   * caller makes its effect in the same synchronous turn as the resolution,
+   * with no await between.
    */
-  signInRejected(): boolean;
+  refusalEndingCommandNow(hostId: string): Promise<CliRefusalEnding | null>;
+  /** The `not-admitted` the command went on past, while no open was admitted after its mint started. */
+  deferredNotAdmitted(hostId: string): CliHostRefusal | null;
+  /**
+   * The stored sign-in (the credentials file is read first) judged rejected
+   * now: its refresh was refused, or a mint refused it after this process's
+   * own refresh installed it with nothing bought on it since. With a
+   * refusal, only while the refused sign-in is the stored one. The hostless
+   * gate, for an effect with no host-token refusal behind it; the same rule:
+   * the effect in the same synchronous turn.
+   */
+  signInRejectionNow(
+    refusal: SignInRefusal | null,
+  ): Promise<SignInRejection | null>;
+  /**
+   * The one sign-in recovery for every refusal these tokens recover: the
+   * host-only token's, and a released host's refusal of the sign-in.
+   */
+  readonly signInRecovery: JudgedSignInRecovery;
   /**
    * The stored sign-in's refresh, judged as above: "adopted" when it took a
    * sibling's rotation from the store, which authn did not answer for this
    * caller, so it spends none of any budget.
    */
   refreshSignIn(): Promise<SignInRotation>;
+  /** Adopts into the lease the sign-in the credentials file holds now, when it is newer. */
+  adoptStoredSignIn(): Promise<void>;
   /** `true` when one was minted; its refusal is judged like any other mint's. */
   renewAfterSignInRefresh(hostId: string): Promise<boolean>;
   /** See `hostTokenUnobtainable`. */
@@ -290,59 +487,136 @@ export interface CliHostTokens {
   heldTokenRefused(instance: HostInstance, presented: string): boolean;
   /** See `ReleasedSignOn.forgetHeldRefusal`. */
   forgetHeldRefusal(hostId: string): void;
-  /** The call these tokens were built for ended: every mint it asked for stops waiting. */
-  dispose(): void;
 }
 
-function createSource(
-  signIn: VerifiedSignIn | null,
-  callEnded: AbortSignal,
-): HostTokenSource {
-  return createHostTokenSource({
-    persistence: createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: CREDENTIALS_LOCK_WAIT_MS,
-      lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
-    }),
-    mint: (hostId, signInToken, signal) =>
-      sharedMint(hostId, signInToken, signal, callEnded),
-    signIn,
-    now: Date.now,
+const hostTokenFile = (): HostTokenPersistence =>
+  createHostTokenFilePersistence({
+    environment: config.environment,
+    lockWaitMs: CREDENTIALS_LOCK_WAIT_MS,
+    lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
   });
+
+// An identified mint's answer, as the tracker reads it.
+type Answered = Pick<
+  IdentifiedMintOutcome,
+  "outcome" | "signIn" | "order" | "purchase"
+>;
+type SignInRefused = Extract<
+  HostTokenMintOutcome,
+  { readonly kind: "sign-in-rejected" }
+>;
+// The tracker's answer to an ask: the owner it was recorded on (the process
+// observed after a replacement), when the ask started among this person's
+// events, and the request order it is judged by. A refusal leaves only when
+// it counted, with its sign-in key and request order.
+interface AskedAt {
+  readonly owner: HostInstance;
+  readonly startedAt: number;
+  /** The order of the request behind the answer; `null` when none was sent. */
+  readonly order: number | null;
+}
+type Asked = AskedAt &
+  (
+    | { readonly refusal: null; readonly outcome: HostTokenMintOutcome }
+    | { readonly refusal: SignInRefusal; readonly outcome: SignInRefused }
+  );
+type RefusedAsk = Extract<Asked, { readonly refusal: SignInRefusal }>;
+
+// What one caller holds of the person's instance: when its asks stop (its
+// own signal, or its dispose), where the evidence its asks meet is told, and
+// the revalidator its refreshes run on (built with its own signal, so its
+// abort cancels its own refresh's lock wait and fetch).
+interface TokensHandle {
+  /** Its caller's signal (`null`: as long as the command), or its dispose. */
+  readonly stop: AbortSignal;
+  /** Its caller's own signal; `null` lives as long as the command. */
+  readonly signal: AbortSignal | null;
+  /** Its dispose. */
+  readonly ended: AbortSignal;
+  readonly listeners: Set<CliMintRefusalListener>;
+  readonly revalidator: SignInRevalidator;
 }
 
-export function createCliHostTokens(signIn: CliSignIn): CliHostTokens {
-  const userId = signIn.lease.identity.userId;
+// The person's one source, tracker and event order in this process.
+interface PersonTokens {
+  whenLoaded(): Promise<void>;
+  /** The instance as `handle` reaches it. */
+  handle(handle: TokensHandle): CliHostTokens;
+  /** `handle` has ended: the person's file reads no longer go through it. */
+  release(handle: TokensHandle): void;
+  /** Hides every token of the person at once, in every handle, and removes them from the file. */
+  forgetUser(): Promise<void>;
+}
+
+// An ask's exit, the signal it leaves a shared request on: its own signal,
+// else its handle's caller's, else its handle's dispose. A dispose pulls off a
+// request only the asks with no signal of their own, and stops a disposed
+// handle starting a new one (`startGates`). Each exit is the ask's own object.
+const askSignal = (
+  handle: TokensHandle,
+  signal: AbortSignal | null,
+): AbortSignal => {
+  const exit = AbortSignal.any([signal ?? handle.signal ?? handle.ended]);
+  startGates.set(exit, handle.stop);
+  return exit;
+};
+
+function createPersonTokens(
+  lease: MutableBearerLease,
+  store: CredentialsMutationStore,
+): PersonTokens {
+  const userId = lease.identity.userId;
   const hosts = processReleasedHosts;
-  const listeners = new Set<CliMintRefusalListener>();
+  const facts = processSignInFacts(userId);
+  // Every handle's revalidator reads the file into this one lease, so any
+  // live one reads it for the person.
+  const live = new Set<TokensHandle>();
+  const adoptStored = async (): Promise<void> => {
+    const reader = live.values().next();
+    if (reader.done !== true)
+      await reader.value.revalidator.adoptStoredSignIn();
+  };
   // When each host process last admitted an open, how many of its admitted
   // connections have not left, and the `not-admitted` the command went on past
-  // with when its mint started. "When" is this process's order of admissions
-  // and mint starts, not the clock: two in one millisecond must still be
-  // ordered. Kept on the host process, so a replacement starts with none.
+  // with when its mint started. "When" is this person's order of admissions
+  // and mint starts in this process, not the clock: two in one millisecond
+  // must still be ordered. Kept on the host process, so a replacement starts
+  // with none.
   let events = 0;
   const nextEvent = (): number => ++events;
   const admittedAt = new WeakMap<HostInstance, number>();
   const admittedOpen = new WeakMap<HostInstance, number>();
   const deferred = new WeakMap<
     HostInstance,
-    { readonly failure: CliHostTokenFailure; readonly startedAt: number }
+    {
+      readonly failure: CliHostRefusal;
+      readonly startedAt: number;
+      readonly order: number | null;
+    }
   >();
   const admittedSince = (owner: HostInstance, startedAt: number): boolean =>
     (admittedOpen.get(owner) ?? 0) > 0 ||
     (admittedAt.get(owner) ?? 0) > startedAt;
-  // When the newest mint that bought a token for each host process started. A
-  // mint that started before it answers late: its answer is not recorded, so a
-  // late refusal never ends a command after a newer success.
-  const mintedAt = new WeakMap<HostInstance, number>();
-  const outlived = (owner: HostInstance, startedAt: number): boolean =>
-    (mintedAt.get(owner) ?? 0) > startedAt;
+  // Each host process's latest counting refusal, by sign-in key and request
+  // order: what its door's revocation, with no refusal in hand, recovers.
+  const held = new WeakMap<HostInstance, SignInRefusal>();
+  // Each host process's latest failure told as ending a command, other than a
+  // sign-in verdict: what `refusalEndingCommandNow` judges again.
+  const ending = new WeakMap<
+    HostInstance,
+    {
+      readonly failure: CliHostRefusal;
+      readonly startedAt: number;
+      readonly order: number | null;
+    }
+  >();
   // Asked only while `owner` is current, so the memory's reads by host id
   // answer for it.
   const endsCommand = (
     owner: HostInstance,
     failure: CliHostTokenFailure,
     startedAt: number,
+    order: number | null,
   ): boolean => {
     if (failure.kind !== "not-admitted") return true;
     if (admittedSince(owner, startedAt)) return false;
@@ -352,352 +626,1037 @@ export function createCliHostTokens(signIn: CliSignIn): CliHostTokens {
       hosts.probeDeclined(userId, owner.hostId)
     )
       return true;
-    deferred.set(owner, { failure, startedAt });
+    deferred.set(owner, { failure, startedAt, order });
     return false;
   };
   // A mint's refusal concerns the host process it started for: once another
-  // is observed, or a mint for it that started later bought a token, it ends
-  // nothing and is deferred for nothing.
+  // is observed, or a purchase for it on a later request, it ends nothing and
+  // is deferred for nothing. An answer with no request behind it has no order
+  // to be outlived. The evidence goes to the handle whose ask met it.
   const report = (
+    handle: TokensHandle | null,
     owner: HostInstance,
     failure: CliHostTokenFailure,
     startedAt: number,
+    order: number | null,
+    signIn: string | null,
   ): void => {
     if (
       !hosts.isCurrent(owner) ||
-      outlived(owner, startedAt) ||
-      !endsCommand(owner, failure, startedAt)
+      (order !== null && outlived(owner, order)) ||
+      !endsCommand(owner, failure, startedAt, order)
     )
       return;
-    for (const listener of Array.from(listeners))
-      listener(owner.hostId, failure);
+    if (failure.kind !== "sign-in-rejected")
+      ending.set(owner, { failure, startedAt, order });
+    if (handle === null) return;
+    const evidence: CliRefusalEvidence = {
+      hostId: owner.hostId,
+      owner,
+      signIn,
+      order,
+      failure,
+    };
+    for (const listener of Array.from(handle.listeners)) listener(evidence);
   };
-  const callEnded = new AbortController();
-  const stored = createSource(
-    (id) => (id === userId ? readLeaseBearer(signIn.lease) : null),
-    callEnded.signal,
-  );
-  // The one judge of a rejected sign-in, for every mint this process makes:
-  // a refresh authn refused, or a 401 on the first mint after a refresh it
-  // accepted for this process. A token minted, or a refresh accepted (a
-  // sibling's adopted included), starts it again; an adopted one spends
-  // nothing, so a 401 after it is not yet the judge's.
-  let refreshRefused = false;
-  let refreshedSinceLastMint = false;
-  let refusedAfterRefresh = false;
-  const refreshSignIn = async (): Promise<SignInRotation> => {
-    const outcome = await signIn.refresh();
-    if (outcome === "rejected") refreshRefused = true;
-    if (outcome === "rotated" || outcome === "adopted") {
-      refreshRefused = false;
-      refusedAfterRefresh = false;
-      refreshedSinceLastMint = outcome === "rotated";
+  const stored = createHostTokenSource({
+    persistence: hostTokenFile(),
+    mint: (hostId, signInToken, signal) =>
+      sharedMint(userId, hostId, signInToken, signal),
+    signIn: (id) => (id === userId ? readLeaseBearer(lease) : null),
+    now: Date.now,
+  });
+  // The source syncs with the credentials file before it compares and records
+  // a refused mint, so a refusal of a sign-in replaced on disk is dropped
+  // there and never recorded against the stored one.
+  stored.bindSignInSync(adoptStored);
+  // The key of the sign-in stored now: the lease's, which follows the file.
+  const storedKey = (): string | null => hostSignInKey(readLeaseBearer(lease));
+  // The host process an ask observes now. An ask whose exit has ended (the
+  // one it leaves its count on, see `waitForMint`) observes none, so the
+  // source's own check declines its write and its purchase. An ask whose
+  // process is not yet observed has no such check: it writes.
+  const observedFor =
+    (hostId: string, exit: AbortSignal | null) => (): string | null =>
+      exit?.aborted === true ? null : hosts.currentInstance(hostId).observed;
+  // The source kept this ask's own write of the token its request bought:
+  // that token is stored, so the purchase outlives every earlier request for
+  // the asker's process while it is current, whether or not the ask is still
+  // live (an abandoned one, a disposed handle's).
+  const markPurchase = (
+    asker: HostInstance,
+    purchase: MintPurchase | null,
+  ): void => {
+    if (
+      purchase === null ||
+      purchase.owner !== asker ||
+      !hosts.isCurrent(asker)
+    )
+      return;
+    if ((purchaseOrderByProcess.get(asker) ?? 0) < purchase.order)
+      purchaseOrderByProcess.set(asker, purchase.order);
+  };
+  // The exit that ended an ask, or its handle's stop: an ask whose handle has
+  // ended is answered as abandoned, though its request runs on for others.
+  const endedExit = (
+    handle: TokensHandle | null,
+    signal: AbortSignal | null,
+  ): AbortSignal | null =>
+    signal?.aborted === true
+      ? signal
+      : handle?.stop.aborted === true
+        ? handle.stop
+        : null;
+  // One refresh of the stored sign-in at a time for the person: a caller
+  // while one runs for the same stored sign-in joins it, and every caller is
+  // answered with its one result. The refresh runs on its own controller,
+  // aborted only once every caller has left (as a mint request is):
+  // no caller's stop cancels another's refresh, and a lone caller's stop
+  // still cancels its lock wait and fetch at once. A caller whose stop ends
+  // leaves as a refresh that never started answers, "network-error"; its
+  // dispose does not pull it off, as a caller's dispose never cancelled its
+  // refresh. No refresh starts for a handle that has stopped.
+  interface RefreshFlight {
+    readonly signIn: string | null;
+    readonly outcome: Promise<SignInRotation>;
+    readonly controller: AbortController;
+    callers: number;
+  }
+  let refreshing: RefreshFlight | null = null;
+  const refreshSignIn = (handle: TokensHandle): Promise<SignInRotation> => {
+    if (handle.stop.aborted) return Promise.resolve("network-error");
+    const signIn = storedKey();
+    let flight = refreshing;
+    if (flight === null || flight.signIn !== signIn) {
+      const controller = new AbortController();
+      const revalidator: SignInRevalidator = createStoreBackedRevalidator({
+        store,
+        lease,
+        signal: controller.signal,
+      });
+      const started: RefreshFlight = {
+        signIn,
+        controller,
+        callers: 0,
+        outcome: revalidator
+          .rotateSignIn()
+          .then((rotation) => {
+            // What authn answered this process's own refresh, whatever its
+            // save and its retries then reported: the sign-in it issued, or
+            // the one it refused. A sibling's rotation only adopted is
+            // neither.
+            if (rotation.accepted !== null)
+              noteSignIn(facts.rotatedIn, rotation.accepted);
+            if (rotation.outcome === "rejected")
+              noteSignIn(facts.refreshRefused, rotation.refused);
+            return rotation.outcome;
+          })
+          .finally(() => {
+            if (refreshing === started) refreshing = null;
+          }),
+      };
+      refreshing = started;
+      flight = started;
     }
-    return outcome;
+    const running = flight;
+    running.callers += 1;
+    const exit = handle.signal;
+    return new Promise<SignInRotation>((resolve) => {
+      const leave = (): void => {
+        running.callers -= 1;
+        if (running.callers === 0) {
+          if (refreshing === running) refreshing = null;
+          running.controller.abort(exit?.reason);
+        }
+        resolve("network-error");
+      };
+      exit?.addEventListener("abort", leave, { once: true });
+      void running.outcome.then((outcome) => {
+        exit?.removeEventListener("abort", leave);
+        resolve(outcome);
+      });
+    });
   };
-  // Every mint passes here, so a refusal for good is reported wherever asked. A token
-  // that could not be saved is transient like an unreachable authn, never a rejected
-  // sign-in. A mint with no signal of its own is cancelled with this process's mints.
-  // A mint belongs to the host process its asker named, or to the one current
-  // when it started.
+
+  // What may have moved while a refusal was out: another pass of an ask needs
+  // one of them advanced, so no loop repeats a request nothing changed.
+  interface Progress {
+    readonly signIn: string | null;
+    readonly process: HostInstance;
+    readonly bearer: string | null;
+    readonly minted: number;
+  }
+  const progressOf = (owner: HostInstance, hostId: string): Progress => ({
+    signIn: storedKey(),
+    process: hosts.currentInstance(hostId),
+    bearer: stored.current(userId, hostId)?.token ?? null,
+    minted: purchaseOrderByProcess.get(owner) ?? 0,
+  });
+  const advanced = (before: Progress, after: Progress): boolean =>
+    before.signIn !== after.signIn ||
+    before.process !== after.process ||
+    before.bearer !== after.bearer ||
+    before.minted !== after.minted;
+  // Nothing moved since a refusal that counts for nobody: the current
+  // process's usable held token is the answer, else a transient one.
+  const unmoved = (hostId: string): HostTokenMintOutcome => {
+    const token = stored.current(userId, hostId);
+    const refused = processHeldRefusals(hosts.currentInstance(hostId)).get(
+      userId,
+    );
+    return token !== null &&
+      token.token !== refused &&
+      isUsableHostToken(token, Date.now())
+      ? { kind: "ok", token }
+      : {
+          kind: "unavailable",
+          detail: "the sign-in was refused and nothing has changed since",
+        };
+  };
+
+  // Every mint passes here, so a refusal for good is reported wherever asked.
+  // A token that could not be saved is transient like an unreachable authn,
+  // never a rejected sign-in. A mint belongs to the host process its asker
+  // named, or to the one current when it started, and is carried to the
+  // process observed after a replacement. A refusal leaves only when it
+  // counts (see below), carrying its sign-in and request order; any other
+  // outcome leaves with no refusal. `signal` already carries the handle's stop.
+  const answerAsked = async (
+    handle: TokensHandle | null,
+    id: string,
+    hostId: string,
+    fresh: boolean,
+    signal: AbortSignal | null,
+    askedOwner: HostInstance | null,
+  ): Promise<Asked> => {
+    let owner = askedOwner ?? hosts.currentInstance(hostId);
+    // Counted from here, above the source's join, and left on its answer or
+    // its own exit, whichever comes first: an ask whose exit ends is
+    // answered as abandoned at once, whoever started the request it rides.
+    const askFor = (
+      asker: HostInstance,
+      freshAsk: boolean,
+    ): Promise<Answered> => {
+      const leave = waitForMint(id, hostId);
+      const answered = stored
+        .obtainIdentified(id, hostId, freshAsk, {
+          signal,
+          owner: asker,
+          observedNow: observedFor(hostId, signal),
+        })
+        .then(
+          (result): Answered => {
+            markPurchase(asker, result.purchase);
+            return result;
+          },
+          (): Answered => ({
+            outcome: {
+              kind: "unavailable",
+              detail: "host-only token not saved",
+            },
+            signIn: null,
+            order: null,
+            purchase: null,
+          }),
+        );
+      if (signal === null) return answered.finally(() => leave(null));
+      const exit = signal;
+      return new Promise<Answered>((resolve) => {
+        const ended = (): void => {
+          leave(exit);
+          resolve({
+            outcome: abandonedMint(exit),
+            signIn: null,
+            order: null,
+            purchase: null,
+          });
+        };
+        if (exit.aborted) ended();
+        else exit.addEventListener("abort", ended, { once: true });
+        void answered.then((result) => {
+          exit.removeEventListener("abort", ended);
+          leave(null);
+          resolve(result);
+        });
+      });
+    };
+    let freshAsk = fresh;
+    let replaced = false;
+    for (;;) {
+      const before = progressOf(owner, hostId);
+      const startedAt = nextEvent();
+      const answered = await askFor(owner, freshAsk);
+      const { outcome } = answered;
+      const settled = (settledOutcome: HostTokenMintOutcome): Asked => ({
+        outcome: settledOutcome,
+        refusal: null,
+        owner,
+        startedAt,
+        order: answered.order,
+      });
+      // A token for a process since retired is never progress, nor the
+      // replacement's bearer: it answers as a replaced process does, and the
+      // redial reads the process current now.
+      if (outcome.kind === "ok" && !hosts.isCurrent(owner))
+        return settled({ kind: "process-replaced" });
+      // The process was replaced before the mint could start: once more, for
+      // the process observed now.
+      if (outcome.kind === "process-replaced") {
+        const exit = endedExit(handle, signal);
+        if (exit !== null) return settled(abandonedMint(exit));
+        if (replaced)
+          return settled({
+            kind: "unavailable",
+            detail: "the host process was replaced",
+          });
+        replaced = true;
+        owner = hosts.currentInstance(hostId);
+        continue;
+      }
+      if (outcome.kind === "ok") {
+        // A usable answer, and the held refusal its purchase ends, are a live
+        // asker's; the purchase mark moved as the answer arrived (`askFor`).
+        const exit = endedExit(handle, signal);
+        if (exit !== null) return settled(abandonedMint(exit));
+        const { purchase } = answered;
+        // The source kept this asker's own write of the token the request
+        // bought, for this owner; the owner is current (checked above, with
+        // no await since) and the asker live.
+        if (
+          purchase !== null &&
+          purchase.owner === owner &&
+          purchase.signIn === storedKey()
+        )
+          held.delete(owner);
+        return settled(outcome);
+      }
+      if (outcome.kind !== "sign-in-rejected") {
+        if (isHostRefusal(outcome))
+          report(handle, owner, outcome, startedAt, answered.order, null);
+        return settled(outcome);
+      }
+      // The stored sign-in is the credentials file's: read it first,
+      // adopting one a sibling or the desktop saved.
+      await adoptStored();
+      const refused = answered.signIn;
+      const order = answered.order;
+      // A refusal counts only when, after the read, it was sent with the
+      // stored sign-in, no purchase for this process on a later request has
+      // outlived it, and its process is current. Liveness is last, with no
+      // await between it and the write.
+      const counts =
+        refused !== null &&
+        refused === storedKey() &&
+        (order === null || !outlived(owner, order)) &&
+        hosts.isCurrent(owner);
+      const exit = endedExit(handle, signal);
+      if (exit !== null) return settled(abandonedMint(exit));
+      if (counts) {
+        facts.refused.add(refused);
+        const refusal: SignInRefusal = { signIn: refused, order };
+        held.set(owner, refusal);
+        return {
+          outcome,
+          refusal,
+          owner,
+          startedAt,
+          order,
+        };
+      }
+      // A refusal that does not count records, judges, refreshes and
+      // reports nothing. The mint is asked again on the stored sign-in for
+      // the process current now, only once something moved.
+      if (!advanced(before, progressOf(owner, hostId)))
+        return settled(unmoved(hostId));
+      // Outlived, the token a later purchase bought answers: it is newer
+      // than this ask, so a fresh ask is satisfied by it.
+      if (order !== null && outlived(owner, order)) freshAsk = false;
+      if (!hosts.isCurrent(owner)) owner = hosts.currentInstance(hostId);
+    }
+  };
+  // An ask made through a handle goes through the tracker as every ask does,
+  // and its own frame reads the tracker's full answer back, keyed by the ask
+  // object it made, deleting it as it reads: nothing holds it past that call.
+  // Every ask names the handle it came through, so its evidence and its stop
+  // are that handle's.
+  const ownAsks = new WeakSet<HostTokenAsk>();
+  const askedBy = new WeakMap<HostTokenAsk, Asked>();
+  const askHandles = new WeakMap<HostTokenAsk, TokensHandle>();
   const tracked = trackHostTokenMints(
     {
       current: (id, hostId) => stored.current(id, hostId),
       loaded: () => stored.loaded(),
       whenLoaded: () => stored.whenLoaded(),
       lastFailureOf: (id, owner) => stored.lastFailureOf(id, owner),
-      obtain: async (id, hostId, fresh, { signal, owner: mintOwner }) => {
-        const askFor = (asker: HostInstance): Promise<HostTokenMintOutcome> =>
-          stored
-            .obtain(id, hostId, fresh, {
-              signal: signal ?? signIn.signal,
-              owner: asker,
-              observedNow: () => hosts.currentInstance(hostId).observed,
-            })
-            .catch((): HostTokenMintOutcome => ({
-              kind: "unavailable",
-              detail: "host-only token not saved",
-            }));
-        let owner = mintOwner ?? hosts.currentInstance(hostId);
-        const startedAt = nextEvent();
-        let outcome = await askFor(owner);
-        // The process was replaced before the mint could start: once more, for the
-        // process observed now.
-        if (outcome.kind === "process-replaced") {
-          owner = hosts.currentInstance(hostId);
-          outcome = await askFor(owner);
-          if (outcome.kind === "process-replaced")
-            outcome = {
-              kind: "unavailable",
-              detail: "the host process was replaced",
-            };
-        }
-        if (outlived(owner, startedAt)) return outcome;
-        if (outcome.kind === "ok") mintedAt.set(owner, startedAt);
-        if (outcome.kind === "sign-in-rejected" && refreshedSinceLastMint)
-          refusedAfterRefresh = true;
-        if (outcome.kind === "ok") refusedAfterRefresh = false;
-        refreshedSinceLastMint = false;
-        if (isHostRefusal(outcome)) report(owner, outcome, startedAt);
-        return outcome;
+      obtain: async (id, hostId, fresh, ask) => {
+        const handle = askHandles.get(ask) ?? null;
+        const asked = await answerAsked(
+          handle,
+          id,
+          hostId,
+          fresh,
+          handle === null || (ask.signal !== null && startGates.has(ask.signal))
+            ? ask.signal
+            : askSignal(handle, ask.signal),
+          ask.owner,
+        );
+        if (ownAsks.has(ask)) askedBy.set(ask, asked);
+        return asked.outcome;
       },
     },
     hosts,
   );
-  // The host's refusal of a held token is the process's, not this command's
-  // tokens (see `processHeldRefusals`), and is kept on the host process that
-  // refused; a read asks the one observed now.
-  const source: TrackedHostTokens = {
-    ...tracked,
-    noteHeldRefused: (instance, id, presented) => {
-      processHeldRefusals(instance).set(id, presented);
-    },
-    forgetHeldRefused: (id, hostId) => {
-      processHeldRefusals(hosts.currentInstance(hostId)).delete(id);
-    },
-    heldRefused: (id, hostId) => {
-      const refused = processHeldRefusals(hosts.currentInstance(hostId)).get(
-        id,
-      );
-      return (
-        refused !== undefined && tracked.current(id, hostId)?.token === refused
-      );
-    },
-  };
-  const signInRejected = (): boolean => refreshRefused || refusedAfterRefresh;
-  const signInRecovery = {
-    revalidateForReconnect: refreshSignIn,
-  };
-  const bearerOf = (hostId: string): OpenFrameBearerSource => ({
-    identity: { userId },
-    getBearerToken: () => source.current(userId, hostId)?.token ?? "",
-  });
-  const presentsHeld = (hostId: string): boolean =>
-    heldWhileAuthnUnreachable(source, userId, hostId) !== null;
-  // A held token the host refused is no token held, however usable it reads.
-  const presentsAsIs = (hostId: string): boolean =>
-    !source.heldRefused(userId, hostId) &&
-    isUsableHostToken(source.current(userId, hostId), Date.now());
-  const answer = (
+  const askTracked = async (
+    handle: TokensHandle,
+    id: string,
     hostId: string,
-    outcome: HostTokenMintOutcome,
-  ): CliHostBearer =>
-    // The bearer carries no minted token: bearerOf reads the one held when it presents.
-    outcome.kind === "ok"
-      ? { kind: "ok", bearer: bearerOf(hostId) }
-      : { kind: "failed", failure: outcome };
-  // A command presents whatever this process may hold, and keeps no state
-  // of the door's: it ends with the refusal it was given.
-  const onState = (): void => undefined;
-  // One per host process instance: each remembers the token it minted after
-  // that instance's last refusal, which is what makes a second refusal final.
-  // A restarted host starts with a recovery of its own, never one an earlier
-  // instance spent. Asked only once the transport has checked the refusal is
-  // the current instance's.
-  const recoveries = new WeakMap<HostInstance, HostTokenSessionRevalidator>();
-  const streamRecovery = (hostId: string): HostTokenSessionRevalidator => {
-    const instance = hosts.currentInstance(hostId);
-    let recovery = recoveries.get(instance);
-    if (recovery === undefined) {
-      recovery = hostTokenRevalidator({
-        tokens: source,
-        hosts,
-        currentUserId: () => userId,
-        hostId,
-        signInRecovery,
-        onState,
-        now: Date.now,
-      });
-      recoveries.set(instance, recovery);
-    }
-    return recovery;
-  };
-
-  // One lease object per host, read afresh on every frame.
-  const leases = new Map<string, OpenFrameBearerSource>();
-  const leaseOf = (hostId: string): OpenFrameBearerSource => {
-    let lease = leases.get(hostId);
-    if (lease === undefined) {
-      lease = bearerOf(hostId);
-      leases.set(hostId, lease);
-    }
-    return lease;
-  };
-  const streamBearers = new Map<string, BearerSourceProvider>();
-
-  // Refreshed once and asked once more. Only a refused refresh or a second 401 rejects
-  // the sign-in; an unreachable refresh leaves it unjudged. A sibling's rotation
-  // adopted from the store is no refresh of this one: a 401 after it still earns
-  // the one authn answers.
-  const recoverRefusedSignIn = async (
-    owner: HostInstance,
-    first: CliHostTokenFailure,
-    firstStartedAt: number,
-    signal: AbortSignal | null,
-  ): Promise<CliHostBearer> => {
-    const hostId = owner.hostId;
-    const refreshed = await refreshSignIn();
-    if (refreshed === "network-error")
-      return answer(hostId, {
-        kind: "unavailable",
-        detail: "sign-in refresh unavailable",
-      });
-    if (refreshed === "rejected") {
-      report(owner, first, firstStartedAt);
-      return answer(hostId, first);
-    }
-    const startedAt = nextEvent();
-    const second = await source.obtain(userId, hostId, true, {
-      signal,
-      owner,
-      observedNow: () => hosts.currentInstance(hostId).observed,
-    });
-    if (second.kind !== "sign-in-rejected") return answer(hostId, second);
-    if (refreshed === "adopted")
-      return recoverRefusedSignIn(owner, second, startedAt, signal);
-    report(owner, second, startedAt);
-    return answer(hostId, second);
-  };
-
-  const obtain = async (
-    owner: HostInstance,
     fresh: boolean,
-    signal: AbortSignal | null,
-  ): Promise<CliHostBearer> => {
-    const startedAt = nextEvent();
-    const first = await source.obtain(userId, owner.hostId, fresh, {
-      signal,
-      owner,
-      observedNow: () => hosts.currentInstance(owner.hostId).observed,
-    });
-    if (first.kind === "no-sign-in") report(owner, first, startedAt);
-    if (first.kind !== "sign-in-rejected") return answer(owner.hostId, first);
-    return recoverRefusedSignIn(owner, first, startedAt, signal);
+    signal: AbortSignal,
+    owner: HostInstance | null,
+  ): Promise<Asked> => {
+    const ask: HostTokenAsk =
+      owner === null
+        ? { signal, owner: null }
+        : {
+            signal,
+            owner,
+            observedNow: observedFor(hostId, signal),
+          };
+    ownAsks.add(ask);
+    askHandles.set(ask, handle);
+    const outcome = await tracked.obtain(id, hostId, fresh, ask);
+    const asked = askedBy.get(ask);
+    askedBy.delete(ask);
+    // Answered short of the tracker: nothing counted, nothing carried.
+    return (
+      asked ?? {
+        outcome,
+        refusal: null,
+        owner: owner ?? hosts.currentInstance(hostId),
+        startedAt: nextEvent(),
+        order: null,
+      }
+    );
   };
-
-  // One background mint per host process at a time, for the stream and the
-  // unary asks alike; nothing that dials awaits it, and a replacement never
-  // joins its predecessor's. Fresh while the host has refused the held token:
-  // a mint that is not would hand that token back.
-  const minting = new WeakMap<HostInstance, Promise<CliHostBearer>>();
-  const mintInBackground = (hostId: string): Promise<CliHostBearer> => {
+  // The one read of "is the sign-in rejected" for anything outside the judge:
+  // the stored sign-in is the file's, so the file is read first. With a
+  // refusal, only while its sign-in is the stored one.
+  const signInRejectionNow = async (
+    refusal: SignInRefusal | null,
+  ): Promise<SignInRejection | null> => {
+    await adoptStored();
+    const current = storedKey();
+    return current !== null &&
+      (refusal === null || refusal.signIn === current) &&
+      rejectedFor(facts, current)
+      ? new SignInRejectionJudged(current)
+      : null;
+  };
+  // The one gate for a terminal effect on a host: after its adopting read,
+  // the current process's counting refusal of the stored sign-in, still
+  // rejected and outlived by no later purchase, or the failure last told as
+  // ending a command, judged again. Nothing is awaited after the read.
+  const refusalEndingCommandNow = async (
+    hostId: string,
+  ): Promise<CliRefusalEnding | null> => {
+    await adoptStored();
     const owner = hosts.currentInstance(hostId);
-    const running = minting.get(owner);
-    if (running !== undefined) return running;
-    const started = obtain(owner, source.heldRefused(userId, hostId), null)
-      .catch((): CliHostBearer => ({
-        kind: "failed",
-        failure: { kind: "unavailable", detail: "host-only token mint failed" },
-      }))
-      .finally(() => minting.delete(owner));
-    minting.set(owner, started);
-    return started;
+    const current = storedKey();
+    const refusal = held.get(owner);
+    if (
+      refusal !== undefined &&
+      current !== null &&
+      refusal.signIn === current &&
+      (refusal.order === null || !outlived(owner, refusal.order)) &&
+      rejectedFor(facts, current)
+    )
+      return {
+        kind: "sign-in-rejected",
+        rejection: new SignInRejectionJudged(current),
+      };
+    const told = ending.get(owner);
+    if (
+      told === undefined ||
+      (told.order !== null && outlived(owner, told.order)) ||
+      (told.failure.kind === "no-sign-in" && current !== null) ||
+      (told.failure.kind === "not-admitted" &&
+        admittedSince(owner, told.startedAt))
+    )
+      return null;
+    return { kind: "host-refusal", failure: told.failure };
+  };
+  // A refused refresh is answered terminally only if, after an adopting
+  // read, the sign-in it tried is still the stored one and still rejected:
+  // then with authn's verdict on it. One a sibling replaced meanwhile is
+  // answered "adopted", and asked again.
+  const rotateStored = async (
+    handle: TokensHandle,
+  ): Promise<SignInRecoveryOutcome> => {
+    const tried = storedKey();
+    const outcome = await refreshSignIn(handle);
+    if (outcome !== "rejected") return outcome;
+    await adoptStored();
+    return tried !== null && tried === storedKey() && rejectedFor(facts, tried)
+      ? { kind: "sign-in-rejected", signIn: tried }
+      : "adopted";
+  };
+  // The one sign-in recovery, for every refusal this process recovers. Its
+  // owner and refusal are its caller's, never captured. What is stored, which
+  // process is current, whether the owner still wants it and whether the
+  // sign-in is final are all read after its last await, at the rotation. A
+  // known refusal is the question asked: only the door's revocation, with
+  // none in hand, reads the refusal this process holds for its owner. A
+  // refusal of a host's open carries no request order, so no purchase
+  // outlives it. A replaced owner is the one reason it answers
+  // "process-replaced": every other declined recovery is "network-error".
+  const recoverSignIn = async (
+    handle: TokensHandle,
+    owner: HostInstance,
+    refusal: SignInRefusal | null,
+    stillWanted: () => boolean,
+  ): Promise<SignInRecoveryOutcome> => {
+    // None in hand and none held: the stored sign-in is rotated as it always
+    // was, and the store's locked rotate adopts a newer file without
+    // spending. Nothing is awaited before the action.
+    if (refusal === null && !held.has(owner)) {
+      if (!hosts.isCurrent(owner)) return "process-replaced";
+      if (!stillWanted() || handle.stop.aborted) return "network-error";
+      return rotateStored(handle);
+    }
+    await adoptStored();
+    const known = refusal ?? held.get(owner) ?? null;
+    if (known !== null && known.signIn !== storedKey()) return "adopted";
+    if (known !== null && known.order !== null && outlived(owner, known.order))
+      return "network-error";
+    if (!hosts.isCurrent(owner)) return "process-replaced";
+    if (!stillWanted() || handle.stop.aborted) return "network-error";
+    if (known !== null && finalFor(facts, known.signIn))
+      return { kind: "sign-in-rejected", signIn: known.signIn };
+    return rotateStored(handle);
   };
 
   return {
     whenLoaded: () => stored.whenLoaded(),
-    lease: leaseOf,
-    mintFresh: (hostId, signal) =>
-      obtain(hosts.currentInstance(hostId), true, signal),
-    hostBearerFor: async (hostId, waitForMint) => {
-      if (presentsAsIs(hostId)) return leaseOf(hostId);
-      const minted = mintInBackground(hostId);
-      if (!waitForMint) return presentsHeld(hostId) ? leaseOf(hostId) : null;
-      return (await minted).kind === "ok" ? leaseOf(hostId) : null;
+    release: (handle) => {
+      live.delete(handle);
     },
-    unaryRecovery: (hostId) => {
-      const recovery = streamRecovery(hostId);
+    forgetUser: () => stored.forgetUser(userId),
+    handle: (handle) => {
+      live.add(handle);
+      // The host's refusal of a held token is the process's (see
+      // `processHeldRefusals`), and is kept on the host process that
+      // refused; a read asks the one observed now. A refusal reaches the
+      // lease with the sign-in and order it counted for and the owner it was
+      // recorded on; one that counted for nobody never reaches it. Every ask
+      // the lease makes through it is this handle's.
+      const source: TrackedHostTokens = {
+        ...tracked,
+        obtain: (id, hostId, fresh, ask) => {
+          askHandles.set(ask, handle);
+          return tracked.obtain(id, hostId, fresh, ask);
+        },
+        obtainIdentified: async (id, hostId, fresh, { signal, owner }) => {
+          const asked = await askTracked(
+            handle,
+            id,
+            hostId,
+            fresh,
+            askSignal(handle, signal),
+            owner,
+          );
+          return {
+            outcome: asked.outcome,
+            signIn: asked.refusal?.signIn ?? null,
+            order: asked.refusal?.order ?? null,
+            owner: asked.owner,
+          };
+        },
+        noteHeldRefused: (instance, id, presented) => {
+          processHeldRefusals(instance).set(id, presented);
+        },
+        forgetHeldRefused: (id, hostId) => {
+          processHeldRefusals(hosts.currentInstance(hostId)).delete(id);
+        },
+        heldRefused: (id, hostId) => {
+          const refused = processHeldRefusals(
+            hosts.currentInstance(hostId),
+          ).get(id);
+          return (
+            refused !== undefined &&
+            tracked.current(id, hostId)?.token === refused
+          );
+        },
+      };
+      const signInRecovery: JudgedSignInRecovery = {
+        revalidateForReconnect: (owner, refusal, stillWanted) =>
+          recoverSignIn(handle, owner, refusal, stillWanted),
+        signInRejectedFor: async (refusal) =>
+          (await signInRejectionNow(refusal)) !== null,
+      };
+      const bearerOf = (hostId: string): OpenFrameBearerSource => ({
+        identity: { userId },
+        getBearerToken: () => source.current(userId, hostId)?.token ?? "",
+      });
+      const presentsHeld = (hostId: string): boolean =>
+        heldWhileAuthnUnreachable(source, userId, hostId) !== null;
+      // A held token the host refused is no token held, however usable it reads.
+      const presentsAsIs = (hostId: string): boolean =>
+        !source.heldRefused(userId, hostId) &&
+        isUsableHostToken(source.current(userId, hostId), Date.now());
+      const answer = (
+        hostId: string,
+        outcome: HostTokenMintOutcome,
+      ): CliHostBearer =>
+        // The bearer carries no minted token: bearerOf reads the one held when it presents.
+        outcome.kind === "ok"
+          ? { kind: "ok", bearer: bearerOf(hostId) }
+          : { kind: "failed", failure: outcome };
+      // A command presents whatever this process may hold, and keeps no state
+      // of the door's: it ends with the refusal it was given.
+      const onState = (): void => undefined;
+      // One per host process instance, for this handle: each keeps its
+      // bounds, which make a second refusal final. A restarted host starts
+      // with a recovery of its own, never one an earlier instance spent; the
+      // process a recovery acts for is the owner it is handed.
+      const recoveries = new WeakMap<
+        HostInstance,
+        CliHostTokenSessionRevalidator
+      >();
+      const recoveryOf = (
+        instance: HostInstance,
+      ): CliHostTokenSessionRevalidator => {
+        let recovery = recoveries.get(instance);
+        if (recovery === undefined) {
+          recovery = hostTokenRevalidator({
+            tokens: source,
+            hosts,
+            currentUserId: () => userId,
+            hostId: instance.hostId,
+            signInRecovery,
+            signInKey: storedKey,
+            onState,
+            now: Date.now,
+          });
+          recoveries.set(instance, recovery);
+        }
+        return recovery;
+      };
+      const streamRecovery = (hostId: string): CliHostTokenSessionRevalidator =>
+        recoveryOf(hosts.currentInstance(hostId));
+
+      // One lease object per host, read afresh on every frame.
+      const leases = new Map<string, OpenFrameBearerSource>();
+      const leaseOf = (hostId: string): OpenFrameBearerSource => {
+        let hostLease = leases.get(hostId);
+        if (hostLease === undefined) {
+          hostLease = bearerOf(hostId);
+          leases.set(hostId, hostLease);
+        }
+        return hostLease;
+      };
+      const streamBearers = new Map<string, BearerSourceProvider>();
+
+      // A counting refusal is told as evidence, and handed to its caller,
+      // only if it still is after the verdict read: its sign-in still the
+      // stored one and rejected, its process current, no later purchase for
+      // that process outliving it, and its asker live. Otherwise there is no
+      // terminal effect at all: an outlived refusal is answered by the later
+      // purchase's held token, and any other is asked again on the stored
+      // sign-in for the current process.
+      const reportRejected = async (
+        refused: RefusedAsk,
+        signal: AbortSignal,
+      ): Promise<CliHostBearer> => {
+        const { owner, refusal, outcome } = refused;
+        const rejectedNow = (await signInRejectionNow(refusal)) !== null;
+        const exit = endedExit(handle, signal);
+        if (exit !== null) return answer(owner.hostId, abandonedMint(exit));
+        const current = hosts.isCurrent(owner);
+        const overtaken =
+          refusal.order !== null && outlived(owner, refusal.order);
+        if (rejectedNow && current && !overtaken) {
+          report(
+            handle,
+            owner,
+            outcome,
+            refused.startedAt,
+            refused.order,
+            refusal.signIn,
+          );
+          return answer(owner.hostId, outcome);
+        }
+        return current && overtaken
+          ? obtain(owner, false, signal)
+          : obtain(hosts.currentInstance(owner.hostId), true, signal);
+      };
+
+      // One recovery, then one more ask. A counting refusal of a final
+      // sign-in, judged at the rotation, rotates nothing and is told; any
+      // other earns one recovery. The retry's own counting refusal earns
+      // another only when the stored sign-in moved past the one refused. The
+      // recovery is its asker's: once that call or its handle has ended, it
+      // starts no rotation.
+      const recoverRefusedSignIn = async (
+        refused: RefusedAsk,
+        signal: AbortSignal,
+      ): Promise<CliHostBearer> => {
+        const { owner, refusal } = refused;
+        const hostId = owner.hostId;
+        if (signal.aborted || handle.stop.aborted)
+          return answer(hostId, {
+            kind: "unavailable",
+            detail: "sign-in refresh not started: its caller ended",
+          });
+        const recovered = await recoverSignIn(
+          handle,
+          owner,
+          refusal,
+          () => !signal.aborted,
+        );
+        // Declined because a later purchase for this process outlived the
+        // refusal: that purchase's held token answers.
+        if (
+          recovered === "network-error" &&
+          refusal.order !== null &&
+          outlived(owner, refusal.order) &&
+          hosts.isCurrent(owner)
+        )
+          return obtain(owner, false, signal);
+        // Its one mapping: a recovery its owner's replacement declined is as
+        // transient here as an unreachable refresh.
+        if (recovered === "network-error" || recovered === "process-replaced")
+          return answer(hostId, {
+            kind: "unavailable",
+            detail: "sign-in refresh unavailable",
+          });
+        if (typeof recovered === "object" || recovered === "rejected")
+          return reportRejected(refused, signal);
+        // "rotated" or "adopted": the retry is sent only once the stored
+        // sign-in is shown to have moved past the refused one. Unmoved after
+        // one more read, nothing is sent and the held token or a transient
+        // answers.
+        if (storedKey() === refusal.signIn) {
+          await adoptStored();
+          if (storedKey() === refusal.signIn)
+            return answer(hostId, unmoved(hostId));
+        }
+        const retried = await askTracked(
+          handle,
+          userId,
+          hostId,
+          true,
+          signal,
+          owner,
+        );
+        if (retried.refusal === null) {
+          if (retried.outcome.kind === "no-sign-in")
+            report(
+              handle,
+              retried.owner,
+              retried.outcome,
+              retried.startedAt,
+              retried.order,
+              null,
+            );
+          return answer(hostId, retried.outcome);
+        }
+        // The same sign-in refused again: final if it is final now (the
+        // recovery's gate tells it); otherwise nothing moved, and no further
+        // recovery starts.
+        if (
+          retried.refusal.signIn === refusal.signIn &&
+          !finalFor(facts, refusal.signIn)
+        )
+          return answer(hostId, {
+            kind: "unavailable",
+            detail:
+              "the sign-in was refused again and nothing has changed since",
+          });
+        return recoverRefusedSignIn(retried, signal);
+      };
+
+      // `signal` carries this handle's stop.
+      const obtain = async (
+        owner: HostInstance,
+        fresh: boolean,
+        signal: AbortSignal,
+      ): Promise<CliHostBearer> => {
+        const asked = await askTracked(
+          handle,
+          userId,
+          owner.hostId,
+          fresh,
+          signal,
+          owner,
+        );
+        if (asked.refusal !== null) return recoverRefusedSignIn(asked, signal);
+        if (asked.outcome.kind === "no-sign-in")
+          report(
+            handle,
+            asked.owner,
+            asked.outcome,
+            asked.startedAt,
+            asked.order,
+            null,
+          );
+        return answer(owner.hostId, asked.outcome);
+      };
+
+      // One background mint per host process at a time for this handle, for
+      // the stream and the unary asks alike; nothing that dials awaits it,
+      // and a replacement never joins its predecessor's. Fresh while the host
+      // has refused the held token: a mint that is not would hand that token
+      // back.
+      const minting = new WeakMap<HostInstance, Promise<CliHostBearer>>();
+      const mintInBackground = (hostId: string): Promise<CliHostBearer> => {
+        const owner = hosts.currentInstance(hostId);
+        const running = minting.get(owner);
+        if (running !== undefined) return running;
+        const started = obtain(
+          owner,
+          source.heldRefused(userId, hostId),
+          askSignal(handle, null),
+        )
+          .catch((): CliHostBearer => ({
+            kind: "failed",
+            failure: {
+              kind: "unavailable",
+              detail: "host-only token mint failed",
+            },
+          }))
+          .finally(() => minting.delete(owner));
+        minting.set(owner, started);
+        return started;
+      };
+
+      // The handle's own: a unary call's recovery starts no rotation once its
+      // handle has ended.
+      const sessionWanted = (): boolean => !handle.stop.aborted;
+
       return {
-        // The messenger asks this only when no refusal reached it: a token
-        // already known to have run out.
-        revalidateExpectedBearer: async (expected) =>
-          expected.identity.userId === userId
-            ? recovery.revalidateForReconnect()
-            : "superseded",
-        revalidateRefusedBearer: async (expected, _hostId, refusal) => {
-          if (expected.identity.userId !== userId) return "superseded";
-          // A refusal of this one call rather than at the door recovers
-          // nothing: the call carried a token checked unexpired just before.
-          if (refusal === null) return "rejected";
-          return recovery.revalidateRefused(refusal);
+        whenLoaded: () => stored.whenLoaded(),
+        lease: leaseOf,
+        mintFresh: (hostId, signal) =>
+          obtain(
+            hosts.currentInstance(hostId),
+            true,
+            askSignal(handle, signal),
+          ),
+        hostBearerFor: async (hostId, waitForMint) => {
+          if (presentsAsIs(hostId)) return leaseOf(hostId);
+          const minted = mintInBackground(hostId);
+          if (!waitForMint)
+            return presentsHeld(hostId) ? leaseOf(hostId) : null;
+          return (await minted).kind === "ok" ? leaseOf(hostId) : null;
+        },
+        unaryRecovery: (hostId) => {
+          const recovery = streamRecovery(hostId);
+          return {
+            // The messenger asks this only when no refusal reached it: a token
+            // already known to have run out.
+            revalidateExpectedBearer: async (expected) =>
+              expected.identity.userId === userId
+                ? replacedAsNetworkError(
+                    await recovery.revalidateForReconnect(sessionWanted),
+                  )
+                : "superseded",
+            revalidateRefusedBearer: async (expected, _hostId, refusal) => {
+              if (expected.identity.userId !== userId) return "superseded";
+              // A refusal of this one call rather than at the door recovers
+              // nothing: the call carried a token checked unexpired just before.
+              if (refusal === null) return "rejected";
+              return replacedAsNetworkError(
+                await recovery.revalidateRefused(refusal, sessionWanted),
+              );
+            },
+          };
+        },
+        streamRecovery,
+        // The process the door heard admit; its release leaves that process's
+        // count alone.
+        admitted: (owner) => {
+          admittedAt.set(owner, nextEvent());
+          admittedOpen.set(owner, (admittedOpen.get(owner) ?? 0) + 1);
+          recoveryOf(owner).admitted();
+          let left = false;
+          return () => {
+            if (left) return;
+            left = true;
+            admittedOpen.set(owner, (admittedOpen.get(owner) ?? 1) - 1);
+          };
+        },
+        streamBearer: (hostId) => {
+          let provider = streamBearers.get(hostId);
+          if (provider === undefined) {
+            const hostLease = leaseOf(hostId);
+            provider = () => {
+              if (presentsAsIs(hostId)) return hostLease;
+              void mintInBackground(hostId);
+              return presentsHeld(hostId) ? hostLease : null;
+            };
+            streamBearers.set(hostId, provider);
+          }
+          return provider;
+        },
+        signInRejectionNow,
+        refusalEndingCommandNow,
+        signInRecovery,
+        refreshSignIn: () => refreshSignIn(handle),
+        adoptStoredSignIn: () => handle.revalidator.adoptStoredSignIn(),
+        hostTokenUnobtainable: (hostId) =>
+          hostTokenUnobtainable(source, userId, hostId),
+        ownerSignInEligible: (hostId) =>
+          ownerSignInEligible(source, userId, hostId),
+        heldTokenRefused: (instance, presented) =>
+          heldTokenRefused(source, userId, instance, presented),
+        forgetHeldRefusal: (hostId) => source.forgetHeldRefused(userId, hostId),
+        onRefusalEndingCommand: (listener) => {
+          handle.listeners.add(listener);
+          return () => {
+            handle.listeners.delete(listener);
+          };
+        },
+        deferredNotAdmitted: (hostId) => {
+          const owner = hosts.currentInstance(hostId);
+          const waiting = deferred.get(owner);
+          return waiting === undefined ||
+            admittedSince(owner, waiting.startedAt) ||
+            (waiting.order !== null && outlived(owner, waiting.order))
+            ? null
+            : waiting.failure;
+        },
+        // Once per refresh. A counting refusal of the sign-in this process's
+        // own refresh installed, with nothing bought on it, is final at the
+        // recovery's gate; any other recovers as any refusal does.
+        renewAfterSignInRefresh: async (hostId) => {
+          const owner = hosts.currentInstance(hostId);
+          const exit = askSignal(handle, null);
+          const renewed = await askTracked(
+            handle,
+            userId,
+            hostId,
+            true,
+            exit,
+            owner,
+          );
+          if (renewed.refusal === null) {
+            if (renewed.outcome.kind === "no-sign-in")
+              report(
+                handle,
+                renewed.owner,
+                renewed.outcome,
+                renewed.startedAt,
+                renewed.order,
+                null,
+              );
+            return renewed.outcome.kind === "ok";
+          }
+          return (await recoverRefusedSignIn(renewed, exit)).kind === "ok";
         },
       };
     },
-    streamRecovery,
-    // Reached only through the door fence, so the current host process is the
-    // one that admitted; its release leaves that process's count alone.
-    admitted: (hostId) => {
-      const owner = hosts.currentInstance(hostId);
-      admittedAt.set(owner, nextEvent());
-      admittedOpen.set(owner, (admittedOpen.get(owner) ?? 0) + 1);
-      streamRecovery(hostId).admitted();
-      let left = false;
-      return () => {
-        if (left) return;
-        left = true;
-        admittedOpen.set(owner, (admittedOpen.get(owner) ?? 1) - 1);
-      };
-    },
-    streamBearer: (hostId) => {
-      let provider = streamBearers.get(hostId);
-      if (provider === undefined) {
-        const lease = leaseOf(hostId);
-        provider = () => {
-          if (presentsAsIs(hostId)) return lease;
-          void mintInBackground(hostId);
-          return presentsHeld(hostId) ? lease : null;
-        };
-        streamBearers.set(hostId, provider);
-      }
-      return provider;
-    },
-    signInRejected,
-    refreshSignIn,
-    hostTokenUnobtainable: (hostId) =>
-      hostTokenUnobtainable(source, userId, hostId),
-    ownerSignInEligible: (hostId) =>
-      ownerSignInEligible(source, userId, hostId),
-    heldTokenRefused: (instance, presented) =>
-      heldTokenRefused(source, userId, instance, presented),
-    forgetHeldRefusal: (hostId) => source.forgetHeldRefused(userId, hostId),
-    dispose: () => callEnded.abort(),
-    onRefusalEndingCommand: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    deferredNotAdmitted: (hostId) => {
-      const owner = hosts.currentInstance(hostId);
-      const held = deferred.get(owner);
-      return held === undefined ||
-        admittedSince(owner, held.startedAt) ||
-        outlived(owner, held.startedAt)
-        ? null
-        : held.failure;
-    },
-    // Once per refresh, through the reporting source. A 401 on the first mint after an
-    // accepted refresh is a rejected sign-in; one another mint got to first recovers as any 401.
-    renewAfterSignInRefresh: async (hostId) => {
-      const owner = hosts.currentInstance(hostId);
-      const startedAt = nextEvent();
-      const renewed = await source.obtain(userId, hostId, true, {
-        signal: signIn.signal,
-        owner,
-        observedNow: () => hosts.currentInstance(hostId).observed,
-      });
-      if (renewed.kind === "no-sign-in") report(owner, renewed, startedAt);
-      if (renewed.kind !== "sign-in-rejected") return renewed.kind === "ok";
-      if (refusedAfterRefresh) {
-        report(owner, renewed, startedAt);
-        return false;
-      }
-      return (
-        (await recoverRefusedSignIn(owner, renewed, startedAt, null)).kind ===
-        "ok"
-      );
-    },
   };
+}
+
+/**
+ * This process's one sign-in and one token instance for a person, through a
+ * handle of its own. Refcounted by handle: the last `dispose()` drops the
+ * person's entry and disposes its store.
+ */
+export interface CliSignInHandle {
+  /** The person's one in-memory sign-in in this process: every handle reads the same lease. */
+  readonly lease: BearerLease;
+  /** The one token instance, through this handle: its listeners and asks are this handle's. */
+  readonly tokens: CliHostTokens;
+  /**
+   * This handle's revalidator over the person's one lease and one credentials
+   * store, built with this handle's `signal`: its abort cancels this
+   * handle's refresh's lock wait and fetch, as the caller's own did.
+   */
+  readonly revalidator: SignInRevalidator;
+  /** Ends only this handle's asks and removes only its listeners; the last handle drops the entry. */
+  dispose(): void;
+}
+
+interface PersonEntry {
+  readonly lease: MutableBearerLease;
+  readonly store: CredentialsMutationStore;
+  readonly tokens: PersonTokens;
+  handles: number;
+}
+// One entry per person signed in through this process, while any handle on
+// it is live. Two callers in this process never hold two sign-ins, two token
+// tables or two event orders for one person. Two holders of a sign-in are
+// kept apart on purpose: `cli-environment-cloud`'s own lease and store, whose
+// contract is to stop on any rotation it did not make (a shared lease would
+// hide an in-process one from that check), and which holds no host-token
+// state; and `runWithCliStore`'s one-shot store (login, whoami, logout),
+// which writes the credentials file and holds no in-memory sign-in, so the
+// next acquire reads what it wrote.
+const persons = new Map<string, PersonEntry>();
+
+/**
+ * Takes (or joins) the person's entry. `signal` is this handle's stop (`null`
+ * lives as long as the command): it and the handle's dispose end only this
+ * handle's asks; a request another live handle still waits on is not cut
+ * short. `auth.token` is adopted only when the credentials file holds it as
+ * newer. Settles once the tokens on disk are read.
+ */
+export async function acquireCliSignIn(
+  auth: HostAuth,
+  signal: AbortSignal | null,
+): Promise<CliSignInHandle> {
+  let entry = persons.get(auth.userId);
+  if (entry === undefined) {
+    const lease = new MutableBearerLease(auth.token, auth.userId);
+    const store = createCliCredentialsStore();
+    entry = {
+      lease,
+      store,
+      tokens: createPersonTokens(lease, store),
+      handles: 0,
+    };
+    persons.set(auth.userId, entry);
+  }
+  const person = entry;
+  person.handles += 1;
+  // Typed to its own refresh: the shared `AuthRevalidator` it also satisfies
+  // declares the same method as `Promise<unknown>`.
+  const revalidator: SignInRevalidator = createStoreBackedRevalidator({
+    store: person.store,
+    lease: person.lease,
+    signal,
+  });
+  const ended = new AbortController();
+  const handle: TokensHandle = {
+    stop:
+      signal === null ? ended.signal : AbortSignal.any([signal, ended.signal]),
+    signal,
+    ended: ended.signal,
+    listeners: new Set(),
+    revalidator,
+  };
+  const tokens = person.tokens.handle(handle);
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    ended.abort();
+    person.tokens.release(handle);
+    person.handles -= 1;
+    if (person.handles > 0) return;
+    if (persons.get(auth.userId) === person) persons.delete(auth.userId);
+    person.store.dispose();
+  };
+  try {
+    if (readLeaseBearer(person.lease) !== auth.token)
+      await revalidator.adoptStoredSignIn();
+    await tokens.whenLoaded();
+  } catch (cause) {
+    dispose();
+    throw cause;
+  }
+  return { lease: person.lease, tokens, revalidator, dispose };
 }
 
 export interface CliHostSession {
@@ -724,7 +1683,7 @@ export function cliReleasedSignOn(
   lease: BearerLease,
   tokens: Pick<
     CliHostTokens,
-    | "refreshSignIn"
+    | "signInRecovery"
     | "hostTokenUnobtainable"
     | "ownerSignInEligible"
     | "heldTokenRefused"
@@ -736,8 +1695,10 @@ export function cliReleasedSignOn(
     // No row is held, so none refuses it, as `opensReleasedWayOnThisMachine`
     // reads a missing row.
     mayPresentSignIn: () => true,
-    // The transport's own: it reads "adopted" as no refresh spent.
-    recovery: { revalidateForReconnect: () => tokens.refreshSignIn() },
+    // The tokens' one recovery: a refusal of a sign-in the person no longer
+    // holds refreshes nothing ("adopted"), and the redial presents the
+    // stored one.
+    recovery: tokens.signInRecovery,
     hostTokenUnobtainable: (hostId) => tokens.hostTokenUnobtainable(hostId),
     ownerSignInEligible: (hostId) => tokens.ownerSignInEligible(hostId),
     heldTokenRefused: (instance, presented) =>
@@ -790,30 +1751,14 @@ export async function requireCliHostSession(
   hostId: string,
   signal: AbortSignal | null,
 ): Promise<CliHostSession> {
-  const lease = new MutableBearerLease(auth.token, auth.userId);
-  const store = createCliCredentialsStore();
-  // Typed to its own refresh: the shared `AuthRevalidator` it also satisfies
-  // declares the same method as `Promise<unknown>`.
-  const revalidator: SignInRevalidator = createStoreBackedRevalidator({
-    store,
-    lease,
-    signal,
-  });
-  const tokens = createCliHostTokens({
-    lease,
-    refresh: () => revalidator.rotateSignIn(),
-    signal,
-  });
-  await tokens.whenLoaded();
+  const handle = await acquireCliSignIn(auth, signal);
+  const { tokens } = handle;
   return {
     bearer: tokens.lease(hostId),
-    signInLease: lease,
+    signInLease: handle.lease,
     tokens,
-    releasedSignOn: cliReleasedSignOn(lease, tokens),
-    dispose: () => {
-      tokens.dispose();
-      store.dispose();
-    },
+    releasedSignOn: cliReleasedSignOn(handle.lease, tokens),
+    dispose: handle.dispose,
   };
 }
 
@@ -841,6 +1786,15 @@ export async function openCliHostSession(
 }
 
 export async function forgetCliHostTokens(userId: string): Promise<void> {
-  // Forgetting mints nothing, so no call's end is ever signalled.
-  await createSource(null, new AbortController().signal).forgetUser(userId);
+  // A live entry hides the person's tokens in every handle at once. With none,
+  // nothing in this process holds them: the file's go through a source kept
+  // for this one forget, which mints nothing.
+  const person = persons.get(userId);
+  if (person !== undefined) return person.tokens.forgetUser();
+  await createHostTokenSource({
+    persistence: hostTokenFile(),
+    mint: async () => ({ kind: "no-sign-in" }),
+    signIn: null,
+    now: Date.now,
+  }).forgetUser(userId);
 }

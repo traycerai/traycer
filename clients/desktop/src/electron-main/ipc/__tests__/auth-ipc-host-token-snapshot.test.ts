@@ -327,10 +327,13 @@ describe("the hostTokensAdopt handler", () => {
     registerFor(main, "user-a");
     const bridge: HostTokensBridgeSurface = {
       era: (userId) => main.era(userId),
+      signIn: (userId) => main.signInKey(userId),
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: 0,
         held: false,
+        recorded: false,
+        signIn: null,
       }),
       renew: async () => ({ renewal: { kind: "no-sign-in" }, era: 0 }),
       adopt: async (userId, hostId, token, expectedEra, owner) => {
@@ -458,6 +461,7 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
   });
   const bridge: HostTokensBridgeSurface = {
     era: (userId) => main.era(userId),
+    signIn: (userId) => main.signInKey(userId),
     obtain: async (userId, hostId, fresh, expectedEra, owner) => {
       const reply: unknown = await invokeHandler(
         RunnerHostInvoke.hostTokensObtain,
@@ -465,6 +469,8 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
       return {
         outcome: Reflect.get(Object(reply), "outcome"),
         held: Reflect.get(Object(reply), "held") === true,
+        recorded: Reflect.get(Object(reply), "recorded") === true,
+        signIn: Reflect.get(Object(reply), "signIn"),
         era: Reflect.get(Object(reply), "era"),
       };
     },
@@ -714,6 +720,7 @@ describe("main's broadcast of a kept host-token write", () => {
     const windowOver = (): HostTokenSource =>
       createDesktopHostTokenSource({
         era: (userId) => main.era(userId),
+        signIn: (userId) => main.signInKey(userId),
         obtain: async (userId, hostId, fresh, expectedEra, owner) => {
           const reply: unknown = await invokeHandler(
             RunnerHostInvoke.hostTokensObtain,
@@ -721,6 +728,8 @@ describe("main's broadcast of a kept host-token write", () => {
           return {
             outcome: Reflect.get(Object(reply), "outcome"),
             held: Reflect.get(Object(reply), "held") === true,
+            recorded: Reflect.get(Object(reply), "recorded") === true,
+            signIn: Reflect.get(Object(reply), "signIn"),
             era: Reflect.get(Object(reply), "era"),
           };
         },
@@ -823,6 +832,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
     });
     const tokens = createDesktopHostTokenSource({
       era: (userId) => main.era(userId),
+      signIn: (userId) => main.signInKey(userId),
       obtain: async (userId, hostId, fresh, expectedEra, owner) => {
         const reply: unknown = await invokeHandler(
           RunnerHostInvoke.hostTokensObtain,
@@ -830,6 +840,8 @@ describe("a window's one announce for a token main wrote and handed it back", ()
         return {
           outcome: Reflect.get(Object(reply), "outcome"),
           held: Reflect.get(Object(reply), "held") === true,
+          recorded: Reflect.get(Object(reply), "recorded") === true,
+          signIn: Reflect.get(Object(reply), "signIn"),
           era: Reflect.get(Object(reply), "era"),
         };
       },
@@ -973,4 +985,227 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       }
     },
   );
+});
+
+describe("a window's record of a refused mint belongs to the sign-in the mint was sent with", () => {
+  const USER = "user-a";
+  const HOST = "host-refusal-belongs-to-sign-in";
+  const jwtExpiring = (exp: number): string =>
+    `header.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
+
+  it("is seen by an ask on the same sign-in and by none once main's stored sign-in moved", async () => {
+    let stored = jwtExpiring(2_000_000);
+    const main = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "sign-in-rejected" }),
+      signIn: (userId) => (userId === USER ? stored : null),
+      now: () => 1_000_000,
+    });
+    registerFor(main, USER);
+    processReleasedHosts.observeInstance(HOST, "process-a");
+    const window = windowOverMain(main);
+    const owner = { hostId: HOST, observed: "process-a" };
+
+    await expect(
+      window.obtain(USER, HOST, true, {
+        signal: null,
+        owner,
+        observedNow: () => "process-a",
+      }),
+    ).resolves.toEqual({ kind: "sign-in-rejected" });
+    expect(window.lastFailureOf(USER, owner)).toBe("sign-in-rejected");
+
+    stored = jwtExpiring(2_100_000);
+    expect(window.lastFailureOf(USER, owner)).toBeNull();
+  });
+
+  it("shows no refusal of one sign-in once main holds another with the same end", async () => {
+    const withEnd = (claim: string): string =>
+      `header.${Buffer.from(JSON.stringify({ exp: 2_000_000, iat: claim })).toString("base64url")}.signature`;
+    let stored = withEnd("issued-a");
+    const main = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "sign-in-rejected" }),
+      signIn: (userId) => (userId === USER ? stored : null),
+      now: () => 1_000_000,
+    });
+    registerFor(main, USER);
+    processReleasedHosts.observeInstance(HOST, "process-a");
+    const window = windowOverMain(main);
+    const owner = { hostId: HOST, observed: "process-a" };
+    await window.obtain(USER, HOST, true, {
+      signal: null,
+      owner,
+      observedNow: () => "process-a",
+    });
+    expect(window.lastFailureOf(USER, owner)).toBe("sign-in-rejected");
+
+    stored = withEnd("issued-b");
+
+    expect(window.lastFailureOf(USER, owner)).toBeNull();
+  });
+
+  it("shows no refusal once an account switch moved main's era before the read", async () => {
+    const main = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "sign-in-rejected" }),
+      signIn: (userId) => (userId === USER ? jwtExpiring(2_000_000) : null),
+      now: () => 1_000_000,
+    });
+    registerFor(main, USER);
+    processReleasedHosts.observeInstance(HOST, "process-a");
+    const window = windowOverMain(main);
+    const owner = { hostId: HOST, observed: "process-a" };
+    await window.obtain(USER, HOST, true, {
+      signal: null,
+      owner,
+      observedNow: () => "process-a",
+    });
+    expect(window.lastFailureOf(USER, owner)).toBe("sign-in-rejected");
+
+    // Another window signs the person out: main's era moves, and this window
+    // has not been told when it reads.
+    await main.forgetUser(USER);
+
+    expect(window.lastFailureOf(USER, owner)).toBeNull();
+  });
+});
+
+describe("main's obtain reply says whether main kept the refusal it answers with", () => {
+  const USER = "user-a";
+  const HOST = "host-reply-records-refusal";
+  const jwtExpiring = (exp: number): string =>
+    `header.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
+
+  it.each([
+    {
+      name: "the sign-in the mint was sent with is still stored",
+      moves: false,
+      recorded: true,
+    },
+    {
+      name: "the stored sign-in moved before the refusal came back",
+      moves: true,
+      recorded: false,
+    },
+  ])("replies recorded=$recorded when $name", async ({ moves, recorded }) => {
+    let stored = jwtExpiring(2_000_000);
+    const answers: Array<(outcome: HostTokenMintOutcome) => void> = [];
+    const main = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () =>
+        new Promise<HostTokenMintOutcome>((resolve) => {
+          answers.push(resolve);
+        }),
+      signIn: (userId) => (userId === USER ? stored : null),
+      now: () => 1_000_000,
+    });
+    registerFor(main, USER);
+    processReleasedHosts.observeInstance(HOST, "process-a");
+
+    const replying = invokeHandler(RunnerHostInvoke.hostTokensObtain)(
+      RENDERER,
+      USER,
+      HOST,
+      true,
+      main.era(USER),
+      { observed: "process-a" },
+    );
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    if (moves) stored = jwtExpiring(2_100_000);
+    answers[0]({ kind: "sign-in-rejected" });
+    const reply = await replying;
+
+    expect(Reflect.get(Object(reply), "outcome")).toEqual({
+      kind: "sign-in-rejected",
+    });
+    expect(Reflect.get(Object(reply), "recorded")).toBe(recorded);
+  });
+});
+
+describe("main's obtain handler answers a mint whose token it could not save", () => {
+  const USER = "user-a";
+  const jwtExpiring = (exp: number): string =>
+    `header.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
+  const SAVED_TOKEN: HostToken = {
+    token: "token-main-could-not-save",
+    expiresAtMs: 9_000_000_000,
+  };
+
+  /** A main whose first mint answers not-a-member and whose second answers a token it cannot save. */
+  function mainWhoseSecondSaveFails(host: string): HostTokenSource {
+    const answers: HostTokenMintOutcome[] = [
+      { kind: "not-a-member" },
+      { kind: "ok", token: SAVED_TOKEN },
+    ];
+    let mints = 0;
+    const persistence = createMemoryHostTokenPersistence();
+    const main = createHostTokenSource({
+      persistence: {
+        load: () => persistence.load(),
+        update: (change) =>
+          mints >= 2
+            ? Promise.reject(new Error("the token could not be saved"))
+            : persistence.update(change),
+      },
+      mint: () => {
+        const answer = answers[mints];
+        mints += 1;
+        return Promise.resolve(answer);
+      },
+      signIn: (userId) => (userId === USER ? jwtExpiring(2_000_000) : null),
+      now: () => 1_000_000,
+    });
+    registerFor(main, USER);
+    processReleasedHosts.observeInstance(host, "process-a");
+    return main;
+  }
+
+  it("replies unavailable, recorded and not held, instead of rejecting, on the ask after an earlier not-a-member", async () => {
+    const host = "host-save-fails-reply";
+    const main = mainWhoseSecondSaveFails(host);
+    const ask = (): Promise<unknown> =>
+      Promise.resolve(
+        invokeHandler(RunnerHostInvoke.hostTokensObtain)(
+          RENDERER,
+          USER,
+          host,
+          true,
+          main.era(USER),
+          { observed: "process-a" },
+        ),
+      );
+    const first = await ask();
+    expect(Reflect.get(Object(first), "outcome")).toEqual({
+      kind: "not-a-member",
+    });
+
+    const reply = await ask();
+
+    expect(Reflect.get(Object(reply), "outcome")).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(Reflect.get(Object(reply), "recorded")).toBe(true);
+    expect(Reflect.get(Object(reply), "held")).toBe(false);
+  });
+
+  it("leaves the window over that handler holding unavailable, not its earlier not-a-member", async () => {
+    const host = "host-save-fails-window";
+    const main = mainWhoseSecondSaveFails(host);
+    const window = windowOverMain(main);
+    const owner = { hostId: host, observed: "process-a" };
+    const ask = (): Promise<HostTokenMintOutcome> =>
+      window.obtain(USER, host, true, {
+        signal: null,
+        owner,
+        observedNow: () => "process-a",
+      });
+
+    await expect(ask()).resolves.toEqual({ kind: "not-a-member" });
+    expect(window.lastFailureOf(USER, owner)).toBe("not-a-member");
+
+    await expect(ask()).resolves.toMatchObject({ kind: "unavailable" });
+
+    expect(window.lastFailureOf(USER, owner)).toBe("unavailable");
+  });
 });

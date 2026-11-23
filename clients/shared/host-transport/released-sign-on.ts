@@ -14,13 +14,68 @@ import { isUsableHostToken } from "../auth/host-token-store";
 import { hostDoorStateOfRefusal } from "./host-door-state";
 import type { HostRequestAuthority } from "./host-messenger";
 
+/** A recovery's judgement that the person's sign-in is rejected. */
+export interface SignInVerdict {
+  readonly kind: "sign-in-rejected";
+  /** hostSignInKey of the sign-in authn's answer judged. */
+  readonly signIn: string;
+}
+
+/**
+ * A sign-in recovery's answer. `"process-replaced"`: it refreshed nothing
+ * because the host process it was asked for has been replaced. It spends no
+ * refresh budget, and every transport answers it as `"network-error"`; only
+ * the CLI's monitor counts it. A {@link SignInVerdict} comes only from the
+ * CLI's recovery; every transport answers it as `"rejected"`.
+ */
+export type SignInRecoveryOutcome =
+  | RevalidateOutcome
+  | "adopted"
+  | "process-replaced"
+  | SignInVerdict;
+
 /**
  * The person's sign-in recovery as a transport sees it. `"adopted"` means a
  * sibling's rotation was taken from the store, which authn did not answer for
  * this sequence, so it spends no refresh budget.
+ *
+ * `owner` is the host process the refusal was recorded on, or that asks with
+ * no refusal in hand, named by the asker as it asks and never captured.
+ * `refusal` is what the refused request presented, or `null` when the caller
+ * cannot tell. A recovery whose stored sign-in is no longer the refused one
+ * refreshes nothing and answers `"adopted"`: the refusal was not of the
+ * sign-in it holds.
+ *
+ * `stillWanted` is the caller's own: whether the session, call or command
+ * that asked still wants the answer. A recovery that awaits before it
+ * rotates calls it last, after every await, and starts no rotation once it
+ * answers `false`; one that awaits nothing first ignores it.
  */
 export interface SignInRecovery {
-  revalidateForReconnect(): Promise<RevalidateOutcome | "adopted">;
+  revalidateForReconnect(
+    owner: HostInstance,
+    refusal: SignInRefusal | null,
+    stillWanted: () => boolean,
+  ): Promise<SignInRecoveryOutcome>;
+  /**
+   * Whether `refusal` is judged a rejected sign-in now, read after the stored
+   * sign-in is adopted: a spent recovery answers terminally only then. Asked
+   * after the asker's last await. Without it, the lease judges every refusal
+   * rejected, and the stream keeps its spent answer as before.
+   */
+  readonly signInRejectedFor?: (
+    refusal: SignInRefusal | null,
+  ) => Promise<boolean>;
+}
+
+/**
+ * What a refused request presented: `signIn`, its sign-in key
+ * (`hostSignInKey`), and `order`, the refused mint request's order, or `null`
+ * for a refusal no mint sent. Held only in the frame that asks.
+ */
+export interface SignInRefusal {
+  readonly signIn: string;
+  readonly order: number | null;
 }
 
 /** The directory facts the decision reads; a local row has no `sandbox`. */

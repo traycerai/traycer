@@ -58,6 +58,7 @@ import {
 } from "@traycer/protocol/host-transport/mux";
 import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import { processReleasedHosts } from "../../released-sign-on";
 import {
   clockCanMakeValidBearersLookExpired,
   type ServerClockSkewSignal,
@@ -79,6 +80,7 @@ import {
   resetNegotiatedManifests,
 } from "../../negotiated-manifest-registry";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
+import type { HostTokenSessionRevalidator } from "@traycer-clients/shared/auth/host-token-lease";
 import type { DialPriority } from "../../dial-priority";
 import type {
   IStreamWebSocketFactory,
@@ -129,9 +131,10 @@ import {
   SESSION_SILENCE_TIMEOUT_MS,
   UNARY_RESPONSE_TIMEOUT_MS,
 } from "../config";
-import type {
-  StreamCloseReason,
-  StreamFrameEnvelope,
+import {
+  signalsBackoff,
+  type StreamCloseReason,
+  type StreamFrameEnvelope,
 } from "../../i-stream-session";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -466,6 +469,25 @@ class RecordingEvidence implements TransportEvidenceReporter {
   }
 }
 
+/**
+ * The host-token session's revalidator over a fake that answers a refusal as
+ * it answers a revalidation, unless it has an answer of its own for one. A
+ * session with no revalidator stays without one.
+ */
+function sessionAuth(
+  auth: StreamAuthRevalidator | null,
+): HostTokenSessionRevalidator | null {
+  if (auth === null) return null;
+  return {
+    revalidateForReconnect: () => auth.revalidateForReconnect(),
+    revalidateRefused: (refusal) =>
+      auth.revalidateRefused !== undefined
+        ? auth.revalidateRefused(refusal)
+        : auth.revalidateForReconnect(),
+    admitted: () => undefined,
+  };
+}
+
 function buildSession(
   relay: FakeRelayHost,
   lease: MutableBearerLease,
@@ -498,7 +520,7 @@ function buildSessionOptions(
         return null;
       }
     },
-    auth,
+    auth: sessionAuth(auth),
     door: null,
     clock: null,
     rpcRegistry: emptyRpcRegistry,
@@ -1672,6 +1694,47 @@ describe("RemoteSession pending unary dispatch provenance", () => {
       expect(session.isClosed()).toBe(false);
     } finally {
       session.close();
+    }
+  });
+
+  it("credits the door nothing for an admission delivered after the dialed host process was replaced", async () => {
+    processReleasedHosts.forgetAll();
+    processReleasedHosts.observeInstance("host-1", "process-p");
+    const relay = new FakeRelayHost();
+    // The host is replaced after the dial was made for process P and before its admission is delivered.
+    relay.decideOpen = (_grant, openIndex) => {
+      if (openIndex === 0)
+        processReleasedHosts.observeInstance("host-1", "process-q");
+      return { kind: "ack" };
+    };
+    let live = 0;
+    const door: HostDoorObserver = {
+      refused: () => undefined,
+      admitted: () => {
+        live += 1;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          live -= 1;
+        };
+      },
+    };
+    const lease = new MutableBearerLease("valid-token", "user-1");
+    applySilenceFloor(relay, ["worktree.getBinding"]);
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      rpcRegistry: bindingOnlyRegistry(),
+      door,
+    });
+    session.start();
+    try {
+      await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+      expect(live).toBe(0);
+    } finally {
+      session.close();
+      processReleasedHosts.forgetAll();
     }
   });
 
@@ -4579,6 +4642,96 @@ describe("RemoteSession forceReconnect", () => {
     }
   }, 10_000);
 
+  it("tells no stream of a backoff for the immediate redial of a ready session still on a positive rung", async () => {
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const lease = new MutableBearerLease("token", "user-1");
+    // The first two opens fail and escalate the rung; the third is admitted,
+    // and the session is lost again before its stable dwell resets the rung.
+    relay.decideOpen = (_bearer, openIndex) =>
+      openIndex < 2
+        ? { kind: "fatal", details: retryableDropDetails() }
+        : { kind: "ack" };
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    if (!signalsBackoff(stream)) throw new Error("a stream tells of backoff");
+    let backoffs = 0;
+    stream.onBackoffEntered(() => {
+      backoffs += 1;
+    });
+    try {
+      session.start();
+      await vi.waitFor(() => expect(session.isReady()).toBe(true), {
+        timeout: 8_000,
+        interval: 50,
+      });
+      expect(relay.openBearers).toHaveLength(3);
+      const backoffsBeforeForce = backoffs;
+
+      session.forceReconnect("user-retry");
+
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), {
+        timeout: 800,
+        interval: 25,
+      });
+      expect(backoffs).toBe(backoffsBeforeForce);
+    } finally {
+      session.close();
+    }
+  }, 15_000);
+
+  it("tells no stream of a backoff for the immediate redial a failed wake probe earns a ready session still on a positive rung", async () => {
+    const finishNoise = beginFakeNoiseClock();
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const lease = new MutableBearerLease("token", "user-1");
+    // Two failed opens leave the rung positive when the third is admitted, and
+    // the stable dwell cannot reset it before the probe fails.
+    relay.decideOpen = (_bearer, openIndex) =>
+      openIndex < 2
+        ? { kind: "fatal", details: retryableDropDetails() }
+        : { kind: "ack" };
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    if (!signalsBackoff(stream)) throw new Error("a stream tells of backoff");
+    let backoffs = 0;
+    stream.onBackoffEntered(() => {
+      backoffs += 1;
+    });
+    try {
+      session.start();
+      await advanceNoiseUntil(() => session.isReady(), 8_000, 50);
+      expect(relay.openBearers).toHaveLength(3);
+      const backoffsBeforeProbe = backoffs;
+      relay.answerPings = false;
+
+      session.wake("app-resumed", {
+        timeoutMs: 250,
+        immediateRedialOnFailure: true,
+      });
+
+      // The probe fails at its deadline and its redial is due at once: the
+      // fourth open inside 900 ms is only reachable with the rung skipped.
+      await advanceNoiseUntil(() => relay.openBearers.length === 4, 900, 25);
+      expect(backoffs).toBe(backoffsBeforeProbe);
+    } finally {
+      session.close();
+      await finishNoise();
+    }
+  }, 15_000);
+
   it("pulls a pending escalated backoff to NOW - faster than a wake's jittered collapse can", async () => {
     const relay = new FakeRelayHost();
     const lease = new MutableBearerLease("token", "user-1");
@@ -6518,6 +6671,7 @@ describe("RemoteSession per-stream inbound error routing", () => {
         );
         expect(streamAClosedReason).toEqual({
           kind: "fatalError",
+          signInVerdict: null,
           details: expect.objectContaining({
             code: "STREAM_CHUNK_REASSEMBLY_FAILED",
           }),
@@ -6631,6 +6785,7 @@ describe("RemoteSession per-stream inbound error routing", () => {
         );
         expect(streamAClosedReason).toEqual({
           kind: "fatalError",
+          signInVerdict: null,
           details: expect.objectContaining({
             code: "STREAM_BODY_DECODE_FAILED",
           }),
@@ -7491,6 +7646,7 @@ describe("RemoteSession poisoned inbound on a subscription stream (S2 / S4-clien
         );
         expect(streamAClosedReason).toEqual({
           kind: "fatalError",
+          signInVerdict: null,
           details: expect.objectContaining({
             code: "STREAM_CHUNK_REASSEMBLY_FAILED",
           }),
@@ -8506,7 +8662,7 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         );
         expect(transitions.at(-1)).toEqual({
           status: "closed",
-          reason: { kind: "fatalError", details },
+          reason: { kind: "fatalError", signInVerdict: null, details },
           retryCause: null,
         });
         expect(relay.subscribeStreamIds).toHaveLength(1);
