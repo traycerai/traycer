@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 
+function ownValue(value: unknown, key: PropertyKey): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
+}
+
 /**
  * `providers.list@10.5` added `onHostOnly` (and `scope`) to the ENVELOPE, and
  * a 10.0 peer must receive a response with neither, on every row it carries.
@@ -200,5 +205,45 @@ describe("providers.list@10.5 projected to 10.0, with a provider row that has pr
       onHostOnly: [],
     };
     expect(project100(withoutEnvelopeKeys)).toEqual(EXPECTED_TEN_ZERO);
+  });
+});
+
+describe("providers.list kept provider-key projection", () => {
+  it("adds the local-kept boolean on 10.14 and strips it from older lines", () => {
+    const method = ownValue(hostRpcRegistry, "providers.list");
+    const major = ownValue(method, 10);
+    const versions = ownValue(major, "versions");
+    const latest = ownValue(versions, 14);
+    const contract = ownValue(latest, "contract");
+    expect(ownValue(contract, "schemaVersion")).toEqual({
+      major: 10,
+      minor: 14,
+    });
+    const responseSchema = ownValue(contract, "responseSchema");
+    const parseResponse = ownValue(responseSchema, "parse");
+    expect(parseResponse).toBeTypeOf("function");
+    const response =
+      typeof parseResponse === "function"
+        ? Reflect.apply(parseResponse, responseSchema, [
+            {
+              ...tenOneResponse(),
+              providers: [
+                {
+                  ...tenOneResponse().providers[0],
+                  apiKeyKeptLocally: true,
+                },
+              ],
+            },
+          ])
+        : undefined;
+    const providers = ownValue(response, "providers");
+    const row = Array.isArray(providers) ? providers[0] : undefined;
+    expect(row).toHaveProperty("apiKeyKeptLocally", true);
+    expect(JSON.stringify({ response }) ?? "").not.toContain(
+      "synthetic-provider-key",
+    );
+    expect(project100(response).providers[0]).not.toHaveProperty(
+      "apiKeyKeptLocally",
+    );
   });
 });

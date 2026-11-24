@@ -23,6 +23,11 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { hostV115MutationV20Fixtures } from "./__fixtures__/host-v1.1.5-mutation-v20";
 
+function ownValue(value: unknown, key: PropertyKey): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
+}
+
 const METHODS = [
   "providers.beginApiKeyChange",
   "providers.settleApiKeyChange",
@@ -382,5 +387,55 @@ describe("keyless API-key change wire contracts", () => {
     );
     expect(error.code).toBe("update-required");
     expect(error.method).toBe("providers.settleApiKeyChange");
+  });
+});
+
+describe("kept provider API-key contracts", () => {
+  it("adds Save intent on Begin 1.1 and registers the two local mutations", () => {
+    const method = ownValue(hostRpcRegistry, "providers.beginApiKeyChange");
+    const major = ownValue(method, 1);
+    const versions = ownValue(major, "versions");
+    const v11 = ownValue(versions, 1);
+    const contract = ownValue(v11, "contract");
+    expect(ownValue(contract, "schemaVersion")).toEqual({
+      major: 1,
+      minor: 1,
+    });
+
+    const requestSchema = ownValue(contract, "requestSchema");
+    const parseRequest = ownValue(requestSchema, "parse");
+    expect(parseRequest).toBeTypeOf("function");
+    const request =
+      typeof parseRequest === "function"
+        ? Reflect.apply(parseRequest, requestSchema, [
+            { providerId: "kiro", intent: "save" },
+          ])
+        : undefined;
+    expect(request).toEqual({ providerId: "kiro", intent: "save" });
+
+    const responseSchema = ownValue(contract, "responseSchema");
+    const parseResponse = ownValue(responseSchema, "parse");
+    expect(parseResponse).toBeTypeOf("function");
+    const response =
+      typeof parseResponse === "function"
+        ? Reflect.apply(parseResponse, responseSchema, [
+            {
+              mode: "kept-local",
+              changeToken: null,
+              environmentId: null,
+            },
+          ])
+        : undefined;
+    expect(response).toEqual({
+      mode: "kept-local",
+      changeToken: null,
+      environmentId: null,
+    });
+    expect(Object.keys(hostRpcRegistry)).toEqual(
+      expect.arrayContaining([
+        "providers.setKeptApiKey",
+        "providers.clearKeptApiKey",
+      ]),
+    );
   });
 });
