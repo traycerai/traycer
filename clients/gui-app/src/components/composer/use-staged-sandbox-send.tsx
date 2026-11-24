@@ -66,7 +66,8 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   readStagedSandbox,
-  stagedCreateNeedsFreshKey,
+  stagedFailedSandboxId,
+  stagedRetryKey,
   stagedSandboxRested,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -111,7 +112,6 @@ export interface StagedSandboxSend {
 /** Starts phase 1 of a surface's stage: its create or wake, then the wait. */
 export type StagedSandboxRunner = (
   surfaceKey: string,
-  fresh: boolean,
   request: StagedRunRequest,
 ) => void;
 
@@ -122,9 +122,9 @@ export type StagedSandboxRunner = (
 export function useStagedSandboxRunner(): StagedSandboxRunner {
   const deps = useStagedSandboxRunDeps();
   return useCallback(
-    (surfaceKey, fresh, request) => {
+    (surfaceKey, request) => {
       if (deps === null) return;
-      void runStagedSandbox(surfaceKey, fresh, request, deps);
+      void runStagedSandbox(surfaceKey, request, deps);
     },
     [deps],
   );
@@ -202,7 +202,7 @@ export type StagedTerminalAsk =
  * stage is marked to open a folderless terminal on its sandbox once it is
  * awake, and its create or wake starts when none is running. A run that
  * stopped short starts again as the line's Retry or Keep waiting would, under
- * the key the stage's rule names. A sandbox that is up with settings that did
+ * the same stage key. A sandbox that is up with settings that did
  * not apply is awake: its terminal opens there now. While a stage holds the
  * surface the ask never falls through to the host the surface falls back to;
  * only a stage in its handoff (the surface is already on the sandbox) leaves
@@ -210,7 +210,7 @@ export type StagedTerminalAsk =
  */
 export function startStagedTerminal(
   surfaceKey: string,
-  start: (fresh: boolean) => void,
+  start: (createKey: string | null) => void,
 ): StagedTerminalAsk {
   const current = readStagedSandbox(surfaceKey);
   if (current === null || current.phase === "handoff") {
@@ -221,7 +221,7 @@ export function startStagedTerminal(
   }
   useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });
   if (current.phase === "staged" || current.failure !== null) {
-    start(stagedCreateNeedsFreshKey(current));
+    start(current.failure === null ? null : stagedRetryKey(current));
   }
   return { kind: "taken" };
 }
@@ -237,10 +237,11 @@ export function openLandingStagedTerminal(
   surfaceKey: string,
   runner: StagedSandboxRunner,
 ): StagedTerminalAsk {
-  const ask = startStagedTerminal(surfaceKey, (fresh) =>
-    runner(surfaceKey, fresh, {
+  const ask = startStagedTerminal(surfaceKey, (createKey) =>
+    runner(surfaceKey, {
       taskId: null,
       resume: false,
+      createKey,
     }),
   );
   if (ask.kind === "awake") {
@@ -304,11 +305,12 @@ export function useStagedSandboxSend(input: {
   const runner = useStagedSandboxRunner();
 
   const run = useCallback(
-    (fresh: boolean): void => {
+    (createKey: string | null): void => {
       if (surfaceKey === null) return;
-      runner(surfaceKey, fresh, {
+      runner(surfaceKey, {
         taskId,
         resume: false,
+        createKey,
       });
     },
     [runner, surfaceKey, taskId],
@@ -319,7 +321,7 @@ export function useStagedSandboxSend(input: {
   // stage carrying a terminal ask and no send keeps to the terminal, and one
   // with nothing to resubmit ends on the awake sandbox, the surface pinned.
   const runFromLine = useCallback(
-    (fresh: boolean): void => {
+    (createKey: string | null): void => {
       if (surfaceKey === null) return;
       const current = readStagedSandbox(surfaceKey);
       if (current !== null && !handoffOwnerLive(surfaceKey, current.ownerId)) {
@@ -328,7 +330,7 @@ export function useStagedSandboxSend(input: {
           sendTaken: current.sendTaken || (claimsSend && !current.openTerminal),
         });
       }
-      run(fresh);
+      run(createKey);
     },
     [claimsSend, ownerId, run, surfaceKey],
   );
@@ -352,7 +354,7 @@ export function useStagedSandboxSend(input: {
     surfaceKey,
     stage?.createdHostId ?? null,
     terminal,
-    runFromLine,
+    () => runFromLine(null),
   );
 
   const intercept = useCallback(
@@ -377,10 +379,9 @@ export function useStagedSandboxSend(input: {
       // it is busy. A boot with no send (a terminal ask started it, or the
       // draft that sent is gone) is handed off with this one.
       if (current.phase === "staged" || current.failure !== null) {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
-        run(stagedCreateNeedsFreshKey(current));
+        const store = useStagedSandboxStore.getState();
+        store.report(surfaceKey, { ownerId, terminalLaunch, sendTaken: true });
+        run(current.failure === null ? null : stagedRetryKey(current));
       } else if (!current.sendTaken) {
         useStagedSandboxStore
           .getState()
@@ -399,7 +400,7 @@ export function useStagedSandboxSend(input: {
     stagedSandboxRested(stage, facts?.sandboxResting ?? false);
   useEffect(() => {
     if (surfaceKey !== null && rested)
-      useStagedSandboxStore.getState().cancel(surfaceKey);
+      useStagedSandboxStore.getState().cancel(surfaceKey, false);
   }, [rested, surfaceKey]);
 
   const stop = useCallback((): void => {
@@ -422,16 +423,19 @@ export function useStagedSandboxSend(input: {
           name={stage.target.name}
           facts={facts}
           actions={{
-            onKeepWaiting: () => runFromLine(false),
-            onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
+            onKeepWaiting: () => runFromLine(null),
+            onCancel: () =>
+              useStagedSandboxStore.getState().cancel(surfaceKey, true),
             onChooseAnotherHost: () =>
               useStagedSandboxStore.getState().clear(surfaceKey),
             chooseAnotherHostLabel,
-            onRetryCreation: () => runFromLine(true),
-            onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
+            onRetryCreation: () => runFromLine(stagedRetryKey(stage)),
+            onRetry: () => runFromLine(stagedRetryKey(stage)),
             onSendAgain,
             onChangeShape: () => {
-              useStagedSandboxStore.getState().cancel(surfaceKey);
+              useStagedSandboxStore
+                .getState()
+                .cancel(surfaceKey, stagedFailedSandboxId(stage) !== null);
               openStagedShapeSheet(surfaceKey);
             },
             onRetryApplying: newHost.onRetryApplying,
@@ -813,7 +817,7 @@ export function useNewHostActions(
   surfaceKey: string | null,
   createdHostId: string | null,
   terminal: StagedSandboxTerminal | null,
-  run: (fresh: boolean) => void,
+  run: () => void,
 ): {
   readonly onRetryApplying: (() => void) | null;
   readonly onRepairSetup: (() => void) | null;
@@ -867,7 +871,7 @@ export function useNewHostActions(
                 ) {
                   return;
                 }
-                run(false);
+                run();
               },
             },
           );
