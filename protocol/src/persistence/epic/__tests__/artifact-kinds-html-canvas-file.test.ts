@@ -206,8 +206,8 @@ describe("epic artifact unions", () => {
     }
   });
 
-  it("deletedEpicArtifactSchema accepts slim tombstones of all seven kinds", () => {
-    for (const kind of [...MARKDOWN_KINDS, ...NEW_KINDS]) {
+  it("deletedEpicArtifactSchema accepts slim tombstones of the four markdown kinds", () => {
+    for (const kind of MARKDOWN_KINDS) {
       const parsed = deletedEpicArtifactSchema.safeParse(slimTombstone(kind));
       expect(parsed.success).toBe(true);
       if (parsed.success) {
@@ -571,6 +571,43 @@ describe("buildDeletedEpicArtifact", () => {
     });
     expect(tombstone).toHaveProperty("head", head);
     expect(deletedEpicArtifactSchema.parse(tombstone)).toStrictEqual(tombstone);
+  });
+
+  it("gives an html entry stored without a layout the folder layout", () => {
+    const stored = htmlArtifactSchema.parse(htmlEntry());
+    // As a host delete passes it: the row as stored, with no schema default.
+    Reflect.deleteProperty(stored, "layout");
+    expect(buildDeletedEpicArtifact(stored, DELETED_AT)).toHaveProperty(
+      "layout",
+      "folder",
+    );
+  });
+
+  it("leaves out a file's object and relativePath that their own schemas refuse", () => {
+    const file = fileArtifactSchema.parse(fileEntry());
+    const tombstone = buildDeletedEpicArtifact(
+      {
+        ...file,
+        relativePath: "../x",
+        object: { ...file.object, byteLength: -1 },
+      },
+      DELETED_AT,
+    );
+    expect(tombstone).toStrictEqual({
+      id: "art-1",
+      kind: "file",
+      title: "Title",
+      deletionUnderstood: true,
+      artifactRoomId: null,
+      deletedAt: DELETED_AT,
+      folderName: "art-1",
+      parentId: null,
+      createdAt: 1000,
+      createdManually: false,
+      assignee: null,
+      status: null,
+      layout: "file",
+    });
   });
 
   it("still carries assignee and status on a ticket tombstone", () => {

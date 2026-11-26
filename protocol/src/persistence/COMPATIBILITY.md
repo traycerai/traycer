@@ -160,13 +160,17 @@ HTML, canvas and file tombstones gain optional `layout` and `relativePath`,
 and the live entry's content pointer: `head` on an HTML or canvas tombstone,
 `object` on a file tombstone, each object with its upload status at the
 delete. The shared tombstone constructor copies them, so every delete path
-that uses it writes them. All four keys accept absence: a tombstone written
-before them, by an older host or GUI, or by file sync's slim fallback for
-unparseable metadata still parses and names no bytes, so it cannot be
-restored. A reader built before the keys strips them and parses the
-tombstone. No code rewrites a tombstone within the major; a future epic
-major must carry the keys through its migration arm. The state-stream
-projection omits all four. Pre-HTML records are unchanged.
+that uses it writes them; a value its own schema refuses is left out. All
+four keys accept absence: a tombstone written before them, by an older host
+or GUI, by file sync's slim fallback for unparseable metadata, or from a
+malformed pointer still parses and names no bytes, so it cannot be restored.
+A reader built before the keys strips them and parses the tombstone. No code
+rewrites a tombstone within the major; a future epic major must carry the
+keys through its migration arm. The projected `epic.state.subscribe` stream
+omits all four. The legacy replica stream (`epic.subscribe@1`) sends the
+root document as binary, so it carries them, as it already carries every
+live entry's `head` and `object` to the same members; its snapshot grows by
+each rich tombstone's manifest. Pre-HTML records are unchanged.
 
 ### Logged change: provider dispatch provenance
 
