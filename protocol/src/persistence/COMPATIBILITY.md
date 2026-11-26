@@ -154,6 +154,20 @@ rebuilding a block from its known fields. A historical fork that rebuilt a
 block may already have lost the key in that copy, and this change does not
 repair that copy or change an older published renderer's label.
 
+### Logged change: rich tombstones keep their content pointer
+
+HTML, canvas and file tombstones gain optional `layout` and `relativePath`,
+and the live entry's content pointer: `head` on an HTML or canvas tombstone,
+`object` on a file tombstone, each object with its upload status at the
+delete. The shared tombstone constructor copies them, so every delete path
+that uses it writes them. All four keys accept absence: a tombstone written
+before them, by an older host or GUI, or by file sync's slim fallback for
+unparseable metadata still parses and names no bytes, so it cannot be
+restored. A reader built before the keys strips them and parses the
+tombstone. No code rewrites a tombstone within the major; a future epic
+major must carry the keys through its migration arm. The state-stream
+projection omits all four. Pre-HTML records are unchanged.
+
 ### Logged change: provider dispatch provenance
 
 Chat-sync 1.14 and `chat.subscribe` 1.44 add optional `providerSelection` to a

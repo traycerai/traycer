@@ -479,11 +479,25 @@ export const deletedEpicArtifactSchemaPreHtml = lazySchema(() =>
     deletedReviewArtifactSchema.omit({ [MARKDOWN_BODY_FIELD]: true }),
   ]),
 );
+/**
+ * A rich artifact's tombstone keeps where the entry sat (`layout`,
+ * `relativePath`) and its content pointer (`head` for HTML and canvas, `object`
+ * for a file), each object with its upload status as it stood at the delete.
+ * All optional: a tombstone written before these keys, or by a slim fallback,
+ * names no bytes, and its artifact cannot be brought back.
+ */
+const deletedRichArtifactPlacementFields = {
+  layout: lazySchema(() => z.enum(["folder", "file"]).optional()),
+  relativePath: lazySchema(() => artifactManifestPathSchema.optional()),
+} as const;
+
 export const deletedHtmlArtifactSchema = lazySchema(() =>
   z.object({
     kind: z.literal("html"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    head: artifactHeadSchema.optional(),
   }),
 );
 export type DeletedHtmlArtifact = z.infer<typeof deletedHtmlArtifactSchema>;
@@ -492,6 +506,8 @@ export const deletedCanvasArtifactSchema = lazySchema(() =>
     kind: z.literal("canvas"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    head: artifactHeadSchema.optional(),
   }),
 );
 export type DeletedCanvasArtifact = z.infer<typeof deletedCanvasArtifactSchema>;
@@ -500,6 +516,8 @@ export const deletedFileArtifactSchema = lazySchema(() =>
     kind: z.literal("file"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    object: artifactObjectRefSchema.optional(),
   }),
 );
 export type DeletedFileArtifact = z.infer<typeof deletedFileArtifactSchema>;
@@ -549,13 +567,23 @@ export function buildDeletedEpicArtifact(
         ? artifact.status
         : null,
   };
+  // A legacy host can write a tombstone before its unsupported-kind delete
+  // throws. Only this constructor acknowledges a deletion that understood it.
+  const rich = {
+    ...common,
+    deletionUnderstood: true,
+    layout: artifact.layout,
+    // Absent, not undefined: a stored key holding undefined is still a key.
+    ...(artifact.relativePath === undefined
+      ? {}
+      : { relativePath: artifact.relativePath }),
+  };
   switch (artifact.kind) {
     case "html":
     case "canvas":
+      return { ...rich, kind: artifact.kind, head: artifact.head };
     case "file":
-      // A legacy host can write a tombstone before its unsupported-kind delete
-      // throws. Only this constructor acknowledges a deletion that understood it.
-      return { ...common, kind: artifact.kind, deletionUnderstood: true };
+      return { ...rich, kind: artifact.kind, object: artifact.object };
     case "spec":
     case "ticket":
     case "story":

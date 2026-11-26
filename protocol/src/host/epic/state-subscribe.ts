@@ -322,14 +322,34 @@ export const epicDeletedArtifactRecordSchema = lazySchema(() =>
     deletedReviewArtifactSchema
       .omit({ artifactRoomId: true, [MARKDOWN_BODY_FIELD]: true })
       .extend(epicLaneRowRevisionFields),
+    // A deleted rich artifact's content pointer and placement are the host's,
+    // for restore; no client reads them.
     deletedHtmlArtifactSchema
-      .omit({ artifactRoomId: true, deletionUnderstood: true })
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
       .extend(epicLaneRowRevisionFields),
     deletedCanvasArtifactSchema
-      .omit({ artifactRoomId: true, deletionUnderstood: true })
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        head: true,
+      })
       .extend(epicLaneRowRevisionFields),
     deletedFileArtifactSchema
-      .omit({ artifactRoomId: true, deletionUnderstood: true })
+      .omit({
+        artifactRoomId: true,
+        deletionUnderstood: true,
+        layout: true,
+        relativePath: true,
+        object: true,
+      })
       .extend(epicLaneRowRevisionFields),
   ]),
 );
