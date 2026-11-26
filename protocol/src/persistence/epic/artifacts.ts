@@ -571,22 +571,25 @@ export function buildDeletedEpicArtifact(
   // parsed. A placement or pointer value that its own schema refuses is left
   // out, never written as an undefined-valued key, so the tombstone parses and
   // the delete succeeds; without a pointer the artifact cannot be restored.
-  const relativePath = artifactManifestPathSchema.safeParse(
-    artifact.relativePath,
-  );
-  // A legacy host can write a tombstone before its unsupported-kind delete
-  // throws. Only this constructor acknowledges a deletion that understood it.
-  const rich = {
-    ...common,
-    deletionUnderstood: true,
-    ...(relativePath.success ? { relativePath: relativePath.data } : {}),
+  const rich = () => {
+    const relativePath = artifactManifestPathSchema.safeParse(
+      artifact.relativePath,
+    );
+    return {
+      ...common,
+      // A legacy host can write a tombstone before its unsupported-kind
+      // delete throws. Only this constructor acknowledges a deletion that
+      // understood it.
+      deletionUnderstood: true,
+      ...(relativePath.success ? { relativePath: relativePath.data } : {}),
+    };
   };
   switch (artifact.kind) {
     case "html":
     case "canvas": {
       const head = artifactHeadSchema.safeParse(artifact.head);
       return {
-        ...rich,
+        ...rich(),
         kind: artifact.kind,
         // An entry stored without a layout reads as the schema's default.
         layout: artifact.layout === "file" ? "file" : "folder",
@@ -596,7 +599,7 @@ export function buildDeletedEpicArtifact(
     case "file": {
       const object = artifactObjectRefSchema.safeParse(artifact.object);
       return {
-        ...rich,
+        ...rich(),
         kind: artifact.kind,
         layout: "file",
         ...(object.success ? { object: object.data } : {}),
