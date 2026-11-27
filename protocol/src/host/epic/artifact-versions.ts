@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { artifactObjectRefSchema } from "@traycer/protocol/persistence/epic/artifacts";
+import { htmlArtifactVersionSelectionSchema } from "@traycer/protocol/host/epic/html-artifact-versions";
 
 const hashSchema = lazySchema(() => z.string().regex(/^[a-f0-9]{64}$/u));
 
@@ -217,7 +219,7 @@ export type DeletedArtifactsListRequest = z.infer<
   typeof deletedArtifactsListRequestSchema
 >;
 
-export const deletedArtifactEntrySchema = lazySchema(() =>
+export const deletedArtifactEntrySchemaV10 = lazySchema(() =>
   z.object({
     artifactId: z.string().min(1),
     title: z.string().nullable(),
@@ -228,7 +230,27 @@ export const deletedArtifactEntrySchema = lazySchema(() =>
     unrestorable: z.enum(["missing_scalars", "missing_blob"]).nullable(),
   }),
 );
+
+/**
+ * `@1.1` names the deleted artifact's kind. A host sends it for every HTML,
+ * canvas and file entry, which it lists from their tombstones: such an entry
+ * has no version count or observation, and a canvas is never restorable. An
+ * entry without a kind is a markdown artifact's.
+ */
+export const deletedArtifactEntrySchema = lazySchema(() =>
+  deletedArtifactEntrySchemaV10.extend({
+    kind: z
+      .enum(["spec", "ticket", "story", "review", "html", "canvas", "file"])
+      .optional(),
+  }),
+);
 export type DeletedArtifactEntry = z.infer<typeof deletedArtifactEntrySchema>;
+
+export const deletedArtifactsListResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    entries: z.array(deletedArtifactEntrySchemaV10),
+  }),
+);
 
 export const deletedArtifactsListResponseSchema = lazySchema(() =>
   z.object({
@@ -237,6 +259,46 @@ export const deletedArtifactsListResponseSchema = lazySchema(() =>
 );
 export type DeletedArtifactsListResponse = z.infer<
   typeof deletedArtifactsListResponseSchema
+>;
+
+export const deletedArtifactsReadRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+  }),
+);
+export type DeletedArtifactsReadRequest = z.infer<
+  typeof deletedArtifactsReadRequestSchema
+>;
+
+/**
+ * What a deleted HTML or file artifact held when it was deleted, from its
+ * tombstone: an HTML artifact's manifest as the HTML version viewer takes
+ * it, or a file's one object. The bytes are read by sha as for any version.
+ * `unavailable` for an artifact that is not deleted, a kind with no such
+ * preview (markdown, which has its versions, and canvas), or a tombstone
+ * that names no bytes.
+ */
+export const deletedArtifactsReadResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("html"),
+      version: htmlArtifactVersionSelectionSchema,
+    }),
+    z.object({
+      kind: z.literal("file"),
+      /** The file's name without its extension, as a live file's tile shows it. */
+      name: z.string(),
+      object: artifactObjectRefSchema.omit({ status: true }),
+    }),
+    z.object({
+      kind: z.literal("unavailable"),
+      reason: z.enum(["not_deleted", "unsupported_kind", "missing_blob"]),
+    }),
+  ]),
+);
+export type DeletedArtifactsReadResponse = z.infer<
+  typeof deletedArtifactsReadResponseSchema
 >;
 
 export const deletedArtifactsReviveRequestSchema = lazySchema(() =>

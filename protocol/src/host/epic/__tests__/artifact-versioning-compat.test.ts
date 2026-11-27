@@ -19,12 +19,18 @@ const ARTIFACT_VERSION_METHODS = [
   "epic.artifactVersions.getBlob",
   "epic.artifactVersions.restore",
   "epic.deletedArtifacts.list",
+  "epic.deletedArtifacts.read",
   "epic.deletedArtifacts.revive",
   "epic.artifactVersionSettings.get",
   "epic.artifactVersionSettings.setEnabled",
   "epic.artifactVersionSettings.setRetentionPolicy",
   "epic.artifactVersionSettings.clearHistory",
 ] as const;
+
+/** The latest minor of a method's major 1, where it is not 0. */
+const LATEST_MINORS: Partial<
+  Record<(typeof ARTIFACT_VERSION_METHODS)[number], number>
+> = { "epic.deletedArtifacts.list": 1 };
 
 const HASH = "a".repeat(64);
 
@@ -36,14 +42,14 @@ describe("artifact-versioning handshake compatibility", () => {
   );
 
   it.each(ARTIFACT_VERSION_METHODS)(
-    "%s negotiates only on the optional 1.0 channel",
+    "%s negotiates only on the optional channel",
     (method) => {
       expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
       expect(releasedMethodNames).not.toContain(method);
       expect(current.manifest[method]).toBeUndefined();
       expect(current.optionalManifest[method]).toEqual({
         major: 1,
-        minor: 0,
+        minor: LATEST_MINORS[method] ?? 0,
       });
       expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
     },
@@ -91,7 +97,7 @@ describe("artifact-versioning handshake compatibility", () => {
     for (const method of ARTIFACT_VERSION_METHODS) {
       expect(negotiatedManifest[method]).toEqual({
         major: 1,
-        minor: 0,
+        minor: LATEST_MINORS[method] ?? 0,
       });
     }
   });
