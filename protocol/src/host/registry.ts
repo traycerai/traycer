@@ -885,6 +885,7 @@ import {
 } from "@traycer/protocol/host/rate-limit/contracts";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   chatMcpAppCallToolV10,
@@ -11449,6 +11450,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListHtmlArtifactVersionsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.listFileArtifactVersions": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListFileArtifactVersionsV10,
           upgradeFromPreviousVersion: null,
         },
       },
