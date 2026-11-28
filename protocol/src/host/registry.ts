@@ -36,6 +36,7 @@ import {
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
+import { courierLastSendsV10 } from "./courier/last-sends";
 import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
 import type { NativeListResult } from "./provider-native-schemas";
@@ -9955,6 +9956,18 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     degrade: { kind: "unsupported" },
+  },
+  // Served only by a host whose person channel is on: any other host
+  // advertises none of it, and the bot list previews from what it holds.
+  "courier.lastSends": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: courierLastSendsV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
   },
   // The `bot.*` namespace (Tracy Bots): optional capabilities, every one
   // `degrade: { kind: "unsupported" }` - a host that predates bots advertises
