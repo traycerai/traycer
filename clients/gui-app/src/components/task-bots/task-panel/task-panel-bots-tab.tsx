@@ -185,7 +185,7 @@ function TaskBotBlock(props: {
           >
             <Settings />
           </PanelIconButton>
-          {startsThreads ? (
+          {startsThreads && bot.settled ? (
             <PanelIconButton
               label="New thread"
               onClick={() => {

@@ -176,6 +176,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
             ? null
             : chat.threadOf,
         creatorIsAgent: chat.creatorIsAgent ?? null,
+        creatorOrigin: chat.creatorOrigin ?? null,
         appearance: chat.appearance,
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,
@@ -350,7 +351,9 @@ function TaskCardView(props: {
           key={bot.chat.id}
           bot={bot}
           contact={bot.chat.id === contactChatId}
-          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
+          startsThreads={
+            bot.settled ? botStartsThreads(bot.chat.hostId, props.sessionHostId) : null
+          }
           word={botStateWord(bot.state, bot.chat, readState, now)}
           // An action on a task that is not open waits for the task to open
           // and the bot's row to arrive, then runs on the session's own view

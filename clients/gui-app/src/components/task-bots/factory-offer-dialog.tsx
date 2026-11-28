@@ -24,9 +24,9 @@ import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import {
-  botsForPane,
   censusOf,
   classifiableChat,
+  settledBotsForPane,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import {
@@ -357,6 +357,10 @@ function useContactOptions(
   );
 }
 
+/**
+ * The bots a factory can name as its contact: settled bots only, never one
+ * whose bot reading rests on a parent the task has not shown yet.
+ */
 function contactSnapshot(state: OpenEpicState): string {
   const census = censusOf({
     chatIds: state.chats.allIds,
@@ -366,7 +370,7 @@ function contactSnapshot(state: OpenEpicState): string {
   const records = state.chats.allIds
     .filter((id) => Object.hasOwn(state.chats.byId, id))
     .map((id) => classifiableChat(state.chats.byId[id]));
-  return botsForPane(records, census)
+  return settledBotsForPane(records, census)
     .map((bot) => {
       const title = state.chats.byId[bot.id].title;
       const name = title.length === 0 ? DEFAULT_EPIC_NODE_NAMES.chat : title;

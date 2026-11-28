@@ -3,6 +3,12 @@ import { useShallow } from "zustand/react/shallow";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  censusOf,
+  classifiableChat,
+  isSettledBot,
+  taskArtifactIds,
+} from "@/lib/bots-in-tasks";
 import { createsThreads } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -12,7 +18,11 @@ interface BotFacts {
   readonly botChatId: string;
   readonly botName: string;
   readonly botHostId: string | null;
-  readonly isThread: boolean;
+  /**
+   * The chat is itself a bot, and one whose reading rests on no parent the
+   * task has not shown yet: a thread, and an unsettled bot, start no thread.
+   */
+  readonly settledBot: boolean;
 }
 
 /**
@@ -41,7 +51,7 @@ export function useCourierChatScopeValue(
       botChatId: facts.botChatId,
       botName: facts.botName,
       canCreateThread:
-        !facts.isThread &&
+        facts.settledBot &&
         facts.botHostId !== null &&
         createsThreads(versions.get(facts.botHostId) ?? null),
     };
@@ -62,6 +72,15 @@ function botFactsOf(
     botChatId,
     botName: bot.title.length === 0 ? BOT_NAME_FALLBACK : bot.title,
     botHostId: bot.hostId ?? sessionHostId,
-    isThread: chat.threadOf !== undefined,
+    settledBot:
+      chat.threadOf === undefined &&
+      isSettledBot(
+        classifiableChat(chat),
+        censusOf({
+          chatIds: s.chats.allIds,
+          terminalAgentIds: s.tuiAgents.allIds,
+          artifactIds: taskArtifactIds(s),
+        }),
+      ),
   };
 }

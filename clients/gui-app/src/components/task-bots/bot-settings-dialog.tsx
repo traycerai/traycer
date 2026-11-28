@@ -62,6 +62,7 @@ import {
   botsForPane,
   censusOf,
   classifiableChat,
+  settledBotsForPane,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { persistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
@@ -763,8 +764,11 @@ function useBotChatIds(botChatId: string): ReadonlyArray<string> {
   );
 }
 
-/** The task's active bots. */
-function useTaskBots(): ReadonlyArray<ChatProjection> {
+/**
+ * The task's active bots as `pick` reads them: {@link botsForPane} for every
+ * bot, {@link settledBotsForPane} for those that may take a bot's duties.
+ */
+function useTaskBots(pick: typeof botsForPane): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
   const terminalAgentIds = useEpicStore((state) => state.tuiAgents.allIds);
   const artifacts = useEpicStore((state) => state.artifacts);
@@ -778,8 +782,8 @@ function useTaskBots(): ReadonlyArray<ChatProjection> {
     const records = chats.allIds
       .filter((id) => Object.hasOwn(chats.byId, id))
       .map((id) => classifiableChat(chats.byId[id]));
-    return botsForPane(records, census).map((bot) => chats.byId[bot.id]);
-  }, [artifacts, chats, deletedArtifacts, terminalAgentIds]);
+    return pick(records, census).map((bot) => chats.byId[bot.id]);
+  }, [artifacts, chats, deletedArtifacts, pick, terminalAgentIds]);
 }
 
 /**
@@ -788,7 +792,7 @@ function useTaskBots(): ReadonlyArray<ChatProjection> {
  * shared before this edit stays.
  */
 function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
-  const bots = useTaskBots();
+  const bots = useTaskBots(botsForPane);
   const trimmed = name.trim();
   if (trimmed.length === 0 || trimmed === bot.title) return false;
   const wanted = trimmed.toLowerCase();
@@ -812,7 +816,7 @@ function RemoveBotButton(props: {
   readonly onRemove: () => void;
 }): ReactNode {
   const supported = useRemoveSupported(props.hostId);
-  const last = useTaskBots().length < 2;
+  const last = useTaskBots(botsForPane).length < 2;
   return (
     <Button
       type="button"
@@ -835,8 +839,8 @@ function RemoveConfirm(props: {
 }): ReactNode {
   const { epicId, chat, hostId } = props;
   const chatIds = useBotChatIds(chat.id);
-  const bots = useTaskBots();
-  const last = bots.length < 2;
+  const last = useTaskBots(botsForPane).length < 2;
+  const settledBots = useTaskBots(settledBotsForPane);
   const archiveChats = useEpicArchiveChats();
   const listed = useListedTask(epicId);
   // A factory's contact goes only once another bot is its contact.
@@ -847,7 +851,8 @@ function RemoveConfirm(props: {
       ? listed
       : null;
   const isContact = contactOf !== null;
-  const others = bots.filter((bot) => bot.id !== chat.id);
+  // Only a settled bot takes over as the contact.
+  const others = settledBots.filter((bot) => bot.id !== chat.id);
   const [picked, setPicked] = useState<string | null>(null);
   const replacement = others.some((bot) => bot.id === picked) ? picked : null;
   const sessionHostId = useEpicSessionHostId();

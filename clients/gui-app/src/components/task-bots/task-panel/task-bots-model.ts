@@ -1,10 +1,12 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { ChatCreatorOrigin } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import {
   botsForPane,
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  isSettledBot,
   type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
@@ -23,6 +25,7 @@ export interface TaskChatRow {
   readonly parentId: string | null;
   readonly threadOf: string | null;
   readonly creatorIsAgent: boolean | null;
+  readonly creatorOrigin: ChatCreatorOrigin | null;
   readonly appearance: ChatAppearance | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -55,6 +58,12 @@ export interface TaskBotSummary {
   readonly state: TaskBotState;
   /** Newest first. */
   readonly threads: ReadonlyArray<TaskThreadSummary>;
+  /**
+   * Whether the bot may be offered what only a bot has, a new thread
+   * (`isSettledBot`): `false` while its role rests on a parent the task has
+   * not shown yet.
+   */
+  readonly settled: boolean;
 }
 
 export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
@@ -64,6 +73,7 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
     parentId: chat.parentId,
     threadOf: nonEmpty(chat.threadOf),
     creatorIsAgent: chat.creatorIsAgent ?? null,
+    creatorOrigin: chat.creatorOrigin ?? null,
     appearance: chat.appearance,
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
@@ -161,6 +171,7 @@ export function summarizeTaskBots(input: {
       chat,
       state: botState(chat.id, subtreeOf(chat.id), input),
       threads,
+      settled: isSettledBot(bot, census),
     });
   }
   return summaries;
