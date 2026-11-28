@@ -66,10 +66,13 @@ import {
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
 import {
+  ExpiredEpicWriteOutcomeError,
   useEpicDeleteArtifact,
+  useEpicDeleteArtifactInBatch,
   useEpicRenameArtifact,
   useEpicUpdateArtifactStatus,
 } from "@/hooks/epic/use-epic-node-mutations";
+import { toastFromOwnerHostBatchWriteFailuresWithUnconfirmed } from "@/lib/owner-host-write-error-toast";
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: vi.fn(),
@@ -165,18 +168,27 @@ interface PoolWireWriteHarness {
 }
 
 function poolWireWriteHarness(
-  code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN" | "E_WRITE_NOT_STARTED",
+  code:
+    | "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+    | "E_WRITE_NOT_STARTED"
+    | ((method: string, artifactId: string | null) =>
+        | "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+        | "E_WRITE_NOT_STARTED"),
 ): PoolWireWriteHarness {
   const answer = deferred<void>();
   const queryClient = new QueryClient();
   const requestId = "pool-artifact-wire-answer";
-  const errorFor = async (method: string): Promise<never> => {
+  const errorFor = async (
+    method: string,
+    artifactId: string | null = null,
+  ): Promise<never> => {
     await answer.promise;
+    const replyCode = typeof code === "function" ? code(method, artifactId) : code;
     const error = HostRpcError.fromWireEnvelope(
       {
-        code,
+        code: replyCode,
         message:
-          code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+          replyCode === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
             ? "The authoritative write outcome could not be confirmed."
             : "The authoritative write did not start.",
       },
@@ -191,7 +203,8 @@ function poolWireWriteHarness(
     requestId: () => requestId,
     handlers: {
       "epic.renameArtifact": () => errorFor("epic.renameArtifact"),
-      "epic.deleteArtifact": () => errorFor("epic.deleteArtifact"),
+      "epic.deleteArtifact": ({ artifactId }) =>
+        errorFor("epic.deleteArtifact", artifactId),
       "epic.reparentArtifact": () => errorFor("epic.reparentArtifact"),
       "epic.updateArtifactStatus": () => errorFor("epic.updateArtifactStatus"),
       "epic.updateTitle": () => errorFor("epic.updateTitle"),
@@ -2574,6 +2587,155 @@ describe("artifact write echo holds through the real records lane and queue", ()
       }
     },
   );
+
+  it("presents a no-echo pool artifact delete as unconfirmed after the real queue TTL", async () => {
+    const secondArtifactId = "artifact-write-hold-second-target";
+    const wire = poolWireWriteHarness((method, artifactId) =>
+      method === "epic.deleteArtifact" && artifactId === ARTIFACT_ID
+        ? "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+        : "E_WRITE_NOT_STARTED",
+    );
+    const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
+    const wrapper = createMutationWrapper(rig.handle);
+    try {
+      await seedArtifactScenario(rig, DELETE_HOLD);
+      await rig.emitArtifactChanges(
+        [
+          ...DELETE_HOLD.seed,
+          specRecord(secondArtifactId, "Second artifact", null, 1),
+        ],
+        [],
+        3,
+      );
+      const { result } = renderHook(() => useEpicDeleteArtifactInBatch(), {
+        wrapper,
+      });
+      let settledPromise!: Promise<
+        PromiseSettledResult<{ readonly deleted: boolean }>[]
+      >;
+      act(() => {
+        settledPromise = Promise.allSettled([
+          result.current.mutateAsync({
+            epicId: EPIC_ID,
+            artifactId: ARTIFACT_ID,
+          }),
+          result.current.mutateAsync({
+            epicId: EPIC_ID,
+            artifactId: secondArtifactId,
+          }),
+        ]);
+      });
+      const unknownDispatch = await rig.nextDispatch();
+      expect(wire.messenger.calls).toHaveLength(1);
+      expect(wire.messenger.calls[0]).toMatchObject({
+        method: "epic.deleteArtifact",
+        idempotencyKey: unknownDispatch.commandId,
+        params: expect.objectContaining({ epicId: EPIC_ID }),
+        authority: { endpoint: { hostId: POOL_HOST } },
+      });
+      expect(
+        (wire.messenger.calls[0]?.params as { readonly artifactId: string })
+          .artifactId,
+      ).toBe(ARTIFACT_ID);
+      const unknownState = waitForRecord(
+        rig.handle,
+        unknownDispatch.commandId,
+        (record) => record.delivery === "unknown-outcome",
+      );
+      wire.releaseAnswer();
+      await unknownDispatch.completion;
+      await drain(rig.handle);
+      await unknownState;
+      expect(recordFor(rig.handle, unknownDispatch.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+        attempts: 1,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 30_000));
+      await drain(rig.handle);
+      const refusedDispatchPromise = rig.nextDispatch();
+      const refusedDispatch = await refusedDispatchPromise;
+      expect(wire.messenger.calls).toHaveLength(2);
+      expect(wire.messenger.calls[1]).toMatchObject({
+        method: "epic.deleteArtifact",
+        idempotencyKey: refusedDispatch.commandId,
+        params: expect.objectContaining({ epicId: EPIC_ID }),
+        authority: { endpoint: { hostId: POOL_HOST } },
+      });
+      expect(
+        (wire.messenger.calls[1]?.params as { readonly artifactId: string })
+          .artifactId,
+      ).toBe(secondArtifactId);
+      await refusedDispatch.completion;
+      await drain(rig.handle);
+      expect(recordFor(rig.handle, refusedDispatch.commandId)).toMatchObject({
+        state: "rejected",
+        resolution: {
+          kind: "rejected",
+          code: "E_WRITE_NOT_STARTED",
+        },
+      });
+      expect(wire.messenger.calls).toHaveLength(2);
+
+      const settled = await settledPromise;
+      expect(settled[0]?.status).toBe("rejected");
+      expect(settled[1]?.status).toBe("rejected");
+      if (settled[0]?.status !== "rejected")
+        throw new Error("the unknown delete must settle through the queue TTL");
+      if (settled[1]?.status !== "rejected")
+        throw new Error("the refused delete must remain a rejection");
+      expect(settled[0].reason).toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+      expect(settled[0].reason).not.toBeInstanceOf(HostRpcError);
+      expect(settled[1].reason).toBeInstanceOf(HostRpcError);
+      expect(settled[1].reason).toMatchObject({
+        code: "E_WRITE_NOT_STARTED",
+        method: "epic.deleteArtifact",
+      });
+      expect(
+        recordFor(rig.handle, unknownDispatch.commandId).resolution,
+      ).toMatchObject({ kind: "superseded", via: UNCONFIRMED_WRITE_EXPIRY });
+      expect(rig.dispatches.map(({ commandId }) => commandId)).toEqual(
+        [unknownDispatch.commandId, refusedDispatch.commandId],
+      );
+      expect(wire.messenger.calls).toHaveLength(2);
+
+      // This is the sidebar's settled-result conversion: the expired queued
+      // write contributes an unconfirmed row; only the definite refusal is
+      // handed to the shared aggregate presenter.
+      const copy = {
+        single: "Couldn't delete artifact.",
+        partial: (applied: number, failed: number) =>
+          `Deleted ${String(applied)} of ${String(applied + failed)} selected artifacts.`,
+        none: (attempted: number) =>
+          `Couldn't delete any of the ${String(attempted)} selected artifacts.`,
+        unconfirmed: (attempted: number) =>
+          `Couldn't confirm all ${String(attempted)} selected artifacts were deleted.`,
+      };
+      toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
+        [
+          {
+            kind: "artifact",
+            hostId: POOL_HOST,
+            selectedRows: 1,
+            error: settled[1].reason,
+          },
+        ],
+        { beforeDispatch: 0, afterDispatch: 1 },
+        copy,
+      );
+      expect(reportableErrorToast).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "Couldn't confirm all 2 selected artifacts were deleted.",
+        ),
+        expect.anything(),
+        expect.anything(),
+      );
+    } finally {
+      wire.dispose();
+      rig.handle.dispose();
+    }
+  }, 45_000);
 
   it.each(POOL_ARTIFACT_WIRE_CASES)(
     "releases pool $name on its exact E_WRITE_NOT_STARTED wire answer",

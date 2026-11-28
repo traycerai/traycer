@@ -312,8 +312,10 @@ async function renderCard(threadToRender: CommentThreadWire) {
   };
 }
 
-async function renderExpandedCard(): Promise<void> {
-  await renderCard(thread);
+async function renderExpandedCard(
+  threadToRender: CommentThreadWire = thread,
+): Promise<void> {
+  await renderCard(threadToRender);
 }
 
 function replyButton(): HTMLElement {
@@ -772,40 +774,46 @@ describe("<CommentThreadCard /> other comment verbs", () => {
     expect(createCount).toBe(0);
   });
 
-  it("leaves resolution to authority after an exact pool resolution unknown answer", async () => {
-    hostClient = poolHostClient;
-    unknownMethod = "epic.setCommentThreadResolved";
-    await renderExpandedCard();
-    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+  it.each([
+    { verb: "Resolve", initialResolved: false, requestedResolved: true },
+    { verb: "Reopen", initialResolved: true, requestedResolved: false },
+  ] as const)(
+    "leaves resolution to authority after an exact pool resolution unknown answer for $verb",
+    async ({ verb, initialResolved, requestedResolved }) => {
+      hostClient = poolHostClient;
+      unknownMethod = "epic.setCommentThreadResolved";
+      await renderExpandedCard({ ...thread, resolved: initialResolved });
+      fireEvent.click(screen.getByRole("button", { name: verb }));
 
-    await waitFor(() => {
+      await waitFor(() => {
+        expect(
+          messenger.calls.some(
+            (call) => call.method === "epic.setCommentThreadResolved",
+          ),
+        ).toBe(true);
+      });
+      await waitForCommentMutationError({
+        epicId: EPIC_ID,
+        artifactType: "spec",
+        artifactId: ARTIFACT_ID,
+        threadId: THREAD_ID,
+        resolved: requestedResolved,
+      });
       expect(
-        messenger.calls.some(
+        messenger.calls.find(
+          (call) => call.method === "epic.setCommentThreadResolved",
+        )?.authority.endpoint.hostId,
+      ).toBe(POOL_HOST_ID);
+      expect(
+        messenger.calls.filter(
           (call) => call.method === "epic.setCommentThreadResolved",
         ),
-      ).toBe(true);
-    });
-    await waitForCommentMutationError({
-      epicId: EPIC_ID,
-      artifactType: "spec",
-      artifactId: ARTIFACT_ID,
-      threadId: THREAD_ID,
-      resolved: true,
-    });
-    expect(
-      messenger.calls.find(
-        (call) => call.method === "epic.setCommentThreadResolved",
-      )?.authority.endpoint.hostId,
-    ).toBe(POOL_HOST_ID);
-    expect(
-      messenger.calls.filter(
-        (call) => call.method === "epic.setCommentThreadResolved",
-      ),
-    ).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Resolve" })).toBeDefined();
-    expect(screen.queryByText("Resolved")).toBeNull();
-    expect(createCount).toBe(0);
-  });
+      ).toHaveLength(1);
+      expect(screen.getByRole("button", { name: verb })).toBeDefined();
+      expect(screen.queryByText("Resolved") !== null).toBe(initialResolved);
+      expect(createCount).toBe(0);
+    },
+  );
 });
 
 describe("<CommentThreadCard /> sharing a draft across two mounted instances", () => {
