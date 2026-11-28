@@ -21,14 +21,15 @@ import {
   showTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
+import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { displayTitle } from "@/lib/display-title";
 import { startFreshThread } from "@/lib/bots-in-tasks";
-import { useHostClient } from "@/lib/host/runtime";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -57,6 +58,11 @@ interface TaskCardTask {
   readonly title: string;
   /** Activates the task, as clicking its row does. */
   readonly onOpen: () => void;
+  /**
+   * The computer that serves the task when it opens, which a closed task's
+   * card reads from; `null` for the one the app is on.
+   */
+  readonly servingHostId: string | null;
 }
 
 /**
@@ -109,16 +115,17 @@ function OpenTaskCard(props: {
       chats={rows}
       terminalAgents={links}
       loading={false}
+      unavailable={false}
       sessionHostId={props.handle.hostId}
-      taskOpen
     />
   );
 }
 
 function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
   const viewerId = useCloudChatViewerId();
-  const client = useHostClient();
-  const hostId = useEffectiveHostId();
+  const client = useHostClientForHostId(props.task.servingHostId);
+  const effectiveHostId = useEffectiveHostId();
+  const hostId = props.task.servingHostId ?? effectiveHostId;
   const records = useHostQuery({
     // Its own cache slot: the open task's record list keeps a different shape
     // under the same method.
@@ -167,9 +174,9 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       task={props.task}
       chats={rows}
       terminalAgents={NO_AGENTS}
-      loading={records.isPending}
+      loading={client !== null && records.isPending}
+      unavailable={client === null || records.isError}
       sessionHostId={hostId ?? ""}
-      taskOpen={false}
     />
   );
 }
@@ -179,9 +186,9 @@ function TaskCardView(props: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
   readonly loading: boolean;
+  /** The task's computer could not be reached or could not answer. */
+  readonly unavailable: boolean;
   readonly sessionHostId: string;
-  /** Whether the task's session is open, which a fresh thread needs. */
-  readonly taskOpen: boolean;
 }): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
@@ -254,20 +261,31 @@ function TaskCardView(props: {
           />
         </div>
       ) : null}
+      {props.unavailable && bots.length === 0 ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          Unavailable right now
+        </p>
+      ) : null}
       {shown.map((bot) => (
         <CardBotRow
           key={bot.chat.id}
-          taskId={task.id}
           bot={bot}
-          startsThreads={
-            props.taskOpen
-              ? botStartsThreads(bot.chat.hostId, props.sessionHostId)
-              : false
-          }
+          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           word={botStateWord(bot.state, bot.chat, readState, now)}
+          // An action on a task that is not open waits for the task to open
+          // and the bot's row to arrive, then runs on the session's own view
+          // of the bot, with the bot's own computer.
           onOpen={() => {
             task.onOpen();
-            openBotTab(task.id, bot.chat, props.sessionHostId);
+            whenTaskChatReady(task.id, bot.chat.id, (handle, chat) => {
+              openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
+            });
+          }}
+          onStartThread={() => {
+            task.onOpen();
+            whenTaskChatReady(task.id, bot.chat.id, () => {
+              startFreshThread(task.id, bot.chat.id);
+            });
           }}
         />
       ))}
@@ -294,11 +312,11 @@ function TaskCardView(props: {
 }
 
 function CardBotRow(props: {
-  readonly taskId: string;
   readonly bot: TaskBotSummary;
   readonly startsThreads: boolean;
   readonly word: string;
   readonly onOpen: () => void;
+  readonly onStartThread: () => void;
 }): ReactNode {
   const { bot } = props;
   return (
@@ -323,7 +341,8 @@ function CardBotRow(props: {
             bot.state.kind === "needs-you"
               ? "text-warning-foreground"
               : "text-muted-foreground",
-            props.startsThreads && "group-hover/card-bot:invisible",
+            props.startsThreads &&
+              "group-focus-within/card-bot:invisible group-hover/card-bot:invisible",
           )}
         >
           {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
@@ -332,13 +351,8 @@ function CardBotRow(props: {
         </span>
       </button>
       {props.startsThreads ? (
-        <span className="absolute end-2 hidden group-hover/card-bot:flex">
-          <PanelIconButton
-            label="New thread"
-            onClick={() => {
-              startFreshThread(props.taskId, bot.chat.id);
-            }}
-          >
+        <span className="absolute end-2 hidden group-focus-within/card-bot:flex group-hover/card-bot:flex">
+          <PanelIconButton label="New thread" onClick={props.onStartThread}>
             <Plus />
           </PanelIconButton>
         </span>

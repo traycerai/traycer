@@ -67,7 +67,6 @@ import {
 } from "./task-list-grouping";
 import { TaskListFoldMark, TaskListRow } from "./task-list-row";
 import { TaskHoverCard } from "./task-hover-card";
-import { HoverCardGroup } from "@/components/ui/hover-card";
 
 /**
  * Labels passed to the history projection are unused. The row's own instant
@@ -223,34 +222,33 @@ export function TaskList(): ReactNode {
       className="no-scrollbar flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]"
     >
       <div className={SIDE_STRIP_LIST_CLASS.expanded}>
-        <HoverCardGroup>
-          {model.categories.map((category) => (
-            <TaskListCategoryBlock
-              key={category.kind}
-              category={category}
-              folded={foldedFor(category.kind)}
-              selectedId={activeEpicId}
-              needsYouByEpic={needsYouByEpic}
-              workingById={workingById}
-              epicTabById={epicTabById}
-              panelExpanded={activeTabId !== null && !panelCollapsed}
-              onToggleFold={() => {
-                useSideTabStripStore
-                  .getState()
-                  .setCategoryFolded(
-                    storeCategoryId(category.kind),
-                    !foldedFor(category.kind),
-                  );
-              }}
-              onNew={category.kind === "factory" ? openNewFactory : onNewTask}
-              onOpen={onOpen}
-              onTogglePanel={activeTabId === null ? null : onTogglePanel}
-              onClose={(tab) => {
-                closeFlow.requestCloseTab(tab);
-              }}
-            />
-          ))}
-        </HoverCardGroup>
+        {model.categories.map((category) => (
+          <TaskListCategoryBlock
+            key={category.kind}
+            category={category}
+            folded={foldedFor(category.kind)}
+            selectedId={activeEpicId}
+            needsYouByEpic={needsYouByEpic}
+            workingById={workingById}
+            epicTabById={epicTabById}
+            listHostId={tasksQuery.hostId}
+            panelExpanded={activeTabId !== null && !panelCollapsed}
+            onToggleFold={() => {
+              useSideTabStripStore
+                .getState()
+                .setCategoryFolded(
+                  storeCategoryId(category.kind),
+                  !foldedFor(category.kind),
+                );
+            }}
+            onNew={category.kind === "factory" ? openNewFactory : onNewTask}
+            onOpen={onOpen}
+            onTogglePanel={activeTabId === null ? null : onTogglePanel}
+            onClose={(tab) => {
+              closeFlow.requestCloseTab(tab);
+            }}
+          />
+        ))}
         {notice === null ? null : (
           <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
         )}
@@ -272,6 +270,8 @@ function TaskListCategoryBlock(props: {
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly panelExpanded: boolean;
   readonly onToggleFold: () => void;
   readonly onNew: () => void;
@@ -328,6 +328,7 @@ function TaskListCategoryBlock(props: {
           needsYouByEpic={props.needsYouByEpic}
           workingById={props.workingById}
           epicTabById={props.epicTabById}
+          listHostId={props.listHostId}
           onOpen={props.onOpen}
           onTogglePanel={props.onTogglePanel}
           onClose={props.onClose}
@@ -341,6 +342,7 @@ function TaskListCategoryBlock(props: {
             needsYouByEpic={props.needsYouByEpic}
             workingById={props.workingById}
             epicTabById={props.epicTabById}
+            listHostId={props.listHostId}
             panelExpanded={props.panelExpanded}
             onOpen={props.onOpen}
             onTogglePanel={props.onTogglePanel}
@@ -358,6 +360,8 @@ function FoldedSelection(props: {
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (tab: HeaderTab) => void;
@@ -371,6 +375,7 @@ function FoldedSelection(props: {
       needsYouByEpic={props.needsYouByEpic}
       workingById={props.workingById}
       epicTabById={props.epicTabById}
+      listHostId={props.listHostId}
       onOpen={props.onOpen}
       onTogglePanel={props.onTogglePanel}
       onClose={props.onClose}
@@ -384,6 +389,8 @@ function TaskListSectionBlock(props: {
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly panelExpanded: boolean;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
@@ -414,6 +421,7 @@ function TaskListSectionBlock(props: {
           needsYouByEpic={props.needsYouByEpic}
           workingById={props.workingById}
           epicTabById={props.epicTabById}
+          listHostId={props.listHostId}
           onOpen={props.onOpen}
           onTogglePanel={props.onTogglePanel}
           onClose={props.onClose}
@@ -430,6 +438,8 @@ function Row(props: {
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (tab: HeaderTab) => void;
@@ -456,7 +466,12 @@ function Row(props: {
       }
       card={
         <TaskHoverCard
-          task={{ id: props.row.id, title: props.row.title, onOpen: open }}
+          task={{
+            id: props.row.id,
+            title: props.row.title,
+            onOpen: open,
+            servingHostId: props.listHostId,
+          }}
         />
       }
     />
