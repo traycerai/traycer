@@ -22,14 +22,8 @@ const TEAM_DOT_CLASSES = [
 
 export type TaskListBucket = "personal" | "team" | "local";
 
-/** Colours a row may name. Absent and any other value both read as none. */
-export type TaskListBadgeColor =
-  | "blue"
-  | "green"
-  | "amber"
-  | "purple"
-  | "pink"
-  | "red";
+/** Colours a row may name. */
+export type TaskListBadgeColor = NonNullable<ListTaskLight["badgeColor"]>;
 
 export interface TaskListEnvironmentOption {
   readonly id: string;
@@ -44,8 +38,8 @@ export interface TaskListEnvironmentOption {
 /**
  * One list row, already reduced to the fields grouping reads.
  *
- * `kind` is required and may be `undefined`: the list schema does not carry
- * it yet, and an absent kind is a task. A factory is only a row that says so.
+ * `kind` is required and may be `undefined`: a row from a host that predates
+ * it has none, and an absent kind is a task. A factory is only a row that says so.
  */
 export interface TaskListGroupInput {
   readonly id: string;
@@ -95,7 +89,9 @@ interface Placement {
 export function taskListEnvironments(
   directory: readonly EnvironmentDescriptorV11[],
 ): readonly TaskListEnvironmentOption[] {
-  const personal = directory.find((environment) => environment.kind === "personal");
+  const personal = directory.find(
+    (environment) => environment.kind === "personal",
+  );
   const teams = directory.filter((environment) => environment.kind === "team");
   const options: TaskListEnvironmentOption[] = [
     {
@@ -146,7 +142,9 @@ export function environmentSwitchLabel(
   environments: readonly TaskListEnvironmentOption[],
   ticked: ReadonlySet<string>,
 ): string {
-  const picked = environments.filter((environment) => ticked.has(environment.id));
+  const picked = environments.filter((environment) =>
+    ticked.has(environment.id),
+  );
   if (picked.length === 0) return "None";
   if (picked.length === environments.length) return "All";
   if (picked.length === 1) return picked[0]?.label ?? "All";
@@ -250,8 +248,7 @@ function categoryOf(input: {
   readonly viewerId: string | null;
   readonly showEnvironmentHeadings: boolean;
 }): TaskListCategory {
-  const { kind, rows, environments, viewerId, showEnvironmentHeadings } =
-    input;
+  const { kind, rows, environments, viewerId, showEnvironmentHeadings } = input;
   const sections: TaskListSection[] = [];
   for (const environment of environments) {
     const own: TaskListGroupInput[] = [];
@@ -303,7 +300,8 @@ function placementOf(
     );
     if (team !== undefined) return { environmentId: team.id, shared: false };
   }
-  if (row.homeLocal) return { environmentId: TASK_LIST_LOCAL_ID, shared: false };
+  if (row.homeLocal)
+    return { environmentId: TASK_LIST_LOCAL_ID, shared: false };
   if (
     row.accessType === "direct" &&
     viewerId !== null &&
@@ -357,40 +355,19 @@ function rowFields(task: ListTaskLight): {
   readonly homeLocal: boolean;
 } {
   return {
-    kind: kindOf(task),
-    badgeColor: badgeColorOf(task),
-    contactChatId: stringField(task, "contactChatId"),
-    statusLine: stringField(task, "statusLine"),
+    kind: task.kind,
+    badgeColor: task.badgeColor ?? null,
+    contactChatId: nonEmpty(task.contactChatId),
+    statusLine: nonEmpty(task.statusLine),
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
   };
 }
 
-function kindOf(task: ListTaskLight): "task" | "factory" | undefined {
-  const kind = readRowField(task, "kind");
-  if (kind === "factory" || kind === "task") return kind;
-  return undefined;
-}
-
-function badgeColorOf(task: ListTaskLight): TaskListBadgeColor | null {
-  const value = readRowField(task, "badgeColor");
-  if (value === "blue") return "blue";
-  if (value === "green") return "green";
-  if (value === "amber") return "amber";
-  if (value === "purple") return "purple";
-  if (value === "pink") return "pink";
-  if (value === "red") return "red";
-  return null;
-}
-
-function stringField(task: ListTaskLight, field: string): string | null {
-  const value = readRowField(task, field);
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-/** A field the current row type may not declare yet. Absent reads as unknown. */
-function readRowField(task: ListTaskLight, field: string): unknown {
-  return Reflect.get(task, field);
+function nonEmpty(value: string | null | undefined): string | null {
+  return value !== undefined && value !== null && value.length > 0
+    ? value
+    : null;
 }
 
 function hiddenStatus(status: string): boolean {
