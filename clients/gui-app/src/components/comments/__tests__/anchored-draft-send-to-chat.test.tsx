@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -50,6 +51,7 @@ import { useNewConversationModalStore } from "@/stores/epics/new-conversation-mo
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
 import {
   BOARD_PATH,
+  pendingSaves,
   quotedSelection,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import {
@@ -584,14 +586,12 @@ describe("the comment draft box's Send to chat", () => {
     expect(onClosed).not.toHaveBeenCalled();
   });
 
-  it("keeps anchor-preparation failures visible inline before dispatch", async () => {
+  it("shows an unknown anchor-preparation failure inline without creating a thread", async () => {
     useAuthStore.setState({ status: "signed-in" });
     recordNegotiatedHostManifest(POOL_HOST_ID, {
       "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
     });
-    const { client, messenger } = hostClientForPendingPoolUnknown(
-      "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
-    );
+    const { client, messenger } = hostClientForUnsupportedPoolComment();
     storeDraft({
       anchor: {
         kind: "element",
@@ -599,15 +599,44 @@ describe("the comment draft box's Send to chat", () => {
         elementId: null,
         label: "p",
       },
-      selection: null,
     });
+    const pendingSaveIndex = pendingSaves.length;
     renderPopover(SURFACE, client);
     typeIntoEditor(composerEditorAt(0), "Needs attention");
     fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Select an element in the page to comment on it.",
+    await waitFor(() => {
+      expect(pendingSaves).toHaveLength(pendingSaveIndex + 1);
+    });
+    expect(pendingSaves[pendingSaveIndex]?.variables.edit).toEqual({
+      kind: "insert-tid-only",
+    });
+
+    const preparationError = HostRpcError.fromWireEnvelope(
+      {
+        code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+        message: "The authoritative write outcome could not be confirmed.",
+      },
+      "comment-draft-anchor-unknown-request",
+      "epic.editArtboard",
     );
+    markTargetAnswer(preparationError);
+    const pendingSave = pendingSaves.at(pendingSaveIndex);
+    if (pendingSave === undefined)
+      throw new Error("the pool anchor edit request was not pending");
+    await act(async () => {
+      pendingSave.fail(preparationError);
+      await Promise.resolve();
+    });
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      preparationError.message,
+    );
+    await waitFor(() => {
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
+        submitting: false,
+      });
+    });
     expect(
       messenger.calls.filter(
         (call) => call.method === "epic.createCommentThread",
