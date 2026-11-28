@@ -16,6 +16,7 @@ import {
 import {
   createFakeAuthorityClock,
   createTestAuthority,
+  type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -70,6 +71,23 @@ let activeFixture: symbol | null = null;
 
 export function hasActiveTestSelectionAuthority(): boolean {
   return activeFixture !== null;
+}
+
+export function publishTestSelectionAuthority(
+  engine: TestAuthority["engine"],
+): SelectionAuthoritySnapshot {
+  const snapshot = engine.snapshot();
+  useSelectionAuthorityStore.getState().applyKernelSnapshot({
+    attached: true,
+    preferredHostId: snapshot.preferredHostId,
+    targetHostId: snapshot.targetHostId,
+    effectiveHostId: snapshot.effectiveHostId,
+    servingPeer: snapshot.servingPeer,
+    noPeerPresentation: snapshot.noPeerPresentation,
+    leases: snapshot.leases,
+    selectionRevision: snapshot.revision,
+  });
+  return snapshot;
 }
 
 /** Publishes only the engine's own snapshots. The caller supplies evidence and time. */
@@ -147,18 +165,7 @@ export function mountTestSelectionAuthority(
   });
 
   function publish(): SelectionAuthoritySnapshot {
-    const snapshot = engine.snapshot();
-    useSelectionAuthorityStore.getState().applyKernelSnapshot({
-      attached: true,
-      preferredHostId: snapshot.preferredHostId,
-      targetHostId: snapshot.targetHostId,
-      effectiveHostId: snapshot.effectiveHostId,
-      servingPeer: snapshot.servingPeer,
-      noPeerPresentation: snapshot.noPeerPresentation,
-      leases: snapshot.leases,
-      selectionRevision: snapshot.revision,
-    });
-    return snapshot;
+    return publishTestSelectionAuthority(engine);
   }
 
   function ingest(report: SelectionEvidenceReport): void {
