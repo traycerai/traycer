@@ -112,7 +112,11 @@ function ThreadRow(props: {
 }): ReactNode {
   const { bot, thread } = props;
   // Known only for a thread drawn in this window; nothing shows until then.
-  const newest = useCourierThreadSummary(thread.chat.id)?.newest ?? null;
+  const newest =
+    useCourierThreadSummary({
+      hostId: thread.chat.hostId,
+      chatId: thread.chat.id,
+    })?.newest ?? null;
   return (
     <PanelRow
       testId="task-panel-threads-row"
