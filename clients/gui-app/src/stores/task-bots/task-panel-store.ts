@@ -14,7 +14,7 @@ export const TASK_PANEL_TABS = [
 export type TaskPanelTab = (typeof TASK_PANEL_TABS)[number];
 
 /** What the panel shows: a tab, or one of the bodies its More menu opens. */
-export type TaskPanelView = TaskPanelTab | "comments" | "sharing";
+export type TaskPanelView = TaskPanelTab | "files" | "comments" | "sharing";
 
 export type TaskThreadFilter = "mine" | "all";
 
@@ -70,9 +70,9 @@ export function useTaskPanelView(tabId: string): TaskPanelView {
 /**
  * The panel view that shows what a sidebar panel used to: callers that reveal
  * a panel (a comment thread, a tile's "reveal in sidebar") keep landing on the
- * same content. The file tree has no place in the panel, so it moves nothing.
+ * same content.
  */
-function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView | null {
+function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
   switch (panelId) {
     case "chats":
       return "bots";
@@ -90,7 +90,7 @@ function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView | null {
     case "sharing":
       return "sharing";
     case "file-tree":
-      return null;
+      return "files";
   }
 }
 
@@ -98,7 +98,5 @@ export function showTaskPanelViewForLeftPanel(
   tabId: string,
   panelId: LeftPanelId,
 ): void {
-  const view = viewForLeftPanel(panelId);
-  if (view === null) return;
-  useTaskPanelStore.getState().showView(tabId, view);
+  useTaskPanelStore.getState().showView(tabId, viewForLeftPanel(panelId));
 }

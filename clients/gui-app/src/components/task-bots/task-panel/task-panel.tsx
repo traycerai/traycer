@@ -1,5 +1,6 @@
 import { use, useEffect, type ReactNode } from "react";
 import {
+  FolderTree,
   MessageSquareText,
   MoreHorizontal,
   PanelLeftClose,
@@ -53,6 +54,7 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
 
 function isTaskPanelView(value: string): value is TaskPanelView {
   return (
+    value === "files" ||
     value === "comments" ||
     value === "sharing" ||
     TASK_PANEL_TABS.some((tab) => tab === value)
@@ -128,6 +130,14 @@ export function TaskPanel(props: {
           </SectionContent>
           <SectionContent value="open">
             <TaskPanelOpenTab epicId={epicId} tabId={tabId} />
+          </SectionContent>
+          <SectionContent value="files">
+            <TaskPanelSection
+              epicId={epicId}
+              tabId={tabId}
+              panelId="file-tree"
+              fill
+            />
           </SectionContent>
           <SectionContent value="comments">
             <TaskPanelSection
@@ -257,6 +267,14 @@ function TaskPanelMoreMenu(props: { readonly tabId: string }): ReactNode {
       >
         <DropdownMenuItem
           onSelect={() => {
+            showView(props.tabId, "files");
+          }}
+        >
+          <FolderTree />
+          Files
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
             showView(props.tabId, "comments");
           }}
         >
@@ -326,6 +344,7 @@ function footerText(view: TaskPanelView, myThreads: boolean): string | null {
       return "Terminals, browsers and simulators in this task.";
     case "bots":
     case "changes":
+    case "files":
     case "comments":
     case "sharing":
       return null;
