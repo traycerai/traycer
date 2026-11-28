@@ -34,13 +34,21 @@ export type AgentActivityCoverage = "covered" | "unserved" | "indeterminate";
 export interface EpicAgentActivity {
   readonly working: ReadonlySet<string>;
   readonly turn: ReadonlySet<string>;
+  /**
+   * One line of what each working agent is doing, by agent id. An agent with
+   * no entry is running no tool, or its host does not say.
+   */
+  readonly doing: ReadonlyMap<string, string>;
 }
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 
+const EMPTY_DOING: ReadonlyMap<string, string> = new Map<string, string>();
+
 export const EMPTY_EPIC_AGENT_ACTIVITY: EpicAgentActivity = Object.freeze({
   working: EMPTY_ID_SET,
   turn: EMPTY_ID_SET,
+  doing: EMPTY_DOING,
 });
 
 export const EMPTY_AGENT_ACTIVITY_BY_EPIC: ReadonlyMap<
@@ -71,19 +79,47 @@ export function reconcileAgentActivityByEpic(
     const bucket = byEpic[epicId];
     const working = new Set(bucket.working);
     const turn = new Set(bucket.turn);
+    const doing = doingOf(bucket);
     const prior = previous.get(epicId);
     if (
       prior !== undefined &&
       sameIdSet(prior.working, working) &&
-      sameIdSet(prior.turn, turn)
+      sameIdSet(prior.turn, turn) &&
+      sameDoing(prior.doing, doing)
     ) {
       next.set(epicId, prior);
       continue;
     }
     changed = true;
-    next.set(epicId, { working, turn });
+    next.set(epicId, { working, turn, doing });
   }
   return changed ? next : previous;
+}
+
+/**
+ * The bucket's per-agent doing lines. A host that predates them sends none,
+ * so the field is read as optional and anything but a string per agent is
+ * dropped.
+ */
+function doingOf(bucket: object): ReadonlyMap<string, string> {
+  const raw: unknown = Reflect.get(bucket, "doing");
+  if (raw === null || typeof raw !== "object") return EMPTY_DOING;
+  const doing = new Map<string, string>();
+  for (const [agentId, line] of Object.entries(raw)) {
+    if (typeof line === "string" && line.length > 0) doing.set(agentId, line);
+  }
+  return doing.size === 0 ? EMPTY_DOING : doing;
+}
+
+function sameDoing(
+  a: ReadonlyMap<string, string>,
+  b: ReadonlyMap<string, string>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [agentId, line] of a) {
+    if (b.get(agentId) !== line) return false;
+  }
+  return true;
 }
 
 /**
@@ -105,9 +141,19 @@ export function mergeEpicAgentActivity(
 ): EpicAgentActivity {
   const working = unionIdSets(left.working, right.working);
   const turn = unionIdSets(left.turn, right.turn);
-  return working === left.working && turn === left.turn
+  const doing = unionDoing(left.doing, right.doing);
+  return working === left.working && turn === left.turn && doing === left.doing
     ? left
-    : { working, turn };
+    : { working, turn, doing };
+}
+
+function unionDoing(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  if (right.size === 0) return left;
+  if (left.size === 0) return right;
+  return new Map([...left, ...right]);
 }
 
 function unionIdSets(

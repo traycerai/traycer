@@ -21,6 +21,7 @@ import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery
 import { SetupCardSegment } from "./segments/setup-card-segment";
 import { BotExchangeLineSegment } from "./segments/bot-exchange-line-segment";
 import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 
@@ -259,6 +260,8 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
 function ChatMessageImpl(props: ChatMessageProps) {
   const { actions, message } = props;
   const botPresentation = useContext(ChatBotPresentationContext);
+  // A bot's conversation draws the person's messages with no sender line.
+  const courierSkin = useCourierSkin();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
   // predicate for a model that reaches a `ChatMessage` some other way. It
   // returns before the role branches below, so the row's `system` role and
@@ -332,7 +335,7 @@ function ChatMessageImpl(props: ChatMessageProps) {
         messageAlignmentClass(message),
       )}
     >
-      {message.agentSenderInfo === null ? overline : null}
+      {message.agentSenderInfo === null && !courierSkin ? overline : null}
       <UserMessageBody
         message={message}
         actions={actions?.type === "user" ? actions : null}

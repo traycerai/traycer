@@ -83,7 +83,11 @@ export function makeEpicAgentActivity(
   working: ReadonlyArray<string>,
   turn: ReadonlyArray<string>,
 ): EpicAgentActivity {
-  return { working: new Set(working), turn: new Set(turn) };
+  return {
+    working: new Set(working),
+    turn: new Set(turn),
+    doing: new Map<string, string>(),
+  };
 }
 
 export function makeFocusAgentIdentity(

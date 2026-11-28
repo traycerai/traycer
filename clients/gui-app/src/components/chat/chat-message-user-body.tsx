@@ -63,6 +63,7 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useStandaloneBotName } from "@/hooks/bots/use-standalone-bot-name";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -437,6 +438,7 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const courierSkin = useCourierSkin();
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -504,7 +506,12 @@ function UserMessageDisplayView({
           <UserMessageSteerBadge badge={visibleSteerBadge} />
         </div>
       ) : null}
-      <div className="relative min-w-0 max-w-full">
+      <div
+        className={cn(
+          "relative min-w-0",
+          courierSkin ? "max-w-[86%]" : "max-w-full",
+        )}
+      >
         <UserMessageBubble>
           <UserMessageAttachmentGallery
             attachments={message.attachments}

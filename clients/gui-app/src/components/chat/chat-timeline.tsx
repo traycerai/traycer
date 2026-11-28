@@ -20,6 +20,14 @@ import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatBotPresentationContext } from "@/components/chat/chat-bot-presentation-context";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { CourierPullRequestCard } from "@/components/courier/courier-cards";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  CourierPullRequestCardsContext,
+  courierGroupStampClassName,
+  useCourierThreadMarks,
+} from "@/components/courier/courier-thread-context";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import {
   ChatMessage,
   type ChatMessageActions,
@@ -293,6 +301,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   ...rest
 }: ChatTimelineProps) {
   const rows = useStableChatTimelineRows(listRef, inputRows);
+  // A bot's last group keeps its own spacing above what is docked under the
+  // transcript, so the list adds no footer of its own.
+  const courierSkin = useCourierSkin();
 
   const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
 
@@ -690,7 +701,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           )}
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
-          ListFooterComponent={CHAT_TIMELINE_LIST_FOOTER}
+          ListFooterComponent={courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
           {...rest}
         />
       </ChatTimelineRowCtx>
@@ -894,6 +905,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   // row's own frame carries its padding.
   const compact = use(ChatBotPresentationContext) !== null;
   const readingWidth = useReadingWidthStyle();
+  const marks = useCourierThreadMarks();
   const highlightStore = use(NavigationHighlightStoreContext);
   const navigationHighlight = useRowNavigationHighlight(
     highlightStore,
@@ -911,6 +923,18 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   useLayoutEffect(() => {
     onRowMount?.(message.id);
   }, [message.id, onRowMount]);
+
+  if (marks !== null) {
+    return (
+      <CourierTimelineRow
+        rowKey={rowKey}
+        message={message}
+        part={part}
+        marks={marks}
+        highlightRow={highlightRow}
+      />
+    );
+  }
 
   return (
     <div
@@ -940,3 +964,88 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     </div>
   );
 });
+
+function courierRowBottomPaddingClassName(
+  midTurn: boolean,
+  endsGroup: boolean,
+): string {
+  if (midTurn) return "pb-0";
+  return endsGroup ? "pb-4.5" : "pb-2";
+}
+
+/**
+ * One row of a bot's conversation: the reading column, the day separator that
+ * opens a day, the pull requests its turn opened, and the time under the group
+ * it ends. A row inside a group sits 8px from the next; a group's last row
+ * 18px.
+ */
+function CourierTimelineRow({
+  rowKey,
+  message,
+  part,
+  marks,
+  highlightRow,
+}: {
+  rowKey: string;
+  message: ChatMessageModel;
+  part: TranscriptRowPart | null;
+  marks: CourierThreadMarks;
+  highlightRow: boolean;
+}) {
+  const ctx = use(ChatTimelineRowCtx);
+  const pullRequestCards = use(CourierPullRequestCardsContext);
+  const readingWidth = useReadingWidthStyle();
+  if (ctx === null) {
+    throw new Error("ChatTimelineRow must render inside ChatTimeline");
+  }
+  const day = marks.dayBefore.get(rowKey);
+  const stamp = marks.groupEnd.get(rowKey) ?? null;
+  const midTurn = part !== null && part.index < part.count - 1;
+  const pullRequests = midTurn
+    ? undefined
+    : pullRequestCards?.byMessageId.get(message.id);
+  return (
+    <div
+      data-message-id={message.id}
+      data-row-key={rowKey}
+      data-navigation-highlighted={highlightRow ? "true" : undefined}
+      className={cn(
+        "mx-auto flex w-full flex-col rounded-lg px-6 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        courierRowBottomPaddingClassName(midTurn, stamp !== null),
+        readingWidth.className,
+        highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
+        chatTimelineRowSizeHintClassName(message.role),
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      {day === undefined ? null : (
+        <span className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground">
+          {day}
+        </span>
+      )}
+      <ChatMessage
+        message={message}
+        actions={ctx.getMessageActions(message)}
+        backgroundToolBlockIds={ctx.backgroundToolBlockIds}
+        nextStepActions={ctx.nextStepActions}
+        part={part}
+      />
+      {pullRequests === undefined || pullRequestCards === null ? null : (
+        <div className="flex flex-col gap-2 pt-2">
+          {pullRequests.map((pr) => (
+            <CourierPullRequestCard
+              key={pr.prUrl}
+              pr={pr}
+              onOpen={pullRequestCards.open}
+            />
+          ))}
+        </div>
+      )}
+      {stamp === null || stamp.time === null ? null : (
+        <span className={courierGroupStampClassName(stamp.mine)}>
+          {stamp.time}
+        </span>
+      )}
+    </div>
+  );
+}

@@ -411,6 +411,13 @@ export const PERSIST_STORES = [
   // Global across windows and kept outside the layout arrangement, so a drag
   // of the handle is not a layout change.
   { camelName: "sideTabStrip", leaf: "side-tab-strip", kind: "static" },
+  // Which bot chats this device shows in Detailed view, the full transcript,
+  // rather than as a conversation. Device-local, like the layout.
+  {
+    camelName: "courierDetailedView",
+    leaf: "courier-detailed-view",
+    kind: "static",
+  },
   // When this device last sent the `layout_snapshot` analytics event. Read and
   // written as one synchronous compare-and-set, so two windows launching
   // together cannot both count the same device (L-54).

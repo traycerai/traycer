@@ -2238,6 +2238,7 @@ const SUBAGENT_NESTED_TOOL_MODEL: ChatMessageModel = assistantSegmentsRow({
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
+          status: "completed",
           isStreaming: false,
           endState: null,
           stopped: false,
