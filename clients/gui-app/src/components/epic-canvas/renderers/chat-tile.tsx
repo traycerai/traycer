@@ -8,7 +8,10 @@ import {
   CourierSkinContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
-import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
+import {
+  useCourierChatSkin,
+  useMarkCourierBotSeen,
+} from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   resolveChatSandbox,
@@ -1371,6 +1374,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightGeneration,
   );
   const courierSkin = useCourierChatSkin(view.node.id);
+  useMarkCourierBotSeen(view.node.id, view.surfaceVisible);
   // Viewport → hydration bridge: `ChatMessages` computes which ordinals the
   // reader is looking at; the session store turns that into range requests.
   // Keyed on the handle so a reconnected store keeps receiving reports.

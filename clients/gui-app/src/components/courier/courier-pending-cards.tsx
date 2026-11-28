@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { SquareTerminal, Wrench } from "lucide-react";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
@@ -12,6 +13,10 @@ import {
   CourierCardCommand,
   CourierCardRow,
 } from "@/components/courier/courier-cards";
+import {
+  PENDING_CARD_HIGHLIGHT_CLASSNAME,
+  useRestartHighlightPulse,
+} from "@/components/chat/chat-navigation-highlight";
 import { humanActionableApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +26,7 @@ import {
   type AutoModeRuleDraftWorkspace,
 } from "@/lib/auto-mode/auto-mode-rule-copy";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
+import { cn } from "@/lib/utils";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 
 /** The marker on a card the bot is waiting on the person to answer. */
@@ -110,13 +116,13 @@ function CourierPendingApprovalCard(props: {
           Deny
         </Button>
         {alwaysAllowRule === null ? null : (
+          // Drafts the rule and nothing else, like the queue's "Allow from now
+          // on…": this request still waits for Allow once or Deny.
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={!canAct}
             onClick={() => {
-              onDecision(approval.approvalId, true);
               props.onOpenSettings({
                 section: "permissions",
                 tab: "rules",
@@ -177,20 +183,67 @@ const CHIP_LABEL_MAX = 32;
 const CHIP_OPTIONS_MAX = 3;
 const OPTION_KEYS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-/**
- * A question with choices: the bot's bubble with the choices as chips under
- * it, or, for longer or more choices, a card listing them by letter. A choice
- * answers at once. "Something else", when the question takes a written
- * answer, opens the full question card.
- */
-export function CourierQuestionCard(props: {
+interface CourierQuestionProps {
   readonly question: InterviewQuestion;
   readonly isBusy: boolean;
   readonly onAnswer: ((answers: ReadonlyArray<InterviewAnswer>) => void) | null;
+  /** `null` while the chat cannot send. */
+  readonly onSkip: (() => void) | null;
   readonly onSomethingElse: () => void;
-}) {
+}
+
+/**
+ * A question with choices: the bot's bubble with the choices as chips under
+ * it, or, for longer or more choices, a card listing them by letter. A choice
+ * answers at once, and Skip skips it. "Something else", when the question
+ * takes a written answer, opens the full question card. A notification that
+ * lands on the question pulses and focuses it, as it does the full card.
+ */
+export function CourierQuestionCard(
+  props: CourierQuestionProps & {
+    readonly blockId: string;
+    readonly navigationHighlighted: boolean;
+    readonly highlightGeneration: number;
+  },
+) {
+  const { navigationHighlighted, highlightGeneration } = props;
+  const containerRef = useRef<HTMLElement | null>(null);
+  useRestartHighlightPulse(
+    navigationHighlighted,
+    highlightGeneration,
+    containerRef,
+  );
+  useEffect(() => {
+    if (!navigationHighlighted) return;
+    containerRef.current?.focus({ preventScroll: true });
+  }, [highlightGeneration, navigationHighlighted]);
+  return (
+    <section
+      ref={containerRef}
+      aria-label="Question"
+      data-block-id={props.blockId}
+      data-navigation-highlighted={navigationHighlighted ? "true" : undefined}
+      tabIndex={-1}
+      className={cn(
+        "w-full rounded-xl outline-none transition-[background-color,box-shadow] duration-300",
+        navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
+      )}
+    >
+      <CourierQuestionBody
+        question={props.question}
+        isBusy={props.isBusy}
+        onAnswer={props.onAnswer}
+        onSkip={props.onSkip}
+        onSomethingElse={props.onSomethingElse}
+      />
+    </section>
+  );
+}
+
+function CourierQuestionBody(props: CourierQuestionProps) {
   const { question } = props;
   const disabled = props.onAnswer === null || props.isBusy;
+  const skipDisabled = props.onSkip === null || props.isBusy;
   const somethingElse = question.allowsCustomAnswer;
   const pick = (option: InterviewQuestionOption, index: number) => {
     if (props.onAnswer === null || props.isBusy) return;
@@ -248,6 +301,16 @@ export function CourierQuestionCard(props: {
               Something else
             </Button>
           ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="rounded-full"
+            disabled={skipDisabled}
+            onClick={props.onSkip ?? undefined}
+          >
+            Skip
+          </Button>
         </div>
       </div>
     );
@@ -299,6 +362,17 @@ export function CourierQuestionCard(props: {
           <span className="text-muted-foreground">Something else</span>
         </Button>
       ) : null}
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={skipDisabled}
+          onClick={props.onSkip ?? undefined}
+        >
+          Skip
+        </Button>
+      </div>
     </div>
   );
 }

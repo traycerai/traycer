@@ -986,10 +986,11 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
   ) {
     return null;
   }
-  const onAnswer = model.interview.onAnswer;
+  const { onAnswer, onSkip } = model.interview;
   return (
     <CourierQuestionCard
       key={`${model.composer.nodeId}:${pending.blockId}`}
+      blockId={pending.blockId}
       question={pending.questions[0]}
       isBusy={model.interview.isBusy}
       onAnswer={
@@ -999,9 +1000,22 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
             }
           : null
       }
+      onSkip={
+        model.access.canAct
+          ? () => {
+              // An explicit Skip carries its settlement envelope, empty here
+              // because the simple card holds no drafts.
+              onSkip(pending.blockId, "Skipped by user", []);
+            }
+          : null
+      }
       onSomethingElse={() => {
         setFullQuestionBlockId(pending.blockId);
       }}
+      navigationHighlighted={
+        model.interview.highlightedBlockId === pending.blockId
+      }
+      highlightGeneration={model.interview.highlightedGeneration ?? 0}
     />
   );
 }

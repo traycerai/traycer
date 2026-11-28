@@ -42,6 +42,7 @@ import {
   epicNodeRecency,
   useEpicArtifactRecords,
   useEpicChatRecordListAuthoritative,
+  useEpicChatRecordListFailed,
   useEpicTuiAgentRecordListAuthoritative,
   useEpicTuiAgentRecordListFailed,
   useEpicLastFocusedArtifactId,
@@ -120,6 +121,7 @@ export function useEpicRouteSynchronization(
   const persistedFocus = useEpicLastFocusedArtifactId();
   const records = useEpicArtifactRecords();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatRecordListFailed = useEpicChatRecordListFailed();
   const tuiAgentRecordListAuthoritative =
     useEpicTuiAgentRecordListAuthoritative();
   const tuiAgentRecordListFailed = useEpicTuiAgentRecordListFailed();
@@ -562,6 +564,7 @@ export function useEpicRouteSynchronization(
         hasExplicitFocus,
         landingAwaitsFirstRecords,
         agentRecordsAnswered,
+        chatRecordListFailed,
         epicId,
         tabId,
         handle,
@@ -702,6 +705,7 @@ export function useEpicRouteSynchronization(
     focusRequestOutrunsNestedRoute,
     landingAwaitsFirstRecords,
     agentRecordsAnswered,
+    chatRecordListFailed,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -899,18 +903,22 @@ function replaceNestedFocusRoute(
  * Returns whether the auto-open effect must stop. A landing whose agent
  * records have not answered yet stops without spending its key. A seed that
  * changed the canvas spends the key and stops, so the single-target opener
- * does not also run. Anything else falls through.
+ * does not also run. Anything else falls through, including a chat-record
+ * read that failed: no answer is coming to seed from, and the single-target
+ * opener can still restore the remembered chat or artifact.
  */
 function holdForLandingBotTabs(args: {
   readonly hasExplicitFocus: boolean;
   readonly landingAwaitsFirstRecords: boolean;
   readonly agentRecordsAnswered: boolean;
+  readonly chatRecordListFailed: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
   readonly spendKey: () => void;
 }): boolean {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
+  if (args.chatRecordListFailed) return false;
   if (!args.agentRecordsAnswered) return true;
   const epicState = args.handle.store.getState();
   const nodes = landingBotTiles({

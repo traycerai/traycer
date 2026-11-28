@@ -1,3 +1,4 @@
+import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
@@ -13,9 +14,10 @@ const THREAD_TILE_NAME = "Thread";
  *
  * The id does not have to be a thread: a child agent opens here too. The
  * tile is the live chat bound to the row's owner host, or to the session
- * host when the row has no owner. Unreachable owners and hosts that refuse
- * the epic store are not detected on this path, so those chats stay live
- * instead of opening their published copy.
+ * host when the row has no owner, and the published copy when that owner is
+ * known to refuse the epic store. An unreachable owner still opens live:
+ * reachability is a mounted read, and the live tile shows the published copy
+ * itself for an owner it cannot reach.
  *
  * No-op when the task has no open header tab, or its session is not live.
  * Does not activate a different header tab.
@@ -32,16 +34,17 @@ export function openThread(taskId: string, chatId: string): void {
     chat === undefined || chat.title.length === 0
       ? THREAD_TILE_NAME
       : chat.title;
+  const ownerHostId = chat === undefined ? null : chat.hostId;
   openInSidePane(
     taskId,
     makeChatOpenTileRef({
       taskId,
       chatId,
       name,
-      ownerHostId: chat === undefined ? null : chat.hostId,
+      ownerHostId,
       ownerUserId: chat === undefined ? null : chat.userId,
       ownerIsUnreachable: false,
-      ownerRefusesStore: false,
+      ownerRefusesStore: readHostRefusesEpicStore(ownerHostId, taskId),
       sessionHostId: handle.hostId,
     }),
   );
