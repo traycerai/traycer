@@ -1,3 +1,4 @@
+import { epicSetTaskKindV10, epicSetTaskStatusLineV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
   epicCreateV14,
@@ -1032,6 +1033,8 @@ import {
   epicListTasksV18,
   epicListTasksV19,
   epicListTasksV110,
+  epicListTasksV111,
+  epicListTasksUpgradeV110ToV111,
   epicListTasksUpgradeV10ToV11,
   epicListTasksUpgradeV11ToV12,
   epicListTasksUpgradeV12ToV13,
@@ -9107,7 +9110,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
   "epic.listTasks": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: epicListTasksV10,
@@ -9157,9 +9160,21 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: epicListTasksV110,
           upgradeFromPreviousVersion: epicListTasksUpgradeV19ToV110,
         },
+        11: {
+          contract: epicListTasksV111,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV110ToV111,
+        },
       },
       downgradePathsFromLatest: {},
     },
+  },
+  "epic.setTaskKind": {
+    degrade: { kind: "unsupported" },
+    1: { latestMinor: 0, versions: { 0: { contract: epicSetTaskKindV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} },
+  },
+  "epic.setTaskStatusLine": {
+    degrade: { kind: "unsupported" },
+    1: { latestMinor: 0, versions: { 0: { contract: epicSetTaskStatusLineV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} },
   },
   "epic.setPinned": {
     1: {

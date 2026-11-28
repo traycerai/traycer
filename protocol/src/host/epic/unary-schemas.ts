@@ -1,3 +1,4 @@
+import { taskKindSchema, factoryBadgeColorSchema } from "./task-kind";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
@@ -1178,9 +1179,17 @@ export type ListTaskLightPre19 = z.infer<typeof listTaskLightSchemaPre19>;
  * Absent, not `null`, for a task no environment owns and on a row from a
  * peer that predates the key - both read as "no environment to name".
  */
-export const listTaskLightSchema = lazySchema(() =>
+export const listTaskLightSchemaPre111 = lazySchema(() =>
   listTaskLightSchemaPre19.extend({
     ownerEnvironmentId: z.string().optional(),
+  }),
+);
+export const listTaskLightSchema = lazySchema(() =>
+  listTaskLightSchemaPre111.extend({
+    kind: taskKindSchema.optional(),
+    badgeColor: factoryBadgeColorSchema.nullable().optional(),
+    contactChatId: z.string().nullable().optional(),
+    statusLine: z.string().max(80).nullable().optional(),
   }),
 );
 export type ListTaskLight = z.infer<typeof listTaskLightSchema>;
@@ -1475,6 +1484,12 @@ export const listTasksResponseSchemaPre19 = lazySchema(() =>
 export type ListTasksResponsePre19 = z.infer<
   typeof listTasksResponseSchemaPre19
 >;
+
+export const listTasksResponseSchemaPre111 = lazySchema(() =>
+  listTasksResponseSchemaPre19.extend({
+    tasks: z.array(listTaskLightSchemaPre111),
+  }),
+);
 
 export const listTasksResponseSchema = lazySchema(() =>
   listTasksResponseSchemaPre19.extend({

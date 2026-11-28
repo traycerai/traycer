@@ -103,6 +103,7 @@ import {
   listTasksRequestSchemaV11,
   listTasksRequestSchemaPre13,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre111,
   listTasksResponseSchemaPre18,
   listTasksResponseSchemaPre19,
   listTasksResponseSchemaV10,
@@ -484,7 +485,7 @@ export const epicListTasksV19 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 9 } as const,
   requestSchema: listTasksRequestSchemaPre110,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre111,
 });
 
 export const epicListTasksUpgradeV18ToV19 = defineUpgradePath<
@@ -504,7 +505,7 @@ export const epicListTasksV110 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 10 } as const,
   requestSchema: listTasksRequestSchema,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre111,
 });
 
 export const epicListTasksUpgradeV19ToV110 = defineUpgradePath<
@@ -513,6 +514,23 @@ export const epicListTasksUpgradeV19ToV110 = defineUpgradePath<
 >({
   from: epicListTasksV19.schemaVersion,
   to: epicListTasksV110.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListTasksV111 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV110ToV111 = defineUpgradePath<
+  typeof epicListTasksV110,
+  typeof epicListTasksV111
+>({
+  from: epicListTasksV110.schemaVersion,
+  to: epicListTasksV111.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
