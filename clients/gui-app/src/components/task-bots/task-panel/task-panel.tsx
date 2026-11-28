@@ -1,5 +1,6 @@
 import { use, useEffect, type ReactNode } from "react";
 import {
+  FolderTree,
   MessageSquareText,
   MoreHorizontal,
   PanelLeftClose,
@@ -11,11 +12,6 @@ import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
-import {
-  addBotAction,
-  openBotSettingsAction,
-  startFreshThreadAction,
-} from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,7 +32,6 @@ import {
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import type { TaskBotActions } from "./task-panel-bots-tab";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import {
@@ -57,14 +52,9 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   open: "Open",
 };
 
-const BOT_ACTIONS: TaskBotActions = {
-  startFreshThread: startFreshThreadAction,
-  openBotSettings: openBotSettingsAction,
-  addBot: addBotAction,
-};
-
 function isTaskPanelView(value: string): value is TaskPanelView {
   return (
+    value === "files" ||
     value === "comments" ||
     value === "sharing" ||
     TASK_PANEL_TABS.some((tab) => tab === value)
@@ -115,7 +105,6 @@ export function TaskPanel(props: {
               sessionHostId={handle.hostId}
               bots={bots}
               frontBotId={frontBotId}
-              actions={BOT_ACTIONS}
             />
           </ScrollContent>
           <ScrollContent value="artifacts">
@@ -141,6 +130,14 @@ export function TaskPanel(props: {
           </SectionContent>
           <SectionContent value="open">
             <TaskPanelOpenTab epicId={epicId} tabId={tabId} />
+          </SectionContent>
+          <SectionContent value="files">
+            <TaskPanelSection
+              epicId={epicId}
+              tabId={tabId}
+              panelId="file-tree"
+              fill
+            />
           </SectionContent>
           <SectionContent value="comments">
             <TaskPanelSection
@@ -270,6 +267,14 @@ function TaskPanelMoreMenu(props: { readonly tabId: string }): ReactNode {
       >
         <DropdownMenuItem
           onSelect={() => {
+            showView(props.tabId, "files");
+          }}
+        >
+          <FolderTree />
+          Files
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
             showView(props.tabId, "comments");
           }}
         >
@@ -333,12 +338,13 @@ function footerText(view: TaskPanelView, myThreads: boolean): string | null {
       return "What every bot in this task knows how to do. Click one to read or change it.";
     case "threads":
       return myThreads
-        ? "Threads you follow. Quiet ones leave after a day."
+        ? "Threads you follow."
         : "Every thread in this task, followed or not.";
     case "open":
       return "Terminals, browsers and simulators in this task.";
     case "bots":
     case "changes":
+    case "files":
     case "comments":
     case "sharing":
       return null;

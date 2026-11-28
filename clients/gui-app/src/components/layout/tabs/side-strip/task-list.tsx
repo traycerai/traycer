@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
@@ -9,14 +17,18 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import { Button } from "@/components/ui/button";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   useActiveEpicId,
   useActiveTabId,
@@ -31,6 +43,7 @@ import {
 } from "@/stores/layout/side-tab-strip-store";
 import {
   groupNeedsYouByEpic,
+  needsYouItemChatId,
   useNeedsYouItems,
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
@@ -45,6 +58,7 @@ import {
   groupInputFromHistory,
   groupInputFromTask,
   groupTaskList,
+  hiddenTaskId,
   taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListCategory,
@@ -53,13 +67,14 @@ import {
 } from "./task-list-grouping";
 import { TaskListFoldMark, TaskListRow } from "./task-list-row";
 import { TaskHoverCard } from "./task-hover-card";
-import { HoverCardGroup } from "@/components/ui/hover-card";
 
 /**
  * Labels passed to the history projection are unused. The row's own instant
  * is `recentAt` on the task, which does not depend on this clock.
  */
 const HISTORY_PROJECTION_NOW_MS = 0;
+
+type EpicHeaderTab = Extract<HeaderTab, { readonly kind: "epic" }>;
 const EMPTY_DIRECTORY: readonly [] = [];
 
 /**
@@ -80,6 +95,7 @@ export function TaskList(): ReactNode {
     (state) => state.factoriesFolded,
   );
   const tasksFolded = useSideTabStripStore((state) => state.tasksFolded);
+  const activeEpicId = useActiveEpicId();
   const directory = environmentsQuery.data?.environments ?? EMPTY_DIRECTORY;
   const environments = useMemo(
     () => taskListEnvironments(directory),
@@ -89,15 +105,29 @@ export function TaskList(): ReactNode {
     () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
     [environments, excludedEnvironmentIds],
   );
+  // Archived and deleted tasks leave before the History projection, which
+  // has no lifecycle filter, and their ids stay out of the overlay after it.
+  const hiddenIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const task of tasksQuery.tasks) {
+      const id = hiddenTaskId(task);
+      if (id !== null) ids.add(id);
+    }
+    return ids;
+  }, [tasksQuery.tasks]);
+  const visibleTasks = useMemo(
+    () => tasksQuery.tasks.filter((task) => hiddenTaskId(task) === null),
+    [tasksQuery.tasks],
+  );
   const historyItems = useMemo(
     () =>
       buildHistoryItemsFromTasks(
-        tasksQuery.tasks,
+        visibleTasks,
         HISTORY_PROJECTION_NOW_MS,
         tasksQuery.currentUserId,
         EMPTY_LOCAL_HOMED_TASK_IDS,
       ),
-    [tasksQuery.currentUserId, tasksQuery.tasks],
+    [tasksQuery.currentUserId, visibleTasks],
   );
   const freshItems = useOptimisticActivityHistoryItems({
     items: historyItems,
@@ -109,8 +139,14 @@ export function TaskList(): ReactNode {
     refetch: tasksQuery.refetchKeepingPages,
   });
   const rows = useMemo(
-    () => listRows(tasksQuery.tasks, freshItems, tasksQuery.currentUserId),
-    [freshItems, tasksQuery.currentUserId, tasksQuery.tasks],
+    () =>
+      listRows({
+        tasks: visibleTasks,
+        freshItems,
+        hiddenIds,
+        viewerId: tasksQuery.currentUserId,
+      }),
+    [freshItems, hiddenIds, tasksQuery.currentUserId, visibleTasks],
   );
   const model = useMemo(
     () =>
@@ -119,8 +155,9 @@ export function TaskList(): ReactNode {
         environments,
         viewerId: tasksQuery.currentUserId,
         tickedIds,
+        openTaskId: activeEpicId,
       }),
-    [environments, rows, tasksQuery.currentUserId, tickedIds],
+    [activeEpicId, environments, rows, tasksQuery.currentUserId, tickedIds],
   );
   const historyById = useMemo(() => {
     const map = new Map<string, HistoryItem>();
@@ -134,7 +171,7 @@ export function TaskList(): ReactNode {
   });
   const needsYouItems = useNeedsYouItems();
   const needsYouByEpic = useMemo(
-    () => groupNeedsYouByEpic(needsYouItems),
+    () => needsYouConversationsByEpic(needsYouItems),
     [needsYouItems],
   );
   const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
@@ -147,10 +184,15 @@ export function TaskList(): ReactNode {
     return map;
   }, [rowIds, workingCounts]);
   const headerTabs = useHeaderTabs();
-  const epicTabById = useMemo(() => epicTabs(headerTabs), [headerTabs]);
   const closeFlow = useCloseTabFlow();
-  const activeEpicId = useActiveEpicId();
   const activeTabId = useActiveTabId();
+  const recentTabIdByEpic = useEpicCanvasStore(
+    (state) => state.mostRecentTabIdByEpicId,
+  );
+  const epicTabById = useMemo(
+    () => epicTabs(headerTabs, activeTabId, recentTabIdByEpic),
+    [activeTabId, headerTabs, recentTabIdByEpic],
+  );
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
   const onNewTask = useCallback(() => {
     navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
@@ -169,52 +211,50 @@ export function TaskList(): ReactNode {
   }, [activeTabId]);
   const foldedFor = (kind: TaskListCategory["kind"]): boolean =>
     kind === "factory" ? factoriesFolded : tasksFolded;
-  const notice = listNotice(
-    rows.length,
-    tasksQuery.firstPagePending,
-    tasksQuery.firstPageError !== null,
-  );
+  const notice = listNotice(rows.length, {
+    refused: tasksQuery.initialLegRefused && !tasksQuery.presentsCachedPage,
+    pending: tasksQuery.firstPagePending,
+    failed: tasksQuery.firstPageError !== null,
+  });
   return (
     <div
       data-testid="task-list"
       className="no-scrollbar flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]"
     >
       <div className={SIDE_STRIP_LIST_CLASS.expanded}>
-        <HoverCardGroup>
-          {model.categories.map((category) => (
-            <TaskListCategoryBlock
-              key={category.kind}
-              category={category}
-              folded={foldedFor(category.kind)}
-              selectedId={activeEpicId}
-              needsYouByEpic={needsYouByEpic}
-              workingById={workingById}
-              epicTabById={epicTabById}
-              panelExpanded={activeTabId !== null && !panelCollapsed}
-              onToggleFold={() => {
-                useSideTabStripStore
-                  .getState()
-                  .setCategoryFolded(
-                    storeCategoryId(category.kind),
-                    !foldedFor(category.kind),
-                  );
-              }}
-              onNew={category.kind === "factory" ? openNewFactory : onNewTask}
-              onOpen={onOpen}
-              onTogglePanel={activeTabId === null ? null : onTogglePanel}
-              onClose={(tab) => {
-                closeFlow.requestCloseTab(tab);
-              }}
-            />
-          ))}
-        </HoverCardGroup>
+        {model.categories.map((category) => (
+          <TaskListCategoryBlock
+            key={category.kind}
+            category={category}
+            folded={foldedFor(category.kind)}
+            selectedId={activeEpicId}
+            needsYouByEpic={needsYouByEpic}
+            workingById={workingById}
+            epicTabById={epicTabById}
+            listHostId={tasksQuery.hostId}
+            panelExpanded={activeTabId !== null && !panelCollapsed}
+            onToggleFold={() => {
+              useSideTabStripStore
+                .getState()
+                .setCategoryFolded(
+                  storeCategoryId(category.kind),
+                  !foldedFor(category.kind),
+                );
+            }}
+            onNew={category.kind === "factory" ? openNewFactory : onNewTask}
+            onOpen={onOpen}
+            onTogglePanel={activeTabId === null ? null : onTogglePanel}
+            onClose={(tab) => {
+              closeFlow.requestCloseTab(tab);
+            }}
+          />
+        ))}
         {notice === null ? null : (
           <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
         )}
         <LoadMoreSentinel
-          enabled={
-            tasksQuery.hasNextPage ? !tasksQuery.isFetchingNextPage : false
-          }
+          cursor={tasksQuery.hasNextPage ? tasksQuery.nextCursor : null}
+          fetching={tasksQuery.isFetchingNextPage}
           onLoadMore={tasksQuery.fetchNextPage}
         />
       </div>
@@ -227,9 +267,11 @@ function TaskListCategoryBlock(props: {
   readonly category: TaskListCategory;
   readonly folded: boolean;
   readonly selectedId: string | null;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly panelExpanded: boolean;
   readonly onToggleFold: () => void;
   readonly onNew: () => void;
@@ -286,6 +328,7 @@ function TaskListCategoryBlock(props: {
           needsYouByEpic={props.needsYouByEpic}
           workingById={props.workingById}
           epicTabById={props.epicTabById}
+          listHostId={props.listHostId}
           onOpen={props.onOpen}
           onTogglePanel={props.onTogglePanel}
           onClose={props.onClose}
@@ -299,6 +342,7 @@ function TaskListCategoryBlock(props: {
             needsYouByEpic={props.needsYouByEpic}
             workingById={props.workingById}
             epicTabById={props.epicTabById}
+            listHostId={props.listHostId}
             panelExpanded={props.panelExpanded}
             onOpen={props.onOpen}
             onTogglePanel={props.onTogglePanel}
@@ -313,9 +357,11 @@ function TaskListCategoryBlock(props: {
 function FoldedSelection(props: {
   readonly row: TaskListGroupInput | null;
   readonly panelExpanded: boolean;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (tab: HeaderTab) => void;
@@ -329,6 +375,7 @@ function FoldedSelection(props: {
       needsYouByEpic={props.needsYouByEpic}
       workingById={props.workingById}
       epicTabById={props.epicTabById}
+      listHostId={props.listHostId}
       onOpen={props.onOpen}
       onTogglePanel={props.onTogglePanel}
       onClose={props.onClose}
@@ -339,9 +386,11 @@ function FoldedSelection(props: {
 function TaskListSectionBlock(props: {
   readonly section: TaskListSection;
   readonly selectedId: string | null;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly panelExpanded: boolean;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
@@ -372,6 +421,7 @@ function TaskListSectionBlock(props: {
           needsYouByEpic={props.needsYouByEpic}
           workingById={props.workingById}
           epicTabById={props.epicTabById}
+          listHostId={props.listHostId}
           onOpen={props.onOpen}
           onTogglePanel={props.onTogglePanel}
           onClose={props.onClose}
@@ -385,9 +435,11 @@ function Row(props: {
   readonly row: TaskListGroupInput;
   readonly selected: boolean;
   readonly panelExpanded: boolean;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (tab: HeaderTab) => void;
@@ -414,40 +466,91 @@ function Row(props: {
       }
       card={
         <TaskHoverCard
-          task={{ id: props.row.id, title: props.row.title, onOpen: open }}
+          task={{
+            id: props.row.id,
+            title: props.row.title,
+            onOpen: open,
+            servingHostId: props.listHostId,
+          }}
         />
       }
     />
   );
 }
 
+/**
+ * Loads the next page while the end of the list is in view. Each cursor is
+ * requested once: a page that fails leaves the same cursor, which then waits
+ * for the person's Retry instead of being requested again.
+ */
 function LoadMoreSentinel(props: {
-  readonly enabled: boolean;
+  /** The next page's cursor, or `null` when no next page may load. */
+  readonly cursor: string | null;
+  readonly fetching: boolean;
   readonly onLoadMore: () => void;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
-  const { enabled, onLoadMore } = props;
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const [attempted, setAttempted] = useState<string | null>(null);
+  const { cursor, fetching, onLoadMore } = props;
+  const loadInView = useEffectEvent((inView: boolean) => {
+    if (!inView || cursor === null || fetching || cursor === attempted) return;
+    setAttempted(cursor);
+    onLoadMore();
+  });
   useEffect(() => {
     const node = ref.current;
-    if (node === null || !enabled) return undefined;
+    if (node === null) return undefined;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) onLoadMore();
+      loadInView(entries.some((entry) => entry.isIntersecting));
     });
     observer.observe(node);
+    observerRef.current = observer;
     return () => {
       observer.disconnect();
+      observerRef.current = null;
     };
-  }, [enabled, onLoadMore]);
-  return <div ref={ref} aria-hidden className="h-px w-full" />;
+  }, []);
+  // A page that lands while the end stays in view never crosses the edge, so
+  // the observer is asked again for where the end is now.
+  useEffect(() => {
+    const node = ref.current;
+    const observer = observerRef.current;
+    if (node === null || observer === null || fetching || cursor === null) {
+      return;
+    }
+    observer.unobserve(node);
+    observer.observe(node);
+  }, [cursor, fetching]);
+  const failed = cursor !== null && !fetching && cursor === attempted;
+  return (
+    <div ref={ref} className="flex min-h-px w-full flex-col">
+      {failed ? (
+        <p className="flex items-center gap-1.5 px-2 py-1 text-ui-xs text-muted-foreground">
+          Couldn't load more tasks.
+          <Button
+            type="button"
+            variant="link"
+            size="inline-xs"
+            onClick={onLoadMore}
+          >
+            Retry
+          </Button>
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
-function listRows(
-  tasks: readonly ListTaskLight[],
-  freshItems: readonly HistoryItem[],
-  viewerId: string | null,
-): readonly TaskListGroupInput[] {
+function listRows(input: {
+  readonly tasks: readonly ListTaskLight[];
+  readonly freshItems: readonly HistoryItem[];
+  readonly hiddenIds: ReadonlySet<string>;
+  readonly viewerId: string | null;
+}): readonly TaskListGroupInput[] {
+  const { freshItems, hiddenIds, viewerId } = input;
   const fromTasks = new Map<string, TaskListGroupInput>();
-  for (const task of tasks) {
+  for (const task of input.tasks) {
     const row = groupInputFromTask(task);
     if (row === null) continue;
     fromTasks.set(row.id, row);
@@ -455,7 +558,7 @@ function listRows(
   const seen = new Set<string>();
   const ordered: TaskListGroupInput[] = [];
   for (const item of freshItems) {
-    if (seen.has(item.epicId)) continue;
+    if (seen.has(item.epicId) || hiddenIds.has(item.epicId)) continue;
     seen.add(item.epicId);
     const known = fromTasks.get(item.epicId);
     ordered.push(known ?? groupInputFromHistory(item, viewerId));
@@ -466,11 +569,27 @@ function listRows(
   return ordered;
 }
 
-function epicTabs(tabs: readonly HeaderTab[]): ReadonlyMap<string, HeaderTab> {
-  const map = new Map<string, HeaderTab>();
+/**
+ * The tab a task's row closes, when several show the task: the selected one,
+ * else the task's most recent, else the first, as activating the row picks.
+ */
+function epicTabs(
+  tabs: readonly HeaderTab[],
+  activeTabId: string | null,
+  recentTabIdByEpic: Readonly<Record<string, string | undefined>>,
+): ReadonlyMap<string, HeaderTab> {
+  const rank = (tab: EpicHeaderTab): number => {
+    if (tab.id === activeTabId) return 0;
+    if (recentTabIdByEpic[tab.epicId] === tab.id) return 1;
+    return 2;
+  };
+  const map = new Map<string, EpicHeaderTab>();
   for (const tab of tabs) {
-    if (tab.kind !== "epic" || map.has(tab.epicId)) continue;
-    map.set(tab.epicId, tab);
+    if (tab.kind !== "epic") continue;
+    const current = map.get(tab.epicId);
+    if (current === undefined || rank(tab) < rank(current)) {
+      map.set(tab.epicId, tab);
+    }
   }
   return map;
 }
@@ -488,23 +607,78 @@ function selectedRow(
 }
 
 function needsYouCount(
-  byEpic: ReadonlyMap<string, readonly NeedsYouItem[]>,
+  byEpic: ReadonlyMap<string, number>,
   id: string,
 ): number {
-  return byEpic.get(id)?.length ?? 0;
+  return byEpic.get(id) ?? 0;
+}
+
+/**
+ * How many conversations wait on the person in each task: a bot or a thread
+ * counts once however many requests it holds. In an open task a request from
+ * an agent a bot or thread started counts as that conversation's; a closed
+ * task's chats are not known here, so each of its chats counts on its own.
+ */
+function needsYouConversationsByEpic(
+  items: ReadonlyArray<NeedsYouItem>,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const [epicId, group] of groupNeedsYouByEpic(items)) {
+    const chats =
+      getOpenEpicRegistry().peek(epicId)?.store.getState().chats.byId ?? null;
+    const conversations = new Set<string>();
+    group.forEach((item, index) => {
+      const chatId = needsYouItemChatId(item);
+      conversations.add(
+        chatId === null
+          ? `request:${String(index)}`
+          : conversationOf(chatId, chats),
+      );
+    });
+    counts.set(epicId, conversations.size);
+  }
+  return counts;
+}
+
+/** The bot or thread a chat belongs to: itself, a thread, or its top-level ancestor. */
+function conversationOf(
+  chatId: string,
+  chats: Readonly<Record<string, ChatProjection>> | null,
+): string {
+  if (chats === null) return chatId;
+  const seen = new Set<string>();
+  let id = chatId;
+  while (Object.hasOwn(chats, id) && !seen.has(id)) {
+    seen.add(id);
+    const chat = chats[id];
+    const threadOf = chat.threadOf ?? "";
+    if (threadOf.length > 0 || chat.parentId === null) return id;
+    id = chat.parentId;
+  }
+  return id;
 }
 
 function storeCategoryId(kind: TaskListCategory["kind"]): TaskListCategoryId {
   return kind === "factory" ? "factories" : "tasks";
 }
 
+/**
+ * What the list says in place of rows. A refused first request is settled,
+ * though its query stays pending, so it is answered before pending is.
+ */
 function listNotice(
   rowCount: number,
-  pending: boolean,
-  failed: boolean,
+  state: {
+    readonly refused: boolean;
+    readonly pending: boolean;
+    readonly failed: boolean;
+  },
 ): string | null {
   if (rowCount > 0) return null;
-  if (pending) return "Loading tasks";
-  if (failed) return "Couldn't load tasks";
+  if (state.refused) {
+    return "Tasks can't be listed until your sign-in is confirmed";
+  }
+  if (state.pending) return "Loading tasks";
+  if (state.failed) return "Couldn't load tasks";
   return null;
 }

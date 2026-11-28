@@ -54,6 +54,7 @@ import {
   type AutoOpenRecord,
 } from "@/lib/epic-auto-open";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 import { getHistoryController } from "@/lib/persistent-history";
@@ -499,6 +500,10 @@ export function useEpicRouteSynchronization(
     if (type !== "html" && type !== "canvas") {
       useLeftPanelStore.getState().revealCommentsPanel(tabId);
       useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
+      // Comments are a view of the task panel, reached from its More menu
+      // even where the layout hid the old sidebar's Comments panel.
+      useTaskPanelStore.getState().showView(tabId, "comments");
+      useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     }
     useCommentThreadsStore.getState().setActiveThread(epicId, focusThreadId);
     if (type === "html" || type === "canvas") {
