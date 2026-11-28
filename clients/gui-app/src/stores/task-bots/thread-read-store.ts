@@ -6,6 +6,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** What this device knows about one thread chat. */
 export interface ThreadReadEntry {
@@ -21,8 +22,15 @@ export interface ThreadReadSubject {
   readonly updatedAt: number;
 }
 
+type ThreadReads = Readonly<Record<string, ThreadReadEntry>>;
+
 export interface ThreadReadState {
-  readonly byChatId: Readonly<Record<string, ThreadReadEntry>>;
+  /** Every signed-in person's entries on this device, by user id. */
+  readonly byViewer: Readonly<Record<string, ThreadReads>>;
+  /** The signed-in person, or `null` while nobody is. */
+  readonly viewerId: string | null;
+  /** The signed-in person's entries, by chat id; empty while nobody is. */
+  readonly byChatId: ThreadReads;
   /** Never moves `lastSeenAt` backwards. */
   readonly markThreadSeen: (chatId: string, at: number) => void;
   readonly setThreadFollowing: (chatId: string, following: boolean) => void;
@@ -30,55 +38,136 @@ export interface ThreadReadState {
 
 const THREAD_READ_PERSIST_KEY = persistKey(STORE_KEYS.taskThreadReads);
 
+/** Entries became per person; the earlier entries name nobody and are dropped. */
+const THREAD_READ_PERSIST_VERSION = 2;
+
+const NO_READS: ThreadReads = {};
+
 function entryOf(
-  byChatId: Readonly<Record<string, ThreadReadEntry>>,
+  byChatId: ThreadReads,
   chatId: string,
 ): ThreadReadEntry | null {
   return Object.hasOwn(byChatId, chatId) ? byChatId[chatId] : null;
 }
 
+function readsOf(
+  byViewer: Readonly<Record<string, ThreadReads>>,
+  viewerId: string | null,
+): ThreadReads {
+  if (viewerId === null || !Object.hasOwn(byViewer, viewerId)) return NO_READS;
+  return byViewer[viewerId];
+}
+
+function currentViewerId(): string | null {
+  return useAuthStore.getState().profile?.userId ?? null;
+}
+
+/**
+ * `state` with the viewer's entry for `chatId` replaced by what `next` makes
+ * of it. Nothing is written while nobody is signed in.
+ */
+function withEntry(
+  state: ThreadReadState,
+  chatId: string,
+  next: (entry: ThreadReadEntry | null) => ThreadReadEntry | null,
+): Partial<ThreadReadState> {
+  const viewerId = state.viewerId;
+  if (viewerId === null) return state;
+  const entry = next(entryOf(state.byChatId, chatId));
+  if (entry === null) return state;
+  const byChatId = { ...state.byChatId, [chatId]: entry };
+  return { byChatId, byViewer: { ...state.byViewer, [viewerId]: byChatId } };
+}
+
 export const useThreadReadStore = create<ThreadReadState>()(
   persist(
     (set) => ({
-      byChatId: {},
+      byViewer: {},
+      viewerId: currentViewerId(),
+      byChatId: NO_READS,
       markThreadSeen: (chatId, at) => {
-        set((state) => {
-          const entry = entryOf(state.byChatId, chatId);
-          if (entry !== null && entry.lastSeenAt >= at) return state;
-          return {
-            byChatId: {
-              ...state.byChatId,
-              [chatId]: {
-                following: entry?.following,
-                lastSeenAt: at,
-              },
-            },
-          };
-        });
+        set((state) =>
+          withEntry(state, chatId, (entry) =>
+            entry !== null && entry.lastSeenAt >= at
+              ? null
+              : { following: entry?.following, lastSeenAt: at },
+          ),
+        );
       },
       setThreadFollowing: (chatId, following) => {
-        set((state) => {
-          const entry = entryOf(state.byChatId, chatId);
-          if (entry?.following === following) return state;
-          return {
-            byChatId: {
-              ...state.byChatId,
-              [chatId]: { following, lastSeenAt: entry?.lastSeenAt ?? 0 },
-            },
-          };
-        });
+        set((state) =>
+          withEntry(state, chatId, (entry) =>
+            entry?.following === following
+              ? null
+              : { following, lastSeenAt: entry?.lastSeenAt ?? 0 },
+          ),
+        );
       },
     }),
     {
       ...basePersistOptions(THREAD_READ_PERSIST_KEY),
+      version: THREAD_READ_PERSIST_VERSION,
       storage: createJSONStorage(() => localStorage),
-      partialize: (state) => ({ byChatId: state.byChatId }),
+      partialize: (state) => ({ byViewer: state.byViewer }),
+      migrate: () => ({ byViewer: {} }),
+      merge: (persisted, current) => {
+        const byViewer = readPersistedByViewer(persisted);
+        return {
+          ...current,
+          byViewer,
+          byChatId: readsOf(byViewer, current.viewerId),
+        };
+      },
     },
   ),
 );
 
+function readPersistedByViewer(
+  persisted: unknown,
+): Readonly<Record<string, ThreadReads>> {
+  if (typeof persisted !== "object" || persisted === null) return {};
+  const byViewer: unknown = Reflect.get(persisted, "byViewer");
+  if (typeof byViewer !== "object" || byViewer === null) return {};
+  const reads: Record<string, ThreadReads> = {};
+  const viewers: ReadonlyArray<[string, unknown]> = Object.entries(byViewer);
+  for (const [viewerId, entries] of viewers) {
+    if (typeof entries === "object" && entries !== null) {
+      reads[viewerId] = readEntries(entries);
+    }
+  }
+  return reads;
+}
+
+function readEntries(entries: object): ThreadReads {
+  const pairs: ReadonlyArray<[string, unknown]> = Object.entries(entries);
+  const reads: Record<string, ThreadReadEntry> = {};
+  for (const [chatId, entry] of pairs) {
+    if (isReadEntry(entry)) reads[chatId] = entry;
+  }
+  return reads;
+}
+
+function isReadEntry(value: unknown): value is ThreadReadEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const following: unknown = Reflect.get(value, "following");
+  const lastSeenAt: unknown = Reflect.get(value, "lastSeenAt");
+  return (
+    (following === undefined || typeof following === "boolean") &&
+    typeof lastSeenAt === "number"
+  );
+}
+
 /** Another window's read or follow change reaches this one live. */
 installCrossWindowRehydrate(useThreadReadStore, THREAD_READ_PERSIST_KEY);
+
+useAuthStore.subscribe((next, previous) => {
+  const viewerId = next.profile?.userId ?? null;
+  if (viewerId === (previous.profile?.userId ?? null)) return;
+  useThreadReadStore.setState((state) => ({
+    viewerId,
+    byChatId: readsOf(state.byViewer, viewerId),
+  }));
+});
 
 /** A thread this device never saw is unread. */
 export function isThreadUnread(

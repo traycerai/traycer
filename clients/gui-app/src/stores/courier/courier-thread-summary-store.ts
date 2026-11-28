@@ -10,43 +10,57 @@ export interface CourierThreadNewest {
 
 /** What a thread's chip says about the conversation inside it. */
 export interface CourierThreadSummary {
-  readonly count: number;
+  /** `null` while part of the conversation is not loaded here. */
+  readonly count: number | null;
+  /** `null` for a thread with nothing in it yet. */
   readonly newest: CourierThreadNewest | null;
 }
 
 /**
- * Each thread's summary by chat id, as its conversation last drew it in this
- * window. A thread not opened since the window started has none.
+ * A thread by its owner host and chat id: a cross-host clone carries the
+ * source's chat id, so the id alone would mix the two.
+ */
+export interface CourierThreadKey {
+  readonly hostId: string | null;
+  readonly chatId: string;
+}
+
+/**
+ * Each thread's summary, as its conversation last drew it in this window. A
+ * thread not opened since the window started has none.
  */
 interface CourierThreadSummaryState {
-  readonly byChatId: Readonly<Record<string, CourierThreadSummary>>;
+  readonly byKey: Readonly<Record<string, CourierThreadSummary>>;
 }
 
 const useCourierThreadSummaryStore = create<CourierThreadSummaryState>()(
-  () => ({ byChatId: {} }),
+  () => ({ byKey: {} }),
 );
 
+function storeKey(key: CourierThreadKey): string {
+  return JSON.stringify([key.hostId, key.chatId]);
+}
+
 export function useCourierThreadSummary(
-  chatId: string,
+  key: CourierThreadKey,
 ): CourierThreadSummary | null {
+  const id = storeKey(key);
   return useCourierThreadSummaryStore((state) =>
-    Object.hasOwn(state.byChatId, chatId) ? state.byChatId[chatId] : null,
+    Object.hasOwn(state.byKey, id) ? state.byKey[id] : null,
   );
 }
 
 export function publishCourierThreadSummary(
-  chatId: string,
+  key: CourierThreadKey,
   summary: CourierThreadSummary,
 ): void {
-  const byChatId = useCourierThreadSummaryStore.getState().byChatId;
-  if (
-    Object.hasOwn(byChatId, chatId) &&
-    sameSummary(byChatId[chatId], summary)
-  ) {
+  const byKey = useCourierThreadSummaryStore.getState().byKey;
+  const id = storeKey(key);
+  if (Object.hasOwn(byKey, id) && sameSummary(byKey[id], summary)) {
     return;
   }
   useCourierThreadSummaryStore.setState({
-    byChatId: { ...byChatId, [chatId]: summary },
+    byKey: { ...byKey, [id]: summary },
   });
 }
 

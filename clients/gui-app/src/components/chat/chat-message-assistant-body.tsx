@@ -77,7 +77,7 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
-import { CourierThreadChips } from "@/components/courier/courier-thread-chips";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -649,7 +649,11 @@ function CourierTextItem({
         )}
       </ChatBlockNavigationAnchor>
       {mine || scope === null ? null : (
-        <CourierThreadChips scope={scope} anchorId={segment.id} />
+        <CourierThreadChip
+          scope={scope}
+          anchorId={segment.id}
+          anchorText={segment.markdown}
+        />
       )}
       {stamp === null || stamp.time === null ? null : (
         <span className={cn(courierGroupStampClassName(stamp.mine), "pb-2.5")}>

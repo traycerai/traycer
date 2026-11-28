@@ -5,14 +5,17 @@ import { threadTitleFromText } from "@/lib/bots-in-tasks/start-thread";
 import {
   clearCourierReply,
   useCourierReply,
+  type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
 
 /**
  * Above the message box while the person is replying to a bot message: who
  * sent it and its first line, with a cancel.
  */
-export function CourierReplyBar(props: { readonly chatId: string }): ReactNode {
-  const reply = useCourierReply(props.chatId);
+export function CourierReplyBar(props: {
+  readonly replyKey: CourierReplyKey;
+}): ReactNode {
+  const reply = useCourierReply(props.replyKey);
   if (reply === null) return null;
   return (
     <div
@@ -33,7 +36,7 @@ export function CourierReplyBar(props: { readonly chatId: string }): ReactNode {
         size="icon-xs"
         aria-label="Cancel reply"
         onClick={() => {
-          clearCourierReply(props.chatId);
+          clearCourierReply(props.replyKey);
         }}
       >
         <X className="size-3.5" aria-hidden />
