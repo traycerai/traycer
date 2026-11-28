@@ -23,6 +23,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import { createAppQueryClient } from "@/lib/query-client";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 
 const state = vi.hoisted(() => ({
   entries: [] as DeletedArtifactEntry[],
@@ -36,6 +38,8 @@ const state = vi.hoisted(() => ({
   reads: new Map<string, DeletedArtifactsReadResponse>(),
   reach: new Map<string, EpicReadArtifactObjectResponse>(),
   failingMethod: null as string | null,
+  paneVisible: true,
+  tabSelected: true,
   /** Sends `epic.deletedArtifacts.read` through the real hook and its cache. */
   cachedReads: false,
   /** Every read the real hook sent the host. */
@@ -313,13 +317,17 @@ let queryClient = createAppQueryClient();
 
 function renderTile(epicId: string): {
   readonly unmount: () => void;
-  /** Renders again, picking up the list the host now answers with. */
+  /** Renders again, picking up the list and visibility `state` now holds. */
   readonly refresh: () => void;
 } {
   const node = makeDeletedArtifactsTileRef(epicId, "host-a");
   const tree = () => (
     <QueryClientProvider client={queryClient}>
-      <DeletedArtifactsTile node={node} />
+      <PaneVisibilityContext value={state.paneVisible}>
+        <TabBodySelectedContext value={state.tabSelected}>
+          <DeletedArtifactsTile node={node} />
+        </TabBodySelectedContext>
+      </PaneVisibilityContext>
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -370,6 +378,8 @@ describe("<DeletedArtifactsTile />", () => {
     state.revives = [];
     queryClient = createAppQueryClient();
     state.cachedReads = false;
+    state.paneVisible = true;
+    state.tabSelected = true;
     state.sentReads = [];
     state.entries = [];
     state.blobs = new Map();
@@ -832,27 +842,27 @@ describe("<DeletedArtifactsTile />", () => {
     },
     {
       message: "Artifact restore precondition failed: something-newer",
-      copy: "Couldn't restore this artifact.",
+      copy: RESTORE_FAILED_COPY,
       final: false,
     },
     {
       message: "Artifact restore precondition failed: target-not-found",
-      copy: "Couldn't restore this artifact.",
+      copy: RESTORE_FAILED_COPY,
       final: false,
     },
     {
       message: "Artifact restore precondition failed: artifact-not-live",
-      copy: "Couldn't restore this artifact.",
+      copy: RESTORE_FAILED_COPY,
       final: false,
     },
     {
       message: "Artifact restore precondition failed: body-unavailable",
-      copy: "Couldn't restore this artifact.",
+      copy: RESTORE_FAILED_COPY,
       final: false,
     },
     {
       message: "Artifact restore precondition failed: missing-images",
-      copy: "Couldn't restore this artifact.",
+      copy: RESTORE_FAILED_COPY,
       final: false,
     },
     {
@@ -966,30 +976,35 @@ describe("<DeletedArtifactsTile />", () => {
       name: "words a refusal as its row would once the tile closed",
       stillOpen: null,
       message: "Artifact restore precondition failed: missing-blob",
+      inline: null,
       toasts: ["Cannot restore: the saved artifact body is missing."],
     },
     {
       name: "words a refusal while only another task's tile is open",
       stillOpen: "epic-b",
       message: "Artifact restore precondition failed: missing-blob",
+      inline: null,
       toasts: ["Cannot restore: the saved artifact body is missing."],
     },
     {
       name: "leaves a refusal to a second tile of the task still open",
       stillOpen: EPIC_ID,
       message: "Artifact restore precondition failed: missing-blob",
+      inline: "Cannot restore: the saved artifact body is missing.",
       toasts: [],
     },
     {
       name: "reports any other failure once the tile closed",
       stillOpen: null,
       message: "the disk is full",
+      inline: null,
       toasts: [RESTORE_FAILED_COPY],
     },
     {
       name: "reports any other failure with a tile open",
       stillOpen: EPIC_ID,
       message: "the disk is full",
+      inline: null,
       toasts: [RESTORE_FAILED_COPY],
     },
   ])("$name", async (scenario) => {
@@ -1004,6 +1019,58 @@ describe("<DeletedArtifactsTile />", () => {
 
     expect(toast.error.mock.calls.map((call): unknown => call[0])).toEqual(
       scenario.toasts,
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("status")?.textContent ?? null).toBe(
+        scenario.inline,
+      ),
+    );
+  });
+
+  it.each([
+    {
+      name: "toasts a refusal for a tile whose tab is no longer selected",
+      hidden: "tabSelected" as const,
+      shownAgain: false,
+      toasts: ["Cannot restore: the saved artifact body is missing."],
+    },
+    {
+      name: "toasts a refusal for a tile whose pane is no longer shown",
+      hidden: "paneVisible" as const,
+      shownAgain: false,
+      toasts: ["Cannot restore: the saved artifact body is missing."],
+    },
+    {
+      name: "leaves a refusal to a tile shown again before the answer",
+      hidden: "tabSelected" as const,
+      shownAgain: true,
+      toasts: [],
+    },
+  ])("$name", async (scenario) => {
+    negotiateKindAwareHost();
+    state.entries = [objectEntry("artifact-file", "Upload", "file")];
+    const tile = renderTile(EPIC_ID);
+    const sent = await pressRestore("Upload");
+    state[scenario.hidden] = false;
+    tile.refresh();
+    if (scenario.shownAgain) {
+      state[scenario.hidden] = true;
+      tile.refresh();
+    }
+
+    await failRevive(
+      sent,
+      "Artifact restore precondition failed: missing-blob",
+    );
+
+    expect(toast.error.mock.calls.map((call): unknown => call[0])).toEqual(
+      scenario.toasts,
+    );
+    // Still mounted, so the row holds the refusal for when it is next seen.
+    await waitFor(() =>
+      expect(rowStatus("Upload")).toBe(
+        "Cannot restore: the saved artifact body is missing.",
+      ),
     );
   });
 
