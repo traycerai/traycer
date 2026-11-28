@@ -1137,7 +1137,7 @@ describe.skipIf(process.platform !== "win32")(
             if (frame === "complete") {
               expect(await waitForFile(receipt.markerPath, 20_000)).toBe(true);
               expect(readFileSync(startPath, "utf8").trim()).toMatch(
-                /^start [0-9]+ [0-9]+ [A-Za-z0-9_-]+ \S+ [0-9]+ parentExited=False$/u,
+                /^restart start-only [0-9]+ [0-9]+ [A-Za-z0-9_-]+ \S+ [0-9]+ parentExited=False$/u,
               );
               expect(
                 JSON.parse(readFileSync(receipt.markerPath, "utf8")),

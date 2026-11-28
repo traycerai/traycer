@@ -1137,7 +1137,7 @@ describe("buildHostRestartCommand", () => {
           });
           Object.defineProperty(process, "stdin", {
             value: Readable.from([
-              `start ${bootMs + 10_000} ${bootMs + 10_000} ${incumbent} ${requestedAt} ${process.pid}\n`,
+              `restart start-only ${bootMs + 10_000} ${bootMs + 10_000} ${incumbent} ${requestedAt} ${process.pid}\n`,
             ]),
           });
           try {
@@ -1159,6 +1159,7 @@ describe("buildHostRestartCommand", () => {
                 ? "not-ready"
                 : "endpoint-ready";
             expect(result.data).toEqual({
+              swapStatus: "deferred",
               serviceObservation:
                 status === "endpoint-ready"
                   ? {

@@ -87,7 +87,8 @@ if (
     "legacy",
     "prepare",
     "in-job",
-    "busy",
+    "busy-release",
+    "busy-deadline",
     "disabled",
     "receipt",
     "hold-lock",
@@ -295,6 +296,10 @@ function helperControl(action: "suspend" | "resume", parentPid: number): void {
 }
 
 async function holdFixtureLock(): Promise<void> {
+  signal("lock-holder-ready");
+  await waitFor("the restart to begin stopping", 60_000, () =>
+    existsSync(join(root, "contend-lock")) ? true : null,
+  );
   const lock = await acquireUpdateAttemptLock({
     hostHomeDir: hostHome,
     reason: "host-restart",
@@ -307,7 +312,7 @@ async function holdFixtureLock(): Promise<void> {
     signal("lock-held");
     await waitFor(
       "release of the disposable lock",
-      WINDOWS_RESTART_RECOVERY_MS,
+      WINDOWS_RESTART_STOP_WAIT_MS + WINDOWS_RESTART_RECOVERY_MS,
       () => (existsSync(join(root, "release-lock")) ? true : null),
     );
   } finally {
@@ -452,11 +457,41 @@ async function run(): Promise<void> {
   const stagedDigest = sha256(cli);
   await writePendingUpgrade();
 
+  const busy = proofCase === "busy-release" || proofCase === "busy-deadline";
+  if (busy) {
+    locker = fixtureProcess(
+      process.execPath,
+      [
+        "--case",
+        "hold-lock",
+        "--mode",
+        mode,
+        "--root",
+        root,
+        "--cli",
+        cli,
+        "--task",
+        task,
+      ],
+      null,
+    );
+    await waitFor("the external holder to be ready to contend", 15_000, () =>
+      existsSync(join(root, "lock-holder-ready")) ? true : null,
+    );
+  }
+
   let helperPath: string | null = null;
   const startedAt = performance.now();
   const restart = runCli(commands.restart, (line) => {
     try {
       const event = JSON.parse(line);
+      if (
+        busy &&
+        event.type === "progress" &&
+        event.stage === "lifecycle-wait" &&
+        event.message === "stopping the host service for a restart"
+      )
+        signal("contend-lock");
       if (
         event.type === "progress" &&
         typeof event.stage === "string" &&
@@ -504,12 +539,7 @@ async function run(): Promise<void> {
       return helperPath === armedProgress ? fixtureReceiptPath(pid) : null;
     },
   );
-  let lockObservedAt: number | null = null;
-  if (
-    proofCase === "busy" ||
-    proofCase === "disabled" ||
-    proofCase === "receipt"
-  ) {
+  if (proofCase === "disabled" || proofCase === "receipt") {
     helperControl("suspend", pid);
     suspendedParent = pid;
   }
@@ -517,28 +547,27 @@ async function run(): Promise<void> {
   const exit = await restart.done;
   if (exit !== 0) throw new Error(`The real restart command exited ${exit}`);
 
-  if (proofCase === "busy") {
-    const hold = fixtureProcess(
-      process.execPath,
-      [
-        "--case",
-        "hold-lock",
-        "--mode",
-        mode,
-        "--root",
-        root,
-        "--cli",
-        cli,
-        "--task",
-        task,
-      ],
-      null,
-    );
-    locker = hold;
+  if (busy) {
     await waitFor("external update lock", 15_000, () =>
       existsSync(join(root, "lock-held")) ? true : null,
     );
-    lockObservedAt = performance.now();
+    if (
+      existsSync(receiptPath) ||
+      sha256(liveCli) !== sha256(initialCli) ||
+      runtimePids().length !== 1
+    )
+      throw new Error(
+        "The external lock did not win admission before recovery",
+      );
+    if (proofCase === "busy-release") {
+      // Exercise waiting beyond the old independent 30-second lock timeout.
+      await delay(WINDOWS_RESTART_RECOVERY_ADMISSION_MS + 5_000);
+      if (existsSync(receiptPath))
+        throw new Error("The helper gave up before the external lock released");
+      signal("release-lock");
+      if (locker === null || (await locker.done) !== 0)
+        throw new Error("The disposable lock holder did not release cleanly");
+    }
   } else if (proofCase === "disabled") {
     changeFixtureTask("disable");
   } else if (proofCase === "receipt") {
@@ -573,9 +602,9 @@ async function run(): Promise<void> {
           ? JSON.parse(readFileSync(receiptPath, "utf8"))
           : null,
     );
-    const swapDeferred = proofCase === "busy";
+    const swapDeferred = proofCase === "busy-deadline";
     const expectedStatus = swapDeferred ? "start-only" : "swapped";
-    const failedStart = proofCase === "disabled" || proofCase === "busy";
+    const failedStart = proofCase === "disabled" || swapDeferred;
     if (
       receipt.status !== expectedStatus ||
       receipt.serviceStartError !==
@@ -598,13 +627,14 @@ async function run(): Promise<void> {
       )
         throw new Error("The recovery changed the disabled task");
       if (
-        proofCase === "busy" &&
-        (lockObservedAt === null ||
-          performance.now() - lockObservedAt <
-            WINDOWS_RESTART_RECOVERY_ADMISSION_MS)
+        swapDeferred &&
+        (locker?.child.exitCode !== null ||
+          performance.now() - startedAt <
+            WINDOWS_RESTART_STOP_WAIT_MS +
+              WINDOWS_RESTART_RECOVERY_ADMISSION_MS)
       )
         throw new Error(
-          "The external lock was not held through the admission share",
+          "The external lock was not held through the admission deadline",
         );
       if ((await serving(null)) !== null || runtimePids().length !== 1)
         throw new Error("A recovery runtime started despite the refusal");
@@ -689,7 +719,10 @@ export const proofRun = run()
       if (suspendedParent !== null) helperControl("resume", suspendedParent);
     } finally {
       if (parent?.exitCode === null) parent.kill();
-      if (locker?.child.exitCode === null) signal("release-lock");
+      if (locker?.child.exitCode === null) {
+        signal("contend-lock");
+        signal("release-lock");
+      }
       try {
         if (locker !== null && (await locker.done) !== 0)
           throw new Error("The disposable lock holder did not release cleanly");

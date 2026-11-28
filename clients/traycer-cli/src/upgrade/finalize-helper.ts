@@ -1191,11 +1191,10 @@ try {
   $stopMs = [Math]::Min((Get-BootMilliseconds), [long]$Matches[1])
   $stopRequestedAt = $Matches[2]
   $swapLaunchUntil = $stopMs + ${HELPER_ARM_WAIT_MS}
-  $swapUntil = $swapLaunchUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
   $startAdmitUntil = $ownedUntil + ${WINDOWS_RESTART_RECOVERY_ADMISSION_MS}
   $startUntil = $startAdmitUntil + ${HOST_START_ADOPTION_MAX_AGE_MS}
   $deadline = $startUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
-  $swap = $null
+  $swapMode = 'start-only'
   if ($parent.WaitForExit((Read-Remaining $swapLaunchUntil))) {
     try {
       $reader = [PowerShell]::Create()
@@ -1207,9 +1206,7 @@ try {
       if ($read.AsyncWaitHandle.WaitOne((Read-Remaining $swapLaunchUntil))) {
         $committed = $reader.EndInvoke($read)[0]
         $reader.Dispose()
-        if ($committed -eq $true) {
-          $swap = Invoke-Worker 'swap' $swapLaunchUntil $swapUntil
-        }
+        if ($committed -eq $true) { $swapMode = 'swap' }
       }
     } catch {
       # Optional swap work cannot take ownership of the start.
@@ -1217,10 +1214,11 @@ try {
   }
 
   $observation = @{ status = 'not-observed' }
+  $restart = $null
   try {
-    $admission = "start $startAdmitUntil $ownedUntil ${carriedIncumbent} $stopRequestedAt $ParentPid"
-    $start = Invoke-Worker $admission $startAdmitUntil $startUntil
-    if ($null -ne $start.serviceObservation) { $observation = $start.serviceObservation }
+    $admission = "restart $swapMode $startAdmitUntil $ownedUntil ${carriedIncumbent} $stopRequestedAt $ParentPid"
+    $restart = Invoke-Worker $admission $startAdmitUntil $startUntil
+    if ($null -ne $restart.serviceObservation) { $observation = $restart.serviceObservation }
   } catch {}
   $startError = $null
   if ($observation.status -ceq 'not-ready' -or $observation.status -ceq 'not-observed') {
@@ -1229,12 +1227,12 @@ try {
   }
   $receiptStatus = 'start-only'
   $swapError = $null
-  if ($swap.swapStatus -ceq 'swapped' -or $swap.swapStatus -ceq 'manifest-update-failed') {
+  if ($restart.swapStatus -ceq 'swapped' -or $restart.swapStatus -ceq 'manifest-update-failed') {
     $receiptStatus = 'swapped'
-    if ($swap.swapStatus -ceq 'manifest-update-failed') {
+    if ($restart.swapStatus -ceq 'manifest-update-failed') {
       $swapError = 'The CLI upgrade could not finish.'
     }
-  } elseif ($swap.swapStatus -ceq 'swap-failed') {
+  } elseif ($restart.swapStatus -ceq 'swap-failed') {
     $receiptStatus = 'swap-failed'
     $swapError = 'The CLI upgrade is still pending.'
   }
@@ -1246,7 +1244,7 @@ try {
   }
   $receiptLive = $LiveBinary
   $receiptStaged = $StagedBinary
-  if ($swap.swapStatus -ceq 'swapped') { $receiptStaged = '' }
+  if ($restart.swapStatus -ceq 'swapped') { $receiptStaged = '' }
   if ($null -ne $stagedHandle) { $stagedHandle.Dispose(); $stagedHandle = $null }
   try {
     $receiptUntil = [Math]::Min($deadline, (Get-BootMilliseconds) + ${WINDOWS_FINALIZE_FILE_IO_MS})

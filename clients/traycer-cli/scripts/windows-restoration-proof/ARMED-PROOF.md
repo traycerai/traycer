@@ -22,8 +22,11 @@ CLI decision: windows-restart-helper-armed
 PASS legacy Logon replacement answered ready in <ms> ms
 END legacy Logon driver exit=0
 CLI decision: windows-restart-helper-armed
-PASS busy Logon refused with a terminal receipt
-END busy Logon driver exit=0
+PASS busy-release Logon replacement answered ready in <ms> ms
+END busy-release Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS busy-deadline Logon refused with a terminal receipt
+END busy-deadline Logon driver exit=0
 CLI decision: windows-restart-helper-armed
 PASS disabled Logon refused with a terminal receipt
 END disabled Logon driver exit=0
@@ -35,7 +38,7 @@ PASS cold Boot replacement answered ready in <ms> ms
 END cold Boot driver exit=0
 ```
 
-Each `windows-restart-helper-armed` decision follows the helper acknowledging the completed stop. Busy and disabled exercise the expected refusal to start and check the terminal receipt and the separate swap outcome. Receipt Logon forces receipt publication to fail and checks that a different runtime still answers ready. The Boot case demand-starts a task with a Boot trigger. Keep the machine running throughout the proof.
+Each `windows-restart-helper-armed` decision follows the helper acknowledging the completed stop. Busy-release holds the update lock past 30 seconds, then checks the swap and replacement. Busy-deadline holds the lock through the recovery deadline and checks that the CLI remains unswapped and no replacement starts. Disabled checks the refusal to start a disabled task and the separate swap outcome. Receipt Logon forces receipt publication to fail and checks that a different runtime still answers ready. The Boot case demand-starts a task with a Boot trigger. Keep the machine running throughout the proof.
 
 A helper refusal or unconfirmed handoff, missing Logon marker, timed-out driver, nonzero exit, or cleanup error fails the proof. Send the complete `windows-restoration-armed.txt`, the run and commit SHA, and the exit code. Save any console error that appeared after the last transcript line.
 

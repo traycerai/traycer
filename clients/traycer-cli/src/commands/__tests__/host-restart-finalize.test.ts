@@ -1081,7 +1081,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         throw new Error("The stdin property is missing");
       Object.defineProperty(process, "stdin", {
         value: Readable.from([
-          `start ${now + 10_000} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
+          `restart start-only ${now + 10_000} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
         ]),
       });
       try {
@@ -1089,7 +1089,10 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           expectedStagedPath: join(workHome, "pending.exe"),
           windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
         })(finalizeContext());
-        expect(outcome.data).toEqual({ serviceObservation: result });
+        expect(outcome.data).toEqual({
+          swapStatus: "deferred",
+          serviceObservation: result,
+        });
         expect(windowsHandoff.serviceStartCalls).toBe(starts);
         expect([...new Set(statuses)]).toEqual(answers);
       } finally {

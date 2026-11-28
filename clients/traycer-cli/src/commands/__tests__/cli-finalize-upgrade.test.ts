@@ -23,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   finalizeResult: { status: "no-pending" } as Record<string, unknown>,
   controllerCalls: [] as string[],
   serviceStartThrows: null as Error | null,
-  lockCalls: [] as Array<{ reason: string }>,
+  lockCalls: [] as Array<{ reason: string; waitMs: number }>,
   lockThrows: null as Error | null,
   // Cross-mock ordering timeline for the Finding 6 orchestration test
   // (ticket-2 review round 1) - a SHARED array all three boundary mocks
@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   publishedOrigins: [] as string[],
   credentialProvisionMock: vi.fn(),
   workerInput: null as string | null,
+  observeWorkerMutation: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:readline", async (importOriginal) => {
@@ -77,6 +78,7 @@ vi.mock("../cli-upgrade", () => ({
     // test.ts), but still marks WHEN it ran relative to the lock/service
     // markers below.
     mocks.callOrder.push("finalize-call");
+    await mocks.observeWorkerMutation?.();
     return mocks.finalizeResult;
   },
 }));
@@ -109,6 +111,8 @@ vi.mock("../../service", async (importOriginal) => {
       },
       startForWindowsRecovery: async () => {
         mocks.controllerCalls.push("guarded-start");
+        mocks.callOrder.push("guarded-start");
+        await mocks.observeWorkerMutation?.();
         if (mocks.serviceStartThrows !== null) throw mocks.serviceStartThrows;
       },
       restart: async () => {
@@ -144,10 +148,10 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   return {
     ...actual,
     withCliLock: async <T>(
-      opts: { reason: string },
+      opts: { reason: string; waitMs: number },
       fn: () => Promise<T>,
     ): Promise<T> => {
-      mocks.lockCalls.push({ reason: opts.reason });
+      mocks.lockCalls.push({ reason: opts.reason, waitMs: opts.waitMs });
       if (mocks.lockThrows !== null) throw mocks.lockThrows;
       mocks.callOrder.push("lock-enter");
       try {
@@ -217,6 +221,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     mocks.lockCalls = [];
     mocks.lockThrows = null;
     mocks.workerInput = null;
+    mocks.observeWorkerMutation = null;
     mocks.callOrder = [];
     mocks.crossSpawnEdge = false;
     mocks.publishedOrigins = [];
@@ -308,7 +313,9 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.lockCalls).toEqual([{ reason: "cli-finalize-upgrade" }]);
+    expect(mocks.lockCalls.map(({ reason }) => reason)).toEqual([
+      "cli-finalize-upgrade",
+    ]);
     expect(mocks.controllerCalls).toEqual(["start"]);
     expect(result.data).toEqual({
       credentialProvision: { kind: "active" },
@@ -671,73 +678,106 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     expect(existsSync(markerPath())).toBe(false);
   });
 
-  it("keeps a busy swap separate from its single guarded recovery admission", async () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform");
-    if (platform === undefined) throw new Error("missing platform descriptor");
-    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-    try {
-      const { CLI_ERROR_CODES, cliError } = await import("../../runner/errors");
-      const { writeHostInstallRecord } =
-        await import("../../manifest/host-install");
-      const { buildCliFinalizeUpgradeCommand } =
-        await import("../cli-finalize-upgrade");
-      const detached = buildCliFinalizeUpgradeCommand({
-        expectedStagedPath: join(workHome, "staged.exe"),
-        windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+  it.each(["granted", "refused"] as const)(
+    "uses one Windows recovery hold for the swap and Start (%s)",
+    async (lock) => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      if (platform === undefined)
+        throw new Error("missing platform descriptor");
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
       });
-      mocks.lockThrows = cliError({
-        code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-        message: `fixture lock held at ${workHome}`,
-        details: { lockPath: workHome },
-        exitCode: 1,
-      });
-      mocks.workerInput = "swap";
-      const swap = await detached(fakeCtx());
-      expect(swap).toEqual({
-        data: { swapStatus: "deferred" },
-        human: "",
-        exitCode: 0,
-      });
-      expect(mocks.controllerCalls).toEqual([]);
-      mocks.lockThrows = null;
-      await writeHostInstallRecord("production", {
-        version: "1.4.0",
-        runtimeVersion: null,
-        platform: "win32",
-        arch: "x64",
-        installId: "restoration-recovery-fixture",
-        installedAt: "2026-05-01T00:00:00Z",
-        source: { kind: "local-file", value: join(workHome, "host.exe") },
-        archiveSha256: null,
-        executableSha256: null,
-        signatureVerifiedAt: "2026-05-01T00:00:00Z",
-        signatureKeyId: "fixture-key",
-        sizeBytes: 10,
-        executablePath: join(workHome, "host.exe"),
-      });
-      const { uptime } = await import("node:os");
-      const incumbent = Buffer.from(
-        JSON.stringify({ supervisor: null, runtime: null }),
-      ).toString("base64url");
-      const now = Math.floor(uptime() * 1000);
-      const { writeStopIntent } = await import("../../host/stop-intent");
-      const intent = await writeStopIntent("production", "restart");
-      if (intent === null) throw new Error("Missing restart intent");
-      mocks.workerInput = `start ${now + 30_000} ${now} ${incumbent} ${intent.requestedAt} ${intent.requestedByPid}`;
-      mocks.serviceStartThrows = new Error("fixture guarded refusal");
-      const result = await detached(fakeCtx());
+      try {
+        const { CLI_ERROR_CODES, cliError } =
+          await import("../../runner/errors");
+        const { writeHostInstallRecord } =
+          await import("../../manifest/host-install");
+        const { buildCliFinalizeUpgradeCommand } =
+          await import("../cli-finalize-upgrade");
+        const detached = buildCliFinalizeUpgradeCommand({
+          expectedStagedPath: join(workHome, "staged.exe"),
+          windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+        });
+        if (lock === "refused")
+          mocks.lockThrows = cliError({
+            code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+            message: `fixture lock held at ${workHome}`,
+            details: { lockPath: workHome },
+            exitCode: 75,
+          });
+        mocks.finalizeResult = {
+          status: "finalised",
+          previousVersion: "1.4.0",
+          version: "1.5.0",
+          binaryPath: join(workHome, "traycer.exe"),
+        };
+        await writeHostInstallRecord("production", {
+          version: "1.4.0",
+          runtimeVersion: null,
+          platform: "win32",
+          arch: "x64",
+          installId: "restoration-recovery-fixture",
+          installedAt: "2026-05-01T00:00:00Z",
+          source: { kind: "local-file", value: join(workHome, "host.exe") },
+          archiveSha256: null,
+          executableSha256: null,
+          signatureVerifiedAt: "2026-05-01T00:00:00Z",
+          signatureKeyId: "fixture-key",
+          sizeBytes: 10,
+          executablePath: join(workHome, "host.exe"),
+        });
+        const { uptime } = await import("node:os");
+        const incumbent = Buffer.from(
+          JSON.stringify({ supervisor: null, runtime: null }),
+        ).toString("base64url");
+        const now = Math.floor(uptime() * 1000);
+        const { writeStopIntent } = await import("../../host/stop-intent");
+        const intent = await writeStopIntent("production", "restart");
+        if (intent === null) throw new Error("Missing restart intent");
+        mocks.workerInput = `restart swap ${now + 90_000} ${now} ${incumbent} ${intent.requestedAt} ${intent.requestedByPid}`;
+        const { hostHomeDir } = await import("../../store/paths");
+        const { updateAttemptLockPath } =
+          await import("@traycer-clients/shared/host-update");
+        const { readLockHolder } =
+          await import("@traycer-clients/shared/host-lock/cross-process-lock");
+        const tokens: string[] = [];
+        mocks.observeWorkerMutation = async () => {
+          const lock = await readLockHolder(
+            updateAttemptLockPath(hostHomeDir("production")),
+          );
+          if (lock.kind !== "held" || lock.holder.token === null)
+            throw new Error("The restart mutation lost its update contender");
+          tokens.push(lock.holder.token);
+        };
+        const result = await detached(fakeCtx());
 
-      expect(mocks.controllerCalls).toEqual(["guarded-start"]);
-      expect(mocks.callOrder).not.toContain("finalize-call");
-      expect(result.data).toMatchObject({
-        serviceObservation: { status: "not-ready" },
-      });
-      expect(result.human).toBe("");
-      expect(result.exitCode).toBe(0);
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
-  });
+        expect(mocks.lockCalls).toHaveLength(1);
+        expect(mocks.lockCalls[0]?.waitMs).toBeGreaterThan(30_000);
+        expect(mocks.callOrder).toEqual(
+          lock === "granted"
+            ? ["lock-enter", "finalize-call", "guarded-start", "lock-exit"]
+            : [],
+        );
+        if (lock === "granted") {
+          expect(tokens).toHaveLength(2);
+          expect(tokens[1]).toBe(tokens[0]);
+          expect(result.data).toMatchObject({ swapStatus: "swapped" });
+        } else {
+          expect(result).toEqual({
+            data: {
+              swapStatus: "deferred",
+              serviceObservation: { status: "not-ready" },
+            },
+            human: "",
+            exitCode: 0,
+          });
+        }
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
 
   it.each(["plain", "receipt-write-failed", "receipt-collision"] as const)(
     "records an unconfirmed detached start without a second demand start (%s)",
