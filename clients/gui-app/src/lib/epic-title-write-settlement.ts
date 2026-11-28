@@ -6,6 +6,11 @@ import {
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { rereadEpicTitlesFromHost } from "@/lib/cloud-epic-tasks-query/cache";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -75,13 +80,25 @@ export function settleEpicTitleWrite(
       });
     },
     (cause: unknown) => {
-      // The session ending IS the answer here, and it is not a failure the
-      // person renaming can act on: the epic they were renaming is gone or is
-      // being re-established on another host, and the rename was never
-      // dispatched to an authority. Cancellation, so no toast - and consumed,
-      // because a fulfillment-only handler would make every host replacement
-      // with a rename in flight an unhandled rejection.
-      if (cause instanceof EpicSessionEndedError) return;
+      if (cause instanceof PoolReplacementAbandonedWriteError) {
+        const detail = poolReplacementWriteFailureDetail();
+        reportableErrorToast(
+          "Couldn't rename epic.",
+          detail === null ? undefined : { description: detail },
+          {
+            title: "Could not rename Epic",
+            message: detail,
+            code: null,
+            source: options.source,
+          },
+        );
+        return;
+      }
+      if (
+        cause instanceof EpicSessionEndedError ||
+        cause instanceof ExpiredEpicWriteOutcomeError
+      )
+        return;
       throw cause;
     },
   );

@@ -11,12 +11,10 @@
  * `waitForWriteCommand` rejects with it when the store disposes or detaches
  * its transport - and rejects immediately if called after either.
  *
- * `EpicSessionEndedError` does not exist yet, so a static import of it would
- * fail this file at IMPORT (a crash, not a red assertion). Assert on the
- * error's `name` instead via `errorName`, which keeps the file importable
- * before the fix and exact after it.
+ * The red case compares the public error name so the baseline remains
+ * executable and fails at the assertion rather than during module import.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -192,6 +190,73 @@ function raceAgainstHang(waiter: Promise<unknown>): Promise<unknown> {
 }
 
 describe("waitForWriteCommand settles when the session ends", () => {
+  it("returns the real terminal projection when an earlier subscriber disposes the handle", async () => {
+    const { handle, artifactId } = openRigWithNeverSettlingWrite(true, () =>
+      Promise.resolve({ hostId: "test-host" }),
+    );
+    let disposed = false;
+    const unsubscribeDisposer: { current: (() => void) | null } = {
+      current: null,
+    };
+    const waiter: { current: Promise<unknown> | null } = { current: null };
+    const apply = handle.projection.apply.bind(handle.projection);
+    handle.projection.apply = (patch, revision) => {
+      const terminalCommand = patch.writeCommands?.find(
+        (command) =>
+          command.intent.kind === "rename-artifact" &&
+          command.intent.artifactId === artifactId &&
+          command.state !== "pending",
+      );
+      if (terminalCommand !== undefined && waiter.current === null) {
+        unsubscribeDisposer.current = handle.store.subscribe((state) => {
+          if (
+            !disposed &&
+            state.writeCommands.some(
+              (command) =>
+                command.commandId === terminalCommand.commandId &&
+                command.state !== "pending",
+            )
+          ) {
+            disposed = true;
+            handle.dispose();
+          }
+        });
+        waiter.current = handle.store
+          .getState()
+          .waitForWriteCommand(terminalCommand.commandId);
+      }
+      apply(patch, revision);
+    };
+    onTestFinished(() => {
+      unsubscribeDisposer.current?.();
+      handle.dispose();
+    });
+
+    const submitted = handle.store.getState().submitWriteCommand({
+      kind: "rename-artifact",
+      artifactId,
+      title: "Synthetic committed title",
+    });
+    if (submitted === "busy") {
+      throw new Error("the terminal projection rename was refused");
+    }
+    const flush = handle.flush();
+    const commandId = await submitted;
+    await flush;
+    if (commandId === null) {
+      throw new Error("expected enqueueWriteCommand to mint a command id");
+    }
+    const originalWaiter = waiter.current;
+    if (originalWaiter === null) {
+      throw new Error("the worker did not publish a terminal command record");
+    }
+    expect(disposed).toBe(true);
+    await expect(originalWaiter).resolves.toMatchObject({
+      commandId,
+      state: "committed",
+    });
+  });
+
   it("THE REDDENING ONE - rejects a waiter whose command was still in flight when the store was disposed", async () => {
     const { handle } = openRigWithNeverSettlingWrite(false, undefined);
     const artifactId = createArtifactInDocForTests(handle.doc, "ticket", null);

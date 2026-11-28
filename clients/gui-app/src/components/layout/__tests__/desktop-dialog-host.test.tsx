@@ -555,6 +555,7 @@ function createDirtyEpicHandle(
     installedArm: null,
     poolTaskStatus: null,
     poolReplacementWriteEvidence: null,
+    poolReplacementReparentFailures: [],
     chatIngestSeq: 0,
     tuiAgentIngestSeq: 0,
     chatSnapshotIncompleteSeq: 0,

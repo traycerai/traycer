@@ -56,8 +56,7 @@ import type {
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -838,14 +837,15 @@ export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
   );
 }
 
-/**
- * The outstanding write commands themselves, for the surface that ACTS on them.
- *
- * The pill reads the same rows folded into counts; this is the list behind it.
- * Identity is the runtime's, so an unchanged queue re-renders nobody.
- */
-export function useEpicWriteCommands(): readonly CommandRecord<EpicWriteCommandIntent>[] {
-  return useEpicStore((s) => s.writeCommands);
+const selectWriteCommandRows = createSelector(
+  (s: OpenEpicState) => s.writeCommands,
+  (s: OpenEpicState) => s.poolReplacementReparentFailures,
+  (commands, failures): readonly EpicWriteCommandRow[] =>
+    failures.length === 0 ? commands : [...commands, ...failures],
+);
+
+export function useEpicWriteCommands(): readonly EpicWriteCommandRow[] {
+  return useEpicStore(selectWriteCommandRows);
 }
 
 /**

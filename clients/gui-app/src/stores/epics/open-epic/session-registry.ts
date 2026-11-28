@@ -1428,7 +1428,6 @@ export class OpenEpicSessionRegistry {
       const command = commands.get(commandId);
       return command?.state === "pending" ? [{ command, dispatch }] : [];
     });
-    if (writes.length === 0) return;
     // The successor now owns the registry entry, but subscribers have not
     // seen the swap and disposal has not rejected the outgoing waiters.
     const settlements = disposition({ outgoing, successor, writes });

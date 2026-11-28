@@ -140,6 +140,10 @@ import {
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
 } from "./runtime/epic-write-command";
+import {
+  epicSessionEndedWriteMessage,
+  type PoolReplacementReparentFailure,
+} from "@/lib/local-epic-write-outcome";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   EMPTY_OCCUPIED_WRITE_FIELDS,
@@ -265,7 +269,7 @@ export class EpicSessionEndedError extends Error {
   readonly reason: string;
 
   constructor(reason: string) {
-    super(`The epic session ended before the write was answered (${reason})`);
+    super(epicSessionEndedWriteMessage(reason));
     this.name = "EpicSessionEndedError";
     this.reason = reason;
   }
@@ -449,6 +453,7 @@ export interface OpenEpicState {
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
   readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
+  readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
   /**
    * Every attachment hash the root replica holds, projected.
    *
@@ -1905,10 +1910,8 @@ export function createOpenEpicStore(
         ? projected
         : { ...projected, bindingVersion: bindingEpoch },
     );
-    // Zustand notifies synchronously. A clean-state publication can make a
-    // warm registry entry byte-eligible, and its subscriber may dispose this
-    // store before `setState` returns. Its port has then released every holder.
-    if (isDisposed()) return;
+    // The outcome belongs to this projection even if a subscriber disposed
+    // the handle while it was being published.
     if (projected.writeCommands !== undefined) {
       const previouslyExpired = new Set(
         current.writeCommands
@@ -1925,6 +1928,9 @@ export function createOpenEpicStore(
         toastIndeterminateHostWrite();
       }
     }
+    // Zustand notifies synchronously and a subscriber may dispose this store
+    // before setState returns. Its port has then released every holder.
+    if (isDisposed()) return;
     const projectionSize = mainProjectionAccount.recordPatch(projected);
     if (projectionSize !== null) {
       options.accounting.settleMainProjectionBytes(
@@ -2199,6 +2205,7 @@ export function createOpenEpicStore(
           installedArm: null,
           poolTaskStatus: null,
           poolReplacementWriteEvidence: null,
+          poolReplacementReparentFailures: [],
           poolCommentWrites: new Set(),
           beginPoolCommentWrite: () => {
             if (sessionEndedReason !== null) return null;
@@ -2331,10 +2338,14 @@ export function createOpenEpicStore(
             }
           },
           waitForWriteCommand: (commandId) => {
-            const current = get().writeCommands.find(
-              (command) => command.commandId === commandId,
-            );
-            if (current !== undefined && current.state !== "pending") {
+            const terminalCommand = (state: OpenEpicState) =>
+              state.writeCommands.find(
+                (command) =>
+                  command.commandId === commandId &&
+                  command.state !== "pending",
+              );
+            const current = terminalCommand(get());
+            if (current !== undefined) {
               return Promise.resolve(current);
             }
             // TOTAL, which it was not: this used to be a `resolve`-only
@@ -2359,6 +2370,13 @@ export function createOpenEpicStore(
               // never publish again - so nothing else can wake this waiter.
               const abandon = (reason: string): void => {
                 unsubscribe?.();
+                // Another listener may replace the handle before this
+                // waiter sees the terminal projection from the same update.
+                const terminal = terminalCommand(get());
+                if (terminal !== undefined) {
+                  resolve(terminal);
+                  return;
+                }
                 const replacement = replacementWriteSettlements.get(commandId);
                 if (replacement !== undefined) {
                   resolve(replacement);
@@ -2368,12 +2386,8 @@ export function createOpenEpicStore(
               };
               sessionEndedSettlers.add(abandon);
               unsubscribe = api.subscribe((state) => {
-                const command = state.writeCommands.find(
-                  (candidate) => candidate.commandId === commandId,
-                );
-                if (command === undefined || command.state === "pending") {
-                  return;
-                }
+                const command = terminalCommand(state);
+                if (command === undefined) return;
                 unsubscribe?.();
                 sessionEndedSettlers.delete(abandon);
                 resolve(command);
@@ -2387,6 +2401,14 @@ export function createOpenEpicStore(
             });
           },
           discardWriteCommand: (commandId) => {
+            const failures = get().poolReplacementReparentFailures;
+            const remaining = failures.filter(
+              (failure) => failure.commandId !== commandId,
+            );
+            if (remaining.length !== failures.length) {
+              set({ poolReplacementReparentFailures: remaining });
+              return;
+            }
             runtime.command({
               kind: "discard-write-command",
               payload: { commandId },

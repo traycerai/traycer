@@ -112,12 +112,16 @@ import { toast } from "sonner";
 import { act, renderHook } from "@testing-library/react";
 import {
   useEpicCreateArtifact,
-  ExpiredEpicWriteOutcomeError,
   useEpicDeleteArtifact,
   useEpicDeleteArtifactInBatch,
   useEpicUpdateArtifactStatus,
   useEpicRenameArtifact,
 } from "@/hooks/epic/use-epic-node-mutations";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
 import {
   HostRpcError,
   toHostRpcError,
@@ -233,6 +237,49 @@ it("keeps expired artifact writes out of individual operation-failure notices", 
     result.current.rename.mutateAsync({ ...target, title: "Renamed" }),
   ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("presents proven pool-replacement abandonment through each original artifact hook", async () => {
+  const abandoned = new PoolReplacementAbandonedWriteError();
+  commandFixture.state.enqueueWriteCommand.mockReturnValue("command-1");
+  commandFixture.state.waitForWriteCommand.mockRejectedValue(abandoned);
+  const track = vi.spyOn(Analytics.getInstance(), "track");
+  const { result } = renderHook(() => ({
+    deleteArtifact: useEpicDeleteArtifact("artifact-1"),
+    batchDelete: useEpicDeleteArtifactInBatch(),
+    status: useEpicUpdateArtifactStatus("artifact-1"),
+    rename: useEpicRenameArtifact("artifact-1", true),
+  }));
+  const variables = { epicId: "epic-1", artifactId: "artifact-1" };
+
+  await expect(
+    result.current.deleteArtifact.mutateAsync(variables),
+  ).rejects.toBe(abandoned);
+  await expect(
+    result.current.status.mutateAsync({
+      ...variables,
+      artifactType: "ticket",
+      status: 2,
+    }),
+  ).rejects.toBe(abandoned);
+  await expect(
+    result.current.rename.mutateAsync({
+      ...variables,
+      title: "Synthetic new title",
+    }),
+  ).rejects.toBe(abandoned);
+  await expect(result.current.batchDelete.mutateAsync(variables)).rejects.toBe(
+    abandoned,
+  );
+
+  const failureDetail = poolReplacementWriteFailureDetail() ?? undefined;
+  expect(vi.mocked(toast.error).mock.calls).toEqual([
+    ["Couldn't delete artifact.", { description: failureDetail }],
+    ["Couldn't update status.", { description: failureDetail }],
+    ["Couldn't rename artifact.", { description: failureDetail }],
+  ]);
+  expect(queryClientFixture.invalidateQueries).not.toHaveBeenCalled();
+  expect(track).not.toHaveBeenCalled();
 });
 
 describe("useEpicDeleteArtifact", () => {

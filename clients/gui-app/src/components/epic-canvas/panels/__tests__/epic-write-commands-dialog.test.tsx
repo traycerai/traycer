@@ -3,15 +3,19 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
-import { presentEpicWriteCommand } from "@/lib/epic-write-command-copy";
+import {
+  presentEpicWriteCommand,
+  type EpicWriteCommandRow,
+} from "@/lib/epic-write-command-copy";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { UNCONFIRMED_WRITE_EXPIRY } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
+import type { PoolReplacementReparentFailure } from "@/lib/local-epic-write-outcome";
 
 const mocks = vi.hoisted(() => ({
   retryWriteCommand: vi.fn<(commandId: string) => void>(),
   discardWriteCommand: vi.fn<(commandId: string) => void>(),
-  commands: [] as CommandRecord<EpicWriteCommandIntent>[],
+  commands: [] as EpicWriteCommandRow[],
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -155,6 +159,18 @@ function rejectedCommand(
   };
 }
 
+function abandonedReparent(commandId: string): PoolReplacementReparentFailure {
+  return {
+    state: "abandoned",
+    commandId,
+    intent: {
+      kind: "reparent-artifact",
+      artifactId: "synthetic-artifact",
+      parentId: "synthetic-parent",
+    },
+  };
+}
+
 function readOnlyCommand(
   commandId: string,
 ): CommandRecord<EpicWriteCommandIntent> {
@@ -194,7 +210,7 @@ function supersededCommand(
   };
 }
 
-function renderDialog(commands: CommandRecord<EpicWriteCommandIntent>[]): void {
+function renderDialog(commands: EpicWriteCommandRow[]): void {
   mocks.commands = commands;
   render(<EpicWriteCommandsDialog open onOpenChange={vi.fn()} />);
 }
@@ -333,6 +349,23 @@ describe("<EpicWriteCommandsDialog />", () => {
     const row = rowFor(readOnly.commandId);
 
     expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
+  });
+
+  it("renders an abandoned reparent as dismiss-only", async () => {
+    const user = userEvent.setup();
+    const failure = abandonedReparent("cmd-abandoned-reparent");
+    renderDialog([failure]);
+    const row = rowFor(failure.commandId);
+
+    expect(row.getAttribute("data-stage")).toBe("rejected");
+    expect(
+      within(row).getByTestId("epic-write-command-status").textContent,
+    ).toBe("Change not saved");
+    expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
+    await user.click(within(row).getByTestId("epic-write-command-discard"));
+    expect(mocks.discardWriteCommand).toHaveBeenCalledExactlyOnceWith(
+      failure.commandId,
+    );
   });
 
   it("offers no Dismiss on a pending record, queued or sending", () => {

@@ -11,7 +11,15 @@
  * to check the same entry through the public provider surface.
  */
 import { use, useEffect } from "react";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -50,10 +58,12 @@ import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-run
 import {
   getEpicSessionController,
   __resetEpicSessionControllerForTests,
+  type EpicSessionController,
 } from "@/lib/registries/epic-session-controller";
 import {
   __getOpenEpicRegistryForTests,
   disposeAllOpenEpicSessions,
+  EpicSessionContext,
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
 } from "@/lib/registries/epic-session-registry";
@@ -83,14 +93,25 @@ import {
 } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type {
+  OpenEpicSessionRegistry,
   OpenEpicSessionRegistryOptions,
   PoolReplacementWriteDisposition,
 } from "@/stores/epics/open-epic/session-registry";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
+import { failPoolReplacementWrites } from "@/lib/registries/pool-replacement-write-disposition";
+import * as hostWriteNotice from "@/lib/host/host-write-notice";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
+import { writeFieldKeyForIntent } from "@/stores/epics/open-epic/write-field-key";
 import {
   fakeDurableStreamTransports,
   resetFakeDurableStreamTransports,
@@ -122,7 +143,9 @@ vi.mock("@/stores/epics/open-epic/session-registry", async (importOriginal) => {
       super({
         ...options,
         onPoolReplacementWrites: (replacement) =>
-          poolReplacementDisposition.current?.(replacement) ?? new Map(),
+          poolReplacementDisposition.current?.(replacement) ??
+          options.onPoolReplacementWrites?.(replacement) ??
+          new Map(),
       });
     }
   }
@@ -142,6 +165,8 @@ import {
   PUBLICATION_REPLACEMENT_WIRE_INPUTS,
   sendPoolTaskSnapshots,
   type CapturedPoolBodyLane,
+  type CapturedPoolTaskSession,
+  type PoolTaskTransportSpy,
   type PoolEndpointSocket,
   type PoolTransportForTest,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
@@ -292,6 +317,180 @@ function unauthorizedEpicClose(doorReason: string | null): StreamCloseReason {
       upgradeGuidance: null,
       ...(doorReason === null ? {} : { doorReason }),
     },
+  };
+}
+
+function expectPoolReplacementResult(options: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly intent: EpicWriteCommandIntent;
+  readonly tabId: string;
+  readonly commandId: string;
+  readonly dispatch: "not-sent" | "sent-or-possibly-sent";
+}): void {
+  const { handle, intent, tabId, commandId, dispatch } = options;
+  const fieldKey = writeFieldKeyForIntent(intent);
+  if (fieldKey !== null) {
+    expect(
+      handle.store.getState().occupiedWriteFields[fieldKey],
+    ).toBeUndefined();
+  }
+  switch (intent.kind) {
+    case "update-epic-title":
+      expect(useEpicCanvasStore.getState().tabsById[tabId]?.name).toBe(
+        "Synthetic task title",
+      );
+      break;
+    case "rename-artifact":
+      expect(
+        handle.store.getState().tree.nodeById[intent.artifactId]?.title,
+      ).toBe("Synthetic artifact");
+      break;
+    case "update-artifact-status":
+      expect(
+        handle.store.getState().tree.nodeById[intent.artifactId]?.status,
+      ).toBe(0);
+      break;
+    case "reparent-artifact":
+      expect(
+        handle.store.getState().tree.nodeById[intent.artifactId]?.parentId,
+      ).toBeNull();
+      break;
+    case "delete-artifact":
+      expect(
+        handle.store.getState().tree.nodeById[intent.artifactId],
+      ).toBeDefined();
+      break;
+  }
+  expect(handle.store.getState().poolReplacementReparentFailures).toEqual(
+    intent.kind === "reparent-artifact" && dispatch === "not-sent"
+      ? [{ state: "abandoned", commandId, intent }]
+      : [],
+  );
+  expect(
+    handle.store
+      .getState()
+      .writeCommands.some((command) => command.commandId === commandId),
+  ).toBe(false);
+}
+
+type ReadyPoolTaskSession = CapturedPoolTaskSession & {
+  readonly status: EpicStatusStreamCallbacks;
+  readonly state: EpicStateStreamCallbacks;
+};
+
+interface FencedPoolCandidateFixture {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly controller: EpicSessionController;
+  readonly registry: OpenEpicSessionRegistry;
+  readonly spy: PoolTaskTransportSpy;
+  readonly outgoing: ReadyPoolTaskSession;
+  readonly candidate: ReadyPoolTaskSession;
+  readonly originalHandle: OpenEpicStoreHandle;
+  readonly commandId: string;
+  readonly unaryCalls: string[];
+  readonly originalOutcome: Promise<
+    | { readonly kind: "resolved" }
+    | { readonly kind: "rejected"; readonly cause: unknown }
+  >;
+}
+
+async function holdFencedPoolCandidate(
+  epicId: string,
+  tabId: string,
+): Promise<FencedPoolCandidateFixture> {
+  const controller = getEpicSessionController();
+  const registry = __getOpenEpicRegistryForTests();
+  const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  const unaryCalls: string[] = [];
+  const poolClient = createTestHostClient({
+    hostId: POOL_HOST_ID,
+    taskCalls: [],
+    writeCalls: unaryCalls,
+    writeHandlers: undefined,
+  });
+  installTestEpicSessionEnvironment({
+    ...defaultTestEpicSessionEnvironment(),
+    resolveHostClient: (hostId) =>
+      hostId === POOL_HOST_ID ? poolClient : null,
+  });
+  resetAuth("signed-in", "synthetic-user");
+  setTestEffectiveHost(POOL_HOST_ID, true);
+  openTestEpicTab(tabId, epicId, "Synthetic task title");
+  controller.attachSurface(epicId, tabId);
+
+  await waitFor(() => expect(spy.sessions).toHaveLength(1));
+  const outgoing = spy.sessions.at(0);
+  assertPoolTaskLanes(outgoing, "expected the outgoing pool task lanes");
+  act(() => {
+    outgoing.status.onConnectionStatus("open", null, null, null);
+    outgoing.state.onConnectionStatus("open", null, null, null);
+    outgoing.status.onSnapshot(statusLaneSnapshot("guard-epoch-1"), true);
+    outgoing.state.onSnapshot(
+      stateLaneSnapshot("guard-epoch-1", "Synthetic task title"),
+    );
+  });
+  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  const originalHandle = registry.peek(epicId);
+  assertTestFixture(originalHandle, "expected the outgoing pool handle");
+
+  act(() => {
+    outgoing.status.onConnectionStatus("connecting", null, null, null);
+  });
+  const intent: EpicWriteCommandIntent = {
+    kind: "update-epic-title",
+    title: "Synthetic abandoned title",
+    updatedAt: 2000,
+  };
+  const commandId = await originalHandle.store
+    .getState()
+    .enqueueWriteCommand(intent);
+  assertTestFixture(commandId, "expected the original queued title command");
+  const originalOutcome = originalHandle.store
+    .getState()
+    .waitForWriteCommand(commandId)
+    .then(
+      () => ({ kind: "resolved" as const }),
+      (cause: unknown) => ({ kind: "rejected" as const, cause }),
+    );
+  const outgoingWorker = spy.workers.at(0);
+  assertTestFixture(outgoingWorker, "expected the outgoing pool worker");
+  await outgoingWorker.flush();
+  await waitFor(() => {
+    expect(
+      originalHandle.store
+        .getState()
+        .writeCommands.find((command) => command.commandId === commandId),
+    ).toMatchObject({
+      commandId,
+      intent,
+      state: "pending",
+      delivery: "queued",
+      attempts: 1,
+    });
+    expect(unaryCalls).toEqual([]);
+  });
+
+  act(() => {
+    outgoing.status.onSnapshot(statusLaneSnapshot("guard-epoch-2"), true);
+  });
+  await waitFor(() => expect(spy.sessions).toHaveLength(2));
+  const candidate = spy.sessions.at(1);
+  assertPoolTaskLanes(candidate, "expected the pending successor candidate");
+  expect(registry.peek(epicId)).toBe(originalHandle);
+
+  return {
+    epicId,
+    tabId,
+    controller,
+    registry,
+    spy,
+    outgoing,
+    candidate,
+    originalHandle,
+    commandId,
+    unaryCalls,
+    originalOutcome,
   };
 }
 
@@ -2371,6 +2570,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
+  type PoolQueuedWriteCase = {
+    readonly name: string;
+    readonly intent: EpicWriteCommandIntent;
+    readonly safeRequeue?: boolean;
+    readonly expectedDispatch?: "not-sent" | "sent-or-possibly-sent";
+  };
+
   it.each([
     {
       name: "task title",
@@ -2422,19 +2628,23 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       safeRequeue: true,
       expectedDispatch: "sent-or-possibly-sent",
     },
-  ] satisfies ReadonlyArray<{
-    name: string;
-    intent: EpicWriteCommandIntent;
-    safeRequeue?: boolean;
-    expectedDispatch?: "not-sent" | "sent-or-possibly-sent";
-  }>)(
+  ] satisfies ReadonlyArray<PoolQueuedWriteCase>)(
     "keeps the original $name operation distinguishable from session end across a real pool replacement",
-    async ({ intent, safeRequeue = false, expectedDispatch = "not-sent" }) => {
+    async ({
+      intent,
+      safeRequeue = false,
+      expectedDispatch = "not-sent",
+    }: PoolQueuedWriteCase) => {
       const EPIC_ID = `epic-pool-queued-${intent.kind}`;
       const TAB_ID = `tab-pool-queued-${intent.kind}`;
       const controller = getEpicSessionController();
       const registry = __getOpenEpicRegistryForTests();
       const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      const neutralNotice = vi.spyOn(
+        hostWriteNotice,
+        "toastIndeterminateHostWrite",
+      );
+      onTestFinished(() => neutralNotice.mockRestore());
       const unaryCalls: string[] = [];
       const artifactKind =
         intent.kind === "update-artifact-status" ? "ticket" : "spec";
@@ -2497,6 +2707,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         dispositionCalls += 1;
         expect(replacement.outgoing).toBe(originalHandle);
         expect(replacement.successor).toBe(registry.peek(EPIC_ID));
+        expect(replacement.outgoing.epicId).toBe(EPIC_ID);
+        expect(replacement.successor.epicId).toBe(EPIC_ID);
+        expect(replacement.outgoing.userId).toBe("synthetic-user");
+        expect(replacement.successor.userId).toBe("synthetic-user");
+        expect(replacement.outgoing.store.getState().poolTaskStatus).toBe(
+          "replace",
+        );
         expect(expectedCommandId).not.toBeNull();
         expect(
           replacement.writes.map(({ command, dispatch }) => ({
@@ -2507,17 +2724,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ).toEqual([
           { commandId: expectedCommandId, intent, dispatch: expectedDispatch },
         ]);
-        const settlements = new Map<
-          string,
-          Promise<CommandRecord<EpicWriteCommandIntent>>
-        >();
-        for (const { command } of replacement.writes) {
-          settlements.set(
-            command.commandId,
-            Promise.reject(new Error("Synthetic replacement terminal result")),
-          );
-        }
-        return settlements;
+        return failPoolReplacementWrites(replacement);
       };
 
       if (!safeRequeue) {
@@ -2536,10 +2743,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .waitForWriteCommand(commandId)
         .then(
           (command) => ({ kind: "resolved" as const, command }),
-          (cause: unknown) => ({
-            kind: "rejected" as const,
-            name: cause instanceof Error ? cause.name : "non-error",
-          }),
+          (cause: unknown) => ({ kind: "rejected" as const, cause }),
         );
       const outgoingWorker = spy.workers.at(0);
       assertTestFixture(outgoingWorker, "expected the outgoing worker");
@@ -2579,23 +2783,512 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       });
       expect(dispositionCalls).toBe(1);
       const outcome = await originalOutcome;
-      expect(outcome).not.toMatchObject({
-        kind: "rejected",
-        name: "EpicSessionEndedError",
-      });
+      expect(outcome.kind).toBe("rejected");
+      if (outcome.kind === "rejected") {
+        expect(outcome.cause).toBeInstanceOf(
+          expectedDispatch === "not-sent"
+            ? PoolReplacementAbandonedWriteError
+            : ExpiredEpicWriteOutcomeError,
+        );
+      }
+      expect(neutralNotice).toHaveBeenCalledTimes(
+        expectedDispatch === "not-sent" ? 0 : 1,
+      );
       expect(unaryCalls).toEqual(safeRequeue ? ["epic.updateTitle"] : []);
       expect(
         originalHandle.store.getState().poolReplacementWriteEvidence,
       ).toContainEqual({ commandId, dispatch: expectedDispatch });
       const replacementHandle = registry.peek(EPIC_ID);
       assertTestFixture(replacementHandle, "expected the successor handle");
-      expect(
-        replacementHandle.store
-          .getState()
-          .writeCommands.some((command) => command.commandId === commandId),
-      ).toBe(false);
+      expectPoolReplacementResult({
+        handle: replacementHandle,
+        intent,
+        tabId: TAB_ID,
+        commandId,
+        dispatch: expectedDispatch,
+      });
     },
   );
+
+  it.each(["close", "viewer-change"] as const)(
+    "does not transfer a queued H0 waiter when the pending H1 candidate is cancelled by %s",
+    async (cancellation) => {
+      let dispositionCalls = 0;
+      poolReplacementDisposition.current = (replacement) => {
+        dispositionCalls += 1;
+        return failPoolReplacementWrites(replacement);
+      };
+      const fixture = await holdFencedPoolCandidate(
+        `epic-pool-candidate-cancel-${cancellation}`,
+        `tab-pool-candidate-cancel-${cancellation}`,
+      );
+
+      if (cancellation === "close") {
+        closeTestEpicTab(fixture.tabId);
+      } else {
+        resetAuth("signed-in", "different-synthetic-viewer");
+      }
+
+      const outcome = await fixture.originalOutcome;
+      expect(outcome.kind).toBe("rejected");
+      if (outcome.kind === "rejected") {
+        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
+      }
+      await waitFor(() => {
+        expect(fixture.candidate.statusClosed).toBe(true);
+        expect(fixture.candidate.stateClosed).toBe(true);
+      });
+      expect(dispositionCalls).toBe(0);
+      expect(fixture.unaryCalls).toEqual([]);
+    },
+  );
+
+  it("disposes the H0 waiter once after a failed H1 candidate and later winning retry", async () => {
+    let dispositionCalls = 0;
+    const epicId = "epic-pool-candidate-failed-then-retried";
+    const fixture = await holdFencedPoolCandidate(
+      epicId,
+      "tab-pool-candidate-failed-then-retried",
+    );
+    const expectedCommandId = fixture.commandId;
+    fixture.candidate.status.onConnectionStatus("open", null, null, null);
+    fixture.candidate.state.onConnectionStatus("open", null, null, null);
+    fixture.candidate.status.onConnectionStatus(
+      "closed",
+      unauthorizedEpicClose(null),
+      null,
+      null,
+    );
+    await waitFor(() => {
+      expect(
+        fixture.controller.readTabSnapshot(epicId, fixture.tabId).presentation
+          .kind,
+      ).toBe("failed");
+    });
+    expect(fixture.registry.peek(epicId)).toBe(fixture.originalHandle);
+    expect(fixture.candidate.statusClosed).toBe(true);
+    expect(fixture.candidate.stateClosed).toBe(true);
+    expect(fixture.unaryCalls).toEqual([]);
+
+    fixture.controller.retry(epicId);
+    await waitFor(() => expect(fixture.spy.sessions).toHaveLength(3));
+    const winner = fixture.spy.sessions.at(2);
+    assertPoolTaskLanes(winner, "expected the later winning pool candidate");
+    poolReplacementDisposition.current = (replacement) => {
+      dispositionCalls += 1;
+      expect(replacement.outgoing).toBe(fixture.originalHandle);
+      expect(replacement.successor).toBe(fixture.registry.peek(epicId));
+      expect(replacement.successor.hostId).toBe(POOL_HOST_ID);
+      expect(replacement.outgoing.store.getState().poolTaskStatus).toBe(
+        "replace",
+      );
+      expect(
+        replacement.writes.map(({ command, dispatch }) => ({
+          commandId: command.commandId,
+          dispatch,
+        })),
+      ).toEqual([{ commandId: expectedCommandId, dispatch: "not-sent" }]);
+      return failPoolReplacementWrites(replacement);
+    };
+    act(() => {
+      winner.status.onConnectionStatus("open", null, null, null);
+      winner.state.onConnectionStatus("open", null, null, null);
+      winner.status.onSnapshot(statusLaneSnapshot("guard-epoch-3"), true);
+      winner.state.onSnapshot(
+        stateLaneSnapshot("guard-epoch-3", "Synthetic task title"),
+      );
+    });
+    await waitFor(() => {
+      const current = fixture.registry.peek(epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(fixture.originalHandle);
+      expect(current?.hostId).toBe(POOL_HOST_ID);
+    });
+
+    const outcome = await fixture.originalOutcome;
+    expect(outcome.kind).toBe("rejected");
+    if (outcome.kind === "rejected") {
+      expect(outcome.cause).toBeInstanceOf(PoolReplacementAbandonedWriteError);
+    }
+    expect(dispositionCalls).toBe(1);
+    expect(fixture.unaryCalls).toEqual([]);
+  });
+
+  it("keeps a queued pool waiter ordinary when the user repoints to its original host", async () => {
+    const EPIC_ID = "epic-pool-voluntary-repoint-with-waiter";
+    const TAB_ID = "tab-pool-voluntary-repoint-with-waiter";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    const unaryCalls: string[] = [];
+    const poolClient = createTestHostClient({
+      hostId: POOL_HOST_ID,
+      taskCalls: [],
+      writeCalls: unaryCalls,
+      writeHandlers: undefined,
+    });
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (hostId) =>
+        hostId === POOL_HOST_ID ? poolClient : null,
+    });
+    setTestEffectiveHost("host-a", true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task title");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const originalComputer = spy.sessions.at(0);
+    assertPoolTaskLanes(originalComputer, "expected the original computer");
+    act(() => {
+      originalComputer.status.onConnectionStatus("open", null, null, null);
+      originalComputer.state.onConnectionStatus("open", null, null, null);
+      originalComputer.status.onSnapshot(
+        statusLaneSnapshot("voluntary-computer-epoch"),
+        true,
+      );
+      originalComputer.state.onSnapshot(
+        stateLaneSnapshot("voluntary-computer-epoch", "Synthetic task title"),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const poolCandidate = spy.sessions.at(1);
+    assertPoolTaskLanes(poolCandidate, "expected the pool candidate");
+    act(() => {
+      poolCandidate.status.onConnectionStatus("open", null, null, null);
+      poolCandidate.state.onConnectionStatus("open", null, null, null);
+      poolCandidate.status.onSnapshot(
+        statusLaneSnapshot("voluntary-pool-epoch"),
+        true,
+      );
+      poolCandidate.state.onSnapshot(
+        stateLaneSnapshot("voluntary-pool-epoch", "Synthetic task title"),
+      );
+    });
+    await waitFor(() => {
+      expect(registry.peek(EPIC_ID)).toBeDefined();
+      expect(registry.peek(EPIC_ID)?.hostId).toBe(POOL_HOST_ID);
+    });
+    const poolHandle = registry.peek(EPIC_ID);
+    assertTestFixture(poolHandle, "expected the pool handle");
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.originalHostId,
+    ).toBe("host-a");
+
+    act(() => {
+      poolCandidate.status.onConnectionStatus("connecting", null, null, null);
+    });
+    const commandId = await poolHandle.store.getState().enqueueWriteCommand({
+      kind: "update-epic-title",
+      title: "Synthetic voluntary title",
+      updatedAt: 3000,
+    });
+    assertTestFixture(commandId, "expected the queued pool write");
+    const outcome = poolHandle.store
+      .getState()
+      .waitForWriteCommand(commandId)
+      .then(
+        () => ({ kind: "resolved" as const }),
+        (cause: unknown) => ({ kind: "rejected" as const, cause }),
+      );
+    const poolWorker = spy.workers.at(1);
+    assertTestFixture(poolWorker, "expected the pool worker");
+    await poolWorker.flush();
+    expect(unaryCalls).toEqual([]);
+
+    let dispositionCalls = 0;
+    poolReplacementDisposition.current = (replacement) => {
+      dispositionCalls += 1;
+      return failPoolReplacementWrites(replacement);
+    };
+    controller.openOnOriginalHost(EPIC_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const voluntaryCandidate = spy.sessions.at(2);
+    assertPoolTaskLanes(
+      voluntaryCandidate,
+      "expected the voluntary original-host candidate",
+    );
+    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
+    expect(dispositionCalls).toBe(0);
+    expect(unaryCalls).toEqual([]);
+    act(() => {
+      voluntaryCandidate.status.onConnectionStatus("open", null, null, null);
+      voluntaryCandidate.state.onConnectionStatus("open", null, null, null);
+      voluntaryCandidate.status.onSnapshot(
+        statusLaneSnapshot("voluntary-original-epoch"),
+        true,
+      );
+      voluntaryCandidate.state.onSnapshot(
+        stateLaneSnapshot("voluntary-original-epoch", "Synthetic task title"),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
+    const settled = await outcome;
+    expect(settled.kind).toBe("rejected");
+    if (settled.kind === "rejected") {
+      expect(settled.cause).toBeInstanceOf(EpicSessionEndedError);
+    }
+    expect(dispositionCalls).toBe(0);
+    expect(unaryCalls).toEqual([]);
+  });
+
+  it.each(["close", "viewer-change"] as const)(
+    "keeps ordinary %s teardown out of pool-replacement failure presentation",
+    async (teardown) => {
+      const EPIC_ID = `epic-pool-write-${teardown}-teardown`;
+      const TAB_ID = `tab-pool-write-${teardown}-teardown`;
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      const unaryCalls: string[] = [];
+      const poolClient = createTestHostClient({
+        hostId: POOL_HOST_ID,
+        taskCalls: [],
+        writeCalls: unaryCalls,
+        writeHandlers: undefined,
+      });
+      installTestEpicSessionEnvironment({
+        ...defaultTestEpicSessionEnvironment(),
+        resolveHostClient: (hostId) =>
+          hostId === POOL_HOST_ID ? poolClient : null,
+      });
+      resetAuth("signed-in", "synthetic-user");
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task title");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const outgoing = spy.sessions.at(0);
+      assertPoolTaskLanes(outgoing, "expected the outgoing pool task lanes");
+      act(() => {
+        outgoing.state.onConnectionStatus("open", null, null, null);
+        outgoing.status.onConnectionStatus("open", null, null, null);
+        outgoing.status.onSnapshot(statusLaneSnapshot("teardown-epoch"), true);
+        outgoing.state.onSnapshot(
+          stateLaneSnapshot("teardown-epoch", "Synthetic task title"),
+        );
+      });
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      const originalHandle = registry.peek(EPIC_ID);
+      assertTestFixture(originalHandle, "expected the original pool handle");
+
+      let dispositionCalls = 0;
+      poolReplacementDisposition.current = (replacement) => {
+        dispositionCalls += 1;
+        return failPoolReplacementWrites(replacement);
+      };
+      act(() => {
+        outgoing.status.onConnectionStatus("connecting", null, null, null);
+      });
+      const commandId = await originalHandle.store
+        .getState()
+        .enqueueWriteCommand({
+          kind: "update-epic-title",
+          title: "Synthetic replacement title",
+          updatedAt: 2000,
+        });
+      assertTestFixture(commandId, "expected a queued title command");
+      const outcome = originalHandle.store
+        .getState()
+        .waitForWriteCommand(commandId)
+        .then(
+          () => ({ kind: "resolved" as const }),
+          (cause: unknown) => ({ kind: "rejected" as const, cause }),
+        );
+      const outgoingWorker = spy.workers.at(0);
+      assertTestFixture(outgoingWorker, "expected the outgoing worker");
+      await outgoingWorker.flush();
+      expect(unaryCalls).toEqual([]);
+
+      if (teardown === "close") {
+        closeTestEpicTab(TAB_ID);
+      } else {
+        resetAuth("signed-in", "different-synthetic-viewer");
+      }
+      const originalOutcome = await outcome;
+      expect(originalOutcome.kind).toBe("rejected");
+      if (originalOutcome.kind === "rejected") {
+        expect(originalOutcome.cause).toBeInstanceOf(EpicSessionEndedError);
+      }
+      expect(dispositionCalls).toBe(0);
+      expect(unaryCalls).toEqual([]);
+    },
+  );
+
+  it("keeps a waiterless root-drop reparent in Pending Changes through a second pool replacement until dismissed", async () => {
+    const EPIC_ID = "epic-reparent-replacement-pending-row";
+    const TAB_ID = "tab-reparent-replacement-pending-row";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    const unaryCalls: string[] = [];
+    const poolClient = createTestHostClient({
+      hostId: POOL_HOST_ID,
+      taskCalls: [],
+      writeCalls: unaryCalls,
+      writeHandlers: undefined,
+    });
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (hostId) =>
+        hostId === POOL_HOST_ID ? poolClient : null,
+    });
+    resetAuth("signed-in", "synthetic-user");
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task title");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const outgoing = spy.sessions.at(0);
+    assertPoolTaskLanes(outgoing, "expected the outgoing pool task lanes");
+    act(() => {
+      outgoing.state.onConnectionStatus("open", null, null, null);
+      outgoing.status.onConnectionStatus("open", null, null, null);
+      outgoing.status.onSnapshot(statusLaneSnapshot("reparent-epoch-1"), true);
+      outgoing.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "reparent-epoch-1",
+          title: "Synthetic task title",
+          artifactId: "synthetic-artifact",
+          artifactKind: "spec",
+          includeParent: true,
+        }),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+    const originalHandle = registry.peek(EPIC_ID);
+    assertTestFixture(originalHandle, "expected the original pool handle");
+
+    act(() => {
+      outgoing.status.onConnectionStatus("connecting", null, null, null);
+    });
+    await commitSidebarReparentDrop({
+      epicId: EPIC_ID,
+      sourceNodeId: "synthetic-artifact",
+      newParentId: "synthetic-parent",
+      panelId: "artifacts",
+      viewTabId: TAB_ID,
+      queryClient: new QueryClient(),
+      hostBinding: null,
+    });
+    await waitFor(() =>
+      expect(originalHandle.store.getState().writeCommands).toHaveLength(1),
+    );
+    const command = originalHandle.store.getState().writeCommands.at(0);
+    assertTestFixture(command, "expected the queued reparent command");
+    const commandId = command.commandId;
+    expect(command.intent).toEqual({
+      kind: "reparent-artifact",
+      artifactId: "synthetic-artifact",
+      parentId: "synthetic-parent",
+    });
+    expect(unaryCalls).toEqual([]);
+
+    const outgoingWorker = spy.workers.at(0);
+    assertTestFixture(outgoingWorker, "expected the outgoing worker");
+    await outgoingWorker.flush();
+    act(() => {
+      outgoing.status.onSnapshot(statusLaneSnapshot("reparent-epoch-2"), true);
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const firstSuccessor = spy.sessions.at(1);
+    assertPoolTaskLanes(firstSuccessor, "expected the first successor lanes");
+    act(() => {
+      firstSuccessor.state.onConnectionStatus("open", null, null, null);
+      firstSuccessor.status.onConnectionStatus("open", null, null, null);
+      firstSuccessor.status.onSnapshot(
+        statusLaneSnapshot("reparent-epoch-2"),
+        true,
+      );
+      firstSuccessor.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "reparent-epoch-2",
+          title: "Synthetic task title",
+          artifactId: "synthetic-artifact",
+          artifactKind: "spec",
+          includeParent: true,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = registry.peek(EPIC_ID);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(originalHandle);
+    });
+    const firstSuccessorHandle = registry.peek(EPIC_ID);
+    assertTestFixture(firstSuccessorHandle, "expected the first successor");
+    expect(
+      firstSuccessorHandle.store.getState().tree.nodeById["synthetic-artifact"]
+        ?.parentId,
+    ).toBeNull();
+    expect(
+      firstSuccessorHandle.store.getState().poolReplacementReparentFailures,
+    ).toEqual([{ state: "abandoned", commandId, intent: command.intent }]);
+    expect(firstSuccessorHandle.store.getState().writeCommands).toEqual([]);
+    expect(unaryCalls).toEqual([]);
+
+    act(() => {
+      firstSuccessor.status.onSnapshot(
+        statusLaneSnapshot("reparent-epoch-3"),
+        true,
+      );
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const secondSuccessor = spy.sessions.at(2);
+    assertPoolTaskLanes(secondSuccessor, "expected the second successor lanes");
+    act(() => {
+      secondSuccessor.state.onConnectionStatus("open", null, null, null);
+      secondSuccessor.status.onConnectionStatus("open", null, null, null);
+      secondSuccessor.status.onSnapshot(
+        statusLaneSnapshot("reparent-epoch-3"),
+        true,
+      );
+      secondSuccessor.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "reparent-epoch-3",
+          title: "Synthetic task title",
+          artifactId: "synthetic-artifact",
+          artifactKind: "spec",
+          includeParent: true,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = registry.peek(EPIC_ID);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(firstSuccessorHandle);
+    });
+    const finalHandle = registry.peek(EPIC_ID);
+    assertTestFixture(finalHandle, "expected the second successor");
+    expect(
+      finalHandle.store.getState().poolReplacementReparentFailures,
+    ).toEqual([{ state: "abandoned", commandId, intent: command.intent }]);
+    expect(finalHandle.store.getState().writeCommands).toEqual([]);
+
+    render(
+      <EpicSessionContext.Provider value={finalHandle}>
+        <EpicWriteCommandsDialog open onOpenChange={() => undefined} />
+      </EpicSessionContext.Provider>,
+    );
+    const row = await screen.findByTestId(`epic-write-command-${commandId}`);
+    expect(row.getAttribute("data-stage")).toBe("rejected");
+    expect(
+      within(row).getByTestId("epic-write-command-status").textContent,
+    ).toBe("Change not saved");
+    expect(
+      within(row).getByText(poolReplacementWriteFailureDetail() ?? ""),
+    ).toBeTruthy();
+    expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
+    fireEvent.click(within(row).getByTestId("epic-write-command-discard"));
+    await waitFor(() =>
+      expect(
+        finalHandle.store.getState().poolReplacementReparentFailures,
+      ).toEqual([]),
+    );
+    expect(screen.queryByTestId(`epic-write-command-${commandId}`)).toBeNull();
+    expect(unaryCalls).toEqual([]);
+  });
 
   it("keeps a dirty same-epoch pool body and its request snapshot when replacement misses its deadline", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
