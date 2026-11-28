@@ -1,0 +1,384 @@
+import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { ChevronRight, Maximize2, Plus } from "lucide-react";
+import { useStore } from "zustand";
+import { NeedsYouDot, WorkingDots } from "./task-list-row";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import {
+  addBotAction,
+  botStartsThreads,
+} from "@/components/task-bots/task-panel-actions";
+import {
+  needsYouByChat,
+  summarizeTaskBots,
+  taskChatRowOf,
+  threadsOf,
+  type TaskAgentLink,
+  type TaskBotSummary,
+  type TaskChatRow,
+} from "@/components/task-bots/task-panel/task-bots-model";
+import {
+  openBotTab,
+  showTaskPanel,
+} from "@/components/task-bots/task-panel/task-panel-open";
+import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
+import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
+import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostQuery } from "@/hooks/host/use-host-query";
+import { displayTitle } from "@/lib/display-title";
+import { startFreshThread } from "@/lib/bots-in-tasks";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
+import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import {
+  GUI_PROJECTS_EPIC_DOC_REPLICA,
+  isChatVisibleToUser,
+} from "@/stores/epics/open-epic/projection-helpers";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import {
+  isThreadFollowed,
+  isThreadUnread,
+  useThreadReadStore,
+} from "@/stores/task-bots/thread-read-store";
+
+/** The most bots the card lists before "N more bots". */
+const CARD_BOT_LIMIT = 4;
+
+const STATE_RANK = { "needs-you": 0, working: 1, idle: 2 } as const;
+
+const NO_AGENTS: ReadonlyArray<TaskAgentLink> = [];
+
+interface TaskCardTask {
+  readonly id: string;
+  readonly title: string;
+  /** Activates the task, as clicking its row does. */
+  readonly onOpen: () => void;
+  /**
+   * The computer that serves the task when it opens, which a closed task's
+   * card reads from; `null` for the one the app is on.
+   */
+  readonly servingHostId: string | null;
+}
+
+/**
+ * The card beside a task row: the task's bots and their states. An open task
+ * reads its own store; any other task reads its chat records when hovered.
+ */
+export function TaskHoverCard(props: {
+  readonly task: TaskCardTask;
+}): ReactNode {
+  const registry = getOpenEpicRegistry();
+  const taskId = props.task.id;
+  const handle = useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => registry.peek(taskId),
+    () => null,
+  );
+  if (handle === null) return <ClosedTaskCard task={props.task} />;
+  return <OpenTaskCard task={props.task} handle={handle} />;
+}
+
+function OpenTaskCard(props: {
+  readonly task: TaskCardTask;
+  readonly handle: OpenEpicStoreHandle;
+}): ReactNode {
+  const chats = useStore(props.handle.store, (state) => state.chats);
+  const terminalAgents = useStore(
+    props.handle.store,
+    (state) => state.tuiAgents,
+  );
+  const rows = useMemo(() => {
+    const list: TaskChatRow[] = [];
+    for (const id of chats.allIds) {
+      if (Object.hasOwn(chats.byId, id))
+        list.push(taskChatRowOf(chats.byId[id]));
+    }
+    return list;
+  }, [chats]);
+  const links = useMemo(() => {
+    const list: TaskAgentLink[] = [];
+    for (const id of terminalAgents.allIds) {
+      if (!Object.hasOwn(terminalAgents.byId, id)) continue;
+      const agent = terminalAgents.byId[id];
+      list.push({ id: agent.id, parentId: agent.parentId });
+    }
+    return list;
+  }, [terminalAgents]);
+  return (
+    <TaskCardView
+      task={props.task}
+      chats={rows}
+      terminalAgents={links}
+      loading={false}
+      unavailable={false}
+      sessionHostId={props.handle.hostId}
+    />
+  );
+}
+
+function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
+  const viewerId = useCloudChatViewerId();
+  const client = useHostClientForHostId(props.task.servingHostId);
+  const effectiveHostId = useEffectiveHostId();
+  const hostId = props.task.servingHostId ?? effectiveHostId;
+  const records = useHostQuery({
+    // Its own cache slot: the open task's record list keeps a different shape
+    // under the same method.
+    cacheKeyIdentity: [viewerId, "task-hover-card"],
+    client,
+    method: "epic.listChatRecords",
+    params: {
+      epicId: props.task.id,
+      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      knownRevision: null,
+    },
+    options: { enabled: viewerId.length > 0, staleTime: 10_000 },
+  });
+  const rows = useMemo(() => {
+    const data = records.data;
+    if (data === undefined || data.kind !== "snapshot") return [];
+    const list: TaskChatRow[] = [];
+    for (const chat of data.chats) {
+      if (
+        !isChatVisibleToUser(chat.origin, chat.ownerUserId, viewerId, viewerId)
+      ) {
+        continue;
+      }
+      list.push({
+        id: chat.chatId,
+        title: chat.title,
+        parentId: chat.parentChatId,
+        threadOf:
+          chat.threadOf === undefined || chat.threadOf.length === 0
+            ? null
+            : chat.threadOf,
+        creatorIsAgent: chat.creatorIsAgent ?? null,
+        appearance: chat.appearance,
+        createdAt: chat.createdAt,
+        updatedAt: chat.updatedAt,
+        archivedAt: chat.archived ? (chat.archivedAt ?? chat.updatedAt) : null,
+        ownedByViewer: chat.ownerUserId === viewerId,
+        hostId: chat.originHostId,
+        userId: chat.ownerUserId,
+      });
+    }
+    return list;
+  }, [records.data, viewerId]);
+  return (
+    <TaskCardView
+      task={props.task}
+      chats={rows}
+      terminalAgents={NO_AGENTS}
+      loading={client !== null && records.isPending}
+      unavailable={client === null || records.isError}
+      sessionHostId={hostId ?? ""}
+    />
+  );
+}
+
+function TaskCardView(props: {
+  readonly task: TaskCardTask;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
+  readonly loading: boolean;
+  /** The task's computer could not be reached or could not answer. */
+  readonly unavailable: boolean;
+  readonly sessionHostId: string;
+}): ReactNode {
+  const { task } = props;
+  const activity = useEpicAgentActivity(task.id);
+  const needsYouItems = useNeedsYouItems();
+  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const readState = { byChatId };
+  const now = useSampledNow();
+  const bots = useMemo(
+    () =>
+      summarizeTaskBots({
+        chats: props.chats,
+        terminalAgents: props.terminalAgents,
+        activity,
+        needsYou: needsYouByChat(needsYouItems, task.id),
+      }),
+    [activity, needsYouItems, props.chats, props.terminalAgents, task.id],
+  );
+  const shown =
+    bots.length > CARD_BOT_LIMIT
+      ? [...bots]
+          .sort(
+            (left, right) =>
+              STATE_RANK[left.state.kind] - STATE_RANK[right.state.kind],
+          )
+          .slice(0, CARD_BOT_LIMIT)
+      : bots;
+  const more = bots.length - shown.length;
+  const unread = threadsOf(bots).filter(
+    (thread) =>
+      isThreadFollowed(readState, thread.chat, thread.chat.ownedByViewer) &&
+      isThreadUnread(readState, thread.chat),
+  ).length;
+  const addBot = addBotAction;
+  const openPanel = (view: "bots" | "threads"): void => {
+    task.onOpen();
+    showTaskPanel(task.id, view);
+  };
+  return (
+    <div className="flex flex-col py-1.5" data-testid="task-hover-card">
+      <div className="flex min-w-0 items-center gap-1 ps-3 pe-1.5 pb-1">
+        <span className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
+          {displayTitle(task.title, "epic")}
+        </span>
+        {addBot === null ? null : (
+          <PanelIconButton
+            label="Add a bot"
+            onClick={() => {
+              addBot(task.id);
+            }}
+          >
+            <Plus />
+          </PanelIconButton>
+        )}
+        <PanelIconButton
+          label="Open the full panel"
+          onClick={() => {
+            openPanel("bots");
+          }}
+        >
+          <Maximize2 />
+        </PanelIconButton>
+      </div>
+      {props.loading && bots.length === 0 ? (
+        <div className="flex px-3 py-1.5">
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant="typing"
+            tone="muted"
+          />
+        </div>
+      ) : null}
+      {props.unavailable && bots.length === 0 ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          Unavailable right now
+        </p>
+      ) : null}
+      {shown.map((bot) => (
+        <CardBotRow
+          key={bot.chat.id}
+          bot={bot}
+          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
+          word={botStateWord(bot.state, bot.chat, readState, now)}
+          // An action on a task that is not open waits for the task to open
+          // and the bot's row to arrive, then runs on the session's own view
+          // of the bot, with the bot's own computer.
+          onOpen={() => {
+            task.onOpen();
+            whenTaskChatReady(task.id, bot.chat.id, (handle, chat) => {
+              openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
+            });
+          }}
+          onStartThread={() => {
+            task.onOpen();
+            whenTaskChatReady(task.id, bot.chat.id, () => {
+              startFreshThread(task.id, bot.chat.id);
+            });
+          }}
+        />
+      ))}
+      {more > 0 ? (
+        <CardLinkRow
+          label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
+          value={null}
+          onClick={() => {
+            openPanel("bots");
+          }}
+        />
+      ) : null}
+      {unread > 0 ? (
+        <CardLinkRow
+          label="Threads"
+          value={`${String(unread)} unread`}
+          onClick={() => {
+            openPanel("threads");
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function CardBotRow(props: {
+  readonly bot: TaskBotSummary;
+  readonly startsThreads: boolean;
+  readonly word: string;
+  readonly onOpen: () => void;
+  readonly onStartThread: () => void;
+}): ReactNode {
+  const { bot } = props;
+  return (
+    <div className="group/card-bot relative flex min-w-0 items-center">
+      <button
+        type="button"
+        data-testid="task-hover-card-bot"
+        className="flex min-h-8 w-full min-w-0 items-center gap-2 px-3 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+        onClick={props.onOpen}
+      >
+        <BotMascot
+          chatId={bot.chat.id}
+          appearance={bot.chat.appearance ?? null}
+          size="xs"
+        />
+        <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
+          {displayTitle(bot.chat.title, "agent")}
+        </span>
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 text-ui-xs",
+            bot.state.kind === "needs-you"
+              ? "text-warning-foreground"
+              : "text-muted-foreground",
+            props.startsThreads &&
+              "group-focus-within/card-bot:invisible group-hover/card-bot:invisible",
+          )}
+        >
+          {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
+          {bot.state.kind === "working" ? <WorkingDots /> : null}
+          {props.word}
+        </span>
+      </button>
+      {props.startsThreads ? (
+        <span className="absolute end-2 hidden group-focus-within/card-bot:flex group-hover/card-bot:flex">
+          <PanelIconButton label="New thread" onClick={props.onStartThread}>
+            <Plus />
+          </PanelIconButton>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function CardLinkRow(props: {
+  readonly label: string;
+  readonly value: string | null;
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      className="mt-1 flex min-h-8 min-w-0 items-center gap-2 border-t border-border/60 px-3 pt-1 text-start text-ui-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      onClick={props.onClick}
+    >
+      <span className="min-w-0 flex-1 truncate">{props.label}</span>
+      {props.value === null ? null : (
+        <span className="shrink-0 font-semibold text-foreground">
+          {props.value}
+        </span>
+      )}
+      <ChevronRight className="size-3 shrink-0" aria-hidden />
+    </button>
+  );
+}

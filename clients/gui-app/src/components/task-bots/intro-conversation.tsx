@@ -139,7 +139,7 @@ function IntroThread(props: {
       <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
         {`${courierDayLabel(props.at, now)} ${courierClockLabel(props.at)}`}
       </span>
-      <CourierBotBubble>
+      <CourierBotBubble actions={null}>
         <p className="m-0 text-ui leading-7 text-foreground">
           {`${hello} ${props.script.greeting}`}
         </p>

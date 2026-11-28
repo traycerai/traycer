@@ -18,6 +18,8 @@ export const epicMutationKeys = {
   updateChatRunSettings: () => ["epic.updateChatRunSettings"] as const,
   updateChatProfile: () => ["epic.updateChatProfile"] as const,
   setChatArchived: () => ["epic.setChatArchived"] as const,
+  setChatAppearance: () => ["epic.setChatAppearance"] as const,
+  setChatMemory: () => ["epic.setChatMemory"] as const,
   setCloudChatVisibility: () => ["epic.setCloudChatVisibility"] as const,
   setChatSharingDefault: () => ["epic.setChatSharingDefault"] as const,
   /**
@@ -31,6 +33,8 @@ export const epicMutationKeys = {
   finishArtifactImage: () => ["epic.finishArtifactImage"] as const,
   addImageToArtifact: () => ["epic.addImageToArtifact"] as const,
   archiveChats: () => ["epic.archiveChats"] as const,
+  saveBotSettings: () => ["epic.saveBotSettings"] as const,
+  removeBot: () => ["epic.removeBot"] as const,
   loadOlderArtifactVersions: () => ["epic.loadOlderArtifactVersions"] as const,
   restoreArtifactVersion: () => ["epic.restoreArtifactVersion"] as const,
   reviveDeletedArtifact: () => ["epic.reviveDeletedArtifact"] as const,

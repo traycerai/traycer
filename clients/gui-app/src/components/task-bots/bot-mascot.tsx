@@ -1,28 +1,28 @@
 import type { ReactElement } from "react";
-import {
-  botAppearanceSchema,
-  type BotAppearance,
-} from "@traycer/protocol/host/bot/schemas";
-import { BotMascotFrame } from "@/components/bots/bot-mascot-frame";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import { botMascot, MASCOT_AT_REST } from "@/lib/bots/mascot-mark";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  BotMascotFrame,
+  type IdentityAvatarSize,
+} from "@/components/task-bots/bot-mascot-frame";
+import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { chatMascot, MASCOT_AT_REST } from "@/lib/task-bots/mascot-mark";
 
 /**
- * A bot's mascot at tab size. `appearance` null draws the figure the chat
- * id itself determines.
+ * A bot's mascot, at tab size unless `size` says otherwise. `appearance`
+ * null draws the figure the chat id itself determines.
  */
 export function BotMascot(props: {
   readonly chatId: string;
-  readonly appearance: BotAppearance | null;
+  readonly appearance: ChatAppearance | null;
+  readonly size?: IdentityAvatarSize;
 }): ReactElement {
-  const mascot = botMascot(props.chatId, props.appearance, false);
+  const mascot = chatMascot(props.chatId, props.appearance);
   return (
     <BotMascotFrame
       mascot={mascot}
       pose={MASCOT_AT_REST}
-      size="xs"
+      size={props.size ?? "xs"}
       testId={`bot-mascot-${props.chatId}`}
     />
   );
@@ -30,7 +30,7 @@ export function BotMascot(props: {
 
 /**
  * The mascot for a chat tab. A thread draws its bot's mascot, and a row
- * with no readable look draws the one its id determines.
+ * with no saved look draws the one its id determines.
  */
 export function TaskChatTabMascot(props: {
   readonly chatId: string;
@@ -41,32 +41,6 @@ export function TaskChatTabMascot(props: {
     parentId === null ? null : chatRow(state.chats.byId, parentId),
   );
   const mascotChatId = parentId ?? props.chatId;
-  const appearance = readAppearance(appearanceOf(parent) ?? appearanceOf(chat));
+  const appearance = (parentId === null ? chat : parent)?.appearance ?? null;
   return <BotMascot chatId={mascotChatId} appearance={appearance} />;
-}
-
-function chatRow(
-  chats: Readonly<Record<string, ChatProjection>>,
-  chatId: string,
-): ChatProjection | null {
-  if (!Object.hasOwn(chats, chatId)) return null;
-  return chats[chatId];
-}
-
-function threadParentId(chat: ChatProjection | null): string | null {
-  const threadOf = chat?.threadOf;
-  if (threadOf === undefined || threadOf.length === 0) return null;
-  return threadOf;
-}
-
-function appearanceOf(chat: ChatProjection | null): ChatAppearance | undefined {
-  return chat?.appearance;
-}
-
-function readAppearance(
-  appearance: ChatAppearance | undefined,
-): BotAppearance | null {
-  if (appearance === undefined) return null;
-  const parsed = botAppearanceSchema.safeParse(appearance);
-  return parsed.success ? parsed.data : null;
 }

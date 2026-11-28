@@ -497,6 +497,13 @@ export const PERSIST_STORES = [
     leaf: "share-on-x-nudge",
     kind: "static",
   },
+  // The bots whose Slack connection was asked for on this device, keyed by
+  // the bot's chat id (`bot-slack-store.ts`).
+  {
+    camelName: "taskBotSlackWanted",
+    leaf: "task-bot-slack-wanted",
+    kind: "static",
+  },
   // The tasks whose mirror line each person has seen, keyed by viewer and
   // epic inside the record (`composer-mirror-line-seen-store.ts`).
   {
@@ -568,6 +575,13 @@ export const PERSIST_STORES = [
   {
     camelName: "botSearchRecents",
     leaf: "bot-search-recents",
+    kind: "static",
+  },
+  // Per device, per thread chat: whether the person follows it and when they
+  // last saw it (`thread-read-store.ts`). A chat id is unique across hosts.
+  {
+    camelName: "taskThreadReads",
+    leaf: "task-thread-reads",
     kind: "static",
   },
 

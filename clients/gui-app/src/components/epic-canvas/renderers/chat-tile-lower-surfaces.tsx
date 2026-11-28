@@ -63,8 +63,10 @@ import {
 } from "@/components/courier/courier-pending-cards";
 import { courierAsksSimply } from "@/components/courier/courier-question-shape";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
+import { submitWithCourierReply } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
-import { useOpenListedAgentInTile } from "@/components/courier/use-open-listed-agent";
+import { openThread } from "@/lib/bots-in-tasks";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
@@ -753,7 +755,6 @@ export function ChatLowerInteractionSurfaces(
           </div>
           <CourierWorkingSlot
             epicId={props.epicId}
-            viewTabId={props.viewTabId}
             snapshotLoaded={props.runtime.snapshotLoaded}
             selfAgent={stopControls.self}
             agents={activeAgents}
@@ -934,7 +935,6 @@ function dockListsActiveAgents(
  */
 function CourierWorkingSlot(props: {
   readonly epicId: string;
-  readonly viewTabId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly agents: ReadonlyArray<AgentRow>;
@@ -942,10 +942,6 @@ function CourierWorkingSlot(props: {
   readonly interview: ChatLowerInterviewState;
 }): ReactNode {
   const courierSkin = useCourierSkin();
-  const openListedAgentInTile = useOpenListedAgentInTile(
-    props.viewTabId,
-    props.agents,
-  );
   const waitingOnPerson =
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
@@ -963,8 +959,9 @@ function CourierWorkingSlot(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <CourierWorkingLine
         epicId={props.epicId}
+        chatId={props.selfAgent.id}
         agents={props.agents}
-        onOpenAgentChat={openListedAgentInTile}
+        onOpenAgentChat={openThread}
       />
     </ComposerSlotShell>
   );
@@ -989,10 +986,11 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
   ) {
     return null;
   }
-  const onAnswer = model.interview.onAnswer;
+  const { onAnswer, onSkip } = model.interview;
   return (
     <CourierQuestionCard
       key={`${model.composer.nodeId}:${pending.blockId}`}
+      blockId={pending.blockId}
       question={pending.questions[0]}
       isBusy={model.interview.isBusy}
       onAnswer={
@@ -1002,9 +1000,22 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
             }
           : null
       }
+      onSkip={
+        model.access.canAct
+          ? () => {
+              // An explicit Skip carries its settlement envelope, empty here
+              // because the simple card holds no drafts.
+              onSkip(pending.blockId, "Skipped by user", []);
+            }
+          : null
+      }
       onSomethingElse={() => {
         setFullQuestionBlockId(pending.blockId);
       }}
+      navigationHighlighted={
+        model.interview.highlightedBlockId === pending.blockId
+      }
+      highlightGeneration={model.interview.highlightedGeneration ?? 0}
     />
   );
 }
@@ -1203,6 +1214,12 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const sendGate = composerSendGate(model);
+  const chatId = model.composer.nodeId;
+  const submitMessage = model.composer.onSubmitMessage;
+  const onSubmitMessage = useMemo(
+    () => submitWithCourierReply(chatId, submitMessage),
+    [chatId, submitMessage],
+  );
   return (
     <ChatComposer
       key={model.queue.editingItem?.queueItemId}
@@ -1219,7 +1236,7 @@ function LiveChatComposer(props: {
         model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
-      onSubmitMessage={model.composer.onSubmitMessage}
+      onSubmitMessage={onSubmitMessage}
       onSideChat={model.composer.onSideChat}
       onSettingsChange={model.composer.onSettingsChange}
       activeTurnStatus={model.turn.activeTurnStatus}
@@ -1260,6 +1277,7 @@ function LiveChatComposer(props: {
           </div>
           <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
           <ChatComposerOpencodeLineHeld />
+          <CourierReplyBar chatId={chatId} />
         </>
       }
       suggestedPrompt={model.composer.suggestedPrompt}

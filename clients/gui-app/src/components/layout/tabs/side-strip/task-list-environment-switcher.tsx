@@ -21,9 +21,9 @@ import {
 const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
 
 /**
- * The environments whose tasks the list shows. Any number can be ticked,
- * including none. The menu stays open across ticks: each one is a filter,
- * not a destination.
+ * The environments whose tasks the list shows. Any number can be ticked, but
+ * at least one stays: the last one ticked ignores its click. The menu stays
+ * open across ticks: each one is a filter, not a destination.
  */
 export function TaskListEnvironmentSwitcher(): ReactNode {
   const query = useEnvironmentListQuery(true);
@@ -71,6 +71,7 @@ export function TaskListEnvironmentSwitcher(): ReactNode {
             key={environment.id}
             checked={ticked.has(environment.id)}
             onCheckedChange={(checked) => {
+              if (!checked && ticked.size === 1) return;
               useSideTabStripStore
                 .getState()
                 .setEnvironmentTicked(environment.id, checked);

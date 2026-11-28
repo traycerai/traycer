@@ -1,0 +1,130 @@
+import type { ReactNode } from "react";
+import { MessagesSquare, MoreHorizontal, Reply } from "lucide-react";
+import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import {
+  createBotThread,
+  type BotThreadAnchor,
+} from "@/lib/bots-in-tasks/start-thread";
+import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { setCourierReply } from "@/stores/courier/courier-reply-store";
+
+const COPIED_RESET_MS = 1600;
+
+function reportCopyError(): void {
+  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
+    title: "Could not copy to clipboard",
+    message: null,
+    code: null,
+    source: "Clipboard",
+  });
+}
+
+/**
+ * The actions on a bot's bubble, over its top right while the bubble is
+ * hovered or holds focus: reply with a quote, open a thread from it, and
+ * copy its text.
+ */
+export function CourierBubbleActions(props: {
+  readonly scope: CourierChatScope;
+  readonly anchor: BotThreadAnchor;
+}): ReactNode {
+  const { scope, anchor } = props;
+  const { copy } = useClipboardCopy({
+    resetMs: COPIED_RESET_MS,
+    onSuccess: null,
+    onError: reportCopyError,
+  });
+  return (
+    <div
+      data-testid="courier-bubble-actions"
+      className="pointer-events-none absolute -top-3.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100"
+    >
+      <BubbleActionButton
+        label="Reply"
+        onClick={() => {
+          setCourierReply(scope.chatId, {
+            author: scope.botName,
+            text: anchor.text,
+          });
+        }}
+      >
+        <Reply className="size-3.5" aria-hidden />
+      </BubbleActionButton>
+      {scope.canCreateThread ? (
+        <BubbleActionButton
+          label="Create thread"
+          onClick={() => {
+            createBotThread(scope.taskId, scope.botChatId, anchor);
+          }}
+        >
+          <MessagesSquare className="size-3.5" aria-hidden />
+        </BubbleActionButton>
+      ) : null}
+      <DropdownMenu>
+        <TooltipWrapper
+          label="More"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="More"
+            >
+              <MoreHorizontal className="size-3.5" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipWrapper>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            onSelect={() => {
+              copy(anchor.text);
+            }}
+          >
+            Copy text
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+function BubbleActionButton(props: {
+  readonly label: string;
+  readonly onClick: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={props.label}
+        onMouseDown={(event) => {
+          event.preventDefault();
+        }}
+        onClick={props.onClick}
+      >
+        {props.children}
+      </Button>
+    </TooltipWrapper>
+  );
+}

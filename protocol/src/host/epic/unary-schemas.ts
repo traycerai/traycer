@@ -3784,6 +3784,27 @@ export const createChatRequestSchemaV15 = lazySchema(() =>
   }),
 );
 export type CreateChatRequestV15 = z.infer<typeof createChatRequestSchemaV15>;
+
+/**
+ * Opens the new chat as one thread of a bot chat in the same task. The thread
+ * starts with no transcript: `anchorMessageId` names the bot message it was
+ * branched from (null for a fresh thread) and `anchorAt` is that message's
+ * time. The host refuses a `botChatId` that is not a bot of this task.
+ */
+export const createChatThreadSchema = lazySchema(() =>
+  z.object({
+    botChatId: z.string().min(1),
+    anchorMessageId: z.string().min(1).nullable(),
+    anchorAt: z.number().int().nonnegative().nullable(),
+  }),
+);
+export type CreateChatThread = z.infer<typeof createChatThreadSchema>;
+export const createChatRequestSchemaV16 = lazySchema(() =>
+  createChatRequestSchemaV15.extend({
+    thread: createChatThreadSchema.nullable().optional(),
+  }),
+);
+export type CreateChatRequestV16 = z.infer<typeof createChatRequestSchemaV16>;
 export const createEpicChatSeedSchemaV15 = lazySchema(() =>
   createEpicChatSeedSchemaV14.extend({
     initialMessage: createChatInitialMessageSchemaV15.nullable(),

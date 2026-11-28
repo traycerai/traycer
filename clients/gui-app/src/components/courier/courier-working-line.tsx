@@ -1,11 +1,16 @@
-import { useState } from "react";
+import { v4 as uuidv4 } from "uuid";
 import { ChevronDown } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
+import { openInSidePane } from "@/lib/bots-in-tasks";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import {
+  setWorkingAgentsOpen,
+  useWorkingAgentsOpen,
+} from "@/stores/task-bots/working-agents-open-store";
 
 /** Opens an agent's chat; the task and the agent's chat id. */
 export type CourierOpenAgentChat = (taskId: string, chatId: string) => void;
@@ -18,11 +23,13 @@ export type CourierOpenAgentChat = (taskId: string, chatId: string) => void;
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
+  /** The bot's own chat, whose list this is. */
+  readonly chatId: string;
   readonly agents: ReadonlyArray<AgentRow>;
   readonly onOpenAgentChat: CourierOpenAgentChat;
 }) {
-  const { epicId, agents } = props;
-  const [open, setOpen] = useState(false);
+  const { epicId, chatId, agents } = props;
+  const open = useWorkingAgentsOpen(chatId);
   const { doing } = useEpicAgentActivity(epicId);
   const count = agents.length;
   return (
@@ -37,7 +44,7 @@ export function CourierWorkingLine(props: {
           size="inline-xs"
           aria-expanded={open}
           onClick={() => {
-            setOpen((value) => !value);
+            setWorkingAgentsOpen(chatId, !open);
           }}
         >
           <AgentSpinningDots
@@ -97,7 +104,18 @@ function CourierAgentRow(props: {
           variant="ghost"
           size="inline-xs-wrap"
           onClick={() => {
-            props.onOpenAgentChat(epicId, agent.id);
+            if (agent.surface === "gui") {
+              props.onOpenAgentChat(epicId, agent.id);
+              return;
+            }
+            // A terminal agent has no chat to open; its terminal is its view.
+            openInSidePane(epicId, {
+              id: agent.id,
+              instanceId: uuidv4(),
+              type: "terminal-agent",
+              name: agent.title,
+              hostId: agent.hostId,
+            });
           }}
         >
           {agent.title}

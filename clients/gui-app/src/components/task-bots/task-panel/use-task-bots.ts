@@ -1,0 +1,61 @@
+import { useMemo } from "react";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import {
+  needsYouByChat,
+  summarizeTaskBots,
+  taskChatRowOf,
+  type TaskAgentLink,
+  type TaskBotSummary,
+  type TaskChatRow,
+} from "./task-bots-model";
+
+/** The open task's chats, as rows. */
+export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
+  const chats = useEpicStore((state) => state.chats);
+  return useMemo(() => {
+    const rows: TaskChatRow[] = [];
+    for (const id of chats.allIds) {
+      if (!Object.hasOwn(chats.byId, id)) continue;
+      rows.push(taskChatRowOf(chats.byId[id]));
+    }
+    return rows;
+  }, [chats]);
+}
+
+/** The open task's bots, with their states and threads. */
+export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
+  const rows = useOpenTaskChatRows();
+  const terminalAgents = useEpicStore((state) => state.tuiAgents);
+  const activity = useEpicAgentActivity(epicId);
+  const needsYouItems = useNeedsYouItems();
+  return useMemo(() => {
+    const links: TaskAgentLink[] = [];
+    for (const id of terminalAgents.allIds) {
+      if (!Object.hasOwn(terminalAgents.byId, id)) continue;
+      const agent = terminalAgents.byId[id];
+      links.push({ id: agent.id, parentId: agent.parentId });
+    }
+    return summarizeTaskBots({
+      chats: rows,
+      terminalAgents: links,
+      activity,
+      needsYou: needsYouByChat(needsYouItems, epicId),
+    });
+  }, [activity, epicId, needsYouItems, rows, terminalAgents]);
+}
+
+/** The chat whose tab is showing in the task's bots pane, if any. */
+export function useFrontBotChatId(tabId: string): string | null {
+  return useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return null;
+    const pane = findPaneByRole(canvas.root, "bots");
+    if (pane === null || pane.activeTabId === null) return null;
+    const tile = canvas.tilesByInstanceId[pane.activeTabId];
+    return tile?.type === "chat" ? tile.id : null;
+  });
+}

@@ -42,6 +42,7 @@ import {
   epicNodeRecency,
   useEpicArtifactRecords,
   useEpicChatRecordListAuthoritative,
+  useEpicChatRecordListFailed,
   useEpicTuiAgentRecordListAuthoritative,
   useEpicTuiAgentRecordListFailed,
   useEpicLastFocusedArtifactId,
@@ -50,8 +51,10 @@ import {
 import {
   resolveAutoOpenTarget,
   type AutoOpenRecencyByNodeId,
+  type AutoOpenRecord,
 } from "@/lib/epic-auto-open";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 import { getHistoryController } from "@/lib/persistent-history";
@@ -76,6 +79,11 @@ import {
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+} from "@/lib/bots-in-tasks";
 import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
@@ -120,6 +128,7 @@ export function useEpicRouteSynchronization(
   const persistedFocus = useEpicLastFocusedArtifactId();
   const records = useEpicArtifactRecords();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatRecordListFailed = useEpicChatRecordListFailed();
   const tuiAgentRecordListAuthoritative =
     useEpicTuiAgentRecordListAuthoritative();
   const tuiAgentRecordListFailed = useEpicTuiAgentRecordListFailed();
@@ -491,6 +500,10 @@ export function useEpicRouteSynchronization(
     if (type !== "html" && type !== "canvas") {
       useLeftPanelStore.getState().revealCommentsPanel(tabId);
       useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
+      // Comments are a view of the task panel, reached from its More menu
+      // even where the layout hid the old sidebar's Comments panel.
+      useTaskPanelStore.getState().showView(tabId, "comments");
+      useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     }
     useCommentThreadsStore.getState().setActiveThread(epicId, focusThreadId);
     if (type === "html" || type === "canvas") {
@@ -562,6 +575,7 @@ export function useEpicRouteSynchronization(
         hasExplicitFocus,
         landingAwaitsFirstRecords,
         agentRecordsAnswered,
+        chatRecordListFailed,
         epicId,
         tabId,
         handle,
@@ -582,7 +596,7 @@ export function useEpicRouteSynchronization(
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
     const target = resolveAutoOpenTarget(
-      records,
+      autoOpenCandidates(records, hasExplicitFocus, handle.store.getState()),
       focusArtifactId ?? null,
       persistedFocus,
       landingRecency(handle.store.getState(), agentRecordsAnswered),
@@ -702,6 +716,7 @@ export function useEpicRouteSynchronization(
     focusRequestOutrunsNestedRoute,
     landingAwaitsFirstRecords,
     agentRecordsAnswered,
+    chatRecordListFailed,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -894,23 +909,52 @@ function replaceNestedFocusRoute(
 }
 
 /**
+ * The records auto-open may choose. An explicit request may name any of
+ * them; a landing leaves out the chats only the task panes open: a thread
+ * opens beside its bot, and a bot's agents have no tab.
+ */
+function autoOpenCandidates(
+  records: ReadonlyArray<AutoOpenRecord>,
+  hasExplicitFocus: boolean,
+  epicState: OpenEpicState,
+): ReadonlyArray<AutoOpenRecord> {
+  if (hasExplicitFocus) return records;
+  const chats = epicState.chats.byId;
+  const census = censusOf({
+    chatIds: epicState.chats.allIds,
+    terminalAgentIds: epicState.tuiAgents.allIds,
+  });
+  return records.filter((record) => {
+    if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
+      return true;
+    }
+    const role = classifyTaskChat(classifiableChat(chats[record.id]), census);
+    return role !== "thread" && role !== "agent";
+  });
+}
+
+/**
  * Seed bot tabs on a landing that has no saved layout.
  *
  * Returns whether the auto-open effect must stop. A landing whose agent
  * records have not answered yet stops without spending its key. A seed that
  * changed the canvas spends the key and stops, so the single-target opener
- * does not also run. Anything else falls through.
+ * does not also run. Anything else falls through, including a chat-record
+ * read that failed: no answer is coming to seed from, and the single-target
+ * opener can still restore the remembered chat or artifact.
  */
 function holdForLandingBotTabs(args: {
   readonly hasExplicitFocus: boolean;
   readonly landingAwaitsFirstRecords: boolean;
   readonly agentRecordsAnswered: boolean;
+  readonly chatRecordListFailed: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
   readonly spendKey: () => void;
 }): boolean {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
+  if (args.chatRecordListFailed) return false;
   if (!args.agentRecordsAnswered) return true;
   const epicState = args.handle.store.getState();
   const nodes = landingBotTiles({

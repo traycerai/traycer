@@ -30,7 +30,10 @@ import type {
 } from "@traycer/protocol/host/agent-session-state";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import type { ChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummary,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 
 import type {
   ArtifactHead,
@@ -188,7 +191,17 @@ export interface ChatsSlice {
  * type serve both without either plane having to fabricate the other's fact -
  * see {@link ChatProjection.docResident}.
  */
-export interface HeldChatRecordRow extends ChatRecordSummary {
+export interface HeldChatRecordRow
+  extends
+    ChatRecordSummary,
+    Pick<
+      ChatRecordSummaryV17,
+      | "appearance"
+      | "threadOf"
+      | "anchorMessageId"
+      | "anchorAt"
+      | "creatorIsAgent"
+    > {
   readonly docResident: boolean | null;
 }
 

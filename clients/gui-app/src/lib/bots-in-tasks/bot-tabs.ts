@@ -1,3 +1,4 @@
+import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -13,8 +14,11 @@ import {
  * Bot chats to open when a task has no saved layout.
  *
  * Most recently updated first, so the caller can make that tab active and
- * leftmost. Archived chats and every other role stay out. Each tile is the
- * live chat: this path does not know whether the owner is unreachable.
+ * leftmost. Archived chats and every other role stay out. A chat whose owner
+ * is known to refuse this task's store opens its published copy. Any other
+ * opens live, because owner reachability is a mounted read: a live tile whose
+ * owner turns out unreachable shows the published copy itself, taking the
+ * owner from the same projection row.
  */
 export function landingBotTiles(args: {
   readonly taskId: string;
@@ -45,7 +49,7 @@ export function landingBotTiles(args: {
         ownerHostId: chat.hostId,
         ownerUserId: chat.userId,
         ownerIsUnreachable: false,
-        ownerRefusesStore: false,
+        ownerRefusesStore: readHostRefusesEpicStore(chat.hostId, args.taskId),
         sessionHostId: args.sessionHostId,
       }),
     );

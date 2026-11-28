@@ -22,14 +22,8 @@ const TEAM_DOT_CLASSES = [
 
 export type TaskListBucket = "personal" | "team" | "local";
 
-/** Colours a row may name. Absent and any other value both read as none. */
-export type TaskListBadgeColor =
-  | "blue"
-  | "green"
-  | "amber"
-  | "purple"
-  | "pink"
-  | "red";
+/** Colours a row may name. */
+export type TaskListBadgeColor = NonNullable<ListTaskLight["badgeColor"]>;
 
 export interface TaskListEnvironmentOption {
   readonly id: string;
@@ -44,8 +38,8 @@ export interface TaskListEnvironmentOption {
 /**
  * One list row, already reduced to the fields grouping reads.
  *
- * `kind` is required and may be `undefined`: the list schema does not carry
- * it yet, and an absent kind is a task. A factory is only a row that says so.
+ * `kind` is required and may be `undefined`: a row from a host that predates
+ * it has none, and an absent kind is a task. A factory is only a row that says so.
  */
 export interface TaskListGroupInput {
   readonly id: string;
@@ -63,6 +57,8 @@ export interface TaskListGroupInput {
   readonly accessType: AccessType | undefined;
   readonly permissionUserId: string | undefined;
   readonly organizationId: string | undefined;
+  /** Who created the task, when the row says. */
+  readonly creatorId: string | null;
   readonly homeLocal: boolean;
 }
 
@@ -131,17 +127,18 @@ export function taskListEnvironments(
   return options;
 }
 
-/** Ids the person has not unticked. A team that appears later starts ticked. */
+/**
+ * Ids the person has not unticked. A team that appears later starts ticked,
+ * and a set left with none ticked, from a team that went away, ticks every one.
+ */
 export function tickedEnvironmentIds(
   environments: readonly TaskListEnvironmentOption[],
   excludedIds: readonly string[],
 ): ReadonlySet<string> {
   const excluded = new Set(excludedIds);
-  return new Set(
-    environments
-      .map((environment) => environment.id)
-      .filter((id) => !excluded.has(id)),
-  );
+  const ids = environments.map((environment) => environment.id);
+  const ticked = ids.filter((id) => !excluded.has(id));
+  return new Set(ticked.length > 0 ? ticked : ids);
 }
 
 export function environmentSwitchLabel(
@@ -151,7 +148,6 @@ export function environmentSwitchLabel(
   const picked = environments.filter((environment) =>
     ticked.has(environment.id),
   );
-  if (picked.length === 0) return "None";
   if (picked.length === environments.length) return "All";
   if (picked.length === 1) return picked[0]?.label ?? "All";
   return picked.map((environment) => environment.label).join(", ");
@@ -162,28 +158,37 @@ export function environmentSwitchLabel(
  *
  * A row with an owner environment goes there. Otherwise an organization
  * permission goes to the team whose owner id is that organization, a local
- * home goes to Local, and a direct permission for the viewer goes to
- * Personal. Anything else is Personal, under "Shared with me".
+ * home goes to Local, and a direct permission for the viewer, or no
+ * permission on a task the viewer created, goes to Personal. Anything else is
+ * under "Shared with me", after every environment.
  *
  * An owner id that is not in the directory falls through, so the row is not
  * dropped on a directory the client has not read yet.
+ *
+ * The open task stays listed when its environment is unticked: that
+ * environment then shows as if ticked, holding just that row.
  */
 export function groupTaskList(input: {
   readonly rows: readonly TaskListGroupInput[];
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   readonly tickedIds: ReadonlySet<string>;
+  readonly openTaskId: string | null;
 }): TaskListModel {
-  const { rows, environments, viewerId, tickedIds } = input;
-  const showEnvironmentHeadings = tickedIds.size !== 1;
+  const { rows, environments, viewerId, tickedIds, openTaskId } = input;
+  const shownIds = new Set(tickedIds);
   const factoryRows: TaskListGroupInput[] = [];
   const taskRows: TaskListGroupInput[] = [];
   for (const row of rows) {
     const placement = placementOf(row, environments, viewerId);
-    if (!tickedIds.has(placement.environmentId)) continue;
+    if (!tickedIds.has(placement.environmentId) && row.id !== openTaskId) {
+      continue;
+    }
+    shownIds.add(placement.environmentId);
     if (row.kind === "factory") factoryRows.push(row);
     else taskRows.push(row);
   }
+  const showEnvironmentHeadings = shownIds.size !== 1;
   const categories: TaskListCategory[] = [];
   const factories = categoryOf({
     kind: "factory",
@@ -215,6 +220,15 @@ export function groupInputFromTask(
   return null;
 }
 
+/** The id of a task the list never shows: one archived or deleted. */
+export function hiddenTaskId(task: ListTaskLight): string | null {
+  const epic = task.epic?.light ?? null;
+  if (epic !== null) return hiddenStatus(epic.status) ? epic.id : null;
+  const phase = task.phase?.light ?? null;
+  if (phase !== null) return hiddenStatus(phase.status) ? phase.id : null;
+  return null;
+}
+
 /**
  * A row the activity overlay named before the list page carried it.
  * Grouping fields the overlay dropped are recovered from the history
@@ -243,6 +257,7 @@ export function groupInputFromHistory(
     accessType,
     permissionUserId: mine && viewerId !== null ? viewerId : undefined,
     organizationId: teamId ?? undefined,
+    creatorId: mine ? viewerId : null,
     homeLocal: item.isLocalHome === true,
   };
 }
@@ -256,9 +271,9 @@ function categoryOf(input: {
 }): TaskListCategory {
   const { kind, rows, environments, viewerId, showEnvironmentHeadings } = input;
   const sections: TaskListSection[] = [];
+  const shared: TaskListGroupInput[] = [];
   for (const environment of environments) {
     const own: TaskListGroupInput[] = [];
-    const shared: TaskListGroupInput[] = [];
     for (const row of rows) {
       const placement = placementOf(row, environments, viewerId);
       if (placement.environmentId !== environment.id) continue;
@@ -273,14 +288,14 @@ function categoryOf(input: {
         rows: own,
       });
     }
-    if (shared.length > 0) {
-      sections.push({
-        key: `${kind}:${environment.id}:shared`,
-        heading: SHARED_HEADING,
-        dotClass: null,
-        rows: shared,
-      });
-    }
+  }
+  if (shared.length > 0) {
+    sections.push({
+      key: `${kind}:shared`,
+      heading: SHARED_HEADING,
+      dotClass: null,
+      rows: shared,
+    });
   }
   return { kind, count: rows.length, sections };
 }
@@ -309,9 +324,9 @@ function placementOf(
   if (row.homeLocal)
     return { environmentId: TASK_LIST_LOCAL_ID, shared: false };
   if (
-    row.accessType === "direct" &&
     viewerId !== null &&
-    row.permissionUserId === viewerId
+    ((row.accessType === "direct" && row.permissionUserId === viewerId) ||
+      (row.accessType === undefined && row.creatorId === viewerId))
   ) {
     return { environmentId: TASK_LIST_PERSONAL_ID, shared: false };
   }
@@ -332,6 +347,7 @@ function groupInputFromEpic(
     accessType: task.epic?.permission?.accessType,
     permissionUserId: task.epic?.permission?.userId,
     organizationId: task.epic?.permission?.organizationId,
+    creatorId: nonEmpty(epic.createdBy),
   };
 }
 
@@ -349,6 +365,7 @@ function groupInputFromPhase(
     accessType: task.phase?.permission?.accessType,
     permissionUserId: task.phase?.permission?.userId,
     organizationId: task.phase?.permission?.organizationId,
+    creatorId: nonEmpty(phase.createdBy),
   };
 }
 
@@ -361,40 +378,19 @@ function rowFields(task: ListTaskLight): {
   readonly homeLocal: boolean;
 } {
   return {
-    kind: kindOf(task),
-    badgeColor: badgeColorOf(task),
-    contactChatId: stringField(task, "contactChatId"),
-    statusLine: stringField(task, "statusLine"),
+    kind: task.kind,
+    badgeColor: task.badgeColor ?? null,
+    contactChatId: nonEmpty(task.contactChatId),
+    statusLine: nonEmpty(task.statusLine),
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
   };
 }
 
-function kindOf(task: ListTaskLight): "task" | "factory" | undefined {
-  const kind = readRowField(task, "kind");
-  if (kind === "factory" || kind === "task") return kind;
-  return undefined;
-}
-
-function badgeColorOf(task: ListTaskLight): TaskListBadgeColor | null {
-  const value = readRowField(task, "badgeColor");
-  if (value === "blue") return "blue";
-  if (value === "green") return "green";
-  if (value === "amber") return "amber";
-  if (value === "purple") return "purple";
-  if (value === "pink") return "pink";
-  if (value === "red") return "red";
-  return null;
-}
-
-function stringField(task: ListTaskLight, field: string): string | null {
-  const value = readRowField(task, field);
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-/** A field the current row type may not declare yet. Absent reads as unknown. */
-function readRowField(task: ListTaskLight, field: string): unknown {
-  return Reflect.get(task, field);
+function nonEmpty(value: string | null | undefined): string | null {
+  return value !== undefined && value !== null && value.length > 0
+    ? value
+    : null;
 }
 
 function hiddenStatus(status: string): boolean {
