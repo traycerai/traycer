@@ -329,6 +329,30 @@ describe("sandbox setup actions and return branches", () => {
     ).toEqual(unlinkedSettingsStartRequest);
   });
 
+  it("rejects empty origin chat IDs on otherwise-valid linked offers and starts", () => {
+    const linkedOffer = sandboxSetupOriginChatFixtures.linkedOffer;
+    const linkedStartRequest =
+      sandboxSetupOriginChatFixtures.linkedStartRequest;
+
+    expect(
+      sandboxSetupSubscribeServerFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          setupChat: null,
+          cards: [{ ...linkedOffer, originChatId: "" }],
+          toolSwitches: [],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      sandboxSetupStartRequestSchema.safeParse({
+        ...linkedStartRequest,
+        originChatId: "",
+      }).success,
+    ).toBe(false);
+  });
+
   it("parses each start source including Continue context and Fix handover", () => {
     for (const request of Object.values(sandboxSetupStartRequests)) {
       expect(sandboxSetupStartRequestSchema.parse(request)).toEqual(request);
