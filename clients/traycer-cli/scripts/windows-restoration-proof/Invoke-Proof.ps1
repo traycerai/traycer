@@ -84,7 +84,7 @@ try {
 try {
     $failures = [Collections.Generic.List[string]]::new()
     $logonCases = if ($InJobFallback) { @('in-job') } else {
-        @('cold', 'legacy', 'parent-exit', 'incumbent-stays', 'busy', 'disabled', 'receipt')
+        @('cold', 'legacy', 'busy', 'disabled', 'receipt')
     }
     $bootCase = if ($InJobFallback) { 'in-job' } else { 'cold' }
     if ($canRunLogon) {

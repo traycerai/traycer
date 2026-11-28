@@ -1,7 +1,6 @@
 import type { WindowsRestartIncumbent } from "../host/windows-restart-incumbent";
 import {
   lstat,
-  open,
   mkdir,
   mkdtemp,
   readdir,
@@ -13,8 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { createConnection } from "node:net";
-import { createInterface } from "node:readline";
+import { createConnection, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
@@ -226,30 +224,30 @@ export interface ScheduleHelperResult {
 export interface WindowsRestartHandoff {
   readonly pipe: string;
   readonly commitPath: string;
-  readonly abandonedPath: string;
   readonly helperPid: number;
-}
-
-// Each participant reaches this edge once. With no deletion, EEXIST means
-// the other participant already won, even before its open handle closes.
-export async function claimWindowsRestartSidecar(
-  path: string,
-): Promise<boolean> {
-  try {
-    const claim = await open(path, "wx");
-    await claim.close();
-    return true;
-  } catch (error) {
-    if (isErrnoException(error) && error.code === "EEXIST") return false;
-    throw error;
-  }
 }
 
 export interface WindowsRestartControl {
   begin(): Promise<void>;
-  issuingStop(): Promise<void>;
-  stopped(monotonicStopMs: number): void;
+  stopped(monotonicStopMs: number): Promise<boolean>;
   close(): void;
+}
+
+async function* windowsRestartControlLines(
+  socket: Socket,
+): AsyncGenerator<string> {
+  let buffered = "";
+  for await (const bytes of socket) {
+    if (!Buffer.isBuffer(bytes)) return;
+    buffered += bytes.toString("utf8");
+    let end = buffered.indexOf("\n");
+    while (end >= 0) {
+      yield buffered.slice(0, end).replace(/\r$/u, "");
+      buffered = buffered.slice(end + 1);
+      end = buffered.indexOf("\n");
+    }
+    if (buffered.length > 32) return;
+  }
 }
 
 export async function connectWindowsRestartControl(
@@ -257,14 +255,14 @@ export async function connectWindowsRestartControl(
   timeoutMs: number,
 ): Promise<WindowsRestartControl> {
   const socket = createConnection(`\\\\.\\pipe\\${handoff.pipe}`);
-  const lines = createInterface({ input: socket, crlfDelay: Infinity });
-  const iterator = lines[Symbol.asyncIterator]();
-  let owned = false;
+  const iterator = windowsRestartControlLines(socket);
+  let takingDeadline: NodeJS.Timeout | undefined;
   const close = (): void => {
     clearTimeout(connectDeadline);
-    lines.close();
+    clearTimeout(takingDeadline);
     socket.destroy();
   };
+  const armUntil = performance.now() + timeoutMs;
   const connectDeadline = setTimeout(close, Math.max(1, timeoutMs));
   socket.on("error", close);
   try {
@@ -276,23 +274,32 @@ export async function connectWindowsRestartControl(
       begin: async () => {
         socket.write("stop\n");
         const acknowledged = await iterator.next();
-        if (acknowledged.done || acknowledged.value !== "owned") {
-          throw new Error(WINDOWS_HELPER_DID_NOT_ARM);
-        }
-        owned = true;
-      },
-      issuingStop: async () => {
-        socket.write("issuing-stop\n");
-        const acknowledged = await iterator.next();
-        if (acknowledged.done || acknowledged.value !== "stop-admitted") {
+        if (
+          acknowledged.done ||
+          acknowledged.value !== "owned" ||
+          performance.now() >= armUntil
+        ) {
           throw new Error(WINDOWS_HELPER_DID_NOT_ARM);
         }
         clearTimeout(connectDeadline);
       },
-      stopped: (monotonicStopMs) => {
-        socket.unref();
-        if (owned && !socket.destroyed)
-          socket.end(`stopped ${monotonicStopMs}\n`);
+      stopped: async (monotonicStopMs) => {
+        if (socket.destroyed || !socket.writable) return false;
+        const takingUntil = performance.now() + HELPER_ARM_WAIT_MS;
+        takingDeadline = setTimeout(close, HELPER_ARM_WAIT_MS);
+        try {
+          socket.write(`stopped ${monotonicStopMs}\n`);
+          const acknowledged = await iterator.next();
+          return (
+            !acknowledged.done &&
+            acknowledged.value === "taking" &&
+            performance.now() < takingUntil
+          );
+        } catch {
+          return false;
+        } finally {
+          close();
+        }
       },
       close,
     };
@@ -399,7 +406,6 @@ export async function scheduleFinalizationHelper(
           armedPath: files.armedPath,
           notArmedPath: files.notArmedPath,
           committedPath: files.committedPath,
-          abandonedPath: files.abandonedPath,
           timeoutSeconds: opts.parentExitTimeoutSeconds,
           restartPipe,
           incumbent: opts.incumbent ?? { supervisor: null, runtime: null },
@@ -472,7 +478,6 @@ export async function scheduleFinalizationHelper(
             restartHandoff: {
               pipe: restartPipe,
               commitPath: files.committedPath,
-              abandonedPath: files.abandonedPath,
               helperPid: armed.helperPid,
             },
           }),
@@ -896,7 +901,6 @@ function renderWindowsHelperScript(opts: {
   readonly armedPath: string;
   readonly notArmedPath: string;
   readonly committedPath: string;
-  readonly abandonedPath: string;
   readonly timeoutSeconds: number;
   readonly restartPipe: string;
   readonly incumbent: WindowsRestartIncumbent;
@@ -1069,7 +1073,7 @@ try {
 # END ARM GUARD
 # traycer-cli pending-upgrade finalize helper (Windows).
 $ParentPid = ${opts.parentPid}
-${renderWindowsRestartCoordinator(finalizerArguments, opts.incumbent, opts.abandonedPath)}
+${renderWindowsRestartCoordinator(finalizerArguments, opts.incumbent)}
 `;
 }
 
@@ -1090,21 +1094,28 @@ export const WINDOWS_RESTART_RECOVERY_MS =
 function renderWindowsRestartCoordinator(
   workerArguments: string,
   incumbent: WindowsRestartIncumbent,
-  abandonedPath: string,
 ): string {
   const carriedIncumbent = Buffer.from(
     JSON.stringify(incumbent),
     "utf8",
   ).toString("base64url");
-  const carriedAbandonment = Buffer.from(abandonedPath, "utf8").toString(
-    "base64url",
-  );
   return `
 function Get-BootMilliseconds {
   [long]$native.GetMethod('GetTickCount64').Invoke($null, [object[]]@())
 }
 function Read-Remaining([long]$Until) {
   [int][Math]::Max(0, $Until - (Get-BootMilliseconds))
+}
+function Read-StopFrame([IO.StreamReader]$Reader, [long]$Until) {
+  $character = [char[]]::new(1)
+  $line = [Text.StringBuilder]::new()
+  while ($line.Length -lt 32 -and (Read-Remaining $Until) -gt 0) {
+    $read = $Reader.ReadAsync($character, 0, 1)
+    if (-not $read.Wait((Read-Remaining $Until)) -or $read.Result -ne 1) { return $null }
+    if ($character[0] -eq [char]10 -and (Read-Remaining $Until) -gt 0) { return $line.ToString() }
+    $null = $line.Append($character[0])
+  }
+  return $null
 }
 function Invoke-Worker([string]$Mode, [long]$LaunchUntil, [long]$ExitUntil) {
   # A late CreateProcess completion never gets an admission line.
@@ -1166,32 +1177,25 @@ try {
   if (-not $begin.Wait(${HELPER_ARM_WAIT_MS}) -or $begin.Result -cne 'stop') { exit 0 }
   $controlWriter.WriteLine('owned')
   $ownedUntil = (Get-BootMilliseconds) + ${WINDOWS_RESTART_STOP_WAIT_MS}
-  $stop = 'not-issued'
-  $stopReply = $null
   try {
-    $reading = $controlReader.ReadLineAsync()
-    if ($reading.Wait((Read-Remaining $ownedUntil)) -and $reading.Result -ceq 'issuing-stop') {
-      $stop = 'effect-unknown'
-      $controlWriter.WriteLine('stop-admitted')
-      $reading = $controlReader.ReadLineAsync()
-      if ($reading.Wait((Read-Remaining $ownedUntil))) { $stopReply = $reading.Result }
+    $frame = Read-StopFrame $controlReader $ownedUntil
+    if ($frame -cmatch '^stopped ([0-9]{1,16})$') {
+      try { $controlWriter.WriteLine('taking') } catch {}
+    } else {
+      exit 0
     }
-  } catch {}
-  $control.Dispose()
-  $canSwap = $stopReply -match '^stopped ([0-9]+)$'
-  $swapLaunchUntil = $ownedUntil
-  if ($canSwap) {
-    $stop = 'stopped'
-    # Node's Windows uptime and this clock both read GetTickCount64.
-    $stopMs = [Math]::Min((Get-BootMilliseconds), [long]$Matches[1])
-    $swapLaunchUntil = $stopMs + ${HELPER_ARM_WAIT_MS}
+  } finally {
+    $control.Dispose()
   }
+  # Node's Windows uptime and this clock both read GetTickCount64.
+  $stopMs = [Math]::Min((Get-BootMilliseconds), [long]$Matches[1])
+  $swapLaunchUntil = $stopMs + ${HELPER_ARM_WAIT_MS}
   $swapUntil = $swapLaunchUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
   $startAdmitUntil = $ownedUntil + ${WINDOWS_RESTART_RECOVERY_ADMISSION_MS}
   $startUntil = $startAdmitUntil + ${HOST_START_ADOPTION_MAX_AGE_MS}
   $deadline = $startUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
   $swap = $null
-  if ($canSwap -and $parent.WaitForExit((Read-Remaining $swapLaunchUntil))) {
+  if ($parent.WaitForExit((Read-Remaining $swapLaunchUntil))) {
     try {
       $reader = [PowerShell]::Create()
       $null = $reader.AddScript({
@@ -1211,22 +1215,14 @@ try {
     }
   }
 
-  $observation = @{ status = 'not-checked'; stop = $stop }
-  if ($stop -cne 'not-issued' -and -not [IO.File]::Exists(${psString(abandonedPath)})) {
-    try {
-      $admission = "start $startAdmitUntil $ownedUntil $stop ${carriedIncumbent} ${carriedAbandonment}"
-      $start = Invoke-Worker $admission $startAdmitUntil $startUntil
-      if ($null -ne $start.serviceObservation) {
-        $observation = $start.serviceObservation
-      } else {
-        $observation = @{ status = 'not-ready' }
-      }
-    } catch {
-      $observation = @{ status = 'not-ready' }
-    }
-  }
+  $observation = @{ status = 'not-observed' }
+  try {
+    $admission = "start $startAdmitUntil $ownedUntil ${carriedIncumbent}"
+    $start = Invoke-Worker $admission $startAdmitUntil $startUntil
+    if ($null -ne $start.serviceObservation) { $observation = $start.serviceObservation }
+  } catch {}
   $startError = $null
-  if ($observation.status -ceq 'not-ready') {
+  if ($observation.status -ceq 'not-ready' -or $observation.status -ceq 'not-observed') {
     $startError = ${psString(WINDOWS_RESTORE_UNCONFIRMED)}
     [Console]::Error.WriteLine($startError)
   }
@@ -1274,7 +1270,8 @@ try {
     if ($null -ne $payload) { [Console]::Error.WriteLine(${psString(WINDOWS_RESTORE_RECEIPT_WRITE_WARNING)}) }
   }
 } finally {
-  if ($null -ne $stagedHandle) { $stagedHandle.Dispose() }
+  $control.Dispose()
+  if ($null -ne $stagedHandle) { Close-VerifiedCopy }
 }
 [Environment]::Exit(0)
 `;
@@ -1405,10 +1402,11 @@ export type WindowsServiceObservation =
       readonly pidRecordCurrentBeforeAndAfter: true;
     }
   | {
-      readonly status: "incumbent-not-proven-gone" | "not-checked";
-      readonly stop: "not-issued" | "effect-unknown" | "stopped";
-    }
-  | { readonly status: "not-ready" };
+      readonly status:
+        | "incumbent-not-proven-gone"
+        | "not-observed"
+        | "not-ready";
+    };
 
 export interface PostFinalizeMarker {
   readonly status: PostFinalizeMarkerStatus;

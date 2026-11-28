@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ValidateSet('cold', 'legacy', 'parent-exit', 'incumbent-stays', 'in-job', 'busy', 'disabled', 'receipt')] [string] $Case,
+    [Parameter(Mandatory)] [ValidateSet('cold', 'legacy', 'in-job', 'busy', 'disabled', 'receipt')] [string] $Case,
     [Parameter(Mandatory)] [ValidateSet('Logon', 'Boot')] [string] $Mode,
     [Parameter(Mandatory)] [string] $Kit
 )
@@ -18,6 +18,7 @@ if ([IO.Directory]::Exists($root)) { throw 'The disposable fixture path already 
 [void][IO.Directory]::CreateDirectory($root)
 [IO.File]::WriteAllText((Join-Path $root 'fixture.id'), $id)
 $common = @('--root', $root, '--task', $task, '--mode', $Mode, '--cli', $cli)
+$caseFailure = $null
 try {
     if ($Mode -eq 'Boot') {
         Invoke-ProofProcess -File $proof -Arguments ($common + @('--case', 'prepare')) -Case 'prepare boot' -TimeoutMilliseconds 60000
@@ -28,10 +29,15 @@ try {
         $arguments += @('--old-cli', (Join-Path $kitPath 'traycer-win-restore-legacy-writer.exe'))
     }
     Invoke-ProofProcess -File $proof -Arguments $arguments -Case "$Case $Mode" -TimeoutMilliseconds 680000
-} finally {
-    try {
-        & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action remove -Root $root
-    } finally {
-        Remove-Item -LiteralPath $root -Recurse -Force
-    }
+} catch {
+    $caseFailure = $_
 }
+try {
+    & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action remove -Root $root
+    Remove-Item -LiteralPath $root -Recurse -Force
+} catch {
+    if ($null -eq $caseFailure) { throw }
+    [Console]::Error.WriteLine("Fixture cleanup failed for $root")
+    [Console]::Error.WriteLine($_.Exception.Message)
+}
+if ($null -ne $caseFailure) { throw $caseFailure }

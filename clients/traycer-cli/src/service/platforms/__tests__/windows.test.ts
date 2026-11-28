@@ -1,3 +1,4 @@
+import { WINDOWS_RESTORE_UNCONFIRMED } from "../../windows-task-restoration";
 import {
   afterAll,
   afterEach,
@@ -5892,7 +5893,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     expect(polls).toBeGreaterThanOrEqual(2);
   });
 
-  it("honours the final recovery guard immediately before issuing /Run", async () => {
+  it("issues no /Run when mutation verification crosses the recovery cutoff", async () => {
     const { queryTaskXml } = recordingQueryTaskXml({
       kind: "xml",
       xml: definitionTaskXml("true"),
@@ -5907,18 +5908,29 @@ describe("Windows startService post-/Run spawn verification", () => {
       },
     });
     const run = vi.fn(async () => success(""));
-    const refuse = new Error("Windows restart was abandoned");
-    const beforeRun = vi.fn(async () => {
-      throw refuse;
-    });
-    await expect(
+    const verificationEntered = Promise.withResolvers<void>();
+    const finishVerification = Promise.withResolvers<void>();
+    let verified = 0;
+    const verify = async () => {
+      if (++verified !== 2) return;
+      verificationEntered.resolve();
+      await finishVerification.promise;
+    };
+    let withinDeadline = true;
+    const canRun = vi.fn(() => withinDeadline);
+    const start = withServiceMutationAuthority(verify, () =>
       createWindowsController(run, noTimingDeps).startForWindowsRecovery(
         serviceLabelFor("staging"),
-        beforeRun,
+        canRun,
       ),
-    ).rejects.toBe(refuse);
-    expect(beforeRun).toHaveBeenCalledOnce();
-    expect(run.mock.calls).toEqual([]);
+    );
+    const rejected = expect(start).rejects.toThrow(WINDOWS_RESTORE_UNCONFIRMED);
+    await Promise.race([verificationEntered.promise, start]);
+    withinDeadline = false;
+    finishVerification.resolve();
+    await rejected;
+    expect(canRun).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it.each([

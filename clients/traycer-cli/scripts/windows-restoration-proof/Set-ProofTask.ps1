@@ -61,13 +61,40 @@ if ($Action -eq 'register') {
     Register-ScheduledTask -TaskPath $taskPath -TaskName $name -Xml $xml | Out-Null
     return
 }
-if ($null -eq $task -and $Action -eq 'remove') { return }
-if ($null -eq $task -or $task.Description -cne $description) {
+if ($null -ne $task -and $task.Description -cne $description) {
     throw 'The disposable scheduler task could not be identified.'
 }
-if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
 if ($Action -eq 'disable') {
+    if ($null -eq $task) { throw 'The disposable scheduler task could not be identified.' }
+    if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
     Disable-ScheduledTask -InputObject $task | Out-Null
-} elseif ($Action -eq 'remove') {
+    return
+}
+if ($null -ne $task) {
+    Disable-ScheduledTask -InputObject $task | Out-Null
+    if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
     Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
+# Ending the task can leave its detached runtime holding the executable.
+$runtimeMarker = Join-Path $Root 'fixture-runtime.path'
+if (-not [IO.File]::Exists($runtimeMarker)) { return }
+$runtime = [IO.Path]::GetFullPath([IO.File]::ReadAllText($runtimeMarker))
+$rootPrefix = [IO.Path]::GetFullPath($Root) + [IO.Path]::DirectorySeparatorChar
+if (-not $runtime.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+    [IO.Path]::GetFileName($runtime) -ine 'traycer-host.exe') {
+    throw 'The runtime cleanup path is outside the disposable fixture.'
+}
+$clock = [Diagnostics.Stopwatch]::StartNew()
+do {
+    $running = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='traycer-host.exe'" |
+        Where-Object { $_.ExecutablePath -and [string]::Equals($_.ExecutablePath, $runtime, [StringComparison]::OrdinalIgnoreCase) })
+    if ($running.Count -eq 0) { return }
+    foreach ($fixtureProcess in $running) {
+        $result = Invoke-CimMethod -InputObject $fixtureProcess -MethodName Terminate -ErrorAction SilentlyContinue
+        if ($null -ne $result -and $result.ReturnValue -notin @(0, 9)) {
+            throw "Could not end the disposable runtime at $runtime"
+        }
+    }
+    Start-Sleep -Milliseconds 100
+} while ($clock.Elapsed.TotalSeconds -lt 10)
+throw "The disposable runtime is still present at $runtime"

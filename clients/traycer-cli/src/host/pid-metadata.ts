@@ -235,13 +235,7 @@ export async function readHostPidMetadataEvidenceAt(
     return { kind: "unreadable", cause: "not a JSON object" };
   }
   const obj = parsed as Record<string, unknown>;
-  if (
-    !isReadablePid(obj.pid) ||
-    typeof obj.hostId !== "string" ||
-    typeof obj.version !== "string" ||
-    typeof obj.websocketUrl !== "string" ||
-    typeof obj.startedAt !== "string"
-  ) {
+  if (!hasHostPidCore(obj)) {
     logger.warn("Host pid metadata rejected malformed payload", {
       environment: logEnvironment,
       hasPid: isReadablePid(obj.pid),
@@ -287,6 +281,37 @@ export async function readHostPidMetadataEvidenceAt(
       layer0Slot: decodeLayer0Record(obj.layer0Slot),
     },
   };
+}
+
+function hasHostPidCore(
+  obj: Record<string, unknown>,
+): obj is Record<string, unknown> &
+  Pick<
+    HostPidMetadata,
+    "pid" | "hostId" | "version" | "websocketUrl" | "startedAt"
+  > {
+  return (
+    isReadablePid(obj.pid) &&
+    typeof obj.hostId === "string" &&
+    typeof obj.version === "string" &&
+    typeof obj.websocketUrl === "string" &&
+    typeof obj.startedAt === "string"
+  );
+}
+
+export function parseHostPidIdentity(
+  value: unknown,
+): { pid: number; identity: ProcessStartIdentity | null } | null {
+  if (value === null || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  return !hasHostPidCore(record)
+    ? null
+    : {
+        pid: record.pid,
+        identity: isProcessStartIdentity(record.processStartIdentity)
+          ? record.processStartIdentity
+          : null,
+      };
 }
 
 /**

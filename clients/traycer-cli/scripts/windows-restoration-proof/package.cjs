@@ -9,11 +9,12 @@ const {
 } = require("../../../../scripts/native-packaging/sea-toolchain.cjs");
 
 async function main() {
-  execFileSync("bun", [join(__dirname, "__tests__", "check-commands.ts")], {
-    stdio: "inherit",
-  });
   const [legacyCheckout, outputDirectory, liveFixture] = process.argv.slice(2);
-  if (legacyCheckout === "--check-commands") return;
+  const preflight = join(__dirname, "__tests__", "check-commands.ts");
+  if (legacyCheckout === "--check-commands") {
+    execFileSync("bun", [preflight], { stdio: "inherit" });
+    return;
+  }
   if (
     process.platform !== "win32" ||
     process.arch !== "x64" ||
@@ -26,6 +27,9 @@ async function main() {
     );
   }
   const cli = resolve(__dirname, "../..");
+  execFileSync("bun", [preflight, join(cli, "dist-sea/traycer.exe")], {
+    stdio: "inherit",
+  });
   const legacy = resolve(legacyCheckout, "clients/traycer-cli");
   const output = resolve(outputDirectory);
   const build = join(output, "build");

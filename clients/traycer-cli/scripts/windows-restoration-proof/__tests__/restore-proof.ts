@@ -1,9 +1,4 @@
 import commands from "../commands.cjs";
-import {
-  parseStopIntent,
-  hostStopIntentPath,
-} from "@traycer/protocol/config/host-stop-intent";
-import { getPublishedProcessIdentityVerdict } from "../../../src/store/process-identity";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -37,18 +32,13 @@ import {
   writeAndCheckProofInstall,
   proofLauncher,
   proofHostVersion,
+  proofStagedCliVersion as stagedVersion,
+  writeProofCliEvidence,
 } from "./first-start-fixture";
 import { writeCliManifest } from "../../../src/manifest/cli-manifest";
-import { trustedKeysOverlayPath } from "../../../src/registry/trusted-keys";
 import { readHostPidMetadata } from "../../../src/host/pid-metadata";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { acquireUpdateAttemptLock } from "@traycer-clients/shared/host-update";
-import { releaseFeedTarget } from "../../../src/config";
-import {
-  createFeedSigningKey,
-  feedPayload,
-  signFeedPayload,
-} from "../../../src/registry/__tests__/signed-feed-test-helpers";
 import {
   WINDOWS_RESTART_RECOVERY_ADMISSION_MS,
   WINDOWS_RESTART_STOP_WAIT_MS,
@@ -95,8 +85,6 @@ if (
     "cold",
     "legacy",
     "prepare",
-    "parent-exit",
-    "incumbent-stays",
     "in-job",
     "busy",
     "disabled",
@@ -178,7 +166,6 @@ function changeFixtureTask(action: "register" | "disable" | "remove"): void {
   ]);
 }
 
-const stagedVersion = "1.5.0";
 const initialVersion = "1.4.0";
 const initialCli = join(dirname(cli), "traycer-live.exe");
 const armedProgress = "windows-restart-helper-armed";
@@ -342,38 +329,7 @@ async function writePendingUpgrade(): Promise<void> {
     return;
   }
 
-  const key = createFeedSigningKey();
-  const overlay = trustedKeysOverlayPath();
-  mkdirSync(dirname(overlay), { recursive: true });
-  writeFileSync(overlay, key.publicKeyText);
-  const evidence = signFeedPayload(
-    JSON.stringify(
-      feedPayload({
-        feed: "cli",
-        target: releaseFeedTarget(),
-        latest: stagedVersion,
-        versions: [
-          {
-            version: stagedVersion,
-            releaseNotesUrl: "https://example.test/cli-release",
-            platforms: {
-              "win32-x64": {
-                available: true,
-                url: "https://example.test/cli.exe",
-                sha256: sha256(stagedCli),
-                sizeBytes: statSync(stagedCli).size,
-                signatureUrl: "https://example.test/cli.exe.minisig",
-                signatureAlgorithm: "minisign",
-                publicKeyId: key.keyId,
-              },
-            },
-          },
-        ],
-      }),
-    ),
-    key,
-  );
-  writeFileSync(`${stagedCli}.release-evidence.json`, evidence);
+  await writeProofCliEvidence(stagedCli);
   const now = new Date().toISOString();
   await writeCliManifest("dev", {
     version: initialVersion,
@@ -395,6 +351,7 @@ async function prepareTask(): Promise<void> {
   mkdirSync(dirname(installedExe), { recursive: true });
   mkdirSync(dirname(windowsHiddenHostLauncherPath(label)), { recursive: true });
   mkdirSync(scratch, { recursive: true });
+  writeFileSync(join(root, "fixture-runtime.path"), installedExe);
   copyFileSync(proofHost, installedExe);
   copyFileSync(initialCli, liveCli);
   if (
@@ -412,8 +369,6 @@ async function prepareTask(): Promise<void> {
       pidFile: hostPath,
       hostVersion: version,
       powerShellPath: powershell,
-      stopIntentPath:
-        proofCase === "parent-exit" ? hostStopIntentPath(hostHome) : null,
     }),
   );
   await writeAndCheckProofInstall(installedExe);
@@ -496,9 +451,6 @@ async function run(): Promise<void> {
   const incumbent = await waitFor("original serving runtime", 30_000, () =>
     serving(null),
   );
-  const original = await readHostPidMetadata("dev");
-  if (original?.pid !== incumbent)
-    throw new Error("The incumbent runtime identity is missing");
   const stagedDigest = sha256(cli);
   await writePendingUpgrade();
 
@@ -542,7 +494,7 @@ async function run(): Promise<void> {
     return;
   }
   const receiptPath = await waitFor(
-    "pre-stop ownership by the real helper",
+    "the completed stop taken by the real helper",
     60_000,
     () => {
       if (helperPath !== null && helperPath !== armedProgress)
@@ -555,31 +507,6 @@ async function run(): Promise<void> {
     },
   );
   let lockObservedAt: number | null = null;
-  if (proofCase === "parent-exit" || proofCase === "incumbent-stays") {
-    await waitFor("the restarting parent's durable stop intent", 20_000, () => {
-      const path = hostStopIntentPath(hostHome);
-      if (!existsSync(path)) return null;
-      const intent = parseStopIntent(JSON.parse(readFileSync(path, "utf8")));
-      return intent?.requestedByPid === pid && intent.reason === "restart"
-        ? true
-        : null;
-    });
-    if (restart.child.exitCode !== null || !restart.child.kill())
-      throw new Error("The restart parent exited before fault injection");
-    if (proofCase === "parent-exit") {
-      if ((await serving(null)) !== incumbent || existsSync(receiptPath))
-        throw new Error(
-          "The original runtime did not linger after the stop edge",
-        );
-      await waitFor("the original runtime to exit", 30_000, async () => {
-        const verdict = await getPublishedProcessIdentityVerdict(
-          original.pid,
-          original.processStartIdentity,
-        );
-        return verdict === "dead" || verdict === "mismatch" ? true : null;
-      });
-    }
-  }
   if (
     proofCase === "busy" ||
     proofCase === "disabled" ||
@@ -590,12 +517,7 @@ async function run(): Promise<void> {
   }
 
   const exit = await restart.done;
-  if (
-    proofCase !== "parent-exit" &&
-    proofCase !== "incumbent-stays" &&
-    exit !== 0
-  )
-    throw new Error(`The real restart command exited ${exit}`);
+  if (exit !== 0) throw new Error(`The real restart command exited ${exit}`);
 
   if (proofCase === "busy") {
     const hold = fixtureProcess(
@@ -653,24 +575,7 @@ async function run(): Promise<void> {
           ? JSON.parse(readFileSync(receiptPath, "utf8"))
           : null,
     );
-    if (proofCase === "incumbent-stays") {
-      if (
-        receipt.status !== "start-only" ||
-        receipt.serviceStartError !== null ||
-        receipt.serviceObservation?.status !== "incumbent-not-proven-gone" ||
-        receipt.serviceObservation.stop !== "effect-unknown" ||
-        runtimePids().length !== 1 ||
-        (await serving(null)) !== incumbent
-      )
-        throw new Error(
-          `The live incumbent was not reported accurately: ${JSON.stringify(receipt.serviceObservation)}`,
-        );
-      console.log(
-        `PASS incumbent-stays ${mode} stop effect unknown, no start or start error in ${Math.round(performance.now() - startedAt)} ms`,
-      );
-      return;
-    }
-    const swapDeferred = proofCase === "parent-exit" || proofCase === "busy";
+    const swapDeferred = proofCase === "busy";
     const expectedStatus = swapDeferred ? "start-only" : "swapped";
     const failedStart = proofCase === "disabled" || proofCase === "busy";
     if (
@@ -729,18 +634,13 @@ async function run(): Promise<void> {
     throw new Error("The recovery spawned more than one replacement");
   }
   const manifest = JSON.parse(readFileSync(cliManifestPath("dev"), "utf8"));
-  if (
-    proofCase === "parent-exit"
-      ? manifest.pendingUpgrade === null
-      : manifest.pendingUpgrade !== null
-  )
+  if (manifest.pendingUpgrade !== null)
     throw new Error(
       "The coordinator applied the wrong pending upgrade outcome",
     );
   if (
-    proofCase !== "parent-exit" &&
-    (sha256(liveCli) !== stagedDigest ||
-      command(liveCli, ["--version"]).trim() !== stagedVersion)
+    sha256(liveCli) !== stagedDigest ||
+    command(liveCli, ["--version"]).trim() !== stagedVersion
   )
     throw new Error(
       "The installed CLI did not change to the staged bytes and version",

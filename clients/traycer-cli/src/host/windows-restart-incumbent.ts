@@ -1,11 +1,31 @@
+import { lstatSync, readFileSync } from "node:fs";
+import { probeProcessExistenceWithoutSpawn } from "@traycer-clients/shared/host-lock/process-identity";
+import {
+  parseSupervisorRecordText,
+  supervisorRecordPath,
+} from "@traycer/protocol/config/supervisor-record";
+import {
+  compareProcessStartIdentity,
+  isProcessStartIdentity,
+} from "@traycer/protocol/host/lifecycle";
+import { isErrnoException } from "../runner/errors";
+import { hostHomeDir, hostPidMetadataPath } from "../store/paths";
 import { z } from "zod";
 import type { Environment } from "../runner/environment";
-import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
+  getPublishedProcessIdentityVerdict,
+  matchLiveProcessStartIdentity,
+} from "../store/process-identity";
+import {
+  parseSupervisorRunStateText,
+  supervisorRunStatePath,
   readSupervisorRecord,
   readSupervisorRunState,
 } from "./lifecycle-files";
-import { readHostPidMetadataEvidence } from "./pid-metadata";
+import {
+  parseHostPidIdentity,
+  readHostPidMetadataEvidence,
+} from "./pid-metadata";
 
 const incarnation = z.object({
   pid: z.number().int().positive(),
@@ -34,7 +54,12 @@ export async function readWindowsRestartIncumbent(
       run.kind === "valid" &&
       (supervisor.kind === "absent" ||
         (supervisor.kind === "valid" &&
-          run.record.supervisorPid === supervisor.record.pid))
+          run.record.supervisorPid === supervisor.record.pid &&
+          (supervisor.record.startIdentity === null ||
+            compareProcessStartIdentity(
+              run.record.supervisorStartIdentity,
+              supervisor.record.startIdentity,
+            ) === "same")))
         ? {
             pid: run.record.supervisorPid,
             identity: run.record.supervisorStartIdentity,
@@ -42,7 +67,10 @@ export async function readWindowsRestartIncumbent(
         : run.kind === "absent" && supervisor.kind === "absent"
           ? null
           : run.kind === "absent" && supervisor.kind === "valid"
-            ? { pid: supervisor.record.pid, identity: null }
+            ? {
+                pid: supervisor.record.pid,
+                identity: supervisor.record.startIdentity,
+              }
             : "unknown",
     runtime:
       runtime.kind === "read"
@@ -69,6 +97,66 @@ export async function readWindowsRestartSlot(
   return supervisorState === "current" ? "supervisor-current" : "empty";
 }
 
+// This read is deliberately synchronous at the Scheduler actuator. An
+// earlier asynchronous observation can no longer authorize the launch.
+export function windowsRestartSlotIsEmpty(
+  environment: Environment,
+  incumbent: WindowsRestartIncumbent,
+): boolean {
+  const gone = (
+    record: Exclude<WindowsRestartIncumbent["runtime"], "unknown">,
+  ): boolean => {
+    if (record === null) return true;
+    const exists = probeProcessExistenceWithoutSpawn(record.pid);
+    if (exists === "gone") return true;
+    if (exists === "unknown" || !isProcessStartIdentity(record.identity))
+      return false;
+    return (
+      matchLiveProcessStartIdentity(record.pid, record.identity) === "different"
+    );
+  };
+  const read = (path: string): string | null => {
+    try {
+      if (!lstatSync(path).isFile()) throw new Error();
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      if (isErrnoException(error) && error.code === "ENOENT") return null;
+      throw error;
+    }
+  };
+  for (const record of [incumbent.runtime, incumbent.supervisor]) {
+    // A converged stop accounts for unrecorded processes in its sweep.
+    if (record !== "unknown" && !gone(record)) return false;
+  }
+  try {
+    const runtime = read(hostPidMetadataPath(environment));
+    if (runtime !== null) {
+      const record = parseHostPidIdentity(JSON.parse(runtime));
+      if (record === null || !gone(record)) return false;
+    }
+    const run = read(supervisorRunStatePath(environment));
+    const runRecord = run === null ? null : parseSupervisorRunStateText(run);
+    if (run !== null && runRecord === null) return false;
+    if (
+      runRecord !== null &&
+      !gone({
+        pid: runRecord.supervisorPid,
+        identity: runRecord.supervisorStartIdentity,
+      })
+    )
+      return false;
+    const supervisor = read(supervisorRecordPath(hostHomeDir(environment)));
+    if (supervisor === null) return true;
+    const record = parseSupervisorRecordText(supervisor);
+    return (
+      record !== null &&
+      gone({ pid: record.pid, identity: record.startIdentity })
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function incarnationState(
   incarnation: WindowsRestartIncumbent["runtime"],
 ): Promise<"gone" | "current" | "unknown"> {
@@ -91,20 +179,17 @@ export function sameIncarnation(
     previous !== null &&
     previous !== "unknown" &&
     previous.pid === pid &&
-    (previous.identity === null ||
-      identity === null ||
-      previous.identity === identity)
+    compareProcessStartIdentity(previous.identity, identity) !== "different"
   );
 }
 
 export async function incumbentMayBeAlive(
   incumbent: WindowsRestartIncumbent,
-  swept: boolean,
 ): Promise<boolean> {
   for (const identity of [incumbent.runtime, incumbent.supervisor]) {
     // The stop's final convergence scan accounts for unrecorded slot
     // processes it swept. Keep checking any incumbent we identified by PID.
-    if (identity === "unknown" && swept) continue;
+    if (identity === "unknown") continue;
     if ((await incarnationState(identity)) !== "gone") return true;
   }
   return false;

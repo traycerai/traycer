@@ -296,7 +296,7 @@ export async function startHostServiceWithAttempt(
     "start" | "status" | "hostStartAdoptionLabel"
   > &
     Partial<Pick<WindowsServiceController, "startForWindowsRecovery">> & {
-      readonly beforeWindowsRecoveryRun?: () => Promise<void>;
+      readonly canRunWindowsRecovery?: () => boolean;
     },
   label: ServiceLabel,
   onAcknowledged: ((supervisorPid: number) => void) | undefined,
@@ -330,7 +330,7 @@ export async function startHostServiceWithAttempt(
           } else if (controller.startForWindowsRecovery !== undefined) {
             await controller.startForWindowsRecovery(
               label,
-              controller.beforeWindowsRecoveryRun,
+              controller.canRunWindowsRecovery,
             );
           } else {
             throw new Error(WINDOWS_RESTORE_UNCONFIRMED);

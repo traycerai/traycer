@@ -1,12 +1,7 @@
 "use strict";
 
 const { spawnSync } = require("node:child_process");
-const {
-  existsSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} = require("node:fs");
+const { readFileSync, renameSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { dirname, join } = require("node:path");
 
@@ -53,14 +48,4 @@ server.listen(0, "127.0.0.1", () => {
     flag: "wx",
   });
   renameSync(temporary, fixture.pidFile);
-  if (fixture.stopIntentPath !== null && !existsSync(fixture.stopIntentPath)) {
-    const timer = setInterval(() => {
-      if (!existsSync(fixture.stopIntentPath)) return;
-      clearInterval(timer);
-      setTimeout(() => {
-        server.close(() => process.exit(0));
-        server.closeAllConnections();
-      }, 4000);
-    }, 50);
-  }
 });

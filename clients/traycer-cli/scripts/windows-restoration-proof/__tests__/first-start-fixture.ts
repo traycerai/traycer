@@ -1,5 +1,13 @@
+import { releaseFeedTarget } from "../../../src/config";
+import { trustedKeysOverlayPath } from "../../../src/registry/trusted-keys";
+import {
+  createFeedSigningKey,
+  feedPayload,
+  signFeedPayload,
+} from "../../../src/registry/__tests__/signed-feed-test-helpers";
+import { saveWindowsCliEvidence } from "../../../src/upgrade/windows-cli-publication";
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hostInstallRecordSchema } from "@traycer/protocol/config/installation-records";
 import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
@@ -8,6 +16,46 @@ import { buildWindowsHiddenHostLauncherBytes } from "../../../src/service/platfo
 import type { ServiceLabel } from "../../../src/service/label";
 
 export const proofHostVersion = "1.5.0";
+export const proofStagedCliVersion = "1.5.0";
+
+export async function writeProofCliEvidence(binary: string): Promise<string> {
+  const key = createFeedSigningKey();
+  const overlay = trustedKeysOverlayPath();
+  await mkdir(dirname(overlay), { recursive: true });
+  await writeFile(overlay, key.publicKeyText);
+  const bytes = await readFile(binary);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const envelope = signFeedPayload(
+    JSON.stringify(
+      feedPayload({
+        feed: "cli",
+        target: releaseFeedTarget(),
+        latest: proofStagedCliVersion,
+        versions: [
+          {
+            version: proofStagedCliVersion,
+            releaseNotesUrl: "https://example.test/cli-release",
+            platforms: {
+              "win32-x64": {
+                available: true,
+                unavailableReason: null,
+                url: "https://example.test/cli.exe",
+                sha256,
+                sizeBytes: bytes.length,
+                signatureUrl: "https://example.test/cli.exe.minisig",
+                signatureAlgorithm: "minisign",
+                publicKeyId: key.keyId,
+              },
+            },
+          },
+        ],
+      }),
+    ),
+    key,
+  );
+  await saveWindowsCliEvidence(binary, envelope);
+  return sha256;
+}
 
 export async function writeAndCheckProofInstall(
   executablePath: string,

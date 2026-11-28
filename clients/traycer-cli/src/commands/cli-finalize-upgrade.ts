@@ -4,6 +4,7 @@ import {
   readWindowsRestartSlot,
   sameIncarnation,
   windowsRestartIncumbentSchema,
+  windowsRestartSlotIsEmpty,
   type WindowsRestartIncumbent,
 } from "../host/windows-restart-incumbent";
 import {
@@ -19,7 +20,7 @@ import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
 } from "../host/install-auth";
-import { link, lstat, mkdir, open, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -46,7 +47,6 @@ import { startHostServiceWithAttempt } from "../host/update-mutation";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import {
-  claimWindowsRestartSidecar,
   type PostFinalizeMarker,
   type WindowsServiceObservation,
 } from "../upgrade/finalize-helper";
@@ -60,11 +60,10 @@ import {
 
 interface FinalizeStartObservation {
   started: boolean;
-  recoveryClaimed: boolean;
-  incumbentNotProvenGone: boolean;
+  actuatorRefused: boolean;
+  demandIssued: boolean;
   readonly confirmWindowsStart: boolean;
-  readonly abandonedPath: string | null;
-  readonly incumbentDeadlineMs: number | null;
+  readonly recoveryIncumbent: WindowsRestartIncumbent | null;
   readonly admissionDeadlineMs: number | null;
 }
 
@@ -112,13 +111,11 @@ export function buildCliFinalizeUpgradeCommand(
       process.platform === "win32" && detached.expectedStagedPath !== undefined;
     const start: FinalizeStartObservation = {
       started: false,
-      recoveryClaimed: false,
-      incumbentNotProvenGone: false,
-      incumbentDeadlineMs:
-        workerMode?.kind === "start" ? workerMode.incumbentDeadlineMs : null,
+      actuatorRefused: false,
+      demandIssued: false,
       confirmWindowsStart: windowsHandoff,
-      abandonedPath:
-        workerMode?.kind === "start" ? workerMode.abandonedPath : null,
+      recoveryIncumbent:
+        workerMode?.kind === "start" ? workerMode.incumbent : null,
       admissionDeadlineMs:
         workerMode?.kind === "start" ? workerMode.admissionDeadlineMs : null,
     };
@@ -161,11 +158,8 @@ export function buildCliFinalizeUpgradeCommand(
       );
       return {
         data: { serviceObservation },
-        human:
-          serviceObservation.status === "not-ready"
-            ? WINDOWS_RESTORE_UNCONFIRMED
-            : "",
-        exitCode: serviceObservation.status === "not-ready" ? 1 : 0,
+        human: "",
+        exitCode: 0,
       };
     }
     let outcome: FinalizeSwapOutcome;
@@ -320,8 +314,6 @@ type WindowsWorkerAdmission =
       readonly admissionDeadlineMs: number;
       readonly incumbent: WindowsRestartIncumbent;
       readonly incumbentDeadlineMs: number;
-      readonly abandonedPath: string;
-      readonly stop: "not-issued" | "effect-unknown" | "stopped";
     };
 
 async function readWindowsWorkerAdmission(
@@ -336,32 +328,23 @@ async function readWindowsWorkerAdmission(
   try {
     for await (const line of input) {
       if (line === "swap") return { kind: line };
-      const start =
-        /^start ([0-9]+) ([0-9]+) (stopped|not-issued|effect-unknown) ([A-Za-z0-9_-]+) ([A-Za-z0-9_-]+)$/u.exec(
-          line,
-        );
+      const start = /^start ([0-9]+) ([0-9]+) ([A-Za-z0-9_-]+)$/u.exec(line);
       if (start === null) return null;
       const admissionDeadlineMs = Number(start[1]);
       const incumbentDeadlineMs = Number(start[2]);
-      const stop = start[3];
       if (
         !Number.isSafeInteger(admissionDeadlineMs) ||
         !Number.isSafeInteger(incumbentDeadlineMs) ||
-        incumbentDeadlineMs > admissionDeadlineMs ||
-        (stop !== "not-issued" &&
-          stop !== "effect-unknown" &&
-          stop !== "stopped")
+        incumbentDeadlineMs > admissionDeadlineMs
       )
         return null;
       const incumbent = windowsRestartIncumbentSchema.parse(
-        JSON.parse(Buffer.from(start[4], "base64url").toString("utf8")),
+        JSON.parse(Buffer.from(start[3], "base64url").toString("utf8")),
       );
       return {
         kind: "start",
         admissionDeadlineMs,
         incumbentDeadlineMs,
-        abandonedPath: Buffer.from(start[5], "base64url").toString("utf8"),
-        stop,
         incumbent,
       };
     }
@@ -502,43 +485,30 @@ async function startHostWithAttempt(
   if (start.admissionDeadlineMs !== null && recoveryAdmissionWait(start) === 0)
     throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
   const controller = createServiceController();
-  const abandonedPath = start.abandonedPath;
+  const incumbent = start.recoveryIncumbent;
   const outcome = await startHostServiceWithAttempt(
     capability,
     contenderOptions,
     "maintenance",
-    abandonedPath === null
+    incumbent === null
       ? controller
       : {
           ...controller,
-          beforeWindowsRecoveryRun: async () => {
-            const incumbentDeadline = start.incumbentDeadlineMs ?? 0;
-            const fresh = await waitForSupervisorRelaunch(environment, {
-              ...defaultSupervisorRelaunchWaitDeps,
-              now: windowsRecoveryClock,
-              waitMs: Math.max(0, incumbentDeadline - windowsRecoveryClock()),
-              observe: async () => {
-                const slot = await readWindowsRestartSlot(environment);
-                if (slot === "runtime-current") return "host-ready";
-                return slot === "empty" ? "supervisor-gone" : null;
-              },
-            });
-            start.incumbentNotProvenGone = fresh.kind === "timed-out";
-            if (
-              fresh.kind !== "supervisor-gone" ||
-              recoveryAdmissionWait(start) === 0
-            )
-              throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
-            start.recoveryClaimed =
-              await claimWindowsRestartSidecar(abandonedPath);
-            if (!start.recoveryClaimed)
-              throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
+          canRunWindowsRecovery: () => {
+            start.actuatorRefused =
+              recoveryAdmissionWait(start) === 0 ||
+              !windowsRestartSlotIsEmpty(environment, incumbent) ||
+              recoveryAdmissionWait(start) === 0;
+            if (!start.actuatorRefused) start.demandIssued = true;
+            return !start.actuatorRefused;
           },
         },
     label,
     start.confirmWindowsStart ? () => undefined : undefined,
   );
   start.started = outcome.kind === "started";
+  if (incumbent !== null && outcome.kind === "supervisor-relaunching")
+    start.actuatorRefused = true;
 }
 
 async function observeWindowsReadyRuntime(
@@ -584,54 +554,69 @@ function windowsRecoveryClock(): number {
   return Math.floor(uptime() * 1000);
 }
 
-async function restartWithdrawn(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch (error) {
-    if (isErrnoException(error) && error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-
 async function recoverWindowsService(
   environment: Environment,
   start: FinalizeStartObservation,
   mode: Extract<WindowsWorkerAdmission, { kind: "start" }>,
 ): Promise<WindowsServiceObservation> {
   const now = windowsRecoveryClock;
-  const notChecked = { status: "not-checked", stop: mode.stop } as const;
-  if (await restartWithdrawn(mode.abandonedPath)) return notChecked;
   const observe = (remaining: number) =>
-    observeWindowsReadyRuntime(environment, mode.incumbent.runtime, remaining);
-  let ready: WindowsServiceObservation | null = null;
+    observeWindowsReadyRuntime(
+      environment,
+      mode.incumbent.runtime,
+      Math.min(remaining, defaultSupervisorRelaunchWaitDeps.pollIntervalMs),
+    );
   const incumbentWait = await waitForSupervisorRelaunch(environment, {
     ...defaultSupervisorRelaunchWaitDeps,
     now,
     waitMs: Math.max(0, mode.incumbentDeadlineMs - now()),
-    observe: async () => {
-      if (await incumbentMayBeAlive(mode.incumbent, mode.stop === "stopped"))
-        return null;
-      const slot = await readWindowsRestartSlot(environment);
-      if (slot === "runtime-current") return "host-ready";
-      return slot === "empty" ? "supervisor-gone" : null;
-    },
+    observe: async () =>
+      (await incumbentMayBeAlive(mode.incumbent)) ? null : "supervisor-gone",
   });
   if (incumbentWait.kind === "timed-out")
-    return { status: "incumbent-not-proven-gone", stop: mode.stop };
+    return { status: "incumbent-not-proven-gone" };
 
-  if (incumbentWait.kind === "supervisor-gone" && mode.stop !== "not-issued") {
+  let ready: WindowsServiceObservation | null = null;
+  do {
+    let unknownSlot = false;
+    const available = await waitForSupervisorRelaunch(environment, {
+      ...defaultSupervisorRelaunchWaitDeps,
+      now,
+      waitMs: Math.max(0, mode.admissionDeadlineMs - now()),
+      observe: async (remaining) => {
+        const slot = await readWindowsRestartSlot(environment);
+        unknownSlot = slot === "unknown";
+        if (slot === "empty" && now() < mode.admissionDeadlineMs)
+          return "supervisor-gone";
+        if (slot !== "runtime-current") return null;
+        ready = await observe(remaining);
+        return ready === null ? null : "host-ready";
+      },
+    });
+    if (available.kind === "host-ready" && ready !== null) return ready;
+    if (available.kind === "timed-out")
+      return {
+        status: unknownSlot ? "incumbent-not-proven-gone" : "not-ready",
+      };
+    start.actuatorRefused = false;
     await startBesideUpdateAttempt(environment, start).catch(() => undefined);
-    if (!start.recoveryClaimed && (await restartWithdrawn(mode.abandonedPath)))
-      return notChecked;
-    if (start.incumbentNotProvenGone)
-      return { status: "incumbent-not-proven-gone", stop: mode.stop };
-    if (
-      !start.started &&
-      (await readWindowsRestartSlot(environment)) === "empty"
-    )
-      return { status: "not-ready" };
-  }
+    if (start.actuatorRefused) {
+      const remaining = mode.admissionDeadlineMs - now();
+      if (remaining > 0)
+        await defaultSupervisorRelaunchWaitDeps.sleep(
+          Math.min(remaining, defaultSupervisorRelaunchWaitDeps.pollIntervalMs),
+        );
+    }
+    // A slot change can invalidate the final fence before the Scheduler call.
+    // Resume observation outside the lock while the admission window is open.
+  } while (start.actuatorRefused && now() < mode.admissionDeadlineMs);
+
+  if (
+    !start.demandIssued &&
+    (await readWindowsRestartSlot(environment)) === "empty"
+  )
+    return { status: "not-ready" };
+
   const readyUntil = mode.admissionDeadlineMs + HOST_START_ADOPTION_MAX_AGE_MS;
   await waitForSupervisorRelaunch(environment, {
     ...defaultSupervisorRelaunchWaitDeps,

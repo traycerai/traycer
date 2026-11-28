@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -1048,9 +1047,9 @@ describe.skipIf(process.platform !== "win32")(
         ? ambientBreakawayForOwnershipTest()
         : "denied";
     if (ambient === "job-free") {
-      it(
-        "continues the owned stop while the parent is still live",
-        async () => {
+      it.each(["complete", "pipe-end", "partial", "late"] as const)(
+        "requires a complete and timely stop frame (%s)",
+        async (frame) => {
           const {
             scheduleFinalizationHelper,
             defaultSpawnImpl,
@@ -1062,15 +1061,20 @@ describe.skipIf(process.platform !== "win32")(
           const parentSource = [
             'const { createConnection } = require("node:net");',
             'const { createInterface } = require("node:readline");',
-            'process.on("message", name => {',
+            'const { uptime } = require("node:os");',
+            'process.on("message", ({name, frame}) => {',
             '  if (name === "exit") return process.exit(0);',
             "  const socket = createConnection(name);",
             '  createInterface({ input: socket }).on("line", line => {',
             '    if (line === "armed") socket.write("stop\\n");',
-            '    if (line === "owned") socket.write("issuing-stop\\n");',
-            '    if (line === "stop-admitted") socket.destroy();',
+            '    if (line !== "owned") return;',
+            '    const stopped = "stopped " + Math.floor(uptime() * 1000);',
+            '    if (frame === "pipe-end") socket.end();',
+            '    if (frame === "partial") socket.end(stopped);',
+            '    if (frame === "complete") socket.write(stopped + "\\n");',
+            '    if (frame === "late") setTimeout(() => socket.write(stopped + "\\n"), 1000);',
             "  });",
-            '  socket.on("error", () => process.exit(1));',
+            '  socket.on("error", () => {});',
             "});",
           ].join("\n");
           const parent = spawn(process.execPath, ["-e", parentSource], {
@@ -1102,8 +1106,15 @@ describe.skipIf(process.platform !== "win32")(
                 if (path.endsWith(".ps1")) {
                   body = body.replace(
                     "  # A late CreateProcess completion",
-                    `  [IO.File]::AppendAllText(${powershellSingleQuoted(startPath)}, ("$Mode parentExited=$($parent.HasExited)" + [Environment]::NewLine))\n  # A late CreateProcess completion`,
+                    `  [IO.File]::AppendAllText(${powershellSingleQuoted(startPath)}, ("$Mode parentExited=$($parent.HasExited)" + [Environment]::NewLine))
+  return $null
+  # A late CreateProcess completion`,
                   );
+                  if (frame === "late")
+                    body = body.replace(
+                      /\$ownedUntil = \(Get-BootMilliseconds\) \+ [0-9]+/u,
+                      "$ownedUntil = (Get-BootMilliseconds) + 250",
+                    );
                 }
                 await defaultWriteImpl(path, body);
               },
@@ -1116,20 +1127,25 @@ describe.skipIf(process.platform !== "win32")(
             const handoff = receipt.restartHandoff;
             if (handoff === undefined)
               throw new Error("Fixture helper did not offer its pipe");
-            parent.send(`\\\\.\\pipe\\${handoff.pipe}`);
-            expect(await waitForFile(receipt.markerPath, 20_000)).toBe(true);
-            expect(readFileSync(startPath, "utf8").trim()).toMatch(
-              /^start [0-9]+ [0-9]+ effect-unknown [A-Za-z0-9_-]+ [A-Za-z0-9_-]+ parentExited=False$/u,
-            );
+            parent.send({ name: `\\\\.\\pipe\\${handoff.pipe}`, frame });
+            if (frame === "complete") {
+              expect(await waitForFile(receipt.markerPath, 20_000)).toBe(true);
+              expect(readFileSync(startPath, "utf8").trim()).toMatch(
+                /^start [0-9]+ [0-9]+ [A-Za-z0-9_-]+ parentExited=False$/u,
+              );
+              expect(
+                JSON.parse(readFileSync(receipt.markerPath, "utf8")),
+              ).toMatchObject({
+                status: "start-only",
+                serviceObservation: { status: "not-observed" },
+              });
+            } else {
+              expect(await waitForFile(startPath, 2_000)).toBe(false);
+              expect(existsSync(receipt.markerPath)).toBe(false);
+            }
             expect(parent.exitCode).toBeNull();
-            parent.send("exit");
+            parent.send({ name: "exit" });
             await exited;
-            expect(
-              JSON.parse(readFileSync(receipt.markerPath, "utf8")),
-            ).toMatchObject({
-              status: "start-only",
-              serviceObservation: { status: "not-ready" },
-            });
           } finally {
             if (parent.exitCode === null) parent.kill();
           }
@@ -1137,84 +1153,59 @@ describe.skipIf(process.platform !== "win32")(
         TEST_TIMEOUT_MS,
       );
     }
-    it(
-      ambient === "job-free"
-        ? "stands down the real helper when the stop ACK is lost with the slot down"
-        : "uses the guarded parent fallback when its job prevents breakaway",
-      async () => {
-        const { copyFileSync } = await import("node:fs");
-        const { captureWindowsCliFixture } =
-          await import("../../__tests__/support/windows-cli-entry-image");
-        const { restartWithPendingCliUpgradeFinalize } =
-          await import("../../commands/host-restart");
-        const { writeCliManifest } =
-          await import("../../manifest/cli-manifest");
-        const { createServiceController, serviceLabelFor } =
-          await import("../../service");
-        const { cliInstallHomeDir } = await import("../../store/paths");
-        const {
-          defaultSpawnImpl,
-          defaultWriteImpl,
-          defaultHelperArmWaitDeps,
-          WINDOWS_HELPER_DID_NOT_ARM,
-        } = await loadHelper();
-        const label = serviceLabelFor("production");
-        const runner = join(workRoot, "fixture-cli.exe");
-        copyFileSync(join(process.cwd(), "dist-sea", "traycer.exe"), runner);
-        mkdirSync(cliInstallHomeDir("production"), { recursive: true });
-        await writeCliManifest("production", {
-          version: "1.4.0",
-          installedAt: new Date().toISOString(),
-          binaryPath: runner,
-          source: "manual",
-          pendingUpgrade: {
-            version: "1.5.0",
-            stagedBinaryPath: join(workRoot, "missing-staged.exe"),
-            stagedAt: new Date().toISOString(),
-            reason: "binary-locked",
-            allowDowngrade: false,
-          },
-        });
-        captureWindowsCliFixture(runner);
-        const issued = join(workRoot, "before-lost-ack.txt");
-        const stop = vi.fn(
-          async (
-            _stopped: (() => void) | undefined,
-            beforeStop: (() => Promise<void>) | undefined,
-          ) => {
-            await beforeStop?.();
-            return { forcedRecycle: false };
-          },
-        );
-        const relaunch = vi.fn(async () => undefined);
-        let markerPath: string | null = null;
-        const restart = restartWithPendingCliUpgradeFinalize(
-          {
-            environment: "production",
-            controller: createServiceController(),
-            label,
-            parentPid: process.pid,
-            platform: "win32",
-            spawnImpl: defaultSpawnImpl,
-            armWait: defaultHelperArmWaitDeps,
-            force: true,
-            writeImpl: async (path, body) => {
-              if (path.endsWith(".ps1")) {
-                markerPath =
-                  /^\$MarkerPath = '([^']+)'/mu.exec(body)?.[1] ?? null;
-                // Lose precisely the boundary ACK, after the helper recorded issuing-stop.
-                body = body.replace(
-                  "$controlWriter.WriteLine('stop-admitted')",
-                  `[IO.File]::WriteAllText(${powershellSingleQuoted(issued)}, 'issued'); throw 'lost-ack fixture'`,
-                );
-              }
-              await defaultWriteImpl(path, body);
+    if (ambient !== "job-free") {
+      it(
+        "uses the guarded parent fallback when its job prevents breakaway",
+        async () => {
+          const { copyFileSync } = await import("node:fs");
+          const { captureWindowsCliFixture } =
+            await import("../../__tests__/support/windows-cli-entry-image");
+          const { restartWithPendingCliUpgradeFinalize } =
+            await import("../../commands/host-restart");
+          const { writeCliManifest } =
+            await import("../../manifest/cli-manifest");
+          const { createServiceController, serviceLabelFor } =
+            await import("../../service");
+          const { cliInstallHomeDir } = await import("../../store/paths");
+          const {
+            defaultSpawnImpl,
+            defaultWriteImpl,
+            defaultHelperArmWaitDeps,
+          } = await loadHelper();
+          const label = serviceLabelFor("production");
+          const runner = join(workRoot, "fixture-cli.exe");
+          copyFileSync(join(process.cwd(), "dist-sea", "traycer.exe"), runner);
+          mkdirSync(cliInstallHomeDir("production"), { recursive: true });
+          await writeCliManifest("production", {
+            version: "1.4.0",
+            installedAt: new Date().toISOString(),
+            binaryPath: runner,
+            source: "manual",
+            pendingUpgrade: {
+              version: "1.5.0",
+              stagedBinaryPath: join(workRoot, "missing-staged.exe"),
+              stagedAt: new Date().toISOString(),
+              reason: "binary-locked",
+              allowDowngrade: false,
             },
-          },
-          { stop, relaunch },
-        );
-        if (ambient !== "job-free") {
-          const result = await restart;
+          });
+          captureWindowsCliFixture(runner);
+          const stop = vi.fn(async () => ({ forcedRecycle: false }));
+          const relaunch = vi.fn(async () => undefined);
+          const result = await restartWithPendingCliUpgradeFinalize(
+            {
+              environment: "production",
+              controller: createServiceController(),
+              label,
+              parentPid: process.pid,
+              platform: "win32",
+              spawnImpl: defaultSpawnImpl,
+              armWait: defaultHelperArmWaitDeps,
+              force: true,
+              writeImpl: defaultWriteImpl,
+            },
+            { stop, relaunch },
+          );
           expect(result.helper).toMatchObject({
             status: "failed",
             refusalReason: "in-job",
@@ -1222,29 +1213,12 @@ describe.skipIf(process.platform !== "win32")(
           expect(stop).toHaveBeenCalledOnce();
           expect(relaunch).toHaveBeenCalledExactlyOnceWith(
             { forcedRecycle: false },
-            true,
+            { supervisor: null, runtime: null },
           );
-          expect(existsSync(issued)).toBe(false);
-          return;
-        }
-        await expect(restart).rejects.toThrow(WINDOWS_HELPER_DID_NOT_ARM);
-        expect(existsSync(issued)).toBe(true);
-        expect(relaunch).not.toHaveBeenCalled();
-        if (markerPath === null)
-          throw new Error("Fixture helper did not expose its receipt path");
-        expect(await waitForFile(markerPath, 20_000)).toBe(true);
-        expect(JSON.parse(readFileSync(markerPath, "utf8"))).toMatchObject({
-          status: "start-only",
-          serviceStartError: null,
-          serviceObservation: { status: "not-checked", stop: "effect-unknown" },
-        });
-        const claims = readdirSync(workRoot).filter((name) =>
-          name.endsWith(".abandoned"),
-        );
-        expect(claims).toHaveLength(1);
-      },
-      TEST_TIMEOUT_MS,
-    );
+        },
+        TEST_TIMEOUT_MS,
+      );
+    }
     it(
       "arms through the real launcher from a temp directory with an apostrophe and non-ASCII characters (or refuses, verified either way against this runner's actual job state)",
       async () => {

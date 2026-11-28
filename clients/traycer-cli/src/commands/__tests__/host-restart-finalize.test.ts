@@ -54,6 +54,8 @@ const windowsHandoff = vi.hoisted(() => ({
   waitingForDemand: false,
   evidenceUnreadable: false,
   gonePids: [] as number[],
+  delayAtRecoveryEdge: false,
+  monotonicOffsetMs: 0,
 }));
 const fsMocks = vi.hoisted(() => ({
   failHelperPreparation: false,
@@ -77,7 +79,11 @@ vi.mock("../../store/paths", async (importOriginal) => {
 });
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
+  return {
+    ...actual,
+    homedir: () => osHome.current || actual.tmpdir(),
+    uptime: () => actual.uptime() + windowsHandoff.monotonicOffsetMs / 1000,
+  };
 });
 vi.mock("../../config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config")>();
@@ -108,7 +114,10 @@ vi.mock("../../host/update-mutation", async (importOriginal) => {
     startHostServiceWithAttempt: async (
       ...args: Parameters<typeof actual.startHostServiceWithAttempt>
     ) => {
-      await args[3].beforeWindowsRecoveryRun?.();
+      if (windowsHandoff.delayAtRecoveryEdge)
+        windowsHandoff.monotonicOffsetMs = 11_000;
+      if (args[3].canRunWindowsRecovery?.() === false)
+        throw new Error("The fixture recovery edge refused to run");
       windowsHandoff.serviceStartCalls += 1;
       windowsHandoff.hostRunning = true;
       windowsHandoff.serviceCalls.push("start");
@@ -286,6 +295,8 @@ beforeEach(async () => {
   windowsHandoff.waitingForDemand = false;
   windowsHandoff.evidenceUnreadable = false;
   windowsHandoff.gonePids = [];
+  windowsHandoff.delayAtRecoveryEdge = false;
+  windowsHandoff.monotonicOffsetMs = 0;
   signingKey = createFeedSigningKey();
   previousTrustedKeys = config.hostTrustedPubkeys;
   previousEnvironment = config.environment;
@@ -610,9 +621,9 @@ function testActuators(
       begin: async () => {
         events?.push("owner-armed");
       },
-      issuingStop: async () => undefined,
-      stopped: () => {
+      stopped: async () => {
         events?.push("stop-reported");
+        return true;
       },
       close: () => undefined,
     }),
@@ -935,34 +946,22 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     {
       label: "supervisor still alive while a different child serves",
       gone: [99001],
-      stop: "effect-unknown",
       live: true,
       answers: [],
-      result: { status: "incumbent-not-proven-gone", stop: "effect-unknown" },
-      starts: 0,
-    },
-    {
-      label: "stop refused before mutation",
-      gone: [],
-      stop: "not-issued",
-      live: true,
-      answers: [],
-      result: { status: "incumbent-not-proven-gone", stop: "not-issued" },
+      result: { status: "incumbent-not-proven-gone" },
       starts: 0,
     },
     {
       label: "fresh runtime identity evidence unreadable",
       gone: [99001, 99004],
-      stop: "stopped",
       live: false,
       answers: [],
-      result: { status: "incumbent-not-proven-gone", stop: "stopped" },
+      result: { status: "incumbent-not-proven-gone" },
       starts: 0,
     },
     {
       label: "successor already answering",
       gone: [99001, 99004],
-      stop: "effect-unknown",
       live: true,
       answers: [200],
       result: {
@@ -973,9 +972,20 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       starts: 0,
     },
     {
+      label: "transient successor exits without ever answering ready",
+      gone: [99001, 99004],
+      live: true,
+      answers: [503, 200],
+      result: {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.4.0",
+        pidRecordCurrentBeforeAndAfter: true,
+      },
+      starts: 1,
+    },
+    {
       label: "503 then ready after one guarded start",
       gone: [99001, 99004],
-      stop: "stopped",
       live: false,
       answers: [503, 200],
       result: {
@@ -986,9 +996,16 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       starts: 1,
     },
     {
+      label: "admission expires after observation and before the actuator",
+      gone: [99001, 99004],
+      live: false,
+      answers: [],
+      result: { status: "not-ready" },
+      starts: 0,
+    },
+    {
       label: "503 at deadline",
       gone: [99001, 99004],
-      stop: "stopped",
       live: false,
       answers: [503],
       result: { status: "not-ready" },
@@ -997,7 +1014,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     {
       label: "the responding process is replaced mid-probe",
       gone: [99001, 99004],
-      stop: "stopped",
       live: false,
       answers: [200],
       result: { status: "not-ready" },
@@ -1005,13 +1021,15 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     },
   ])(
     "reports the Windows recovery observation for $label",
-    async ({ label, gone, live, stop, answers, result, starts }) => {
+    async ({ label, gone, live, answers, result, starts }) => {
       Object.defineProperty(process, "platform", { value: "win32" });
       const { buildCliFinalizeUpgradeCommand } =
         await import("../cli-finalize-upgrade");
       windowsHandoff.gonePids = gone;
       windowsHandoff.hostRunning = live;
-      windowsHandoff.waitingForDemand = !live;
+      windowsHandoff.waitingForDemand = true;
+      windowsHandoff.delayAtRecoveryEdge =
+        label === "admission expires after observation and before the actuator";
       windowsHandoff.evidenceUnreadable =
         label === "fresh runtime identity evidence unreadable";
       const statuses: number[] = [];
@@ -1021,6 +1039,12 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           const status =
             answers[Math.min(statuses.length, answers.length - 1)] ?? 503;
           statuses.push(status);
+          if (
+            label ===
+              "transient successor exits without ever answering ready" &&
+            status === 503
+          )
+            windowsHandoff.hostRunning = false;
           if (label === "the responding process is replaced mid-probe")
             windowsHandoff.currentProcess = false;
           response.writeHead(status, { "content-type": "application/json" });
@@ -1041,9 +1065,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       if (originalStdin === undefined)
         throw new Error("The stdin property is missing");
       Object.defineProperty(process, "stdin", {
-        value: Readable.from([
-          `start ${now + 10_000} ${now} ${stop} ${frame} ${Buffer.from(join(workHome, ".abandoned")).toString("base64url")}\n`,
-        ]),
+        value: Readable.from([`start ${now + 10_000} ${now} ${frame}\n`]),
       });
       try {
         const outcome = await buildCliFinalizeUpgradeCommand({
@@ -1624,7 +1646,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   it("hands the Windows relaunch to the armed helper without reporting it restored", async () => {
     const run = await runWindowsStillLocked("armed");
     expect(run.calls.calls).toEqual(["stopForRestart"]);
-    expect(run.result?.serviceRestore).toBeNull();
     expect(run.result?.helper).not.toBeNull();
     expect(run.result?.helper?.status).toBe("armed");
     expect(run.result?.helper?.helperPid).toBe(99001);
@@ -1716,7 +1737,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       expect(run.calls.calls).toEqual(["stopForRestart"]);
       expect(run.result).toMatchObject({
         helperArmed: true,
-        serviceRestore: null,
         swapCommitted: fault === "commit-blocked" ? null : false,
       });
       expect(run.writeCalls[1]?.path).toMatch(/\.committed$/u);
