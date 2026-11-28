@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
@@ -9,6 +17,7 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import { Button } from "@/components/ui/button";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
@@ -212,9 +221,8 @@ export function TaskList(): ReactNode {
           <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
         )}
         <LoadMoreSentinel
-          enabled={
-            tasksQuery.hasNextPage ? !tasksQuery.isFetchingNextPage : false
-          }
+          cursor={tasksQuery.hasNextPage ? tasksQuery.nextCursor : null}
+          fetching={tasksQuery.isFetchingNextPage}
           onLoadMore={tasksQuery.fetchNextPage}
         />
       </div>
@@ -421,24 +429,68 @@ function Row(props: {
   );
 }
 
+/**
+ * Loads the next page while the end of the list is in view. Each cursor is
+ * requested once: a page that fails leaves the same cursor, which then waits
+ * for the person's Retry instead of being requested again.
+ */
 function LoadMoreSentinel(props: {
-  readonly enabled: boolean;
+  /** The next page's cursor, or `null` when no next page may load. */
+  readonly cursor: string | null;
+  readonly fetching: boolean;
   readonly onLoadMore: () => void;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
-  const { enabled, onLoadMore } = props;
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const [attempted, setAttempted] = useState<string | null>(null);
+  const { cursor, fetching, onLoadMore } = props;
+  const loadInView = useEffectEvent((inView: boolean) => {
+    if (!inView || cursor === null || fetching || cursor === attempted) return;
+    setAttempted(cursor);
+    onLoadMore();
+  });
   useEffect(() => {
     const node = ref.current;
-    if (node === null || !enabled) return undefined;
+    if (node === null) return undefined;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) onLoadMore();
+      loadInView(entries.some((entry) => entry.isIntersecting));
     });
     observer.observe(node);
+    observerRef.current = observer;
     return () => {
       observer.disconnect();
+      observerRef.current = null;
     };
-  }, [enabled, onLoadMore]);
-  return <div ref={ref} aria-hidden className="h-px w-full" />;
+  }, []);
+  // A page that lands while the end stays in view never crosses the edge, so
+  // the observer is asked again for where the end is now.
+  useEffect(() => {
+    const node = ref.current;
+    const observer = observerRef.current;
+    if (node === null || observer === null || fetching || cursor === null) {
+      return;
+    }
+    observer.unobserve(node);
+    observer.observe(node);
+  }, [cursor, fetching]);
+  const failed = cursor !== null && !fetching && cursor === attempted;
+  return (
+    <div ref={ref} className="flex min-h-px w-full flex-col">
+      {failed ? (
+        <p className="flex items-center gap-1.5 px-2 py-1 text-ui-xs text-muted-foreground">
+          Couldn't load more tasks.
+          <Button
+            type="button"
+            variant="link"
+            size="inline-xs"
+            onClick={onLoadMore}
+          >
+            Retry
+          </Button>
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function listRows(
