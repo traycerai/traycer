@@ -788,6 +788,7 @@ function NewConversationModalDialog(props: {
   // closed-picker leader digits are swallowed here instead of switching the
   // tabs behind the modal, and the picker's own scope layers on top when open.
   useLeaderScopeAbsorber(open, LEADER_SCOPE_NEW_CONVERSATION_MODAL);
+  const greetsNewBot = useNewBotConversationGreeting() !== null;
   // The composer's @/slash picker (see `ComposerMenu`) is a plain portalled
   // floating menu, not a Radix dismissable layer, so Radix can't coordinate
   // Escape with it. Radix's escape listener runs first (document, capture) and
@@ -855,7 +856,9 @@ function NewConversationModalDialog(props: {
             <XIcon className="size-3.5" />
           </Button>
         </DialogClose>
-        <DialogTitle className="sr-only">New agent</DialogTitle>
+        <DialogTitle className="sr-only">
+          {greetsNewBot ? NEW_BOT_TITLE : "New agent"}
+        </DialogTitle>
         {open ? (
           <div
             ref={attachBody}
@@ -869,6 +872,9 @@ function NewConversationModalDialog(props: {
 }
 
 const NEW_BOT_NEEDS_ANSWER = "Answer the greeting to start this bot.";
+
+/** What the dialog is called while a task's "new bot" greets in it. */
+const NEW_BOT_TITLE = "New bot";
 
 function newConversationComposerMode(
   greetsNewBot: boolean,
@@ -887,10 +893,11 @@ function newConversationSwitcher(
 export function NewConversationModalHeader(props: {
   readonly switcher: ReactNode;
 }) {
+  const greetsNewBot = useNewBotConversationGreeting() !== null;
   return (
     <div className="flex min-w-0 flex-col items-start gap-2">
       <span className="text-sm font-medium text-foreground">
-        Start a new agent
+        {greetsNewBot ? NEW_BOT_TITLE : "Start a new agent"}
       </span>
       {props.switcher}
     </div>
