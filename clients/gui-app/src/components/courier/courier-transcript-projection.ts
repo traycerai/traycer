@@ -23,8 +23,9 @@ export interface CourierTranscriptInput {
   readonly judgingApprovalIds: ReadonlySet<string>;
   /**
    * Whether the bot is working now: a turn running, or a message waiting to
-   * start one. The last exchange keeps its last text back until it stops, so
-   * a text that a following turn sends to the person is never drawn first.
+   * start one. The last exchange keeps its last text back until it stops or
+   * waits on the person, so a text that a following turn sends to the person
+   * is never drawn first.
    */
   readonly working: boolean;
 }
@@ -38,8 +39,9 @@ export interface CourierTranscriptInput {
  * - each send the agent addressed to the person that finished cleanly, as a
  *   text segment under the send's own segment id;
  * - in an exchange (a person's message and everything up to their next one)
- *   with no such send, once it has settled and the bot has stopped, the last
- *   plain text of a turn the person or another agent started, so a chat
+ *   with no such send, once the bot has stopped or waits on the person's
+ *   answer, the last plain text of a turn the person or another agent
+ *   started, so a chat
  *   whose agent never addressed the person still reads as a conversation. A
  *   turn Traycer's own message started answers Traycer, not the person;
  * - before each question or approval the person sees, waiting or settled,
@@ -226,11 +228,12 @@ function exchangesOf(messages: ReadonlyArray<ChatMessage>): {
 }
 
 /**
- * An exchange's last plain text, once it has settled with no clean send to
- * the person and the bot is not working on it: the text of a turn the person
- * or another agent started, under that turn's key. `null` while any of it
- * still runs or waits on the person, so working notes never flash up as a
- * reply that a later send replaces.
+ * An exchange's last plain text, once it has no clean send to the person and
+ * the bot is not working on it, or waits on the person's answer to a question
+ * or an approval in it: the text of a turn the person or another agent
+ * started, under that turn's key. `null` while any of it still runs and waits
+ * on nobody, so working notes never flash up as a reply that a later send
+ * replaces.
  */
 function lastTextOf(
   rows: ReadonlyArray<ChatMessage>,
@@ -240,15 +243,16 @@ function lastTextOf(
     readonly working: boolean;
   },
 ): { readonly id: string; readonly turnKey: string } | null {
-  if (input.working) return null;
+  const paused = rows.some((row) =>
+    row.segments.some((segment) => waitsOnPerson(segment, input.judging)),
+  );
+  if (input.working && !paused) return null;
   let last: { readonly id: string; readonly turnKey: string } | null = null;
   for (const row of rows) {
-    if (row.runState !== null) return null;
+    if (row.runState !== null && !paused) return null;
     const turnKey = turnKeyOf(row);
     for (const segment of row.segments) {
-      if (waitsOnPerson(segment, input.judging) || isCleanPersonSend(segment)) {
-        return null;
-      }
+      if (isCleanPersonSend(segment)) return null;
       if (isPlainText(segment) && !input.startedByTraycer.has(turnKey)) {
         last = { id: segment.id, turnKey };
       }
