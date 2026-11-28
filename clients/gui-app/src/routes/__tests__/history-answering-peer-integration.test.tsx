@@ -2151,11 +2151,13 @@ describe("History routes its loader, hook, and retained pages through one answer
   });
 
   it.each([
-    ["E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
-    ["E_WRITE_NOT_STARTED", false],
+    ["spec", "E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
+    ["spec", "E_WRITE_NOT_STARTED", false],
+    ["canvas", "E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
+    ["canvas", "E_WRITE_NOT_STARTED", false],
   ] as const)(
-    "keeps artifact create %s on its wire answer path for the pool session",
-    async (code, unknown) => {
+    "keeps pool %s artifact create on its exact %s answer path",
+    async (artifactType, code, unknown) => {
       const requestId = `pool-artifact-create-${code}`;
       const messenger = new MockHostMessenger({
         registry: hostRpcRegistry,
@@ -2212,7 +2214,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       const variables = {
         epicId: "pool-create-epic",
         parentId: null,
-        artifactType: "spec",
+        artifactType,
         title: "Pool-created artifact",
       } satisfies CreateArtifactRequest;
 
@@ -2249,7 +2251,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         expect(error).toHaveBeenCalledWith("Couldn't create artifact.");
       expect(track).not.toHaveBeenCalledWith(
         AnalyticsEvent.ArtifactCreated,
-        expect.objectContaining({ kind: "spec" }),
+        expect.objectContaining({ kind: artifactType }),
       );
     },
   );
