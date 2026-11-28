@@ -25,6 +25,7 @@ import {
 export function courierThreadSummary(
   messages: ReadonlyArray<ChatMessage>,
   judgingApprovalIds: ReadonlySet<string>,
+  working: boolean,
   complete: boolean,
 ): CourierThreadSummary {
   let count = 0;
@@ -32,6 +33,7 @@ export function courierThreadSummary(
   for (const row of projectCourierTranscript({
     messages,
     judgingApprovalIds,
+    working,
   })) {
     if (row.role === "user") {
       count += 1;
@@ -67,10 +69,12 @@ export function usePublishCourierThreadSummary(input: {
   readonly loaded: boolean;
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly judgingApprovalIds: ReadonlySet<string>;
+  readonly working: boolean;
   /** `null` off the windowed line, where `messages` is the whole transcript. */
   readonly transcriptWindow: TranscriptWindow | null;
 }): void {
-  const { loaded, messages, judgingApprovalIds, transcriptWindow } = input;
+  const { loaded, messages, judgingApprovalIds, working, transcriptWindow } =
+    input;
   const hostId = input.key?.hostId ?? null;
   const chatId = input.key?.chatId ?? null;
   useEffect(() => {
@@ -81,8 +85,17 @@ export function usePublishCourierThreadSummary(input: {
       courierThreadSummary(
         messages,
         judgingApprovalIds,
+        working,
         transcriptWindow === null || unhydratedRowCount(transcriptWindow) === 0,
       ),
     );
-  }, [chatId, hostId, judgingApprovalIds, loaded, messages, transcriptWindow]);
+  }, [
+    chatId,
+    hostId,
+    judgingApprovalIds,
+    loaded,
+    messages,
+    transcriptWindow,
+    working,
+  ]);
 }

@@ -192,6 +192,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import {
   useCourierJudgingApprovals,
   useCourierSkin,
+  useCourierWorking,
 } from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
@@ -2242,17 +2243,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // ordinal, so the window and its hydration do not move.
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
+  const courierWorking = useCourierWorking();
   const listRows = useMemo(
     () =>
       transcriptListRows({
         window: transcriptWindow,
         rendered: courierSkin
-          ? projectCourierTranscript({ messages, judgingApprovalIds })
+          ? projectCourierTranscript({
+              messages,
+              judgingApprovalIds,
+              working: courierWorking,
+            })
           : messages,
         splitLongTurns,
       }),
     [
       courierSkin,
+      courierWorking,
       judgingApprovalIds,
       splitLongTurns,
       transcriptWindow,

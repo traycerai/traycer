@@ -7,6 +7,7 @@ import { CourierThreadHeader } from "@/components/courier/courier-thread-header"
 import {
   CourierJudgingApprovalsContext,
   CourierSkinContext,
+  CourierWorkingContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import {
@@ -1429,6 +1430,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     () => new Set(judgingApprovalIdList),
     [judgingApprovalIdList],
   );
+  const courierWorking = useStore(
+    viewHandle.store,
+    (s) => chatActivityIndicator(s) === "turn",
+  );
   const hostId = useTabHostId();
   // Chat image byte reads are scoped here, once per tile, rather than per
   // rendered image: resolving the routed client is a directory-query
@@ -2100,49 +2105,51 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                     value={queuePauseReasonSupport}
                   >
                     <CourierJudgingApprovalsContext value={judgingApprovalIds}>
-                      <ChatSessionMessagesSurface
-                        snapshotLoaded={view.snapshotLoaded}
-                        thinkingTokensSource={view.handle.store}
-                        connectionStatus={view.connectionStatus}
-                        fatalClose={view.fatalClose}
-                        preSnapshotRetries={view.preSnapshotRetries}
-                        preSnapshotReloadStartedAt={
-                          view.preSnapshotReloadStartedAt
-                        }
-                        onRetry={view.onChatRetryFromUser}
-                        preContent={view.preContent}
-                        restoreContext={view.restoreContext}
-                        node={view.node}
-                        taskTitle={view.taskTitle}
-                        epicId={view.currentEpicId}
-                        viewTabId={view.viewTabId}
-                        tabHostId={view.tabHostId}
-                        workspaceRoots={view.linkResolutionRoots}
-                        messages={view.messages}
-                        activeTurnId={view.activeTurnId}
-                        transcriptWindow={view.transcriptWindow}
-                        onVisibleOrdinalRangeChange={
-                          onVisibleOrdinalRangeChange
-                        }
-                        onFindReadOrdinalChange={onFindReadOrdinalChange}
-                        baselineEpoch={view.transcriptBaselineEpoch}
-                        hydrationSequence={view.transcriptHydrationSequence}
-                        coldRewrittenMessageIds={view.coldRewrittenMessageIds}
-                        backgroundItems={view.lower.backgroundItems}
-                        scrollRequest={backgroundScrollRequest}
-                        onScrollRequestSettled={onScrollRequestSettled}
-                        surfaceVisible={view.surfaceVisible}
-                        systemOverlayActive={systemOverlayActive}
-                        getMessageActions={view.getMessageActions}
-                        nextStepActions={view.nextStepActions}
-                        planActions={view.planActions}
-                        composerOverlayHeight={
-                          lowerSurfacesElement === null
-                            ? 0
-                            : lowerSurfacesHeight
-                        }
-                        subagentDrillIn={subagentDrillIn}
-                      />
+                      <CourierWorkingContext value={courierWorking}>
+                        <ChatSessionMessagesSurface
+                          snapshotLoaded={view.snapshotLoaded}
+                          thinkingTokensSource={view.handle.store}
+                          connectionStatus={view.connectionStatus}
+                          fatalClose={view.fatalClose}
+                          preSnapshotRetries={view.preSnapshotRetries}
+                          preSnapshotReloadStartedAt={
+                            view.preSnapshotReloadStartedAt
+                          }
+                          onRetry={view.onChatRetryFromUser}
+                          preContent={view.preContent}
+                          restoreContext={view.restoreContext}
+                          node={view.node}
+                          taskTitle={view.taskTitle}
+                          epicId={view.currentEpicId}
+                          viewTabId={view.viewTabId}
+                          tabHostId={view.tabHostId}
+                          workspaceRoots={view.linkResolutionRoots}
+                          messages={view.messages}
+                          activeTurnId={view.activeTurnId}
+                          transcriptWindow={view.transcriptWindow}
+                          onVisibleOrdinalRangeChange={
+                            onVisibleOrdinalRangeChange
+                          }
+                          onFindReadOrdinalChange={onFindReadOrdinalChange}
+                          baselineEpoch={view.transcriptBaselineEpoch}
+                          hydrationSequence={view.transcriptHydrationSequence}
+                          coldRewrittenMessageIds={view.coldRewrittenMessageIds}
+                          backgroundItems={view.lower.backgroundItems}
+                          scrollRequest={backgroundScrollRequest}
+                          onScrollRequestSettled={onScrollRequestSettled}
+                          surfaceVisible={view.surfaceVisible}
+                          systemOverlayActive={systemOverlayActive}
+                          getMessageActions={view.getMessageActions}
+                          nextStepActions={view.nextStepActions}
+                          planActions={view.planActions}
+                          composerOverlayHeight={
+                            lowerSurfacesElement === null
+                              ? 0
+                              : lowerSurfacesHeight
+                          }
+                          subagentDrillIn={subagentDrillIn}
+                        />
+                      </CourierWorkingContext>
                     </CourierJudgingApprovalsContext>
                   </TranscriptQueuePauseReasonSupportContext>
                   {/*

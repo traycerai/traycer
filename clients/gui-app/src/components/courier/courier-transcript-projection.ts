@@ -1,3 +1,4 @@
+import { isReservedAgentId } from "@traycer/protocol/host/agent/roles";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   assistantRowTurnKey,
@@ -20,6 +21,12 @@ export interface CourierTranscriptInput {
    * working, not waiting on them.
    */
   readonly judgingApprovalIds: ReadonlySet<string>;
+  /**
+   * Whether the bot is working now: a turn running, or a message waiting to
+   * start one. The last exchange keeps its last text back until it stops, so
+   * a text that a following turn sends to the person is never drawn first.
+   */
+  readonly working: boolean;
 }
 
 /**
@@ -30,9 +37,11 @@ export interface CourierTranscriptInput {
  * - the person's own messages, as written;
  * - each send the agent addressed to the person that finished cleanly, as a
  *   text segment under the send's own segment id;
- * - in a settled turn with no such send, the turn's last plain text, so a
- *   chat whose agent never addressed the person still reads as a
- *   conversation;
+ * - in an exchange (a person's message and everything up to their next one)
+ *   with no such send, once it has settled and the bot has stopped, the last
+ *   plain text of a turn the person or another agent started, so a chat
+ *   whose agent never addressed the person still reads as a conversation. A
+ *   turn Traycer's own message started answers Traycer, not the person;
  * - before each question or approval the person sees, waiting or settled,
  *   the last plain text since the one before it, when nothing in between was
  *   a send to them: the bot's reason stays with the card and the answer;
@@ -67,7 +76,7 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   input,
 ) => {
   const judging = input.judgingApprovalIds;
-  const keptByTurn = keptTextsByTurn(input.messages, judging);
+  const keptByTurn = keptTextsByTurn(input.messages, judging, input.working);
   const projected: ChatMessage[] = [];
   for (const row of input.messages) {
     const kept = keptByTurn.get(turnKeyOf(row)) ?? NO_KEPT_TEXTS;
@@ -133,10 +142,15 @@ function turnKeyOf(row: ChatMessage): string {
   return row.turnId ?? assistantRowTurnKey(row.id) ?? row.id;
 }
 
-/** The plain texts each assistant turn keeps, by {@link turnKeyOf}. */
+/**
+ * The plain texts each assistant turn keeps, by {@link turnKeyOf}: its
+ * reasons for the person's requests, and the last text of an exchange that
+ * sent the person nothing, under the turn that wrote it.
+ */
 function keptTextsByTurn(
   messages: ReadonlyArray<ChatMessage>,
   judging: ReadonlySet<string>,
+  working: boolean,
 ): ReadonlyMap<string, KeptTexts> {
   const turns = new Map<string, ChatMessage[]>();
   for (const row of messages) {
@@ -146,17 +160,101 @@ function keptTextsByTurn(
     if (rows === undefined) turns.set(key, [row]);
     else rows.push(row);
   }
-  const kept = new Map<string, KeptTexts>();
+  const ids = new Map<string, string[]>();
   for (const [key, rows] of turns) {
-    const ids = keptTextIdsOf(rows, judging);
-    kept.set(
-      key,
-      ids.length === 0
-        ? NO_KEPT_TEXTS
-        : { ids: new Set(ids), key: ids.join("\n") },
-    );
+    const reasons = reasonTextIdsOf(rows, judging);
+    if (reasons.length > 0) ids.set(key, reasons);
+  }
+  const { exchanges, startedByTraycer } = exchangesOf(messages);
+  exchanges.forEach((rows, index) => {
+    const last = lastTextOf(rows, {
+      judging,
+      startedByTraycer,
+      working: working && index === exchanges.length - 1,
+    });
+    if (last === null) return;
+    const turnIds = ids.get(last.turnKey);
+    if (turnIds === undefined) ids.set(last.turnKey, [last.id]);
+    else if (!turnIds.includes(last.id)) turnIds.push(last.id);
+  });
+  const kept = new Map<string, KeptTexts>();
+  for (const [key, turnIds] of ids) {
+    kept.set(key, { ids: new Set(turnIds), key: turnIds.join("\n") });
   }
   return kept;
+}
+
+/**
+ * The conversation's exchanges in order, each the assistant rows from one of
+ * the person's messages up to their next, with the turns a message from
+ * Traycer itself started (`isReservedAgentId`), such as its reminder at the
+ * end of a turn that sent the person nothing. A turn a steer split runs on
+ * across the person's message, so the exchanges it spans are one.
+ */
+function exchangesOf(messages: ReadonlyArray<ChatMessage>): {
+  readonly exchanges: ReadonlyArray<ReadonlyArray<ChatMessage>>;
+  readonly startedByTraycer: ReadonlySet<string>;
+} {
+  const exchanges: ChatMessage[][] = [[]];
+  const exchangeOfTurn = new Map<string, number>();
+  const startedByTraycer = new Set<string>();
+  let lastUserRow: ChatMessage | null = null;
+  for (const row of messages) {
+    if (row.role === "user") {
+      lastUserRow = row;
+      if (row.agentSenderInfo === null) exchanges.push([]);
+      continue;
+    }
+    if (row.role !== "assistant") continue;
+    const key = turnKeyOf(row);
+    const first = exchangeOfTurn.get(key);
+    if (first === undefined) {
+      exchangeOfTurn.set(key, exchanges.length - 1);
+      const sender = lastUserRow?.agentSenderInfo ?? null;
+      if (sender !== null && isReservedAgentId(sender.agentId)) {
+        startedByTraycer.add(key);
+      }
+    } else if (first < exchanges.length - 1) {
+      exchanges[first].push(...exchanges.splice(first + 1).flat());
+      for (const [turn, index] of exchangeOfTurn) {
+        if (index > first) exchangeOfTurn.set(turn, first);
+      }
+    }
+    exchanges[exchanges.length - 1].push(row);
+  }
+  return { exchanges, startedByTraycer };
+}
+
+/**
+ * An exchange's last plain text, once it has settled with no clean send to
+ * the person and the bot is not working on it: the text of a turn the person
+ * or another agent started, under that turn's key. `null` while any of it
+ * still runs or waits on the person, so working notes never flash up as a
+ * reply that a later send replaces.
+ */
+function lastTextOf(
+  rows: ReadonlyArray<ChatMessage>,
+  input: {
+    readonly judging: ReadonlySet<string>;
+    readonly startedByTraycer: ReadonlySet<string>;
+    readonly working: boolean;
+  },
+): { readonly id: string; readonly turnKey: string } | null {
+  if (input.working) return null;
+  let last: { readonly id: string; readonly turnKey: string } | null = null;
+  for (const row of rows) {
+    if (row.runState !== null) return null;
+    const turnKey = turnKeyOf(row);
+    for (const segment of row.segments) {
+      if (waitsOnPerson(segment, input.judging) || isCleanPersonSend(segment)) {
+        return null;
+      }
+      if (isPlainText(segment) && !input.startedByTraycer.has(turnKey)) {
+        last = { id: segment.id, turnKey };
+      }
+    }
+  }
+  return last;
 }
 
 /** Top-level only: a subagent's send never reaches the person. */
@@ -200,24 +298,17 @@ function projectRow(
 }
 
 /**
- * The texts that speak for a turn, in order:
- *
- * - before each question or approval the person sees, the bot's reason for
- *   it: the last plain text since the request before it, unless the turn
- *   sent the person a message in between, which already says why. It stays
- *   once the person has answered, so the settled card and the answer keep
- *   their context;
- * - once the turn has settled with no clean send to the person, its last
- *   plain text across all its rows.
- *
- * A turn still working has no last text, so its working notes never flash up
- * as a reply that a later send replaces. An approval still with the judge is
- * not a request to the person and is passed over.
+ * A turn's reasons, in order: before each question or approval the person
+ * sees, the last plain text since the request before it, unless the turn
+ * sent the person a message in between, which already says why. It stays
+ * once the person has answered, so the settled card and the answer keep
+ * their context. An approval still with the judge is not a request to the
+ * person and is passed over.
  */
-function keptTextIdsOf(
+function reasonTextIdsOf(
   rows: ReadonlyArray<ChatMessage>,
   judging: ReadonlySet<string>,
-): ReadonlyArray<string> {
+): string[] {
   const segments = rows.flatMap((row) => row.segments);
   const kept: string[] = [];
   let since = 0;
@@ -227,12 +318,6 @@ function keptTextIdsOf(
     if (reason !== null) kept.push(reason);
     since = index + 1;
   }
-  const settled =
-    !segments.some((segment) => waitsOnPerson(segment, judging)) &&
-    rows.every((row) => row.runState === null) &&
-    !segments.some(isCleanPersonSend);
-  const last = settled ? segments.findLast(isPlainText) : undefined;
-  if (last !== undefined && !kept.includes(last.id)) kept.push(last.id);
   return kept;
 }
 

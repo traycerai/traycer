@@ -27,3 +27,13 @@ export const CourierJudgingApprovalsContext =
 export function useCourierJudgingApprovals(): ReadonlySet<string> {
   return useContext(CourierJudgingApprovalsContext);
 }
+
+/**
+ * Whether the bot of the conversation below is working: a turn running, or a
+ * message queued to start one.
+ */
+export const CourierWorkingContext = createContext(false);
+
+export function useCourierWorking(): boolean {
+  return useContext(CourierWorkingContext);
+}

@@ -1,7 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
-import { useCourierJudgingApprovals } from "@/components/courier/courier-skin-context";
+import {
+  useCourierJudgingApprovals,
+  useCourierWorking,
+} from "@/components/courier/courier-skin-context";
 import { usePublishCourierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
@@ -37,11 +40,13 @@ export function CourierConversationScope(props: {
     [chatId, isThread, threadHostId],
   );
   const judgingApprovalIds = useCourierJudgingApprovals();
+  const working = useCourierWorking();
   usePublishCourierThreadSummary({
     key: summaryKey,
     loaded: props.loaded,
     messages: props.messages,
     judgingApprovalIds,
+    working,
     transcriptWindow,
   });
   const hasMessages = courierHasMessages(props.messages, transcriptWindow);
