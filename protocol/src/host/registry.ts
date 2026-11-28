@@ -1,3 +1,4 @@
+import { epicSkillsListV10, epicSkillsReadV10, epicSkillsWriteV10, epicSkillsRemoveV10 } from "./epic/skills";
 import { epicSetTaskKindV10, epicSetTaskStatusLineV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -9168,6 +9169,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.skills.list": { degrade: { kind: "unsupported" }, 1: { latestMinor: 0, versions: { 0: { contract: epicSkillsListV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} } },
+  "epic.skills.read": { degrade: { kind: "unsupported" }, 1: { latestMinor: 0, versions: { 0: { contract: epicSkillsReadV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} } },
+  "epic.skills.write": { degrade: { kind: "unsupported" }, 1: { latestMinor: 0, versions: { 0: { contract: epicSkillsWriteV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} } },
+  "epic.skills.remove": { degrade: { kind: "unsupported" }, 1: { latestMinor: 0, versions: { 0: { contract: epicSkillsRemoveV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} } },
   "epic.setTaskKind": {
     degrade: { kind: "unsupported" },
     1: {
