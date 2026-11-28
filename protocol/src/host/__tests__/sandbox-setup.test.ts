@@ -19,6 +19,7 @@ import {
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { runtimeEventSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -33,28 +34,57 @@ import {
   sandboxSetupTaskStartedEventSchema,
 } from "@traycer/protocol/persistence/epic/chat-events";
 import {
+  contentBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallSandboxSetupProposalStampSchema,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import { z } from "zod";
 import {
   desktop154SandboxSetupCatalog,
+  sandboxSetupBaseVersionId,
+  sandboxSetupChatId,
   sandboxSetupEnvironmentId,
   sandboxSetupOfferCards,
   sandboxSetupProposalStamp,
-  sandboxSetupProposeToolCall,
+  sandboxSetupProposeToolCallCompleted,
+  sandboxSetupProposeToolCallStarted,
   sandboxSetupRecordTaskStartedRequest,
   sandboxSetupRepository,
   sandboxSetupTaskFrames,
   sandboxSetupTaskStartedEvent,
   sandboxSetupTaskSubscribeOpen,
+  sandboxSetupSetupEpicId,
   sandboxSetupVersionId,
   sandboxSetupOfferCardSchemaPreOriginChat,
 } from "./__fixtures__/sandbox-setup";
 
 const CHAT_V147 = { major: 1, minor: 47 } as const;
 const CHAT_V148 = { major: 1, minor: 48 } as const;
+
+function accumulatedProposalCall() {
+  const startedEvent = runtimeEventSchema.parse(
+    sandboxSetupProposeToolCallStarted,
+  );
+  const completedEvent = runtimeEventSchema.parse(
+    sandboxSetupProposeToolCallCompleted,
+  );
+  if (
+    startedEvent.type !== "tool_call.started" ||
+    completedEvent.type !== "tool_call.completed"
+  ) {
+    throw new Error("expected Propose lifecycle events");
+  }
+  const startedBlocks = accumulateEvent([], startedEvent);
+  const completedBlocks = accumulateEvent(startedBlocks, completedEvent);
+  const call = completedBlocks.find((block) => block.type === "tool_call");
+  if (call?.type !== "tool_call") {
+    throw new Error("expected the Propose tool call");
+  }
+  return { startedEvent, startedBlocks, call };
+}
 
 describe("sandbox setup task subscription", () => {
   it("parses task-only opens, unavailable state, offer cards, and tool switches", () => {
@@ -103,6 +133,7 @@ describe("sandbox setup task subscription", () => {
 
   it("keeps originChatId optional for unlinked cards and old peers", () => {
     const linked = sandboxSetupOfferCards.linked;
+    const originOnly = sandboxSetupOfferCards.originOnly;
     const unlinked = sandboxSetupOfferCards.unlinked;
 
     expect(
@@ -127,6 +158,17 @@ describe("sandbox setup task subscription", () => {
       hasBinaryPayload: false,
       state: { cards: [unlinked], toolSwitches: [] },
     });
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [originOnly], toolSwitches: [] },
+      }),
+    ).toEqual({
+      kind: "task",
+      hasBinaryPayload: false,
+      state: { cards: [originOnly], toolSwitches: [] },
+    });
     expect(sandboxSetupOfferCardSchemaPreOriginChat.parse(linked)).toEqual(
       unlinked,
     );
@@ -136,6 +178,37 @@ describe("sandbox setup task subscription", () => {
         hasBinaryPayload: false,
         state: {
           cards: [{ ...linked, originChatId: "" }],
+          toolSwitches: [],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          cards: [
+            {
+              kind: "offer",
+              repository: sandboxSetupRepository,
+              setupEpicId: sandboxSetupSetupEpicId,
+            },
+          ],
+          toolSwitches: [],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          cards: [
+            {
+              ...linked,
+              setupEpicId: "",
+            },
+          ],
           toolSwitches: [],
         },
       }).success,
@@ -194,21 +267,56 @@ describe("recording a started sandbox setup task", () => {
 });
 
 describe("sandbox setup proposal persistence stamp", () => {
-  it("keeps both immutable identifiers separate from ordinary Propose input", () => {
+  it("derives proposalRepositories from raw Propose events and keeps the two-ID stamp", () => {
+    const { startedEvent, startedBlocks, call } = accumulatedProposalCall();
+    const startedCall = startedBlocks.find(
+      (block) => block.type === "tool_call",
+    );
+    if (startedCall?.type !== "tool_call") {
+      throw new Error("expected the started Propose tool call");
+    }
     const stamp = toolCallSandboxSetupProposalStampSchema.parse(
       sandboxSetupProposalStamp,
     );
-    const ordinary = toolCallBlockSchema.parse(sandboxSetupProposeToolCall);
-    const stamped = toolCallBlockSchema.parse({
-      ...sandboxSetupProposeToolCall,
-      sandboxSetupProposal: stamp,
-    });
+    const expectedProposalRepositories = [
+      {
+        owner: "traycerai",
+        repo: "traycer",
+        path: "/workspace/traycer",
+      },
+      {
+        owner: "traycerai",
+        repo: "traycer-website",
+        path: "/workspace/traycer-website",
+      },
+    ];
+    const expectedProposeInput = {
+      scriptPath: ".sandbox/setup.sh",
+      proposalRepositories: expectedProposalRepositories,
+      baseVersionId: sandboxSetupBaseVersionId,
+      turnOnCount: 4,
+    };
+    const expectedRepositoryEntry = {
+      key: "proposalRepositories",
+      value: JSON.stringify(expectedProposalRepositories),
+    };
+    const expectProposalRepositoriesEntry = (inputDetail: unknown): void => {
+      expect(inputDetail).toMatchObject({
+        kind: "fields",
+        entries: expect.arrayContaining([
+          expect.objectContaining(expectedRepositoryEntry),
+        ]),
+      });
+    };
 
+    expect(startedEvent.input).toEqual(expectedProposeInput);
+    expectProposalRepositoriesEntry(startedCall.inputDetail);
+    expectProposalRepositoriesEntry(call.inputDetail);
     expect(stamp).toEqual({
       versionId: sandboxSetupVersionId,
       environmentId: sandboxSetupEnvironmentId,
     });
-    expect(stamped).toEqual({ ...ordinary, sandboxSetupProposal: stamp });
+    expect(call.sandboxSetupProposal).toEqual(stamp);
     expect(
       toolCallSandboxSetupProposalStampSchema.safeParse({
         ...stamp,
@@ -227,30 +335,74 @@ describe("sandbox setup proposal persistence stamp", () => {
         versionId: "not-a-uuid",
       }).success,
     ).toBe(false);
-  });
 
-  it("recovers stamped and unstamped Propose rows through the prior schema", () => {
-    const ordinary = toolCallBlockSchema.parse(sandboxSetupProposeToolCall);
-    const stamped = toolCallBlockSchema.parse({
-      ...sandboxSetupProposeToolCall,
-      sandboxSetupProposal: sandboxSetupProposalStamp,
+    const persistedBlock = contentBlockSchema.parse(call);
+    const priorReaderBlock =
+      toolCallBlockSchemaPreSandboxSetupProposal.parse(persistedBlock);
+    expectProposalRepositoriesEntry(priorReaderBlock.inputDetail);
+    expect(priorReaderBlock).not.toHaveProperty("sandboxSetupProposal");
+    const currentReaderBlock = toolCallBlockSchema.parse(priorReaderBlock);
+    expectProposalRepositoriesEntry(currentReaderBlock.inputDetail);
+
+    const persistedMessage = messageSchema.parse({
+      role: "assistant",
+      messageId: "assistant-propose-message-1",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Coder",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [persistedBlock],
+      startedAt: 1_700_000_000_000,
+      timestamp: 1_700_000_000_001,
+      turnId: "turn-propose-1",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
     });
-    const recoveredByPriorReader =
-      toolCallBlockSchemaPreSandboxSetupProposal.parse(stamped);
+    const persistedChat = chatSchema.parse({
+      parentId: null,
+      id: "chat-source-1",
+      userId: "user-1",
+      hostId: "host-1",
+      title: "Sandbox setup",
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_001,
+      isTitleEditedByUser: false,
+      messages: [persistedMessage],
+    });
+    const serializedChat = JSON.stringify(persistedChat);
+    if (serializedChat === undefined) {
+      throw new Error("expected the chat record to serialize");
+    }
+    const decodedChat: unknown = JSON.parse(serializedChat);
+    const reloadedChat = chatSchema.parse(decodedChat);
+    const reloadedMessage = reloadedChat.messages[0];
+    if (reloadedMessage?.role !== "assistant") {
+      throw new Error("expected the reloaded assistant message");
+    }
+    const reloadedCall = reloadedMessage.blocks.find(
+      (block) => block.type === "tool_call",
+    );
+    if (reloadedCall?.type !== "tool_call") {
+      throw new Error("expected the reloaded Propose tool call");
+    }
 
-    expect(recoveredByPriorReader).toEqual(ordinary);
-    expect(toolCallBlockSchema.parse(recoveredByPriorReader)).toEqual(ordinary);
+    expectProposalRepositoriesEntry(reloadedCall.inputDetail);
+    expect(reloadedCall.sandboxSetupProposal).toEqual(stamp);
   });
 });
 
 describe("chat.subscribe@1.48 sandbox setup projection", () => {
   const startedEvent = sandboxSetupTaskStartedEvent;
 
-  function stampedToolCall(): Record<string, unknown> {
-    return {
-      ...sandboxSetupProposeToolCall,
-      sandboxSetupProposal: sandboxSetupProposalStamp,
-    };
+  function stampedToolCall(): unknown {
+    return accumulatedProposalCall().call;
   }
 
   function assistantRow(): Record<string, unknown> {
@@ -277,16 +429,18 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     };
   }
 
-  function snapshotFrame(): Record<string, unknown> {
+  function snapshotFrame(
+    tailEvents: readonly unknown[],
+  ): Record<string, unknown> {
     return {
       kind: "snapshot",
       hasBinaryPayload: false,
       epicId: "epic-1",
-      chatId: "chat-1",
+      chatId: sandboxSetupChatId,
       snapshot: {
         chat: {
           parentId: null,
-          id: "chat-1",
+          id: sandboxSetupChatId,
           userId: "user-1",
           hostId: "host-1",
           title: "Chat",
@@ -310,7 +464,7 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
         tail: {
           fromOrdinal: 0,
           messages: [assistantRow()],
-          events: [startedEvent],
+          events: tailEvents,
         },
         derived: {
           latestAssistantUsage: null,
@@ -397,7 +551,7 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
 
   it("keeps stamp and task event on 1.48 and removes them from 1.47 snapshot and range arrays", () => {
     const liveSnapshot = projectedFrame(
-      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame()),
+      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame([startedEvent])),
     );
     const liveRange = projectedFrame(
       chatSubscribeV148.serverFrameSchema.parse(rangeFrame()),
@@ -441,6 +595,33 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     expect(chatSubscribeV147.serverFrameSchema.parse(projectedRange)).toEqual(
       projectedRange,
     );
+  });
+
+  it("parses the task link beside a loaded chat tail without the start event", () => {
+    const loadedChat = chatSubscribeV148.serverFrameSchema.parse(
+      snapshotFrame([]),
+    );
+    const taskFrame = sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupTaskFrames.linkedOffer,
+    );
+
+    expect(eventsFromSnapshot(loadedChat)).toEqual([]);
+    expect(loadedChat).toMatchObject({
+      chatId: sandboxSetupChatId,
+      snapshot: { chat: { id: sandboxSetupChatId } },
+    });
+    expect(taskFrame).toEqual(sandboxSetupTaskFrames.linkedOffer);
+    expect(taskFrame).toMatchObject({
+      state: {
+        cards: [
+          {
+            kind: "offer",
+            originChatId: sandboxSetupChatId,
+            setupEpicId: sandboxSetupSetupEpicId,
+          },
+        ],
+      },
+    });
   });
 
   it("rejects a new task event on a 1.47 eventAppended frame", () => {

@@ -8,12 +8,20 @@ import {
 import { z } from "zod";
 
 const offerCardSchema = lazySchema(() =>
-  z.object({
-    kind: z.literal("offer"),
-    repository: repositorySchema,
-    /** The ordinary task chat that produced this offer, when it has one. */
-    originChatId: z.string().min(1).optional(),
-  }),
+  z
+    .object({
+      kind: z.literal("offer"),
+      repository: repositorySchema,
+      /** The ordinary task chat that produced this offer, when it has one. */
+      originChatId: z.string().min(1).optional(),
+      /** The latest task started from this chat's offer for this repository. */
+      setupEpicId: z.string().min(1).optional(),
+    })
+    .refine(
+      ({ originChatId, setupEpicId }) =>
+        setupEpicId === undefined || originChatId !== undefined,
+      "An offer's setup task link requires its origin chat",
+    ),
 );
 
 /** The app reads the proposal on the viewer's sign-in to decide what to show. */
@@ -29,6 +37,14 @@ const taskCardSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [offerCardSchema, reviewCardSchema]),
 );
 export type SandboxSetupTaskCard = z.infer<typeof taskCardSchema>;
+
+/** Checkout paths travel as ordinary Propose input. The account write takes repository identities. */
+export const sandboxSetupProposalRepositoriesToolInputSchema = lazySchema(() =>
+  z.array(repositorySchema.extend({ path: z.string().min(1) })),
+);
+export type SandboxSetupProposalRepositoriesToolInput = z.infer<
+  typeof sandboxSetupProposalRepositoriesToolInputSchema
+>;
 
 export const sandboxSetupToolSwitchSchema = lazySchema(() =>
   z.object({

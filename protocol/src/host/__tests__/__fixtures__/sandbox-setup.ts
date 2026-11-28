@@ -27,6 +27,7 @@ export const sandboxSetupChatId = "task-chat-1";
 export const sandboxSetupSetupEpicId = "setup-epic-1";
 export const sandboxSetupRepository = { owner: "traycerai", repo: "traycer" };
 export const sandboxSetupVersionId = "11111111-1111-4111-8111-111111111111";
+export const sandboxSetupBaseVersionId = "22222222-2222-4222-8222-222222222222";
 export const sandboxSetupEnvironmentId = "environment-1";
 
 export const sandboxSetupTaskSubscribeOpen = {
@@ -39,12 +40,18 @@ export const sandboxSetupOfferCards = {
     kind: "offer",
     repository: sandboxSetupRepository,
   },
-  linked: {
+  originOnly: {
     kind: "offer",
     repository: sandboxSetupRepository,
     originChatId: sandboxSetupChatId,
   },
-} satisfies Record<"unlinked" | "linked", SandboxSetupTaskCard>;
+  linked: {
+    kind: "offer",
+    repository: sandboxSetupRepository,
+    originChatId: sandboxSetupChatId,
+    setupEpicId: sandboxSetupSetupEpicId,
+  },
+} satisfies Record<"unlinked" | "originOnly" | "linked", SandboxSetupTaskCard>;
 
 export const sandboxSetupReviewCard = {
   kind: "review",
@@ -133,22 +140,38 @@ export const sandboxSetupProposalStamp = {
   environmentId: sandboxSetupEnvironmentId,
 };
 
-/** Existing Propose presentation data remains separate from the new stamp. */
-export const sandboxSetupProposeToolCall = {
-  type: "tool_call",
-  blockId: "tool-call-propose-1",
-  status: "completed",
-  timestamp: 1_700_000_000_000,
-  toolName: "Propose",
-  inputSummary: "Propose sandbox setup for traycerai/traycer",
-  inputDetail: {
-    kind: "fields",
-    entries: [
-      { key: "repository", label: "Repository", value: "traycerai/traycer" },
-      { key: "script", label: "Setup script", value: "npm ci && npm test" },
-    ],
+export const sandboxSetupProposalRepositories = [
+  { ...sandboxSetupRepository, path: "/workspace/traycer" },
+  {
+    owner: "traycerai",
+    repo: "traycer-website",
+    path: "/workspace/traycer-website",
   },
-  error: null,
+] as const;
+
+/** The harness's raw Propose input; the accumulator derives persisted display data. */
+export const sandboxSetupProposeInput = {
+  scriptPath: ".sandbox/setup.sh",
+  proposalRepositories: sandboxSetupProposalRepositories,
+  baseVersionId: sandboxSetupBaseVersionId,
+  turnOnCount: 4,
+};
+
+export const sandboxSetupProposeToolCallStarted = {
+  type: "tool_call.started",
+  blockId: "tool-call-propose-1",
+  timestamp: 1_700_000_000_000,
+  startedAt: 1_700_000_000_000,
+  toolName: "Propose",
+  input: sandboxSetupProposeInput,
+};
+
+export const sandboxSetupProposeToolCallCompleted = {
+  type: "tool_call.completed",
+  blockId: "tool-call-propose-1",
+  timestamp: 1_700_000_000_001,
+  toolName: "Propose",
+  sandboxSetupProposal: sandboxSetupProposalStamp,
 };
 
 /** Offer-card slice of the peer contract before originChatId existed. */

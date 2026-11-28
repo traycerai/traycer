@@ -1123,6 +1123,12 @@ export const toolCallBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   }),
 );
 
+/** Propose supplies an array of `{ owner, repo, path }` at this input key.
+ * The ordinary input projection keeps the JSON array in `inputDetail.entries`.
+ * The proposal card's heading uses only the repository identity. */
+export const SANDBOX_SETUP_PROPOSAL_REPOSITORIES_INPUT_KEY =
+  "proposalRepositories";
+
 export const toolCallSandboxSetupProposalStampSchema = lazySchema(() =>
   z.strictObject({ versionId: z.uuid(), environmentId: z.string().min(1) }),
 );
