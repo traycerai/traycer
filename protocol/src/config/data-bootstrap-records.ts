@@ -143,7 +143,7 @@ type Decoder = (
 function readRecordFileSync(path: string, decode: Decoder): FileRead {
   let read: RegularFileBytesRead;
   try {
-    read = readRegularFileBytesNoFollowSync(path);
+    read = readRegularFileBytesNoFollowSync(path, undefined);
   } catch (error) {
     return {
       kind: "damaged",
@@ -1028,7 +1028,10 @@ function readEvidenceFiles(
   try {
     for (const name of readdirSync(bootstrapDir).sort()) {
       if (!STARTUP_GATE_EVIDENCE_FILE.test(name)) continue;
-      const read = readRegularFileBytesNoFollowSync(join(bootstrapDir, name));
+      const read = readRegularFileBytesNoFollowSync(
+        join(bootstrapDir, name),
+        undefined,
+      );
       if (read.kind !== "bytes") return null;
       files.push({ name, content: read.bytes.toString("utf8") });
     }

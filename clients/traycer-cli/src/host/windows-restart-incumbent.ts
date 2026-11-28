@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync } from "node:fs";
 import { probeProcessExistenceWithoutSpawn } from "@traycer-clients/shared/host-lock/process-identity";
+import { readRegularFileBytesNoFollowSync } from "@traycer/protocol/config/host-update-attempt-fs";
 import {
   parseSupervisorRecordText,
   supervisorRecordPath,
@@ -8,7 +8,6 @@ import {
   compareProcessStartIdentity,
   isProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle";
-import { isErrnoException } from "../runner/errors";
 import { hostHomeDir, hostPidMetadataPath } from "../store/paths";
 import { z } from "zod";
 import type { Environment } from "../runner/environment";
@@ -26,6 +25,8 @@ import {
   parseHostPidIdentity,
   readHostPidMetadataEvidence,
 } from "./pid-metadata";
+
+const MAX_SLOT_RECORD_BYTES = 64 * 1024;
 
 const incarnation = z.object({
   pid: z.number().int().positive(),
@@ -116,13 +117,13 @@ export function windowsRestartSlotIsEmpty(
     );
   };
   const read = (path: string): string | null => {
-    try {
-      if (!lstatSync(path).isFile()) throw new Error();
-      return readFileSync(path, "utf8");
-    } catch (error) {
-      if (isErrnoException(error) && error.code === "ENOENT") return null;
-      throw error;
-    }
+    const record = readRegularFileBytesNoFollowSync(
+      path,
+      MAX_SLOT_RECORD_BYTES,
+    );
+    if (record.kind === "absent") return null;
+    if (record.kind === "not-regular") throw new Error();
+    return record.bytes.toString("utf8");
   };
   for (const record of [incumbent.runtime, incumbent.supervisor]) {
     // A converged stop accounts for unrecorded processes in its sweep.
