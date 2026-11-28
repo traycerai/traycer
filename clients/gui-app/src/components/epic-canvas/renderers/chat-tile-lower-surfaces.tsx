@@ -64,7 +64,7 @@ import {
 import { courierAsksSimply } from "@/components/courier/courier-question-shape";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
-import { useOpenListedAgentInTile } from "@/components/courier/use-open-listed-agent";
+import { openThread } from "@/lib/bots-in-tasks";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
@@ -753,7 +753,6 @@ export function ChatLowerInteractionSurfaces(
           </div>
           <CourierWorkingSlot
             epicId={props.epicId}
-            viewTabId={props.viewTabId}
             snapshotLoaded={props.runtime.snapshotLoaded}
             selfAgent={stopControls.self}
             agents={activeAgents}
@@ -934,7 +933,6 @@ function dockListsActiveAgents(
  */
 function CourierWorkingSlot(props: {
   readonly epicId: string;
-  readonly viewTabId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly agents: ReadonlyArray<AgentRow>;
@@ -942,10 +940,6 @@ function CourierWorkingSlot(props: {
   readonly interview: ChatLowerInterviewState;
 }): ReactNode {
   const courierSkin = useCourierSkin();
-  const openListedAgentInTile = useOpenListedAgentInTile(
-    props.viewTabId,
-    props.agents,
-  );
   const waitingOnPerson =
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
@@ -964,7 +958,7 @@ function CourierWorkingSlot(props: {
       <CourierWorkingLine
         epicId={props.epicId}
         agents={props.agents}
-        onOpenAgentChat={openListedAgentInTile}
+        onOpenAgentChat={openThread}
       />
     </ComposerSlotShell>
   );
