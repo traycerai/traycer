@@ -1,3 +1,4 @@
+import type { ReceiptOutcome } from "./stopped-sandbox-send-receipt-store";
 import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
@@ -76,6 +77,7 @@ export type PendingSandboxSendRequest =
       readonly placement: ExplicitTilePlacement | null;
       readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
       readonly sourceWholeDraftId?: string;
+      readonly sourceWholeDraftWitness?: string;
     }
   /**
    * A terminal on the sandbox, in place of an agent (`Open terminal
@@ -113,12 +115,17 @@ export interface PendingSandboxSendDispatch {
   readonly blocker?: PendingSendBlocker;
 }
 
+export type PendingSandboxReturnReceipt =
+  | ReceiptOutcome
+  | { readonly kind: "silent-stop" };
+
 export interface PendingSandboxReturnIntent {
   readonly saveInDrafts: boolean;
   readonly wholeDraft?: true;
   readonly destination?: ReturnedSandbox | null;
   readonly requestedAt?: number;
-  readonly composerRevision?: number;
+  readonly receipt?: PendingSandboxReturnReceipt | null;
+  readonly savedLocally?: true;
   readonly save?: {
     readonly draftId: string;
     readonly head: DraftComposerHeadV11;
@@ -530,6 +537,29 @@ function storedSend(id: string): Record<string, unknown> | null {
   }
 }
 
+export function pendingSandboxSetupMayApply(
+  id: string,
+  userId: string | null,
+): boolean {
+  const stored = storedSend(id);
+  return (
+    stored?.userId === userId &&
+    stored.delivery === null &&
+    stored.returnRequested === undefined
+  );
+}
+
+export function pendingSandboxSendStillStored(id: string): boolean {
+  try {
+    const raw = localStorage.getItem(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+    );
+    return raw !== null && raw !== "null";
+  } catch {
+    return true;
+  }
+}
+
 /** An accepted or withdrawn record can never be replaced by a late RPC outcome. */
 export function pendingSandboxDispatchCurrent(
   id: string,
@@ -764,17 +794,21 @@ export const usePendingSandboxSendStore =
           )
             return false;
           const previous = send.returnRequested;
-          if (
-            previous !== undefined &&
-            (previous.wholeDraft !== true ||
-              previous.save !== undefined ||
-              requested.save === undefined)
-          )
-            return true;
           const intent =
             previous === undefined
               ? requested
-              : { ...previous, save: requested.save };
+              : {
+                  ...previous,
+                  save: previous.save ?? requested.save,
+                  savedLocally: previous.savedLocally ?? requested.savedLocally,
+                };
+          if (
+            previous !== undefined &&
+            JSON.stringify(previous) === JSON.stringify(intent) &&
+            JSON.stringify(storedSend(id)?.returnRequested) ===
+              JSON.stringify(intent)
+          )
+            return true;
           try {
             set({
               sends: {

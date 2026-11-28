@@ -18,7 +18,7 @@ import {
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
-  registerWholeDraftSubmission,
+  wholeDraftSourceWitness,
   wholeLandingDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import {
@@ -641,6 +641,7 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
 
 describe("initial-chat-handoff driver: a whole source draft behind an accepted first send", () => {
   const SOURCE_ID = "whole-source";
+  const SOURCE_CONTENT = textDoc("hello");
 
   function acceptedSend(): AcceptedChatAction {
     return {
@@ -676,11 +677,11 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   });
 
-  it("holds the acceptance and the source while the retirement key cannot be written, then consumes both once it can", async () => {
+  function installSource(content: JsonContent): string {
     useLandingDraftStore.getState().installLandingDraft({
       id: SOURCE_ID,
       wholeDraftAnnotations: [],
-      content: textDoc("hello"),
+      content,
       selection: null,
       lastTouchedAt: 1,
       settings: null,
@@ -691,12 +692,17 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
       namedHostId: null,
       durability: "saved",
     });
-    registerWholeDraftSubmission(wholeLandingDraft(SOURCE_ID), "cai-1");
+    const source = wholeLandingDraft(SOURCE_ID);
+    if (source === undefined) throw new Error("expected the whole source");
+    return wholeDraftSourceWitness(source);
+  }
+
+  function registerSourceHandoff(witness: string): void {
     const handoffs = useInitialChatHandoffStore.getState();
     handoffs.register({
       ...SCOPE,
       chatId: CHAT_ID,
-      content: textDoc("hello"),
+      content: SOURCE_CONTENT,
       settings: SETTINGS,
       worktreeIntent: null,
       placement: null,
@@ -704,10 +710,84 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
       clientActionId: "cai-1",
       createdAt: 1,
       sourceWholeDraftId: SOURCE_ID,
+      sourceWholeDraftWitness: witness,
     });
     handoffs.markChatCreated(SCOPE, CHAT_ID);
     handoffs.markWaitingChat(SCOPE);
     handoffs.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+  }
+
+  function mountAcceptedHandoff() {
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    mountDriver(handle, () => false);
+    return handle;
+  }
+
+  it("retires the unchanged source projected as a fresh row after the renderer restarts", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+
+    // A restarted renderer projects a new object for the same durable source.
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    expect(installSource(SOURCE_CONTENT)).toBe(witness);
+    const handle = mountAcceptedHandoff();
+
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
+  });
+
+  it("keeps an edited source while consuming the accepted handoff", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const edited = textDoc("edited after Send");
+    expect(installSource(edited)).not.toBe(witness);
+    const handle = mountAcceptedHandoff();
+
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(edited);
+    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
+  });
+
+  it("holds acceptance while the fresh renderer has no source projection, then retires it when the unchanged row arrives", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const handle = mountAcceptedHandoff();
+
+    expect(
+      Object.keys(useInitialChatHandoffStore.getState().handoffs),
+    ).toHaveLength(1);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeDefined();
+    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
+
+    expect(installSource(SOURCE_CONTENT)).toBe(witness);
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
+  });
+
+  it("holds the acceptance and the source while the retirement key cannot be written, then consumes both once it can", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
 
     const handle = buildHandle(false);
     handles.push(handle);

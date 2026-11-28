@@ -66,7 +66,6 @@ import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-s
 import {
   useLandingDraftStore,
   closeOrDeleteSubmittedLandingDraft,
-  type LandingDraftTab,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -108,7 +107,7 @@ import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   wholeLandingDraft,
-  registerWholeDraftSubmission,
+  wholeDraftSourceWitness,
   retireSentWholeDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
@@ -376,7 +375,8 @@ interface FinalizeLandingSubmissionInput {
 }
 
 type LandingSubmissionArgs = LandingComposerSubmitArgs & {
-  readonly wholeDraft: LandingDraftTab | undefined;
+  readonly wholeDraftId: string | undefined;
+  readonly wholeDraftWitness: string | undefined;
 };
 
 /**
@@ -530,6 +530,7 @@ export function useLandingComposerActions(
         Record<string, WorkspaceFolderInfo>
       >;
       readonly now: number;
+      readonly mayReportRefusal?: () => boolean;
       /**
        * Handed the closure that re-establishes everything this create seeded,
        * for the ONE caller that can learn a rejected create actually landed.
@@ -665,6 +666,7 @@ export function useLandingComposerActions(
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.
         owner,
+        mayReportRefusal: input.mayReportRefusal,
       })
         .then((response) => {
           // A REFUSAL resolves, so it arrives HERE and not in the `.catch`
@@ -852,10 +854,10 @@ export function useLandingComposerActions(
         .getState()
         .setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
       rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-      const sourceWholeDraftId = registerWholeDraftSubmission(
-        args.wholeDraft,
-        clientActionId,
-      );
+      const {
+        wholeDraftId: sourceWholeDraftId,
+        wholeDraftWitness: sourceWholeDraftWitness,
+      } = args;
       useInitialChatHandoffStore.getState().register({
         hostId: activeHostId,
         userId,
@@ -864,6 +866,7 @@ export function useLandingComposerActions(
         content: handoffContent,
         browserAnnotations: args.browserAnnotations,
         sourceWholeDraftId,
+        sourceWholeDraftWitness,
         settings,
         worktreeIntent: workspaceContext.worktreeIntent,
         placement: null,
@@ -1049,7 +1052,11 @@ export function useLandingComposerActions(
                 chatId,
               );
             if (started)
-              retireSentWholeDraft(sourceWholeDraftId, clientActionId, userId);
+              retireSentWholeDraft(
+                sourceWholeDraftId,
+                sourceWholeDraftWitness,
+                userId,
+              );
           }
           placeLandedEpic(settlement);
           draftRuntimeRegistry.complete(attempt);
@@ -1380,10 +1387,15 @@ export function useLandingComposerActions(
         args.settled,
       );
       if (attempt === null) return false;
+      const wholeDraft = wholeLandingDraft(draftId);
       const exactArgs = {
         ...args,
         draftId,
-        wholeDraft: wholeLandingDraft(draftId),
+        wholeDraftId: wholeDraft?.id,
+        wholeDraftWitness:
+          wholeDraft === undefined
+            ? undefined
+            : wholeDraftSourceWitness(wholeDraft),
       };
 
       // The live editor content is hash-only (landing pastes hashes, never
@@ -1833,7 +1845,7 @@ export function useLandingComposerActions(
         return returned;
       };
       const refused = async (): Promise<void> => {
-        if (!sameAccount()) return;
+        if (!sameAccount() || !handed.isCurrent()) return;
         unmarkEpicCreatedThisSession(epicId);
         await giveBack();
       };
@@ -1868,16 +1880,16 @@ export function useLandingComposerActions(
         chat: null,
         owner: args.owner,
         ownerState: "settled",
+        mayReportRefusal: () => sameAccount() && handed.isCurrent(),
       })
         .then(async (response) => {
-          if (!sameAccount()) return;
+          if (!sameAccount() || !handed.isCurrent()) return;
           // A refusal resolves; `useEpicCreateForClient` says why.
           if (response.refusal !== undefined) {
             await refused();
             return;
           }
           markEpicCreatedThisSession(epicId, hostId);
-          if (!handed.isCurrent()) return;
           // The task stays on its placement, with its chosen owner. Its team
           // sandbox may serve it only after this personal-host attachment.
           const createdOwner = response.createdOwner;

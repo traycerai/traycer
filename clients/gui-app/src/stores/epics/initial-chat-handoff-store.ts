@@ -34,6 +34,7 @@ export interface InitialChatHandoff {
   readonly content: JsonContent;
   readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly sourceWholeDraftId?: string;
+  readonly sourceWholeDraftWitness?: string;
   readonly settings: ChatRunSettings;
   /**
    * Resolved worktree intent captured at landing-composer Send time. The
@@ -67,6 +68,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly content: JsonContent;
   readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly sourceWholeDraftId?: string;
+  readonly sourceWholeDraftWitness?: string;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
@@ -260,7 +262,10 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
                 : {}),
               ...(input.sourceWholeDraftId === undefined
                 ? {}
-                : { sourceWholeDraftId: input.sourceWholeDraftId }),
+                : {
+                    sourceWholeDraftId: input.sourceWholeDraftId,
+                    sourceWholeDraftWitness: input.sourceWholeDraftWitness,
+                  }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,

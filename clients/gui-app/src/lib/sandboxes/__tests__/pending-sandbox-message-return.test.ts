@@ -266,7 +266,12 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
       browserAnnotations: [ANNOTATION],
     });
 
-    const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
+    const returned = await returnPendingSandboxMessage(
+      SEND_ID,
+      false,
+      true,
+      undefined,
+    );
 
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
     const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
@@ -295,7 +300,9 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
         realSetItem(key, value);
       });
     try {
-      expect(await returnPendingSandboxMessage(SEND_ID, false, true)).toEqual({
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, false, true, undefined),
+      ).toEqual({
         kind: "none",
       });
       expect(
@@ -327,8 +334,8 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
       chatId: CHAT_ID,
     });
 
-    const first = returnPendingSandboxMessage(SEND_ID, false, true);
-    const second = returnPendingSandboxMessage(SEND_ID, false, true);
+    const first = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
+    const second = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(second).toBe(first);
     await first;
@@ -345,7 +352,7 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
       worktreeIntent: INTENT,
     });
 
-    await returnPendingSandboxMessage(SEND_ID, false, true);
+    await returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(useStagedSandboxStore.getState().bySurface).toEqual({});
@@ -361,7 +368,7 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
       worktreeIntent: INTENT,
     });
 
-    await returnPendingSandboxMessage(SEND_ID, false, true);
+    await returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     const rendered = JSON.stringify(
       useComposerDraftStore.getState().drafts[CHAT_ID]?.content,
@@ -379,7 +386,7 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
       chatId: CHAT_ID,
     });
 
-    await returnPendingSandboxMessage(SEND_ID, false, true);
+    await returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
       MESSAGE_CONTENT,
@@ -438,7 +445,12 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     const reads = deferred<void>();
     handoff.mockReturnValue(outcome.promise);
 
-    const returning = returnPendingSandboxMessage(SEND_ID, false, true);
+    const returning = returnPendingSandboxMessage(
+      SEND_ID,
+      false,
+      true,
+      undefined,
+    );
 
     expect(handoff).toHaveBeenCalledTimes(1);
     const input = handoff.mock.calls[0][0];
@@ -481,7 +493,12 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       readsSettled: Promise.resolve(),
     });
 
-    const returned = await returnPendingSandboxMessage(SEND_ID, true, true);
+    const returned = await returnPendingSandboxMessage(
+      SEND_ID,
+      true,
+      true,
+      undefined,
+    );
 
     expect(returned).toEqual({
       kind: "landing-draft",
@@ -502,8 +519,8 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     const outcome = deferred<PromptHandoffOutcome>();
     handoff.mockReturnValue(outcome.promise);
 
-    const first = returnPendingSandboxMessage(SEND_ID, false, true);
-    const second = returnPendingSandboxMessage(SEND_ID, false, true);
+    const first = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
+    const second = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(second).toBe(first);
     expect(handoff).toHaveBeenCalledTimes(1);
@@ -525,7 +542,12 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     const outcome = deferred<PromptHandoffOutcome>();
     handoff.mockReturnValue(outcome.promise);
 
-    const returning = returnPendingSandboxMessage(SEND_ID, true, true);
+    const returning = returnPendingSandboxMessage(
+      SEND_ID,
+      true,
+      true,
+      undefined,
+    );
 
     const intent =
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested;
@@ -538,39 +560,6 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     await returning;
     release();
     expect(intent).toMatchObject({ saveInDrafts: true, destination: null });
-  });
-  it("a recorded chat return stays pending when a newer edit occupies the composer", async () => {
-    const release = await ownedFileMessageSend({
-      kind: "message",
-      chatId: CHAT_ID,
-    });
-    usePendingSandboxSendStore.setState((state) => ({
-      sends: {
-        ...state.sends,
-        [SEND_ID]: {
-          ...state.sends[SEND_ID],
-          returnRequested: {
-            saveInDrafts: false,
-            composerRevision:
-              useComposerDraftStore.getState().drafts[CHAT_ID]?.revision,
-          },
-        },
-      },
-    }));
-    // The person typed something new after the first request was recorded.
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
-    expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
-      kind: "none",
-    });
-    expect(handoff).not.toHaveBeenCalled();
-    expect(
-      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
-        ?.saveInDrafts,
-    ).toBe(false);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      OCCUPIED_DOC,
-    );
-    release();
   });
   it("an ended send (its host row gone) takes the handoff to a saved draft even for an empty composer", async () => {
     const release = await ownedFileMessageSend({
@@ -588,7 +577,12 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       readsSettled: Promise.resolve(),
     });
 
-    const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
+    const returned = await returnPendingSandboxMessage(
+      SEND_ID,
+      false,
+      true,
+      undefined,
+    );
 
     expect(handoff).toHaveBeenCalledTimes(1);
     expect(returned).toEqual({
@@ -648,7 +642,9 @@ describe("a new agent's whole-draft save", () => {
       committed = op.head;
       return Promise.reject(new Error("reply lost"));
     });
-    expect(await returnPendingSandboxMessage(SEND_ID, false, true)).toEqual({
+    expect(
+      await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+    ).toEqual({
       kind: "none",
     });
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
@@ -718,7 +714,9 @@ describe("a new agent's whole-draft save", () => {
           "drafts.mutateWhole",
         ),
       );
-      expect(await returnPendingSandboxMessage(SEND_ID, false, true)).toEqual({
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+      ).toEqual({
         kind: "none",
       });
       expect(
@@ -766,7 +764,9 @@ describe("where a new agent's returned message goes", () => {
     });
     const release = await ownedChatSend();
 
-    expect(await returnPendingSandboxMessage(SEND_ID, false, true)).toEqual({
+    expect(
+      await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+    ).toEqual({
       kind: "landing-draft",
       draftId: "local-draft",
     });
@@ -784,7 +784,9 @@ describe("where a new agent's returned message goes", () => {
     const release = await ownedChatSend();
     pool.method = false;
 
-    expect(await returnPendingSandboxMessage(SEND_ID, false, true)).toEqual({
+    expect(
+      await returnPendingSandboxMessage(SEND_ID, false, true, undefined),
+    ).toEqual({
       kind: "none",
     });
     expect(pool.mutate).not.toHaveBeenCalled();
@@ -792,7 +794,6 @@ describe("where a new agent's returned message goes", () => {
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
     ).toMatchObject({
-      saveInDrafts: true,
       wholeDraft: true,
     });
     pool.method = true;
@@ -860,7 +861,9 @@ describe("where a new agent's returned message goes", () => {
     const owner = holdPendingSandboxSendOwnership(handed.id);
     expect(await owner.ready).toBe(true);
     pool.mutate.mockRejectedValueOnce(new Error("save failed"));
-    expect(await returnPendingSandboxMessage(handed.id, false, true)).toEqual({
+    expect(
+      await returnPendingSandboxMessage(handed.id, false, true, undefined),
+    ).toEqual({
       kind: "none",
     });
     await restartPendingReturn(handed.id);

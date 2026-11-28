@@ -1,3 +1,8 @@
+import { v5 as uuidv5 } from "uuid";
+import {
+  canonicalJsonStringify,
+  jsonValueSchema,
+} from "@traycer/protocol/persistence/chat-sync/json";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -23,10 +28,7 @@ import {
   DRAFT_HEAD_DIALECT,
   DRAFT_HEAD_SCHEMA_VERSION_V11,
 } from "@traycer/protocol/persistence/draft/version";
-import {
-  collectAnnotationImageHashes,
-  type BrowserAnnotationRecord,
-} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import {
@@ -56,7 +58,10 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { retireWholeLandingDraft } from "./landing-draft-retirement";
+import {
+  landingDraftIsRetired,
+  retireWholeLandingDraft,
+} from "./landing-draft-retirement";
 import { notifyDraftLocalDelete } from "./draft-local-edits";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
@@ -88,44 +93,38 @@ export function wholeLandingDraft(draftId: string | null | undefined) {
   return row?.wholeDraftAnnotations === undefined ? undefined : row;
 }
 
-const wholeSubmissions = new WeakMap<
-  ReadonlyArray<BrowserAnnotationRecord>,
-  {
-    readonly generation: number;
-    readonly actionId: string;
-  }
->();
-
-export function registerWholeDraftSubmission(
-  row: LandingDraftTab | undefined,
-  actionId: string,
-): string | undefined {
-  if (row?.wholeDraftAnnotations === undefined) return undefined;
-  wholeSubmissions.set(row.wholeDraftAnnotations, {
-    generation: row.generation,
-    actionId,
-  });
-  return row.id;
+export function wholeDraftSourceWitness(row: LandingDraftTab): string {
+  const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
+    row;
+  const fields: unknown = JSON.parse(
+    JSON.stringify({
+      content,
+      wholeDraftAnnotations,
+      settings,
+      composerMode,
+      workspace,
+    }),
+  );
+  return uuidv5(
+    `whole-draft-submission:${canonicalJsonStringify(jsonValueSchema.parse(fields))}`,
+    uuidv5.URL,
+  );
 }
 
 /** Acceptance consumes the source only after its delete obligation is durable. */
 export function retireSentWholeDraft(
   draftId: string | undefined,
-  actionId: string | null,
+  witness: string | undefined,
   userId: string | null,
 ): boolean {
-  if (draftId === undefined || userId === null) return true;
-  const row = wholeLandingDraft(draftId);
-  if (row?.wholeDraftAnnotations === undefined) return true;
-  const submitted = wholeSubmissions.get(row.wholeDraftAnnotations);
-  if (
-    submitted?.actionId !== actionId ||
-    submitted.generation !== row.generation
-  )
+  if (draftId === undefined || witness === undefined || userId === null)
     return true;
   if (currentDraftBlobOwnerId() !== userId) return false;
+  if (landingDraftIsRetired(draftId)) return true;
+  const row = wholeLandingDraft(draftId);
+  if (row === undefined) return false;
+  if (wholeDraftSourceWitness(row) !== witness) return true;
   if (!retireWholeLandingDraft(draftId, POOL_HOST_ID, userId)) return false;
-  wholeSubmissions.delete(row.wholeDraftAnnotations);
   draftRuntimeRegistry.close(draftId);
   try {
     useLandingDraftStore.setState((state) => ({

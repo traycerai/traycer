@@ -448,7 +448,9 @@ describe("<EpicSessionLifecycleBridge />", () => {
           target: NEW_TARGET,
           clientRequestId: "accepted-create",
         });
-        expect(returnPendingSandboxSendOnItsSandbox(SEND_ID).kind).toBe("task");
+        expect(
+          returnPendingSandboxSendOnItsSandbox(SEND_ID, undefined).kind,
+        ).toBe("task");
         expect(
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
             ?.returnedSandbox,

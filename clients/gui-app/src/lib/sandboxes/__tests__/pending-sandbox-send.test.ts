@@ -715,7 +715,7 @@ describe("returnPendingSandboxSend", () => {
       const send = { ...pendingSend({ id: "send-1" }), dispatch };
       usePendingSandboxSendStore.getState().add(send);
 
-      const returned = returnPendingSandboxSend(send.id);
+      const returned = returnPendingSandboxSend(send.id, undefined);
 
       expect(returned).toEqual({ kind: "dispatching" });
       expect(
@@ -743,7 +743,7 @@ describe("returnPendingSandboxSend", () => {
       JSON.stringify({ ...send, dispatch }),
     );
 
-    const returned = returnPendingSandboxSend(send.id);
+    const returned = returnPendingSandboxSend(send.id, undefined);
 
     expect(returned).toEqual({ kind: "dispatching" });
     expect(usePendingSandboxSendStore.getState().sends[send.id]).toBeDefined();
@@ -758,7 +758,12 @@ describe("returnPendingSandboxSend", () => {
       const fileContent = withFile(MESSAGE_CONTENT);
       const id = handUnconfirmedSend(fileContent);
 
-      const returned = await returnPendingSandboxMessage(id, false, false);
+      const returned = await returnPendingSandboxMessage(
+        id,
+        false,
+        false,
+        undefined,
+      );
 
       expect(returned.kind).toBe("landing-draft");
       expect(usePendingSandboxSendStore.getState().sends[id]).toBeUndefined();
@@ -785,7 +790,9 @@ describe("returnPendingSandboxSend", () => {
       const send = pendingSend({ id: "send-1", epicConfirmed: false });
       usePendingSandboxSendStore.getState().add(send);
 
-      expect(returnPendingSandboxSend(send.id)).toEqual({ kind: "none" });
+      expect(returnPendingSandboxSend(send.id, undefined)).toEqual({
+        kind: "none",
+      });
       expect(
         usePendingSandboxSendStore.getState().sends[send.id],
       ).toBeDefined();
@@ -906,6 +913,7 @@ describe("returnPendingSandboxSend", () => {
         "send-1",
         false,
         false,
+        undefined,
       );
 
       expect(returned.kind).toBe("landing-draft");
@@ -956,7 +964,7 @@ describe("returnPendingSandboxSend", () => {
       try {
         expect(await owner.ready).toBe(true);
 
-        const returned = returnPendingSandboxSend("send-1");
+        const returned = returnPendingSandboxSend("send-1", undefined);
 
         expect(returned).toMatchObject({ kind: "task", epicId: "epic-1" });
         expect(
@@ -1025,8 +1033,8 @@ describe("returnPendingSandboxSend", () => {
       expect(await secondOwner.ready).toBe(true);
 
       const [first, second] = await Promise.all([
-        returnPendingSandboxMessage("send-a", false, false),
-        returnPendingSandboxMessage("send-b", false, false),
+        returnPendingSandboxMessage("send-a", false, false, undefined),
+        returnPendingSandboxMessage("send-b", false, false, undefined),
       ]);
 
       expect(first.kind).toBe("landing-draft");
@@ -1143,6 +1151,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     // Sibling suites leave a replacement draft in the modal store: this one
     // asserts the return touches none, so it starts from a clean one.
     useNewConversationModalStore.getState().resetForTests();
+    useComposerDraftStore.setState({ drafts: {} });
     useComposerDraftStore.getState().replaceDraft(CHAT_ID, EMPTY_DOC, null);
     Object.defineProperty(navigator, "locks", {
       configurable: true,
@@ -1170,7 +1179,12 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
   it("gives the message back to that chat's composer, and opens no new-agent modal and saves no landing draft", async () => {
     const release = await ownedMessageSend();
 
-    const returned = await returnPendingSandboxMessage("send-1", false, true);
+    const returned = await returnPendingSandboxMessage(
+      "send-1",
+      false,
+      true,
+      undefined,
+    );
 
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
@@ -1197,7 +1211,12 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     useComposerDraftStore.getState().replaceDraft(CHAT_ID, newer, null);
     const release = await ownedFileMessageSend();
 
-    const returned = await returnPendingSandboxMessage("send-1", false, true);
+    const returned = await returnPendingSandboxMessage(
+      "send-1",
+      false,
+      true,
+      undefined,
+    );
 
     expect(returned.kind).toBe("landing-draft");
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
@@ -1299,7 +1318,12 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
     it("keeps the sandbox on the landing draft it saves", async () => {
       const release = await ownedMessageOnItsSandbox(false);
 
-      const returned = await returnPendingSandboxMessage("send-1", false, true);
+      const returned = await returnPendingSandboxMessage(
+        "send-1",
+        false,
+        true,
+        undefined,
+      );
 
       if (returned.kind !== "landing-draft")
         throw new Error("expected a landing draft");
@@ -1340,6 +1364,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
           "send-1",
           false,
           keepsSandbox,
+          undefined,
         );
         expect(useLandingDraftStore.getState().drafts).toEqual([]);
         for (let index = 0; index < localStorage.length; index += 1) {
@@ -1387,7 +1412,12 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
 
       // The replay the return driver and the retry item used to make: their
       // own call keeps the sandbox. The recorded decision wins.
-      const returned = await returnPendingSandboxMessage("send-1", false, true);
+      const returned = await returnPendingSandboxMessage(
+        "send-1",
+        false,
+        true,
+        undefined,
+      );
 
       expect(returned).toEqual({
         kind: "landing-draft",
@@ -1438,7 +1468,12 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
           state.drafts.find((draft) => draft.id === recoveryId) ?? null;
       });
       vi.useFakeTimers();
-      const returning = returnPendingSandboxMessage("send-1", false, true);
+      const returning = returnPendingSandboxMessage(
+        "send-1",
+        false,
+        true,
+        undefined,
+      );
       try {
         await vi.advanceTimersByTimeAsync(
           HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS + 50,
@@ -1479,6 +1514,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
           "send-1",
           false,
           keepsSandbox,
+          undefined,
         );
 
         if (returned.kind !== "landing-draft")
@@ -1561,10 +1597,14 @@ describe("a message given back to its task's composer on its sandbox", () => {
     const release = await owned();
 
     expect(
-      returnPendingSandboxSendToSandbox("send-1", {
-        kind: "host",
-        target: SANDBOX,
-      }).kind,
+      returnPendingSandboxSendToSandbox(
+        "send-1",
+        {
+          kind: "host",
+          target: SANDBOX,
+        },
+        undefined,
+      ).kind,
     ).toBe("task");
 
     expect(taskRecord()).toMatchObject({
@@ -1593,10 +1633,14 @@ describe("a message given back to its task's composer on its sandbox", () => {
       const release = await owned();
 
       expect(
-        returnPendingSandboxSendToSandbox("send-1", {
-          kind: "stage",
-          ...destination,
-        }).kind,
+        returnPendingSandboxSendToSandbox(
+          "send-1",
+          {
+            kind: "stage",
+            ...destination,
+          },
+          undefined,
+        ).kind,
       ).toBe("task");
 
       expect(taskRecord()).toMatchObject(destination);

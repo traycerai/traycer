@@ -9,7 +9,6 @@ import { composerCanvasAnnotationsKey } from "@/lib/persist";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import {
   installReturnedComposerDraft,
-  readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
@@ -282,24 +281,31 @@ describe("canvas annotations without a native window identity", () => {
     expect(landingLiveImageRootHashes()).toContain("crop-of-phone");
   });
 
-  it("an interrupted phone return restarts with its text, cards and receipt together, and a replay keeps the newer text", async () => {
+  it("a returned task draft persists its cards and receipt, and restart does not restore a card the person removed", async () => {
     setMobileApp(true);
-    const expected = readComposerDraftSnapshot(CHAT_ID).revision;
 
-    expect(
-      installReturnedComposerDraft(CHAT_ID, expected, TYPED, {
-        id: "send-1",
-        records: [CANVAS],
-      }),
-    ).toBe(expected + 1);
+    const installed = installReturnedComposerDraft(
+      CHAT_ID,
+      TYPED,
+      { id: "send-1", records: [CANVAS, BROWSER] },
+      (id) => id === "send-1",
+    );
+    expect(installed).toMatchObject({ kind: "applied" });
     const row = persistedDraftRow();
     expect(row.returnedSendId).toBe("send-1");
     expect(JSON.stringify(row.content)).toContain("draft");
     expect(JSON.stringify(row.browserAnnotations)).toContain("canvas-ann");
+    expect(JSON.stringify(row.browserAnnotations)).toContain("browser-ann");
     expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
+    expect(annotationIds()).toEqual(["canvas-ann", "browser-ann"]);
+
+    useComposerDraftStore
+      .getState()
+      .removeBrowserAnnotation(CHAT_ID, "canvas-ann");
+    expect(annotationIds()).toEqual(["browser-ann"]);
 
     await restart(false);
-    expect(annotationIds()).toEqual(["canvas-ann"]);
+    expect(annotationIds()).toEqual(["browser-ann"]);
     expect(
       useComposerDraftStore.getState().drafts[CHAT_ID]?.returnedSendId,
     ).toBe("send-1");
@@ -307,15 +313,17 @@ describe("canvas annotations without a native window identity", () => {
     // The person typed more before the pending record was retired; the
     // replay of the same return changes nothing.
     useComposerDraftStore.getState().setSnapshot(CHAT_ID, EDITED, null);
-    const replayed = installReturnedComposerDraft(CHAT_ID, expected, TYPED, {
-      id: "send-1",
-      records: [CANVAS],
-    });
-    expect(replayed).not.toBeNull();
+    const replayed = installReturnedComposerDraft(
+      CHAT_ID,
+      TYPED,
+      { id: "send-1", records: [CANVAS, BROWSER] },
+      (id) => id === "send-1",
+    );
+    expect(replayed).toMatchObject({ kind: "applied" });
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
       EDITED,
     );
-    expect(annotationIds()).toEqual(["canvas-ann"]);
+    expect(annotationIds()).toEqual(["browser-ann"]);
   });
 
   it("an ordinary web tab keeps its card in session storage only, so a new tab does not see it", async () => {

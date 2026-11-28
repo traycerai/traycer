@@ -1770,13 +1770,23 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       }));
     }
     if (fate === "taken-back") {
-      await returnPendingSandboxMessage(onlyPendingSend().id, true, false);
+      await returnPendingSandboxMessage(
+        onlyPendingSend().id,
+        true,
+        false,
+        undefined,
+      );
     }
     if (fate === "cancelled") {
       // The setup line's Cancel: the message goes to Drafts on its sandbox
       // while the attachment is held, and the cancellation keeps its receipt.
       const send = onlyPendingSend();
-      const returned = await returnPendingSandboxMessage(send.id, true, true);
+      const returned = await returnPendingSandboxMessage(
+        send.id,
+        true,
+        true,
+        undefined,
+      );
       if (
         !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
       ) {
@@ -2504,9 +2514,9 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       expect(hasEpicCreateRequest()).toBe(true);
     });
     const send = onlyPendingSend();
-    expect((await returnPendingSandboxMessage(send.id, true, false)).kind).toBe(
-      "landing-draft",
-    );
+    expect(
+      (await returnPendingSandboxMessage(send.id, true, false, undefined)).kind,
+    ).toBe("landing-draft");
 
     await act(async () => {
       created.resolve({ roomInfo: null });

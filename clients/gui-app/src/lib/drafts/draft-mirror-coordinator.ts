@@ -1,3 +1,4 @@
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -2573,6 +2574,12 @@ registerExtraImageRootSource({
     for (const content of mirroredComposerContents()) {
       hashes.push(...blobHashesFromContent(content));
     }
+    for (const patch of Object.values(
+      useNewConversationModalStore.getState().draftPatchesByEpicId,
+    ))
+      hashes.push(
+        ...collectAnnotationImageHashes(patch?.browserAnnotations ?? []),
+      );
     return hashes;
   },
 });
