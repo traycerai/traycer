@@ -82,11 +82,12 @@ export function CourierBotBubble(props: {
 
 /**
  * A line of the person's inside a bot turn (an answer to a question, a
- * decision on a file edit), on the right like their messages.
+ * decision on a file edit), on the right like their messages. Pushed right by
+ * its margin, not `self-end`: it sits in a block wrapper, not a flex column.
  */
 export function CourierPersonLine(props: { readonly children: ReactNode }) {
   return (
-    <div className="w-fit min-w-0 max-w-[86%] self-end rounded-2xl bg-foreground/8 px-3.75 py-2.5 [overflow-wrap:anywhere]">
+    <div className="ms-auto w-fit min-w-0 max-w-[86%] rounded-2xl bg-foreground/8 px-3.75 py-2.5 [overflow-wrap:anywhere]">
       {props.children}
     </div>
   );
