@@ -26,6 +26,7 @@ import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   useActiveEpicId,
   useActiveTabId,
@@ -70,6 +71,8 @@ import { HoverCardGroup } from "@/components/ui/hover-card";
  * is `recentAt` on the task, which does not depend on this clock.
  */
 const HISTORY_PROJECTION_NOW_MS = 0;
+
+type EpicHeaderTab = Extract<HeaderTab, { readonly kind: "epic" }>;
 const EMPTY_DIRECTORY: readonly [] = [];
 
 /**
@@ -177,10 +180,16 @@ export function TaskList(): ReactNode {
     return map;
   }, [rowIds, workingCounts]);
   const headerTabs = useHeaderTabs();
-  const epicTabById = useMemo(() => epicTabs(headerTabs), [headerTabs]);
   const closeFlow = useCloseTabFlow();
   const activeEpicId = useActiveEpicId();
   const activeTabId = useActiveTabId();
+  const recentTabIdByEpic = useEpicCanvasStore(
+    (state) => state.mostRecentTabIdByEpicId,
+  );
+  const epicTabById = useMemo(
+    () => epicTabs(headerTabs, activeTabId, recentTabIdByEpic),
+    [activeTabId, headerTabs, recentTabIdByEpic],
+  );
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
   const onNewTask = useCallback(() => {
     navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
@@ -541,11 +550,27 @@ function listRows(input: {
   return ordered;
 }
 
-function epicTabs(tabs: readonly HeaderTab[]): ReadonlyMap<string, HeaderTab> {
-  const map = new Map<string, HeaderTab>();
+/**
+ * The tab a task's row closes, when several show the task: the selected one,
+ * else the task's most recent, else the first, as activating the row picks.
+ */
+function epicTabs(
+  tabs: readonly HeaderTab[],
+  activeTabId: string | null,
+  recentTabIdByEpic: Readonly<Record<string, string | undefined>>,
+): ReadonlyMap<string, HeaderTab> {
+  const rank = (tab: EpicHeaderTab): number => {
+    if (tab.id === activeTabId) return 0;
+    if (recentTabIdByEpic[tab.epicId] === tab.id) return 1;
+    return 2;
+  };
+  const map = new Map<string, EpicHeaderTab>();
   for (const tab of tabs) {
-    if (tab.kind !== "epic" || map.has(tab.epicId)) continue;
-    map.set(tab.epicId, tab);
+    if (tab.kind !== "epic") continue;
+    const current = map.get(tab.epicId);
+    if (current === undefined || rank(tab) < rank(current)) {
+      map.set(tab.epicId, tab);
+    }
   }
   return map;
 }
