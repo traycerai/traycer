@@ -31,6 +31,7 @@ import { useTabStripController } from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
+import { SideStripRowList } from "./side-strip-row-list";
 import { TaskList } from "./task-list";
 import { SideStripSkeleton } from "./side-strip-skeleton";
 import { SideStripTopBlock } from "./side-strip-top-block";
@@ -111,7 +112,7 @@ export function SideTabStrip(props: {
       <HoverCardGroup>
         <nav
           ref={bindStrip}
-          aria-label="Tasks"
+          aria-label={mobileForm === null ? "Tasks" : "Tabs"}
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
@@ -149,15 +150,26 @@ export function SideTabStrip(props: {
               onNewTab={controller.onNewTab}
               onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
               taskCount={controller.tabs.length}
+              openTabRows={mobileForm !== null}
             />
             <TabStripIndicatorScope indicators={controller.indicators}>
               <StripSectionsScope controller={controller}>
-                <TaskListBody
-                  hydrated={hydrated}
-                  collapsed={collapsed}
-                  skeletonCount={persistedStripCount}
-                  variant={variant}
-                />
+                {mobileForm !== null && hydrated ? (
+                  // The phone shell switches and starts tasks from its rows,
+                  // so it keeps the open tabs, collapsed or not.
+                  <SideStripRowList
+                    controller={controller}
+                    edge={edge}
+                    variant={variant}
+                  />
+                ) : (
+                  <TaskListBody
+                    hydrated={hydrated}
+                    collapsed={collapsed}
+                    skeletonCount={persistedStripCount}
+                    variant={variant}
+                  />
+                )}
               </StripSectionsScope>
             </TabStripIndicatorScope>
           </StripNeedsYouScope>
