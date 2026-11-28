@@ -937,7 +937,7 @@ function readProcessStartIdentityImpl(
   }
 }
 
-const WINDOWS_START_IDENTITY_TIMEOUT_MS = 5_000;
+export const WINDOWS_START_IDENTITY_TIMEOUT_MS = 5_000;
 
 // This process's OWN stamp, read asynchronously, gets three times the room.
 // Measured on a Windows Server 2022 VM (node 24.20, the exact call below): 193-

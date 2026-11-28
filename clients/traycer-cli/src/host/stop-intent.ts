@@ -1,5 +1,5 @@
-import { rm } from "node:fs/promises";
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import {
   isStopIntentWithin,
   parseStopIntent,
@@ -58,7 +58,7 @@ export const STOP_INTENT_STALE_MS = 300_000;
  * check - it would already have relaunched by then. This lands first, which is
  * what makes the check race-free.
  *
- * Never throws, but REPORTS whether the record landed, and the caller has to
+ * Never throws, but returns the record it published, and the caller has to
  * care on Windows.
  *
  * An earlier version of this comment claimed a failed write was harmless
@@ -74,7 +74,7 @@ export const STOP_INTENT_STALE_MS = 300_000;
 export async function writeStopIntent(
   environment: Environment | undefined,
   reason: StopIntentReason,
-): Promise<boolean> {
+): Promise<StopIntent | null> {
   const intent: StopIntent = {
     v: 1,
     requestedAt: new Date().toISOString(),
@@ -83,11 +83,11 @@ export async function writeStopIntent(
   };
   try {
     await writeJsonAtomically(hostStopIntentPath(environment), intent);
-    return true;
+    return intent;
   } catch {
     // Never throws: the caller decides what an unrecorded intent means, and
     // that answer is platform-dependent (see `withStopIntent`).
-    return false;
+    return null;
   }
 }
 
@@ -152,19 +152,26 @@ export async function readStopIntentIdentity(
 export async function readStopIntent(
   environment: Environment | undefined,
 ): Promise<StopIntent | null> {
-  let text: string;
   try {
-    text = await readFile(hostStopIntentPath(environment), "utf8");
+    return parseStopIntent(
+      JSON.parse(await readFile(hostStopIntentPath(environment), "utf8")),
+    );
   } catch {
     return null;
   }
-  let raw: unknown;
+}
+
+/** The detached recovery worker checks the same record at the demand edge. */
+export function readStopIntentAtWindowsDemand(
+  environment: Environment,
+): StopIntent | null {
   try {
-    raw = JSON.parse(text);
+    return parseStopIntent(
+      JSON.parse(readFileSync(hostStopIntentPath(environment), "utf8")),
+    );
   } catch {
     return null;
   }
-  return parseStopIntent(raw);
 }
 
 /**

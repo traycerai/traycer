@@ -18,6 +18,8 @@ import { execFile } from "node:child_process";
  */
 export type ProcessLivenessVerdict = "alive" | "dead" | "indeterminate";
 
+export const WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS = 3_000;
+
 /**
  * POSIX: `process.kill(pid, 0)`, which spawns nothing - EPERM is alive (the
  * kernel found the pid to check permissions against), ESRCH is dead, any
@@ -43,7 +45,11 @@ export async function probeProcessLivenessAsync(
     execFile(
       "tasklist",
       ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"],
-      { encoding: "utf8", windowsHide: true, timeout: 3_000 },
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS,
+      },
       (err, out) => resolve(err === null ? out : null),
     );
   });

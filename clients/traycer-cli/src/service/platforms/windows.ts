@@ -106,6 +106,7 @@ import {
   type WindowsTaskOwnershipDeps,
   type WindowsTaskVerbGate,
 } from "./windows-task-gate";
+import { WINDOWS_RESTORE_UNCONFIRMED } from "../windows-task-restoration";
 import {
   replaceDefinitionFile,
   SERVICE_REFRESH_COMMAND,
@@ -162,6 +163,10 @@ export interface WindowsControllerDeps {
 }
 
 export interface WindowsServiceController extends ServiceController {
+  startForWindowsRecovery(
+    label: ServiceLabel,
+    canRun: (() => boolean) | undefined,
+  ): Promise<void>;
   readonly prepareUnattendedHostSwap: (
     label: ServiceLabel,
   ) => Promise<(() => Promise<void>) | null>;
@@ -172,10 +177,17 @@ export function createWindowsController(
   deps: WindowsControllerDeps,
 ): WindowsServiceController {
   const unverifiedRun: ProcessRunner = runner ?? runCommand;
-  const run: ProcessRunner = async (command, args, options) => {
-    await verifyServiceMutationAuthority();
-    return runAtStopTargetEdge(() => unverifiedRun(command, args, options));
-  };
+  const createRunner =
+    (canRun: (() => boolean) | undefined): ProcessRunner =>
+    async (command, args, options) => {
+      await verifyServiceMutationAuthority();
+      return runAtStopTargetEdge(() => {
+        if (canRun !== undefined && !canRun())
+          throw new WindowsRecoveryActuatorRefused(WINDOWS_RESTORE_UNCONFIRMED);
+        return unverifiedRun(command, args, options);
+      });
+    };
+  const run = createRunner(undefined);
   return {
     prepareUnattendedHostSwap: (label) => prepareUnattendedHostSwap(label, run),
     install: (options) => installService(options, run),
@@ -187,7 +199,9 @@ export function createWindowsController(
         standDown: { intent: "shutdown", operation: "stop" },
         onHostAddressed: options.onHostAddressed ?? null,
       }),
-    start: (label) => startService(label, run),
+    start: (label) => startService(label, run, null),
+    startForWindowsRecovery: (label, canRun) =>
+      startService(label, run, createRunner(canRun)),
     restart: (label) => restartService(label, run, deps),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
     // No Desktop/SMAppService split on Windows, so the restart halves are the
@@ -209,6 +223,7 @@ export function createWindowsController(
         run,
         relaunchRefusedReport(label),
         taskOwnershipDeps(label),
+        null,
       ),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
@@ -372,7 +387,7 @@ async function installService(
     // No grant was published above and nothing was stopped in here, so this is
     // the install's first and only edge and a refusal at it propagates as
     // itself - exactly as a plain `traycer host service start` does.
-    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps);
+    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
     return;
   }
   if (
@@ -579,7 +594,7 @@ async function installService(
   // it cannot refuse here unless the gate's first read found the task
   // disabled and the write found it enabled. Its gate read uses this
   // install's SID, like every other read after the edge.
-  await runTaskAndVerifyStart(options.label, run, null, ownershipDeps);
+  await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
 }
 
 async function prepareUnattendedHostSwap(
@@ -626,7 +641,13 @@ async function prepareUnattendedHostSwap(
       reportServiceInstallKeptDisabled();
       return;
     }
-    await runTaskAndVerifyStart(label, run, null, taskOwnershipDeps(label));
+    await runTaskAndVerifyStart(
+      label,
+      run,
+      null,
+      taskOwnershipDeps(label),
+      null,
+    );
   };
 }
 
@@ -738,7 +759,7 @@ async function refreshWindowsUnattendedLauncher(
     return;
   }
   try {
-    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps);
+    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
   } catch (cause) {
     throw actionStale ? markRegistrationCommitted(cause) : cause;
   }
@@ -2130,13 +2151,22 @@ function parseKillOutcomeJson(
   return outcomes;
 }
 
+class WindowsRecoveryActuatorRefused extends Error {}
+
 async function startService(
   label: ServiceLabel,
   run: ProcessRunner,
+  runDemand: ProcessRunner | null,
 ): Promise<void> {
   // Writes nothing before its edge - the task is already registered - so a
   // refused publication has nothing to roll back.
-  await runTaskAndVerifyStart(label, run, null, taskOwnershipDeps(label));
+  await runTaskAndVerifyStart(
+    label,
+    run,
+    null,
+    taskOwnershipDeps(label),
+    runDemand,
+  );
 }
 
 async function runTaskAndVerifyStart(
@@ -2150,17 +2180,24 @@ async function runTaskAndVerifyStart(
   // The gate's seams: an install passes its own, with the SID it read in
   // front of its install edge, since this read then runs after that edge.
   ownershipDeps: WindowsTaskOwnershipDeps,
+  runDemand: ProcessRunner | null,
 ): Promise<void> {
   const taskName = windowsTaskName(label);
   // The ownership gate, in front of the baseline and the edge: a task another
   // user owns is never started for them, and a refusal here has published no
   // grant and issued no `/Run`, so nothing is coming and nothing is marked
-  // committed. A task whose owner could not be confirmed is started - the
-  // `/Run` writes no definition, and the scheduler's own permissions on the
-  // task answer for it (`gateWindowsTaskRun`) - so its failure, if any, comes
-  // from the verb's own result below.
+  // committed. Recovery also refuses a task sampled as disabled or
+  // unreadable before it publishes the start grant. The eventual `/Run`
+  // uses the task name and runs the definition Task Scheduler finds then.
   const start = await gateWindowsTaskRun(label, ownershipDeps);
   if (start.kind === "not-owned") throw start.error;
+  if (
+    runDemand !== null &&
+    (start.task.kind !== "caller" ||
+      taskXmlEnabledState(start.task.xml).kind !== "enabled")
+  ) {
+    throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
+  }
   // Capture evidence baseline BEFORE /Run so a pre-existing pid.json or
   // stale host.log residue cannot count as "spawned this attempt".
   const baseline = await startEvidenceDeps.captureBaseline(label.environment);
@@ -2175,13 +2212,14 @@ async function runTaskAndVerifyStart(
     await atServiceSpawnEdgeReporting(edgeRefusal);
   }
   try {
-    await start.exec(run, {
+    await start.exec(runDemand ?? run, {
       env: undefined,
       cwd: undefined,
       timeoutMs: WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
       tolerateNonZeroExit: false,
     });
   } catch (cause) {
+    if (cause instanceof WindowsRecoveryActuatorRefused) throw cause;
     // Post-registration: the task exists with its logon trigger whether or not
     // this `/Run` was accepted - either `/Create` succeeded above, or the task
     // was already registered and this start left its definition alone. A
@@ -2393,6 +2431,7 @@ async function restartService(
     run,
     relaunchRefusedReport(label),
     taskOwnershipDeps(label),
+    null,
   );
 }
 
@@ -3655,16 +3694,23 @@ function buildHiddenHostLauncher(
   ].join("\r\n");
 }
 
+function buildHiddenHostLauncherBytes(
+  cli: CliInvocation,
+  label: ServiceLabel,
+): Buffer {
+  return Buffer.from(`\uFEFF${buildHiddenHostLauncher(cli, label)}`, "utf16le");
+}
+
 async function writeHiddenHostLauncher(
   options: BuildTaskXmlOptions,
 ): Promise<void> {
   const launcherPath = hiddenHostLauncherPath(options.label);
   await verifyServiceMutationAuthority();
   await mkdir(dirname(launcherPath), { recursive: true });
-  const body = buildHiddenHostLauncher(options.cli, options.label);
+  const body = buildHiddenHostLauncherBytes(options.cli, options.label);
   await verifyServiceMutationAuthority();
   try {
-    await writeFile(launcherPath, Buffer.from(`\uFEFF${body}`, "utf16le"));
+    await writeFile(launcherPath, body);
   } catch (cause) {
     if (
       isErrnoException(cause) &&
@@ -4827,6 +4873,7 @@ export {
   buildTaskXmlForUser as buildScheduledTaskXml,
   resolveTaskUserId as resolveScheduledTaskUserId,
   buildHiddenHostLauncher as buildWindowsHiddenHostLauncher,
+  buildHiddenHostLauncherBytes as buildWindowsHiddenHostLauncherBytes,
   buildSlotProcessTableScanScript as buildWindowsSlotProcessTableScanScript,
   buildSlotProcessDetailScanScript as buildWindowsSlotProcessDetailScanScript,
   buildHandleBoundKillScript as buildWindowsHandleBoundKillScript,

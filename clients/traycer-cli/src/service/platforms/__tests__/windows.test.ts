@@ -1,3 +1,4 @@
+import { WINDOWS_RESTORE_UNCONFIRMED } from "../../windows-task-restoration";
 import {
   afterAll,
   afterEach,
@@ -5891,6 +5892,83 @@ describe("Windows startService post-/Run spawn verification", () => {
     ).resolves.toBeUndefined();
     expect(polls).toBeGreaterThanOrEqual(2);
   });
+
+  it("issues no /Run when mutation verification crosses the recovery cutoff", async () => {
+    const { queryTaskXml } = recordingQueryTaskXml({
+      kind: "xml",
+      xml: definitionTaskXml("true"),
+    });
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml,
+      predictCli: async () => {
+        throw new Error("unexpected CLI prediction");
+      },
+      resolveCli: async () => {
+        throw new Error("unexpected CLI resolution");
+      },
+    });
+    const run = vi.fn(async () => success(""));
+    const verificationEntered = Promise.withResolvers<void>();
+    const finishVerification = Promise.withResolvers<void>();
+    let verified = 0;
+    const verify = async () => {
+      if (++verified !== 2) return;
+      verificationEntered.resolve();
+      await finishVerification.promise;
+    };
+    let withinDeadline = true;
+    const canRun = vi.fn(() => withinDeadline);
+    const start = withServiceMutationAuthority(verify, () =>
+      createWindowsController(run, noTimingDeps).startForWindowsRecovery(
+        serviceLabelFor("staging"),
+        canRun,
+      ),
+    );
+    const rejected = expect(start).rejects.toThrow(WINDOWS_RESTORE_UNCONFIRMED);
+    await Promise.race([verificationEntered.promise, start]);
+    withinDeadline = false;
+    finishVerification.resolve();
+    await rejected;
+    expect(canRun).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["disabled", { kind: "xml", xml: definitionTaskXml("false") }],
+    ["unreadable", { kind: "failed", reason: "fixture read refused" }],
+  ] as const)(
+    "does not request a %s task during recovery",
+    async (_name, query) => {
+      const { queryTaskXml, calls } = recordingQueryTaskXml(query);
+      setWindowsDefinitionDepsForTests({
+        queryTaskXml,
+        predictCli: async () => {
+          throw new Error("unexpected CLI prediction");
+        },
+        resolveCli: async () => {
+          throw new Error("unexpected CLI resolution");
+        },
+      });
+      const demandStarts: string[] = [];
+      const runner: ProcessRunner = async (_command, args) => {
+        if (args[0] === "/Run") {
+          demandStarts.push(args[0]);
+          throw new Error("unexpected demand start");
+        }
+        return success("");
+      };
+      const result = await createWindowsController(runner, noTimingDeps)
+        .startForWindowsRecovery(serviceLabelFor("staging"), undefined)
+        .catch((error: unknown) => error);
+
+      expect(demandStarts).toEqual([]);
+      expect(calls).toEqual(["\\Traycer\\Host-Staging"]);
+      expect(result).toMatchObject({
+        message:
+          "The service start could not be confirmed. Retry with 'traycer host start'.",
+      });
+    },
+  );
 
   // A task its owner disabled in Task Scheduler refuses `/Run` outright and
   // no child can ever come, so the failure is NOT marked committed: a caller

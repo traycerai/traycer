@@ -1,0 +1,55 @@
+# Run the armed Windows CLI restoration proof
+
+1. Use a fresh Windows x64 machine with Windows PowerShell 5.1, Task Scheduler, and Windows Script Host. Sign in interactively and open an elevated Windows PowerShell console in a context that permits a child to break away from its job. A console on the Windows desktop is suitable if its process is outside a job. The kit contains the test executables and needs no Traycer installation, account, credentials, Node, or Bun.
+2. Open the dispatched **Test** run for the reviewed commit and download `windows-restoration-kit-<full commit SHA>` from **Artifacts**. The kit for `f5f7d7a7ccb3817f62be713d6a1ac4caca76392c` is on [run 46169796457](https://github.com/traycerai/traycer/actions/runs/46169796457). If given a later proof run, use the kit whose SHA matches that run. Extract the ZIP to a new folder and open the console in the folder containing `Invoke-Proof.ps1`, `traycer.exe`, and `traycer-live.exe`.
+3. Run this command and keep the console open until it exits. The absence of `-InJobFallback` selects the armed cases. `-ExecutionPolicy Bypass` applies to the child PowerShell process for this invocation.
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-Proof.ps1 -Kit . -Transcript .\windows-restoration-armed.txt
+   ```
+
+## Read the result
+
+A pass exits with code `0` and writes `windows-restoration-armed.txt` in the extracted folder. Check these transcript lines in order. Timing replaces `<ms>` and the driver wrapper prefixes some lines with its case name. `Preparing`, `BEGIN`, CLI result lines, and the successful Boot preparation may appear between them.
+
+```text
+Windows restoration proof
+PASS Logon probe reached its InteractiveToken marker
+CLI decision: windows-restart-helper-armed
+PASS cold Logon replacement answered ready in <ms> ms
+END cold Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS legacy Logon replacement answered ready in <ms> ms
+END legacy Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS busy-release Logon replacement answered ready in <ms> ms
+END busy-release Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS busy-deadline Logon refused with a terminal receipt
+END busy-deadline Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS disabled Logon refused with a terminal receipt
+END disabled Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS receipt Logon replacement answered ready in <ms> ms
+END receipt Logon driver exit=0
+CLI decision: windows-restart-helper-armed
+PASS cold Boot replacement answered ready in <ms> ms
+END cold Boot driver exit=0
+```
+
+Each `windows-restart-helper-armed` decision follows the helper acknowledging the completed stop. Busy-release holds the update lock past 30 seconds, then checks the swap and replacement. Busy-deadline holds the lock through the recovery deadline and checks that the CLI remains unswapped and no replacement starts. Disabled checks the refusal to start a disabled task and the separate swap outcome. Receipt Logon forces receipt publication to fail and checks that a different runtime still answers ready. The Boot case demand-starts a task with a Boot trigger. Keep the machine running throughout the proof.
+
+A helper refusal or unconfirmed handoff, missing Logon marker, timed-out driver, nonzero exit, or cleanup error fails the proof. Send the complete `windows-restoration-armed.txt`, the run and commit SHA, and the exit code. Save any console error that appeared after the last transcript line.
+
+## Cleanup
+
+Each case uses a unique `%TEMP%\traycer-win-restore-<id>` home and a `\Traycer\Host-Dev-Restoreproof-<id>` task. The kit releases its fixture lock and resumes a helper it suspended. It disables, ends, and unregisters the identified fixture task, terminates remaining fixture runtimes by their exact executable path, waits for them to exit, and then removes the case home. It also removes the one-time Logon probe task and its temp directory, and deletes `\Traycer` only if the kit created the folder and it is empty. The downloaded ZIP, extracted kit, transcript, and any Windows event logs remain.
+
+If cleanup fails or you interrupt the command, use the exact fixture directory in that case's `Preparing` or `Fixture cleanup failed` line. Once the proof processes have exited, run the validated cleanup from the kit folder before removing that one case directory. Retain the transcript and any leftover fixture directory if cleanup still fails.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+& .\Set-ProofTask.ps1 -Action remove -Root '<exact fixture directory>'
+Remove-Item -LiteralPath '<exact fixture directory>' -Recurse -Force
+```

@@ -190,7 +190,7 @@ type LockRead =
     };
 
 function readLockFileSync(path: string): LockRead {
-  const read = readRegularFileBytesNoFollowSync(path);
+  const read = readRegularFileBytesNoFollowSync(path, undefined);
   if (read.kind === "absent") return { kind: "gone" };
   if (read.kind === "not-regular") return { kind: "corrupt", raw: "" };
   const raw = read.bytes.toString("utf8");
@@ -727,7 +727,7 @@ function listAdmissionEntryIds(bootstrapDir: string): string[] {
 
 function readAdmissionEntry(path: string): AdmissionEntry | null | "gone" {
   try {
-    const read = readRegularFileBytesNoFollowSync(path);
+    const read = readRegularFileBytesNoFollowSync(path, undefined);
     if (read.kind === "absent") return "gone";
     if (read.kind === "not-regular") return null;
     const parsed = admissionEntrySchema.safeParse(
