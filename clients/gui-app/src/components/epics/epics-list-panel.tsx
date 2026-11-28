@@ -2162,7 +2162,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
     isEditing: isRenaming,
     startEditing: startRenaming,
     inputProps: renameInputProps,
-    isPending: isRenamePending,
+    titleBusy,
   } = useHistoryTitleRename(item, canEditTitle);
   const openEpic = useCallback(() => {
     openHistoryItem(item);
@@ -2322,7 +2322,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
           <>
             {selectionMode ? null : (
               <ContextMenuItem
-                disabled={!canEditTitle || isRenamePending}
+                disabled={!canEditTitle || titleBusy}
                 onSelect={startRenaming}
                 data-testid="epics-list-row-rename-menu"
               >

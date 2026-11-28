@@ -30,7 +30,8 @@ import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
-  readWriteFieldBusy,
+  readRegisteredTaskTitleBusy,
+  runDirectTaskTitleWrite,
   useRegisteredTaskTitleBusy,
 } from "@/hooks/epic/use-write-field-busy";
 import {
@@ -190,15 +191,12 @@ export function MobileEpicHeaderTitle(props: {
         tabHostId,
         localHome,
       });
-      void updateTitle
-        .mutateAsync({
+      return runDirectTaskTitleWrite(epicId, () =>
+        updateTitle.mutateAsync({
           requester,
           epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
-        })
-        .then(
-          () => {},
-          () => {},
-        );
+        }),
+      ).catch(() => undefined);
     },
     [epicId, localHome, queryClient, tabHostId, updateTitle],
   );
@@ -207,13 +205,7 @@ export function MobileEpicHeaderTitle(props: {
       value={title}
       editable={canEdit}
       disabled={titleBusy}
-      isBlocked={() =>
-        readWriteFieldBusy(
-          getOpenEpicRegistry().peek(epicId),
-          "epic-title",
-          null,
-        )
-      }
+      isBlocked={() => readRegisteredTaskTitleBusy(epicId)}
       // Wrapped: the prop is declared void-returning and the commit is a
       // round trip now. `void` states the fire-and-forget the caller already
       // assumed, instead of leaking a promise into a void slot.

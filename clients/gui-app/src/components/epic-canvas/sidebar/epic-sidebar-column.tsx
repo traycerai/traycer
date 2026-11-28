@@ -1,6 +1,6 @@
 import {
-  readWriteFieldBusy,
-  useWriteFieldBusy,
+  readTaskTitleBusy,
+  useTaskTitleBusy,
 } from "@/hooks/epic/use-write-field-busy";
 import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
 /**
@@ -336,7 +336,7 @@ function usePanelTaskTitleRename(
   title: string,
 ): InlineRename & { readonly canEdit: boolean; readonly titleBusy: boolean } {
   const handle = useMaybeOpenEpicHandle();
-  const titleBusy = useWriteFieldBusy(handle, "epic-title", null);
+  const titleBusy = useTaskTitleBusy(epicId, handle);
   const queryClient = useQueryClient();
   const permissionRole = useRegisteredEpicPermissionRole(epicId);
   const localHome = useRegisteredEpicLocalHome(epicId);
@@ -388,7 +388,7 @@ function usePanelTaskTitleRename(
   const rename = useInlineRename({
     value: title,
     canEdit,
-    isBlocked: () => readWriteFieldBusy(handle, "epic-title", null),
+    isBlocked: () => readTaskTitleBusy(epicId, handle),
     onCommit: (next: string) => {
       settleDetachedEpicTitleCommit(commit(next), "Epic panel header");
     },

@@ -94,6 +94,7 @@ import type {
   PendingChatCreationCloudRow,
 } from "./pending-chat-creations";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
 import { createMainProjectionAccount } from "@/stores/replica-memory/main-projection-account";
 // The read seam's own word for "this client has no body to give you", raised
@@ -2297,7 +2298,12 @@ export function createOpenEpicStore(
             const key = writeFieldKeyForIntent(intent);
             if (key === null) return get().enqueueWriteCommand(intent);
             if (sessionEndedReason !== null) return Promise.resolve(null);
-            if (get().occupiedWriteFields[key] === true) return "busy";
+            if (
+              get().occupiedWriteFields[key] === true ||
+              (key === "epic-title" && hasDirectTaskTitleReservation(epicId))
+            ) {
+              return "busy";
+            }
             const reservation: {
               commandId: string | null;
               readonly observedCommandIds: Set<string>;
