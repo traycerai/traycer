@@ -107,13 +107,17 @@ import { HOSTED_TILE_RECORD_SELECTOR } from "@/components/epic-canvas/surface-ho
 import {
   TILE_KIND_BROWSER_SESSION,
   TILE_KIND_GIT_DIFF,
-  TILE_KIND_PUBLISHED_CHAT,
   TILE_KIND_PR_DETAIL,
   TILE_KIND_PR_DIFF,
   TILE_KIND_SIMULATOR,
-  TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  revealChatInTaskPanel,
+  revealedChatIdOf,
+  revealSkillInTaskPanel,
+} from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
@@ -138,18 +142,11 @@ function positionFor(
 function panelIdForTabType(
   tabType: EpicCanvasTileRef["type"] | undefined,
 ): LeftPanelId {
-  // A published chat is a chat: its row lives in the Chats tree, so "Reveal in
-  // sidebar" has to open that panel and not fall through to the default.
-  if (
-    tabType === "chat" ||
-    tabType === "terminal-agent" ||
-    tabType === TILE_KIND_PUBLISHED_CHAT
-  ) {
-    return "chats";
+  // A terminal agent's row is with the task's terminals, under Open.
+  if (tabType === "terminal" || tabType === "terminal-agent") {
+    return "terminals";
   }
-  if (tabType === "terminal") return "terminals";
   if (tabType === TILE_KIND_GIT_DIFF) return "git-diff";
-  if (tabType === TILE_KIND_SNAPSHOT_DIFF) return "chats";
   if (tabType === WORKSPACE_FILE_TAB_KIND) return "file-tree";
   if (tabType === TILE_KIND_PR_DETAIL) return "pull-requests";
   if (tabType === TILE_KIND_PR_DIFF) return "pull-requests";
@@ -165,10 +162,6 @@ function sidebarRevealNodeIdForTab(tab: EpicCanvasTileRef): string | null {
       return tab.pending === undefined ? browserSessionTileId(tab) : null;
     case "terminal":
       return epicTerminalUiIdentityKey("session", tab.hostId, tab.id);
-    case TILE_KIND_PUBLISHED_CHAT:
-      return tab.chatId;
-    case TILE_KIND_SNAPSHOT_DIFF:
-      return tab.diff.chatId;
     case TILE_KIND_PR_DETAIL:
     case TILE_KIND_PR_DIFF:
       return prDetailTileId({
@@ -240,6 +233,7 @@ export const TabGroupView = memo(function TabGroupView(
   const setActivePanelIdAndExpand = useLeftPanelStore(
     (s) => s.setActivePanelIdAndExpand,
   );
+  const epicHandle = useMaybeOpenEpicHandle();
   const renameTab = useRenameCanvasTab(epicId, tabId);
   const permissionRole = useEpicPermissionRole();
   const canRenameTabs = isEditableRole(permissionRole);
@@ -443,14 +437,28 @@ export const TabGroupView = memo(function TabGroupView(
           filePath: tab.filePath,
         });
       }
+      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
+      if (chatId !== null) {
+        if (epicHandle !== null) {
+          revealChatInTaskPanel(epicHandle, tabId, chatId);
+        }
+        return;
+      }
       const sidebarNodeId =
         tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
+      if (
+        sidebarNodeId !== null &&
+        epicHandle !== null &&
+        revealSkillInTaskPanel(epicHandle, tabId, sidebarNodeId)
+      ) {
+        return;
+      }
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }
       setActivePanelIdAndExpand(tabId, panelIdForTabType(tab?.type));
     },
-    [tabs, setActivePanelIdAndExpand, tabId],
+    [epicHandle, tabs, setActivePanelIdAndExpand, tabId],
   );
 
   const handleRename = useCallback(

@@ -16,6 +16,7 @@ import {
   PanelIconButton,
   PanelRow,
 } from "./task-panel-parts";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 const ADD_SKILL_PROMPT = "Add a skill to this task: ";
 
@@ -28,12 +29,13 @@ export function TaskPanelSkillsTab(props: {
 }): ReactNode {
   const artifacts = useEpicStore((state) => state.artifacts);
   const skills = useMemo(() => taskSkillEntries(artifacts), [artifacts]);
+  const region = usePanelNodeReveal<HTMLDivElement>(skills);
   const askBot =
     props.bots.find((bot) => bot.chat.id === props.frontBotId) ??
     props.bots.at(0) ??
     null;
   return (
-    <div className="flex flex-col" data-testid="task-panel-skills">
+    <div ref={region} className="flex flex-col" data-testid="task-panel-skills">
       <PanelGroupHeading
         label="Skills"
         count={skills.length}
@@ -81,6 +83,7 @@ function TaskSkillRow(props: {
   return (
     <PanelRow
       testId="task-panel-skill-row"
+      nodeId={skill.artifact.id}
       lead={<Sparkles className="size-3.5" />}
       title={skill.name}
       bold={false}

@@ -24,6 +24,7 @@ import {
 import { PanelEmpty, PanelRow } from "./task-panel-parts";
 import { openTaskArtifact } from "./task-panel-open";
 import { panelTimeLabel } from "./task-thread-state";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useOpenTaskChatRows } from "./use-task-bots";
 
 /** What the bots made in the task, newest first. */
@@ -39,11 +40,16 @@ export function TaskPanelArtifactsTab(props: {
     () => taskArtifactEntries({ artifacts, comments, chats, bots: props.bots }),
     [artifacts, chats, comments, props.bots],
   );
+  const region = usePanelNodeReveal<HTMLDivElement>(entries);
   if (entries.length === 0) {
     return <PanelEmpty text="No artifacts in this task yet." />;
   }
   return (
-    <div className="flex flex-col pt-1.5" data-testid="task-panel-artifacts">
+    <div
+      ref={region}
+      className="flex flex-col pt-1.5"
+      data-testid="task-panel-artifacts"
+    >
       {entries.map((entry) => (
         <TaskArtifactRow
           key={entry.artifact.id}
@@ -77,6 +83,7 @@ function TaskArtifactRow(props: {
   return (
     <PanelRow
       testId="task-panel-artifact-row"
+      nodeId={artifact.id}
       lead={<TaskArtifactIcon artifact={artifact} />}
       title={displayTitle(artifact.title, artifact.kind)}
       bold={unread}

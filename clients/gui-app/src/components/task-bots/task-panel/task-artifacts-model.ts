@@ -64,13 +64,24 @@ export function taskSkillEntries(
   const entries: TaskSkillEntry[] = [];
   for (const id of artifacts.allIds) {
     if (!Object.hasOwn(artifacts.byId, id)) continue;
-    const path = artifactTreePath(artifacts, id);
-    if (path === null || !path.startsWith(SKILLS_PREFIX)) continue;
-    const match = SKILL_FILE.exec(path.slice(SKILLS_PREFIX.length));
-    if (match === null) continue;
-    entries.push({ artifact: artifacts.byId[id], name: match[1] });
+    const name = skillNameOf(artifacts, id);
+    if (name === null) continue;
+    entries.push({ artifact: artifacts.byId[id], name });
   }
   return entries.sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** Whether an artifact is one of the task's skills, a row in Skills. */
+export function isTaskSkill(artifacts: ArtifactsSlice, id: string): boolean {
+  return (
+    Object.hasOwn(artifacts.byId, id) && skillNameOf(artifacts, id) !== null
+  );
+}
+
+function skillNameOf(artifacts: ArtifactsSlice, id: string): string | null {
+  const path = artifactTreePath(artifacts, id);
+  if (path === null || !path.startsWith(SKILLS_PREFIX)) return null;
+  return SKILL_FILE.exec(path.slice(SKILLS_PREFIX.length))?.[1] ?? null;
 }
 
 /** The `description` line of a SKILL.md's frontmatter, when it has one. */

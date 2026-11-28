@@ -630,21 +630,17 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       setActivePanelIdAndExpand: (tabId, panelId) => {
-        if (currentPanelVisibilityOverrides()[panelId] !== false) {
-          showTaskPanelViewForLeftPanel(tabId, panelId);
-        }
+        // The task panel offers every view whatever the layout's rail
+        // settings say, so its view and the column always follow.
+        showTaskPanelViewForLeftPanel(tabId, panelId);
+        // The phone's switcher still leaves out a panel the user explicitly
+        // switched off, so that panel never becomes the active one there.
+        // Only an explicit `false` blocks: a presence-gated panel that is
+        // merely absent is not a user decision, and its own reveal path
+        // (`revealCommentsPanel`) makes it visible in the same turn.
+        const switchedOff =
+          currentPanelVisibilityOverrides()[panelId] === false;
         set((state) => {
-          // A panel the user explicitly switched off never becomes the active
-          // one. Several call sites switch panels FOR the user - activating a
-          // comment thread, focusing a tab type - and without this they would
-          // point the sidebar at a panel that has no rail icon, leaving the
-          // body to fall back to a different panel than the one asked for.
-          // Only an explicit `false` blocks: a presence-gated panel that is
-          // merely absent is not a user decision, and its own reveal path
-          // (`revealCommentsPanel`) makes it visible in the same turn.
-          if (currentPanelVisibilityOverrides()[panelId] === false) {
-            return state;
-          }
           const currentPanelId =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
           const currentCollapsed = mainCollapsedOf(
@@ -656,8 +652,9 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           // that panel showing (L-167) - and the way back out of a section
           // the user collapsed and then navigated to.
           const sectionCollapsed =
-            state.panelSectionCollapsedByPanelId[panelId] ?? false;
-          const panelChanged = currentPanelId !== panelId;
+            !switchedOff &&
+            (state.panelSectionCollapsedByPanelId[panelId] ?? false);
+          const panelChanged = !switchedOff && currentPanelId !== panelId;
           if (!panelChanged && !currentCollapsed && !sectionCollapsed)
             return state;
           return {

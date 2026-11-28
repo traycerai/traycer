@@ -22,6 +22,7 @@ import {
   threadUnread,
   unreadFirst,
 } from "./task-thread-state";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   mine: "My threads",
@@ -53,8 +54,13 @@ export function TaskPanelThreadsTab(props: {
       ),
     }))
     .filter((group) => group.threads.length > 0);
+  const region = usePanelNodeReveal<HTMLDivElement>(groups);
   return (
-    <div className="flex flex-col" data-testid="task-panel-threads">
+    <div
+      ref={region}
+      className="flex flex-col"
+      data-testid="task-panel-threads"
+    >
       <Tabs
         value={filter}
         onValueChange={(value) => {
@@ -116,6 +122,7 @@ function ThreadRow(props: {
   return (
     <PanelRow
       testId="task-panel-threads-row"
+      nodeId={thread.chat.id}
       lead={
         <BotMascot
           chatId={bot.chat.id}
