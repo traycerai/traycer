@@ -209,6 +209,15 @@ export function groupInputFromTask(
   return null;
 }
 
+/** The id of a task the list never shows: one archived or deleted. */
+export function hiddenTaskId(task: ListTaskLight): string | null {
+  const epic = task.epic?.light ?? null;
+  if (epic !== null) return hiddenStatus(epic.status) ? epic.id : null;
+  const phase = task.phase?.light ?? null;
+  if (phase !== null) return hiddenStatus(phase.status) ? phase.id : null;
+  return null;
+}
+
 /**
  * A row the activity overlay named before the list page carried it.
  * Grouping fields the overlay dropped are recovered from the history

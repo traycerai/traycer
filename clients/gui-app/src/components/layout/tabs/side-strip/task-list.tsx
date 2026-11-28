@@ -54,6 +54,7 @@ import {
   groupInputFromHistory,
   groupInputFromTask,
   groupTaskList,
+  hiddenTaskId,
   taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListCategory,
@@ -98,15 +99,29 @@ export function TaskList(): ReactNode {
     () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
     [environments, excludedEnvironmentIds],
   );
+  // Archived and deleted tasks leave before the History projection, which
+  // has no lifecycle filter, and their ids stay out of the overlay after it.
+  const hiddenIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const task of tasksQuery.tasks) {
+      const id = hiddenTaskId(task);
+      if (id !== null) ids.add(id);
+    }
+    return ids;
+  }, [tasksQuery.tasks]);
+  const visibleTasks = useMemo(
+    () => tasksQuery.tasks.filter((task) => hiddenTaskId(task) === null),
+    [tasksQuery.tasks],
+  );
   const historyItems = useMemo(
     () =>
       buildHistoryItemsFromTasks(
-        tasksQuery.tasks,
+        visibleTasks,
         HISTORY_PROJECTION_NOW_MS,
         tasksQuery.currentUserId,
         EMPTY_LOCAL_HOMED_TASK_IDS,
       ),
-    [tasksQuery.currentUserId, tasksQuery.tasks],
+    [tasksQuery.currentUserId, visibleTasks],
   );
   const freshItems = useOptimisticActivityHistoryItems({
     items: historyItems,
@@ -118,8 +133,14 @@ export function TaskList(): ReactNode {
     refetch: tasksQuery.refetchKeepingPages,
   });
   const rows = useMemo(
-    () => listRows(tasksQuery.tasks, freshItems, tasksQuery.currentUserId),
-    [freshItems, tasksQuery.currentUserId, tasksQuery.tasks],
+    () =>
+      listRows({
+        tasks: visibleTasks,
+        freshItems,
+        hiddenIds,
+        viewerId: tasksQuery.currentUserId,
+      }),
+    [freshItems, hiddenIds, tasksQuery.currentUserId, visibleTasks],
   );
   const model = useMemo(
     () =>
@@ -178,11 +199,11 @@ export function TaskList(): ReactNode {
   }, [activeTabId]);
   const foldedFor = (kind: TaskListCategory["kind"]): boolean =>
     kind === "factory" ? factoriesFolded : tasksFolded;
-  const notice = listNotice(
-    rows.length,
-    tasksQuery.firstPagePending,
-    tasksQuery.firstPageError !== null,
-  );
+  const notice = listNotice(rows.length, {
+    refused: tasksQuery.initialLegRefused && !tasksQuery.presentsCachedPage,
+    pending: tasksQuery.firstPagePending,
+    failed: tasksQuery.firstPageError !== null,
+  });
   return (
     <div
       data-testid="task-list"
@@ -493,13 +514,15 @@ function LoadMoreSentinel(props: {
   );
 }
 
-function listRows(
-  tasks: readonly ListTaskLight[],
-  freshItems: readonly HistoryItem[],
-  viewerId: string | null,
-): readonly TaskListGroupInput[] {
+function listRows(input: {
+  readonly tasks: readonly ListTaskLight[];
+  readonly freshItems: readonly HistoryItem[];
+  readonly hiddenIds: ReadonlySet<string>;
+  readonly viewerId: string | null;
+}): readonly TaskListGroupInput[] {
+  const { freshItems, hiddenIds, viewerId } = input;
   const fromTasks = new Map<string, TaskListGroupInput>();
-  for (const task of tasks) {
+  for (const task of input.tasks) {
     const row = groupInputFromTask(task);
     if (row === null) continue;
     fromTasks.set(row.id, row);
@@ -507,7 +530,7 @@ function listRows(
   const seen = new Set<string>();
   const ordered: TaskListGroupInput[] = [];
   for (const item of freshItems) {
-    if (seen.has(item.epicId)) continue;
+    if (seen.has(item.epicId) || hiddenIds.has(item.epicId)) continue;
     seen.add(item.epicId);
     const known = fromTasks.get(item.epicId);
     ordered.push(known ?? groupInputFromHistory(item, viewerId));
@@ -550,13 +573,23 @@ function storeCategoryId(kind: TaskListCategory["kind"]): TaskListCategoryId {
   return kind === "factory" ? "factories" : "tasks";
 }
 
+/**
+ * What the list says in place of rows. A refused first request is settled,
+ * though its query stays pending, so it is answered before pending is.
+ */
 function listNotice(
   rowCount: number,
-  pending: boolean,
-  failed: boolean,
+  state: {
+    readonly refused: boolean;
+    readonly pending: boolean;
+    readonly failed: boolean;
+  },
 ): string | null {
   if (rowCount > 0) return null;
-  if (pending) return "Loading tasks";
-  if (failed) return "Couldn't load tasks";
+  if (state.refused) {
+    return "Tasks can't be listed until your sign-in is confirmed";
+  }
+  if (state.pending) return "Loading tasks";
+  if (state.failed) return "Couldn't load tasks";
   return null;
 }
