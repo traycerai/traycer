@@ -188,6 +188,7 @@ export const LINK_EGRESS_RESTRICTIONS = [
  */
 const TILE_OPEN_PREPARE_ACTION_NAMES = [
   "prepareOpenTileInTabFocusTarget",
+  "prepareOpenSidePaneTileFocusTarget",
   "prepareOpenTilePreviewInTabFocusTarget",
   "prepareOpenTileInBackgroundTabFocusTarget",
   "prepareOpenTileInPaneFocusTarget",

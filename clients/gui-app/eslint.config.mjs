@@ -2816,6 +2816,20 @@ export default tseslint.config(
     },
   },
   {
+    // The side-pane opener is itself a placement seam: `openThread` /
+    // `openInSidePane` decide the threads pane, then commit through the
+    // nested-focus navigator. Calling the prepare action here is the seam,
+    // not a bypass of it.
+    files: ["src/lib/bots-in-tasks/open-task-pane.ts"],
+    rules: {
+      "no-restricted-syntax": syntaxRestrictions({
+        exempt: ["tileOpen"],
+        nestedFocus: [],
+        tabNavigation: null,
+      }),
+    },
+  },
+  {
     // Defines every `prepare*FocusTarget` and calls its own actions through
     // `get()`; the store is what the seam is a boundary AROUND.
     files: ["src/stores/epics/canvas/store.ts"],

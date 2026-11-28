@@ -1,0 +1,13 @@
+export {
+  botsForPane,
+  censusOf,
+  classifiableChat,
+  classifiableTerminalAgent,
+  classifyTaskChat,
+  type ClassifiableTaskChat,
+  type TaskChatCensus,
+  type TaskChatCensusIds,
+  type TaskChatRole,
+  type TaskChatSource,
+} from "./classify-task-chat";
+export { openInSidePane, openThread } from "./open-task-pane";
