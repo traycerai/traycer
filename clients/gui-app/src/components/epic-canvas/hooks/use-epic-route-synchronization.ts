@@ -82,6 +82,7 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  isSettledBot,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
@@ -907,7 +908,9 @@ function replaceNestedFocusRoute(
 /**
  * The records auto-open may choose. An explicit request may name any of
  * them; a landing leaves out the chats only the task panes open: a thread
- * opens beside its bot, and a bot's agents have no tab.
+ * opens beside its bot, and a bot's agents have no tab. It also leaves out a
+ * bot that is not settled, as the bot-tab seeding does: its parent has not
+ * arrived and may make it an agent.
  */
 function autoOpenCandidates(
   records: ReadonlyArray<AutoOpenRecord>,
@@ -925,7 +928,9 @@ function autoOpenCandidates(
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
-    const role = classifyTaskChat(classifiableChat(chats[record.id]), census);
+    const chat = classifiableChat(chats[record.id]);
+    const role = classifyTaskChat(chat, census);
+    if (role === "bot") return isSettledBot(chat, census);
     return role !== "thread" && role !== "agent";
   });
 }
