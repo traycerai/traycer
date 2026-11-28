@@ -634,7 +634,15 @@ export function useEpicRouteSynchronization(
       return;
     }
     lastAutoOpenKey.current = key;
-    if (activeArtifactId === target.id) {
+    if (
+      targetOpenedWithoutTile({
+        activeArtifactId,
+        hasExplicitFocus,
+        landingAwaitsFirstRecords,
+        tabId,
+        target,
+      })
+    ) {
       return;
     }
     // Route landing uses the same gesture mapping as a link click, but
@@ -975,6 +983,50 @@ function holdForLandingBotTabs(args: {
   const after = useEpicCanvasStore.getState().canvasByTabId[args.tabId];
   if (before === after) return false;
   args.spendKey();
+  return true;
+}
+
+/**
+ * Whether the auto-open target needs no tile opened for it: it is already the
+ * active one, or a landing chose a chat, which opens the task's bots pane
+ * with it as the bot-tab seeding does. The landing candidates already leave
+ * out threads, agents and unsettled bots; a chat gets here when that seeding
+ * had nothing to seed, its chat record not yet arrived or the list failed.
+ */
+function targetOpenedWithoutTile(args: {
+  readonly activeArtifactId: string | null;
+  readonly hasExplicitFocus: boolean;
+  readonly landingAwaitsFirstRecords: boolean;
+  readonly tabId: string;
+  readonly target: {
+    readonly id: string;
+    readonly type: string;
+    readonly name: string;
+    readonly hostId: string;
+  };
+}): boolean {
+  if (args.activeArtifactId === args.target.id) return true;
+  if (
+    args.hasExplicitFocus ||
+    !args.landingAwaitsFirstRecords ||
+    args.target.type !== "chat"
+  ) {
+    return false;
+  }
+  const canvasStore = useEpicCanvasStore.getState();
+  canvasStore.prepareSeedBotTabsFocusTarget(
+    args.tabId,
+    canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null,
+    [
+      {
+        id: args.target.id,
+        instanceId: uuidv4(),
+        type: "chat",
+        name: args.target.name,
+        hostId: args.target.hostId,
+      },
+    ],
+  );
   return true;
 }
 
