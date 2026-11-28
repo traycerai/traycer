@@ -4242,7 +4242,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(row.getAttribute("data-stage")).toBe("rejected");
     expect(
       within(row).getByTestId("epic-write-command-status").textContent,
-    ).toBe("Change not saved");
+    ).toBe("Refused");
     expect(
       within(row).queryByText(
         /The epic session ended before the write was answered/,

@@ -103,7 +103,7 @@ export function presentEpicWriteCommand(
   if (command.state === "abandoned") {
     return {
       stage: "rejected",
-      statusLabel: "Change not saved",
+      statusLabel: "Refused",
       detail: poolReplacementWriteFailureDetail(),
       canRetry: false,
       canDiscard: true,

@@ -360,7 +360,7 @@ describe("<EpicWriteCommandsDialog />", () => {
     expect(row.getAttribute("data-stage")).toBe("rejected");
     expect(
       within(row).getByTestId("epic-write-command-status").textContent,
-    ).toBe("Change not saved");
+    ).toBe("Refused");
     expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
     await user.click(within(row).getByTestId("epic-write-command-discard"));
     expect(mocks.discardWriteCommand).toHaveBeenCalledExactlyOnceWith(
