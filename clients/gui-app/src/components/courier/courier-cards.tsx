@@ -59,11 +59,18 @@ export function CourierCardCommand(props: { readonly command: string }) {
   );
 }
 
-/** The bot's message bubble, on the left. */
-export function CourierBotBubble(props: { readonly children: ReactNode }) {
+/**
+ * The bot's message bubble, on the left. `actions` float over its top right
+ * while it is hovered or holds focus.
+ */
+export function CourierBotBubble(props: {
+  readonly actions: ReactNode;
+  readonly children: ReactNode;
+}) {
   return (
-    <div className="w-fit min-w-0 max-w-[86%] rounded-2xl border border-border bg-card px-3.75 py-2.5 [overflow-wrap:anywhere]">
+    <div className="group/courier-bubble relative w-fit min-w-0 max-w-[86%] rounded-2xl border border-border bg-card px-3.75 py-2.5 [overflow-wrap:anywhere]">
       {props.children}
+      {props.actions}
     </div>
   );
 }

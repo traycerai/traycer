@@ -2,6 +2,8 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
+import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   CourierSkinContext,
   useCourierSkin,
@@ -2038,6 +2040,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               className="flex h-full min-h-0 flex-col"
               onPointerDownCapture={clearComposerHighlight}
             >
+              <CourierThreadHeader
+                taskId={view.currentEpicId}
+                chatId={view.node.id}
+                visible={view.surfaceVisible}
+              />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                * transcript root relies on `flex-1` from ITS immediate parent to
                * get a definite height (h-full on LegendList needs a real
@@ -5147,7 +5154,16 @@ export function ChatSessionMessagesSurface(
               {courierSkin ? (
                 // Find searches the full transcript, most of which the
                 // conversation does not draw; it stays in Detailed view.
-                <TileFindContext value={null}>{messagesView}</TileFindContext>
+                <TileFindContext value={null}>
+                  <CourierConversationScope
+                    taskId={props.epicId}
+                    chatId={props.node.id}
+                    sessionHostId={props.tabHostId}
+                    messages={props.messages}
+                  >
+                    {messagesView}
+                  </CourierConversationScope>
+                </TileFindContext>
               ) : (
                 messagesView
               )}

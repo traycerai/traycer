@@ -11,3 +11,10 @@ export {
   type TaskChatSource,
 } from "./classify-task-chat";
 export { openInSidePane, openThread } from "./open-task-pane";
+export {
+  createBotThread,
+  createsThreads,
+  startFreshThread,
+  threadTitleFromText,
+  type BotThreadAnchor,
+} from "./start-thread";

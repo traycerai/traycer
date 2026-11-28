@@ -63,6 +63,8 @@ import {
 } from "@/components/courier/courier-pending-cards";
 import { courierAsksSimply } from "@/components/courier/courier-question-shape";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
+import { submitWithCourierReply } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import { openThread } from "@/lib/bots-in-tasks";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
@@ -1197,6 +1199,12 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const sendGate = composerSendGate(model);
+  const chatId = model.composer.nodeId;
+  const submitMessage = model.composer.onSubmitMessage;
+  const onSubmitMessage = useMemo(
+    () => submitWithCourierReply(chatId, submitMessage),
+    [chatId, submitMessage],
+  );
   return (
     <ChatComposer
       key={model.queue.editingItem?.queueItemId}
@@ -1213,7 +1221,7 @@ function LiveChatComposer(props: {
         model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
-      onSubmitMessage={model.composer.onSubmitMessage}
+      onSubmitMessage={onSubmitMessage}
       onSideChat={model.composer.onSideChat}
       onSettingsChange={model.composer.onSettingsChange}
       activeTurnStatus={model.turn.activeTurnStatus}
@@ -1254,6 +1262,7 @@ function LiveChatComposer(props: {
           </div>
           <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
           <ChatComposerOpencodeLineHeld />
+          <CourierReplyBar chatId={chatId} />
         </>
       }
       suggestedPrompt={model.composer.suggestedPrompt}
