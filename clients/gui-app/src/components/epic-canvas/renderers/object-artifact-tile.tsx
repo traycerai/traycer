@@ -6,13 +6,9 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
-import {
-  ArtifactVersionPicker,
-  type ArtifactVersionKind,
-} from "@/components/artifacts/artifact-version-picker";
+import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
 import { useEpicHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-version";
 import { useEpicFileArtifactVersion } from "@/hooks/epic/use-epic-file-artifact-version";
-import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import {
   HtmlArtifactCommentSurface,
@@ -38,13 +34,6 @@ import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 const noop = (): void => undefined;
-
-// Every file pin comes from the list, so the chain's revision id names it.
-const FILE_VERSIONS: ArtifactVersionKind<FileArtifactVersion> = {
-  historyName: "File version history",
-  identity: (version) => version.id,
-  capturedAt: (version) => version.capturedAt,
-};
 
 export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
@@ -125,9 +114,7 @@ export function ObjectArtifactTile(props: {
         name={artifact.folderName}
         object={fileVersion.object}
         readSpan={readSpan}
-        toolbarControls={
-          <ArtifactVersionPicker version={fileVersion} kind={FILE_VERSIONS} />
-        }
+        toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
       />
     );
   }

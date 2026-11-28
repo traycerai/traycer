@@ -63,7 +63,15 @@ export function ArtifactVersionPicker<
     else label = `v${selectedVersionNumber} of ${currentVersionNumber}`;
   }
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        // The list is read again on every open, over the rows already shown:
+        // a version lands on the history after the file or page it records
+        // changes, so the answer cached for that content can be missing it.
+        if (open && history.isEnabled)
+          void history.refetch({ cancelRefetch: false });
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           variant={selectedVersion === null ? "ghost" : "warning-ghost"}

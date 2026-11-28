@@ -12,6 +12,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
 import {
   artifactVersionPaging,
   type ArtifactVersionState,
@@ -51,7 +52,12 @@ export function useEpicFileArtifactVersion(props: {
       limit: 20,
     },
     cacheKeyIdentity: [live?.sha256 ?? null],
-    options: { enabled: supported && viewTabId !== null && isFile },
+    options: {
+      enabled: supported && viewTabId !== null && isFile,
+      // A page fetch keeps the shown page, so the current version's number
+      // never drops out of the button or the menu while it loads.
+      placeholderData: keepPreviousDataForSameHost(hostId),
+    },
   });
   const currentVersionNumber = history.data?.currentVersionNumber ?? null;
   const selectedVersion = selectedFileVersion(

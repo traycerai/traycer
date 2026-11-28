@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   htmlArtifactVersionSelectionSchema,
   htmlArtifactVersionIdentity,
@@ -15,6 +15,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
 import {
   artifactVersionPaging,
   type ArtifactVersionState,
@@ -49,13 +50,30 @@ export function useEpicHtmlArtifactVersion(props: {
     },
     [viewTabId, props.node.instanceId],
   );
-  return useHtmlArtifactVersion({
+  const pinned = props.node.htmlVersion ?? null;
+  const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.node.id,
     artifact: props.artifact,
-    pinned: props.node.htmlVersion ?? null,
+    pinned,
     onSelect: pinToTab,
   });
+  // The tab keeps the number the history gives its pin, so the label is the
+  // same on every page of the menu and after a restart.
+  const listedNumber = listedHtmlVersionNumber(
+    pinned,
+    version.history.data?.versions ?? [],
+  );
+  useEffect(() => {
+    if (
+      pinned === null ||
+      listedNumber === null ||
+      pinned.versionNumber === listedNumber
+    )
+      return;
+    pinToTab({ ...pinned, versionNumber: listedNumber });
+  }, [pinned, listedNumber, pinToTab]);
+  return version;
 }
 
 /**
@@ -97,6 +115,7 @@ export function useHtmlArtifactVersion(props: {
     options: {
       enabled:
         supported && viewTabId !== null && props.artifact?.kind === "html",
+      placeholderData: keepPreviousDataForSameHost(hostId),
     },
   });
   const selectedVersionNumber = numberForHtmlSelection(
@@ -178,11 +197,22 @@ function numberForHtmlSelection(
   versions: readonly HtmlArtifactVersion[],
 ): number | null {
   if (selection === null) return null;
+  return (
+    listedHtmlVersionNumber(selection, versions) ??
+    selection.versionNumber ??
+    null
+  );
+}
+
+/** The number the listed versions give `selection`, when they list it. */
+function listedHtmlVersionNumber(
+  selection: HtmlArtifactVersionSelection | null,
+  versions: readonly HtmlArtifactVersion[],
+): number | null {
+  if (selection === null) return null;
   const identity = htmlArtifactVersionIdentity(selection);
   return (
     versions.find((item) => htmlArtifactVersionIdentity(item) === identity)
-      ?.versionNumber ??
-    selection.versionNumber ??
-    null
+      ?.versionNumber ?? null
   );
 }
