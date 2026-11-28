@@ -15,6 +15,7 @@ interface PoolWriteAdoptionFixtureOptions {
   readonly epicId: string;
   readonly userId: string;
   readonly epoch: string;
+  readonly artifactIds?: readonly string[];
   readonly write: (
     commandId: string,
     intent: EpicWriteCommandIntent,
@@ -105,19 +106,19 @@ export function openPoolWriteAdoptionFixture(
       basis,
       position: 1,
       reconciledWithCloud: true,
-      artifactRecords: [
-        {
-          id: ADOPTION_ARTIFACT_ID,
+      artifactRecords: (options.artifactIds ?? [ADOPTION_ARTIFACT_ID]).map(
+        (id) => ({
+          id,
           kind: "spec",
-          folderName: "carried-rename",
+          folderName: id,
           title: "Original artifact title",
           createdAt: 10,
           updatedAt: 11,
           createdManually: true,
           parentId: null,
           revision: 1,
-        },
-      ],
+        }),
+      ),
       deletedArtifacts: [],
       commentThreads: [],
       roleClaims: { revision: 1, claims: [] },
