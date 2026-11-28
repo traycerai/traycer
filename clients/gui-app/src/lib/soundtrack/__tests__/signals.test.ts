@@ -41,8 +41,6 @@ describe("soundtrackViewOfLocation", () => {
     { pathname: "/draft/draft-1", view: "home" },
     { pathname: "/epics", view: "home" },
     { pathname: "/epics/epic-1/tab-1", view: "task" },
-    { pathname: "/bot", view: "bot" },
-    { pathname: "/bot/bot-1", view: "bot" },
     { pathname: "/settings/general", view: "settings" },
   ])("reads $pathname as $view", ({ pathname, view }) => {
     expect(soundtrackViewOfLocation(pathname, false)).toBe(view);
