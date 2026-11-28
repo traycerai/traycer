@@ -431,7 +431,7 @@ const censusRows: ReadonlyArray<{
         name: "Phone header direct Rename fallback",
         source:
           "src/components/epic-canvas/mobile/epic-mobile-header-actions.tsx",
-        evidence: "void updateTitle\n        .mutateAsync({",
+        evidence: "updateTitle.mutateAsync({",
         relatedEvidence: ["resolveTaskTabTitleRequester({"],
       },
     ],
@@ -1061,7 +1061,7 @@ describe("T7 task-write dispatch census", () => {
     ).toThrow(/Unclassified T7 dispatch source markers/);
   });
 
-  it("keeps History and no-handle title routes outside the task write gate", () => {
+  it("keeps History and no-handle title routes outside the task session queue", () => {
     for (const path of [
       "src/components/epics/epics-list-panel.tsx",
       "src/components/epics/mobile/mobile-history-row.tsx",
