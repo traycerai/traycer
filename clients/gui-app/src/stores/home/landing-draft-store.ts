@@ -88,6 +88,13 @@ import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
+export interface SandboxSetupDraftOrigin {
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly environmentId: string;
+  readonly repository: { readonly owner: string; readonly repo: string };
+}
+
 /**
  * In-flight "new epic" draft shown in the global tab strip. Multiple drafts
  * may coexist. `activeDraftId` tracks which one the landing-page composer
@@ -155,6 +162,8 @@ export interface LandingDraftTab {
    * an ordinary draft.
    */
   readonly namedHostId: string | null;
+  /** Only the session that opened the offer may link the task it starts. */
+  readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
 }
 
 export type LandingDraftAdoption =
@@ -209,6 +218,7 @@ export interface InstallLandingDraftInput {
   readonly returnedSandbox: ReturnedSandbox | StoredReturnedSandbox | null;
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
+  readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
   readonly durability: LandingDraftDurability;
 }
 
@@ -865,6 +875,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? null
               : storeReturnedSandbox(input.returnedSandbox),
           namedHostId: input.namedHostId,
+          ...(input.sandboxSetupOrigin === undefined
+            ? {}
+            : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
         };
         const before = get().drafts;
         try {
@@ -1189,14 +1202,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map((draft) => ({
-          ...draft,
-          settings:
-            draft.settings === null
-              ? null
-              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
-        })),
+        drafts: state.drafts.map(
+          ({ sandboxSetupOrigin: _origin, ...draft }) => ({
+            ...draft,
+            settings:
+              draft.settings === null
+                ? null
+                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+            ...stripBase64ImageNodesWithSelection(
+              draft.content,
+              draft.selection,
+            ),
+          }),
+        ),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -1953,6 +1971,7 @@ function mirrorFieldsFromExisting(
   | "supersedes"
   | "publication"
   | "confirmedHostBlobHashes"
+  | "sandboxSetupOrigin"
 > {
   const existing = useLandingDraftStore
     .getState()
@@ -1968,6 +1987,9 @@ function mirrorFieldsFromExisting(
     supersedes: existing.supersedes,
     publication: existing.publication,
     confirmedHostBlobHashes: existing.confirmedHostBlobHashes,
+    ...(existing.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: existing.sandboxSetupOrigin }),
   };
 }
 

@@ -1,0 +1,1246 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
+import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
+import type { ToolSegment } from "@/stores/composer/chat-store";
+import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
+import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
+
+const state = vi.hoisted(() => ({
+  auth: null as object | null,
+  userId: "setup-user",
+  accountResponses: new Map<
+    string,
+    { readonly status: number; readonly body: unknown }
+  >(),
+  builds: [] as SandboxSetupBuild[],
+  buildListCalls: [] as string[],
+  offline: false,
+  accountCalls: [] as Array<{
+    readonly operation: string;
+    readonly method: string;
+    readonly body: unknown;
+  }>,
+  selectedBuilds: [] as Array<{
+    readonly environmentId: string;
+    readonly buildId: string;
+    readonly turnOnCount: number;
+  }>,
+  chatSandboxKind: "none" as "none" | "released",
+  chatSandboxReads: [] as Array<{
+    readonly epicId: string;
+    readonly hostId: string | null;
+    readonly reachable: boolean;
+  }>,
+  actionReplies: [] as Array<{
+    readonly status: number;
+    readonly body: unknown;
+    readonly held: boolean;
+  }>,
+  heldActionResolvers: [] as Array<
+    (reply: { readonly status: number; readonly text: string }) => void
+  >,
+  onFirstActionStarted: null as (() => void) | null,
+}));
+
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => ({ epicId: "task-epic" }),
+}));
+
+vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", () => ({
+  useChatSandboxState: (
+    epicId: string,
+    hostId: string | null,
+    reachable: boolean,
+  ) => {
+    state.chatSandboxReads.push({ epicId, hostId, reachable });
+    return state.chatSandboxKind === "released"
+      ? { kind: "released" }
+      : { kind: "none" };
+  },
+}));
+
+vi.mock("@/hooks/sandbox-setup/use-open-sandbox-setup-draft", () => ({
+  useOpenSandboxSetupDraft: () => () => null,
+}));
+
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => ({ auth: state.auth }),
+}));
+
+vi.mock("@/stores/auth/auth-store", () => ({
+  useAuthStore: Object.assign(
+    (
+      selector: (value: {
+        contextMetadata: { userId: string };
+        status: string;
+      }) => unknown,
+    ) =>
+      selector({
+        contextMetadata: { userId: state.userId },
+        status: "signed-in",
+      }),
+    {
+      getState: () => ({
+        contextMetadata: { userId: state.userId },
+        status: "signed-in",
+      }),
+      subscribe: () => () => undefined,
+    },
+  ),
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+
+vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostMutation: () => ({ mutateAsync: () => Promise.resolve(null) }),
+}));
+
+vi.mock("@/components/diff/diff-content-primitive", () => ({
+  DiffContentPrimitive: (props: {
+    readonly cacheScope: string;
+    readonly patch: string;
+  }) => <pre data-version-id={props.cacheScope}>{props.patch}</pre>,
+}));
+
+const environmentId = "setup-environment";
+const versionId = "11111111-1111-4111-8111-111111111111";
+const repositoriesWithPaths = sandboxSetupProposalStamp.repositories.map(
+  ({ owner, repo }) => ({ owner, repo, path: `/workspace/${repo}` }),
+);
+const settings = {
+  setup: { enabled: true, turnOnCount: 4 },
+  canEdit: true,
+  waiting: [
+    {
+      versionId,
+      author: {
+        userId: "22222222-2222-4222-8222-222222222222",
+        displayName: "Owner",
+      },
+      repositories: [{ owner: "org", repo: "private-project" }],
+      sentAt: "2026-11-28T00:00:00.000Z",
+    },
+  ],
+  approved: null,
+  running: null,
+  history: [],
+};
+
+function isWindowsRequest(
+  request: Parameters<EnvironmentCloud["transport"]>[0],
+): boolean {
+  const body = request.body;
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "os" in body &&
+    body.os === "windows"
+  );
+}
+
+function responseFor(
+  operation: string,
+  request: Parameters<EnvironmentCloud["transport"]>[0],
+): { readonly status: number; readonly body: unknown } {
+  const configured = state.accountResponses.get(operation);
+  if (configured !== undefined) return configured;
+  if (operation === "settings" && isWindowsRequest(request)) {
+    return {
+      status: 404,
+      body: {
+        statusCode: 404,
+        error: "Not Found",
+        message: "Route POST:/api/v3/sandbox-setup/settings not found",
+      },
+    };
+  }
+  if (operation === "settings") return { status: 200, body: settings };
+  if (operation === "version") {
+    return {
+      status: 404,
+      body: {
+        code: "setup_version_unavailable",
+        privateDetail: "private setup script",
+      },
+    };
+  }
+  return { status: 200, body: { code: "setup_request_unavailable" } };
+}
+
+function makeCloud(): EnvironmentCloud {
+  return {
+    authnBaseUrl: "https://auth.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "sandbox-setup-test-token" },
+    onOriginSignIn: () => true,
+    transport: (request) => {
+      const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
+      state.accountCalls.push({
+        operation,
+        method: request.method,
+        body: request.body,
+      });
+      if (state.offline)
+        return Promise.reject(new Error("network disconnected"));
+      if (["approve", "send", "discard"].includes(operation)) {
+        const actionReply = state.actionReplies.shift();
+        if (actionReply !== undefined) {
+          if (actionReply.status === 409) {
+            state.accountResponses.set("version", {
+              status: 200,
+              body: approvedVersionRead(),
+            });
+          }
+          const reply = {
+            status: actionReply.status,
+            text: JSON.stringify(actionReply.body),
+          };
+          if (actionReply.held) {
+            return new Promise((resolve) => {
+              state.heldActionResolvers.push(resolve);
+              const notify = state.onFirstActionStarted;
+              state.onFirstActionStarted = null;
+              if (notify !== null) notify();
+            });
+          }
+          return Promise.resolve(reply);
+        }
+      }
+      const response = responseFor(operation, request);
+      return Promise.resolve({
+        status: response.status,
+        text: JSON.stringify(response.body),
+      });
+    },
+  };
+}
+
+function makeAuth(cloud: EnvironmentCloud) {
+  return {
+    environmentCloud: () => cloud,
+    listSandboxSetupBuilds: (environmentId: string) => {
+      state.buildListCalls.push(environmentId);
+      return Promise.resolve({
+        kind: "ok" as const,
+        value: { builds: state.builds },
+      });
+    },
+    rebuildSandboxSetup: () =>
+      Promise.resolve({ kind: "route-missing" as const }),
+    selectSandboxSetupBuild: (
+      environmentId: string,
+      buildId: string,
+      turnOnCount: number,
+    ) => {
+      state.selectedBuilds.push({ environmentId, buildId, turnOnCount });
+      return Promise.resolve({ kind: "ok" as const });
+    },
+  };
+}
+
+function queryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+}
+
+function renderSettings(client: QueryClient) {
+  return render(
+    <QueryClientProvider client={client}>
+      <SandboxSetupSettingsSection
+        environmentId={environmentId}
+        payerName="You"
+        onNewTask={{ linux: null, windows: null }}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+function renderStampedProposal(client: QueryClient) {
+  return render(
+    <QueryClientProvider client={client}>
+      <StampedSandboxSetupProposal
+        stamp={sandboxSetupProposalStamp}
+        nextStepActions={null}
+        findUnitId="proposal-unit"
+      />
+    </QueryClientProvider>,
+  );
+}
+
+function stampedProposal() {
+  return (
+    <StampedSandboxSetupProposal
+      stamp={sandboxSetupProposalStamp}
+      nextStepActions={null}
+      findUnitId="racing-proposal-unit"
+    />
+  );
+}
+
+function renderTwoStampedProposals(
+  firstClient: QueryClient,
+  secondClient: QueryClient,
+) {
+  return render(
+    <>
+      <QueryClientProvider client={firstClient}>
+        {stampedProposal()}
+      </QueryClientProvider>
+      <QueryClientProvider client={secondClient}>
+        {stampedProposal()}
+      </QueryClientProvider>
+    </>,
+  );
+}
+
+function renderTaskStampedProposal(
+  client: QueryClient,
+  nextStepActions: NextStepActionHandler,
+) {
+  return render(
+    <QueryClientProvider client={client}>
+      <ChatTranscriptProvider
+        value={{ chatId: "task-chat", hostId: "task-host", payerHostId: null }}
+      >
+        <StampedSandboxSetupProposal
+          stamp={sandboxSetupProposalStamp}
+          nextStepActions={nextStepActions}
+          findUnitId="proposal-unit"
+        />
+      </ChatTranscriptProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function contentProposal(stateName: "ready" | "sent" | "approved") {
+  return {
+    setup: { enabled: true, turnOnCount: 4 },
+    version: {
+      versionId,
+      os: "linux",
+      state: stateName,
+      current: true,
+      replaced: false,
+      sender: {
+        userId: "22222222-2222-4222-8222-222222222222",
+        displayName: "Sender",
+      },
+      approver: null,
+      discarder: null,
+      baseVersionId: null,
+      sourceHostId: null,
+      author: {
+        userId: "22222222-2222-4222-8222-222222222222",
+        displayName: "Sender",
+      },
+      proposalRepositories: repositoriesWithPaths,
+      baseScript: "#!/bin/sh\necho base\n",
+      content: {
+        script: "#!/bin/sh\necho proposed\n",
+        needsSecrets: false,
+        repositories: repositoriesWithPaths,
+        card: {
+          summary: "Install tools",
+          installed: [{ tool: "node", version: "22" }],
+          checks: [],
+          toCommit: [],
+          updates: [],
+          downloadUrls: [],
+        },
+      },
+    },
+  };
+}
+
+function outOfDateProposal() {
+  const proposal = contentProposal("sent");
+  return {
+    ...proposal,
+    version: { ...proposal.version, current: false },
+  };
+}
+
+type ProposalBuildSpec = {
+  readonly versionId: string;
+  readonly os: SandboxSetupBuild["os"];
+  readonly turnOnCount: number;
+} & (
+  | {
+      readonly state: "queued" | "running" | "built" | "nothing-new";
+      readonly failureKind: null;
+    }
+  | {
+      readonly state: "failed";
+      readonly failureKind: "script" | "platform" | "replaced" | "stopped";
+    }
+);
+
+function proposalBuild(input: ProposalBuildSpec): SandboxSetupBuild {
+  const common = {
+    buildId: `${input.versionId}-${input.os}-${input.turnOnCount}-${input.state}-${input.failureKind}`,
+    versionId: input.versionId,
+    buildNumber: 5,
+    reason: "approved" as const,
+    os: input.os,
+    turnOnCount: input.turnOnCount,
+    approvalNumber: 3,
+    startedAt: 1_795_824_000_000,
+    endedAt: 1_795_824_000_000,
+    imageCreatedAt: 1_795_824_000_000,
+    costMillicredits: 0,
+    payer: null,
+  };
+  if (input.state === "failed")
+    return {
+      ...common,
+      state: "failed",
+      failedStep: "install",
+      failureKind: input.failureKind,
+    };
+  return {
+    ...common,
+    state: input.state,
+    failedStep: null,
+    failureKind: null,
+  };
+}
+
+function approvedVersionRead() {
+  return contentProposal("approved");
+}
+
+function approvedVersionStatus() {
+  return {
+    versionId,
+    os: "linux",
+    state: "approved" as const,
+    current: true,
+    replaced: false,
+    sender: null,
+    approver: null,
+    discarder: null,
+  };
+}
+
+beforeEach(() => {
+  state.userId = "setup-user";
+  state.accountResponses.clear();
+  state.builds = [];
+  state.buildListCalls.length = 0;
+  state.offline = false;
+  state.accountCalls.length = 0;
+  state.selectedBuilds.length = 0;
+  state.chatSandboxKind = "none";
+  state.chatSandboxReads.length = 0;
+  state.actionReplies.length = 0;
+  state.heldActionResolvers.length = 0;
+  state.onFirstActionStarted = null;
+  state.auth = makeAuth(makeCloud());
+});
+
+afterEach(() => cleanup());
+
+describe("sandbox setup Settings boundary", () => {
+  it("hides an uncoded old Settings route 404", async () => {
+    state.accountResponses.set("settings", {
+      status: 404,
+      body: {
+        statusCode: 404,
+        error: "Not Found",
+        message: "Route POST:/api/v3/sandbox-setup/settings not found",
+      },
+    });
+    const client = queryClient();
+    renderSettings(client);
+
+    await client.refetchQueries({
+      queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
+      type: "active",
+    });
+
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("hides an uncoded old version route 404 without reading Settings or builds", async () => {
+    state.accountResponses.set("version", {
+      status: 404,
+      body: {
+        statusCode: 404,
+        error: "Not Found",
+        message: "Route POST:/api/v3/sandbox-setup/version not found",
+      },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await waitFor(() => expect(client.getQueryData(versionKey)).toBeNull());
+
+    expect(state.accountCalls).toEqual([
+      {
+        operation: "version",
+        method: "POST",
+        body: {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          versionId: sandboxSetupProposalStamp.versionId,
+        },
+      },
+    ]);
+    expect(state.buildListCalls).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    client.clear();
+  });
+
+  it("does not request setup data for an old-host tool frame without a proposal stamp", () => {
+    const oldHostTool: ToolSegment = {
+      id: "old-host-tool",
+      kind: "tool",
+      toolName: "sandbox_setup_propose",
+      inputSummary: null,
+      inputDetail: null,
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: null,
+      managedCommand: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: null,
+      startedAt: 0,
+      durationMs: null,
+      parentId: null,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+    };
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <AssistantSegment
+          id={oldHostTool.id}
+          segment={oldHostTool}
+          backgroundToolBlockIds={new Set()}
+          nextStepActions={null}
+          forkAction={null}
+          interviewDeliveryRetry={null}
+          harnessId={null}
+          turnId={null}
+          settledNotice={null}
+          settledNoticeFindUnitId={null}
+          backgroundCard={null}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(state.accountCalls).toEqual([]);
+    expect(state.buildListCalls).toEqual([]);
+  });
+
+  it.each([
+    ["500", { status: 500, body: { statusCode: 500 } }],
+    ["offline", null],
+  ] as const)(
+    "shows a Settings service error for %s",
+    async (_label, response) => {
+      if (response !== null) state.accountResponses.set("settings", response);
+      state.offline = response === null;
+      renderSettings(queryClient());
+
+      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+    },
+  );
+
+  it("keeps an uncoded Settings route 404 hidden when a disabled setup has a cached build error", async () => {
+    const auth = makeAuth(makeCloud());
+    state.auth = auth;
+    const client = queryClient();
+    const settingsDisabled = {
+      ...settings,
+      setup: { enabled: false, turnOnCount: 4 },
+    };
+    for (const os of ["linux", "windows"] as const) {
+      client.setQueryData(
+        sandboxSetupQueryKeys.settings(auth, "setup-user", {
+          environmentId,
+          os,
+        }),
+        settingsDisabled,
+      );
+    }
+    await expect(
+      client.fetchQuery({
+        queryKey: sandboxSetupQueryKeys.builds(
+          auth,
+          "setup-user",
+          environmentId,
+        ),
+        queryFn: () =>
+          Promise.reject(new Error("cached build request failure")),
+      }),
+    ).rejects.toThrow("cached build request failure");
+
+    renderSettings(client);
+
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a coded version 404 private in the Review dialog", async () => {
+    state.accountResponses.set("version", {
+      status: 404,
+      body: {
+        code: "setup_version_unavailable",
+        privateDetail: "private setup script",
+      },
+    });
+    const client = queryClient();
+    renderSettings(client);
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    const versionQueryKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      environmentId,
+      versionId,
+    );
+    await client.refetchQueries({
+      queryKey: versionQueryKey,
+      exact: true,
+      type: "active",
+    });
+    expect(client.getQueryData(versionQueryKey)).toBeNull();
+    expect(screen.queryByText("private setup script")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a sent proposal private from a non-editor who did not send it", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, canEdit: false },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        setup: { enabled: true, turnOnCount: 4 },
+        version: {
+          versionId,
+          os: "linux",
+          state: "sent",
+          current: true,
+          replaced: false,
+          sender: {
+            userId: "33333333-3333-4333-8333-333333333333",
+            displayName: "Another sender",
+          },
+          approver: null,
+          discarder: null,
+        },
+      },
+    });
+    state.userId = "44444444-4444-4444-8444-444444444444";
+    renderStampedProposal(queryClient());
+
+    const title = await screen.findByText(
+      (_content, element) =>
+        element?.getAttribute("data-slot") === "card-title",
+    );
+    expect(title.textContent).toBe(
+      "Setup for traycerai/traycer, traycerai/traycer-website",
+    );
+    expect(await screen.findByText("Waiting for an editor")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+    expect(screen.queryByText("Installed")).toBeNull();
+  });
+
+  it("discards the stamped sender's sent proposal with the saved repository list and sent state", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, canEdit: false },
+    });
+    const proposal = contentProposal("sent");
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...proposal,
+        version: {
+          ...proposal.version,
+          proposalRepositories: [{ owner: "private", repo: "content-only" }],
+        },
+      },
+    });
+    state.accountResponses.set("discard", {
+      status: 200,
+      body: { versionId, state: "discarded" },
+    });
+    state.userId = "22222222-2222-4222-8222-222222222222";
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Setup for private/content-only")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+
+    await waitFor(() => {
+      expect(state.accountCalls).toContainEqual({
+        operation: "discard",
+        method: "POST",
+        body: {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          versionId,
+          turnOnCount: 4,
+          expectedState: "sent",
+        },
+      });
+    });
+  });
+
+  it("sends a ready stamped proposal with the ready expected state", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, canEdit: false },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("ready"),
+    });
+    state.accountResponses.set("send", {
+      status: 200,
+      body: { versionId, state: "sent" },
+    });
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByRole("button", { name: "Send" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(state.accountCalls).toContainEqual({
+        operation: "send",
+        method: "POST",
+        body: {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          versionId,
+          turnOnCount: 4,
+          expectedState: "ready",
+        },
+      });
+    });
+  });
+
+  it("keeps the first approval pending while a second QueryClient applies the racing wrong-state response", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("ready"),
+    });
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "built",
+        failureKind: null,
+      }),
+    ];
+    state.actionReplies = [
+      {
+        status: 200,
+        body: {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          os: "linux",
+          versionId,
+          turnOnCount: 4,
+          approvalNumber: 4,
+        },
+        held: true,
+      },
+      {
+        status: 409,
+        body: {
+          statusCode: 409,
+          error: "Conflict",
+          code: "setup_wrong_state",
+          versionStatus: approvedVersionStatus(),
+        },
+        held: false,
+      },
+    ];
+    const firstClient = queryClient();
+    const secondClient = queryClient();
+    const firstActionStarted = new Promise<void>((resolve) => {
+      state.onFirstActionStarted = resolve;
+    });
+    renderTwoStampedProposals(firstClient, secondClient);
+
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(2);
+    });
+    const saveButtons = screen.getAllByRole("button", { name: "Save" });
+    const firstSave = saveButtons[0];
+    fireEvent.click(firstSave);
+    await firstActionStarted;
+    expect(state.heldActionResolvers).toHaveLength(1);
+    expect(firstSave.getAttribute("aria-busy")).toBe("true");
+
+    const secondSave = screen.getAllByRole("button", { name: "Save" })[1];
+    fireEvent.click(secondSave);
+    const secondVersionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      versionId,
+    );
+    await waitFor(() => {
+      expect(screen.getAllByText("Image ready")).toHaveLength(1);
+      expect(secondClient.getQueryData(secondVersionKey)).toMatchObject({
+        version: { state: "approved" },
+      });
+    });
+    expect(firstClient.getQueryData(secondVersionKey)).toMatchObject({
+      version: { state: "ready" },
+    });
+    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Save" }).getAttribute("aria-busy"),
+    ).toBe("true");
+    expect(
+      state.accountCalls.filter((call) => call.operation === "approve"),
+    ).toEqual([
+      {
+        operation: "approve",
+        method: "POST",
+        body: {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          versionId,
+          turnOnCount: 4,
+          expectedState: "ready",
+        },
+      },
+      {
+        operation: "approve",
+        method: "POST",
+        body: {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          versionId,
+          turnOnCount: 4,
+          expectedState: "ready",
+        },
+      },
+    ]);
+
+    const releaseFirstAction = state.heldActionResolvers[0];
+    releaseFirstAction({
+      status: 200,
+      text: JSON.stringify({
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        os: "linux",
+        versionId,
+        turnOnCount: 4,
+        approvalNumber: 4,
+      }),
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText("Image ready")).toHaveLength(2);
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(firstClient.getQueryData(secondVersionKey)).toMatchObject({
+        version: { state: "approved" },
+      });
+    });
+    firstClient.clear();
+    secondClient.clear();
+  });
+
+  it("updates an out-of-date stamped proposal through the live task next-step handler", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: outOfDateProposal(),
+    });
+    const onSend = vi.fn(() => true);
+    renderTaskStampedProposal(queryClient(), { canSend: true, onSend });
+
+    expect(await screen.findByText("The setup changed")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith({
+      id: sandboxSetupProposalStamp.versionId,
+      prompt: "The setup changed. Update this proposal.",
+    });
+    expect(state.chatSandboxReads).toContainEqual({
+      epicId: "task-epic",
+      hostId: "task-host",
+      reachable: true,
+    });
+  });
+
+  it("shows the replaced pill from a stamped proposal status", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: settings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        setup: { enabled: true, turnOnCount: 4 },
+        version: {
+          versionId,
+          os: "linux",
+          state: "discarded",
+          current: false,
+          replaced: true,
+          sender: null,
+          approver: null,
+          discarder: null,
+        },
+      },
+    });
+    const replacedClient = queryClient();
+    renderStampedProposal(replacedClient);
+
+    expect(await screen.findByText("Replaced")).toBeTruthy();
+    expect(screen.queryByText("Discarded")).toBeNull();
+    cleanup();
+    replacedClient.clear();
+  });
+
+  it("ignores builds for another version, OS, and turn-on count before the matching build", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.builds = [
+      proposalBuild({
+        versionId: "55555555-5555-4555-8555-555555555555",
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "script",
+      }),
+      proposalBuild({
+        versionId,
+        os: "windows",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "platform",
+      }),
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 3,
+        state: "failed",
+        failureKind: "replaced",
+      }),
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "built",
+        failureKind: null,
+      }),
+    ];
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText("Image ready")).toBeTruthy();
+    expect(screen.queryByText("Build failed")).toBeNull();
+    expect(screen.queryByText("Replaced")).toBeNull();
+  });
+
+  it.each([
+    {
+      label: "queued",
+      build: {
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "queued",
+        failureKind: null,
+      },
+      pill: "Building",
+    },
+    {
+      label: "running",
+      build: {
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "running",
+        failureKind: null,
+      },
+      pill: "Building",
+    },
+    {
+      label: "script failure",
+      build: {
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "script",
+      },
+      pill: "Build failed",
+    },
+    {
+      label: "platform failure",
+      build: {
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "platform",
+      },
+      pill: "Build failed",
+    },
+    {
+      label: "replacement failure",
+      build: {
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "replaced",
+      },
+      pill: "Replaced",
+    },
+    {
+      label: "stopped failure",
+      build: {
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "stopped",
+      },
+      pill: null,
+    },
+  ] as const)(
+    "maps the exact $label build to its public pill",
+    async ({ build, pill }) => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.builds = [proposalBuild(build)];
+      renderStampedProposal(queryClient());
+
+      if (pill === null) {
+        expect(
+          await screen.findByText(
+            "Setup for traycerai/traycer, traycerai/traycer-website",
+          ),
+        ).toBeTruthy();
+        expect(screen.queryByText("Building")).toBeNull();
+        expect(screen.queryByText("Image ready")).toBeNull();
+        expect(screen.queryByText("Build failed")).toBeNull();
+        expect(screen.queryByText("Replaced")).toBeNull();
+        return;
+      }
+      expect(await screen.findByText(pill)).toBeTruthy();
+    },
+  );
+
+  it("reviews and discards the exact waiting version from Settings", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        setup: { enabled: true, turnOnCount: 4 },
+        version: {
+          versionId,
+          os: "linux",
+          state: "sent",
+          current: true,
+          replaced: false,
+          sender: null,
+          approver: null,
+          discarder: null,
+          baseVersionId: null,
+          sourceHostId: null,
+          author: {
+            userId: "22222222-2222-4222-8222-222222222222",
+            displayName: "Owner",
+          },
+          proposalRepositories: [{ owner: "org", repo: "private-project" }],
+          baseScript: null,
+          content: {
+            script: "npm ci",
+            needsSecrets: false,
+            repositories: [{ owner: "org", repo: "private-project" }],
+            card: {
+              summary: "Install the project",
+              installed: [],
+              checks: [],
+              toCommit: [],
+              updates: [],
+              downloadUrls: [],
+            },
+          },
+        },
+      },
+    });
+    state.accountResponses.set("discard", {
+      status: 200,
+      body: { versionId, state: "discarded" },
+    });
+    renderSettings(queryClient());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await waitFor(() => {
+      expect(state.accountCalls).toContainEqual({
+        operation: "version",
+        method: "POST",
+        body: { environmentId, versionId },
+      });
+    });
+    expect(
+      await screen.findByText("Setup for org/private-project"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await screen.findAllByRole("button", { name: "Review" });
+
+    expect(state.accountCalls).toContainEqual({
+      operation: "discard",
+      method: "POST",
+      body: {
+        environmentId,
+        versionId,
+        turnOnCount: 4,
+        expectedState: "sent",
+      },
+    });
+  });
+
+  it("marks one running build per OS and selects the exact older build id", async () => {
+    const runningVersionId = "33333333-3333-4333-8333-333333333333";
+    const oldVersionId = "44444444-4444-4444-8444-444444444444";
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...settings,
+        approved: {
+          versionId: runningVersionId,
+          approvalNumber: 2,
+          approvedAt: "2026-11-28T00:00:00.000Z",
+          approver: {
+            userId: "22222222-2222-4222-8222-222222222222",
+            displayName: "Owner",
+          },
+          repositories: [{ owner: "org", repo: "private-project" }],
+          script: "npm ci",
+        },
+        running: {
+          versionId: runningVersionId,
+          approvalNumber: 2,
+          buildNumber: 4,
+          heldLock: null,
+          repositories: [{ owner: "org", repo: "private-project" }],
+        },
+      },
+    });
+    state.builds = [
+      setupBuild({
+        buildId: "linux-running",
+        versionId: runningVersionId,
+        os: "linux",
+        buildNumber: 4,
+        approvalNumber: 2,
+      }),
+      setupBuild({
+        buildId: "linux-old",
+        versionId: oldVersionId,
+        os: "linux",
+        buildNumber: 3,
+        approvalNumber: 1,
+      }),
+      setupBuild({
+        buildId: "windows-running",
+        versionId: runningVersionId,
+        os: "windows",
+        buildNumber: 4,
+        approvalNumber: 2,
+      }),
+      setupBuild({
+        buildId: "windows-old",
+        versionId: oldVersionId,
+        os: "windows",
+        buildNumber: 3,
+        approvalNumber: 1,
+      }),
+    ];
+    renderSettings(queryClient());
+
+    expect(await screen.findAllByText("In use")).toHaveLength(2);
+    const useButtons = await screen.findAllByRole("button", {
+      name: "Use this",
+    });
+    expect(useButtons).toHaveLength(2);
+    const linuxOld = useButtons.find((button) =>
+      button.closest("li")?.textContent.includes("Linux"),
+    );
+    if (linuxOld === undefined)
+      throw new Error("expected the older Linux build action");
+    fireEvent.click(linuxOld);
+
+    await waitFor(() => {
+      expect(state.selectedBuilds).toEqual([
+        { environmentId, buildId: "linux-old", turnOnCount: 4 },
+      ]);
+    });
+  });
+});
+
+function setupBuild(input: {
+  readonly buildId: string;
+  readonly versionId: string;
+  readonly os: SandboxSetupBuild["os"];
+  readonly buildNumber: number;
+  readonly approvalNumber: number;
+}): SandboxSetupBuild {
+  return {
+    buildId: input.buildId,
+    versionId: input.versionId,
+    buildNumber: input.buildNumber,
+    reason: "rebuild",
+    os: input.os,
+    turnOnCount: 4,
+    approvalNumber: input.approvalNumber,
+    state: "built",
+    startedAt: 1_795_824_000_000,
+    endedAt: 1_795_824_000_000,
+    imageCreatedAt: 1_795_824_000_000,
+    failedStep: null,
+    failureKind: null,
+    costMillicredits: 0,
+    payer: null,
+  };
+}

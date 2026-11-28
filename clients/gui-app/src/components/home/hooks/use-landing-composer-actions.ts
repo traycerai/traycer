@@ -177,6 +177,7 @@ import type {
 export interface LandingComposerSubmitArgs {
   /** The caller-owned draft; null creates one before the exact attempt starts. */
   readonly draftId: string | null;
+  readonly onCreated?: ((epicId: string) => void) | undefined;
   readonly editor: ComposerPromptEditorHandle | null;
   /**
    * The composer's loaded command catalog, or null when it has not loaded.
@@ -230,6 +231,7 @@ export interface LandingTerminalAgentArgs {
 export interface LandingStagedSandboxTaskArgs {
   /** The caller-owned draft the task replaces, or null. */
   readonly draftId: string | null;
+  readonly onCreated?: ((epicId: string) => void) | undefined;
   /** As `LandingComposerSubmitArgs.owner`. */
   readonly owner: LandingOwnerTeam | null;
   /** The sandbox's team, independent of the task's placement and owner. */
@@ -872,6 +874,7 @@ export function useLandingComposerActions(
       // which is the kind of divergence nothing would notice until someone
       // lost a tab.
       const placeLandedEpic = (settlement: DraftSubmissionSettlement): void => {
+        args.onCreated?.(epicId);
         if (settlement.kind === "current") {
           placeCreatedDraftEpic({
             draftId: attempt.draftId,
@@ -1854,7 +1857,10 @@ export function useLandingComposerActions(
               }
             }
           }
-          if (sameAccount() && handed.isCurrent()) handed.confirm();
+          if (sameAccount() && handed.isCurrent()) {
+            handed.confirm();
+            args.onCreated?.(epicId);
+          }
         }, refused)
         .catch(() => undefined);
       return null;

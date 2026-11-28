@@ -38,6 +38,7 @@ import {
 const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
   httpRequests: new Array<HttpOptions>(),
+  httpAnswers: new Array<{ readonly status: number; readonly data: unknown }>(),
   storageKeys: vi.fn(),
   storageGet: vi.fn(),
   storageSet: vi.fn(),
@@ -127,9 +128,10 @@ vi.mock("@capacitor/core", async (importOriginal) => {
       ...actual.CapacitorHttp,
       request: async (options: HttpOptions) => {
         nativeMocks.httpRequests.push(options);
+        const answer = nativeMocks.httpAnswers.shift();
         return {
-          status: 302,
-          data: "",
+          status: answer?.status ?? 302,
+          data: answer?.data ?? "",
           headers: {},
           url: options.url,
         };
@@ -652,6 +654,7 @@ describe("MobileRunnerHost", () => {
     capacitorEventMocks.pendingSeedReleases.length = 0;
     nativeMocks.storage.clear();
     nativeMocks.httpRequests.length = 0;
+    nativeMocks.httpAnswers.length = 0;
     nativeMocks.storageKeys.mockImplementation(async () => ({
       value: [...nativeMocks.storage.keys()],
     }));
@@ -727,6 +730,94 @@ describe("MobileRunnerHost", () => {
       expect(request.method).toBe("POST");
       expect(request.responseType).toBe("text");
     }
+  });
+
+  it("sends all sandbox setup build calls through the native request bridge", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        throw new Error("sandbox setup must use native HTTP");
+      }),
+    );
+    nativeMocks.httpAnswers.push(
+      { status: 200, data: { builds: [] } },
+      { status: 200, data: { log: "build log" } },
+      { status: 200, data: { buildId: "build-new" } },
+      {
+        status: 200,
+        data: {
+          os: "linux",
+          turnOnCount: 7,
+          approvalNumber: 3,
+          versionId: "version-4",
+        },
+      },
+      { status: 404, data: { code: "ROUTE_NOT_FOUND" } },
+    );
+    const host = runner("traycer");
+    const approval = {
+      os: "linux" as const,
+      turnOnCount: 7,
+      approvalNumber: 3,
+    };
+
+    await expect(
+      host.listSandboxSetupBuilds("bearer", "env-1"),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { builds: [] },
+    });
+    await expect(
+      host.readSandboxSetupBuildLog("bearer", "env-1", "build-1"),
+    ).resolves.toEqual({ kind: "ok", value: { log: "build log" } });
+    await expect(
+      host.rebuildSandboxSetup("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
+    await expect(
+      host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { ...approval, versionId: "version-4" },
+    });
+    await expect(
+      host.listSandboxSetupBuilds("bearer", "env-old"),
+    ).resolves.toEqual({
+      kind: "route-missing",
+    });
+
+    expect(
+      nativeMocks.httpRequests.map(({ url, method, data }) => ({
+        url,
+        method,
+        data,
+      })),
+    ).toEqual([
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/builds",
+        method: "GET",
+        data: undefined,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/builds/build-1/log",
+        method: "GET",
+        data: undefined,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        data: approval,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/builds/build-1/use",
+        method: "POST",
+        data: { turnOnCount: 7 },
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-old/builds",
+        method: "GET",
+        data: undefined,
+      },
+    ]);
   });
 
   it("treats an absent secure-storage key as a signed-out session", async () => {

@@ -888,6 +888,7 @@ function approvalHeaderSearchText(
 }
 
 function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
+  if (segment.sandboxSetupProposal !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

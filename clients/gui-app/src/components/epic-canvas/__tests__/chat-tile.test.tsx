@@ -252,6 +252,13 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
+  useSandboxSetupSubscription: (
+    _hostId: string,
+    _epicId: string,
+    _enabled: boolean,
+  ) => ({ lastEvent: null }),
+}));
 vi.mock("@/hooks/epic/use-task-sandbox-end", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/epic/use-task-sandbox-end")>();
