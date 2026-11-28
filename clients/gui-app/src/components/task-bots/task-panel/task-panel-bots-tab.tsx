@@ -22,7 +22,12 @@ import {
   PanelGroupHeading,
   PanelIconButton,
 } from "./task-panel-parts";
-import { botStateLine, inMyThreads, threadUnread } from "./task-thread-state";
+import {
+  botStateLine,
+  inMyThreads,
+  threadUnread,
+  unreadFirst,
+} from "./task-thread-state";
 
 /** Each bot with the threads the person follows nested under it. */
 export function TaskPanelBotsTab(props: {
@@ -78,8 +83,9 @@ function TaskBotBlock(props: {
   const now = useSampledNow();
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
-  const threads = bot.threads.filter((thread) =>
-    inMyThreads(readState, thread, now),
+  const threads = unreadFirst(
+    readState,
+    bot.threads.filter((thread) => inMyThreads(readState, thread)),
   );
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
   const line = botStateLine(bot.state, bot.chat, readState, now);

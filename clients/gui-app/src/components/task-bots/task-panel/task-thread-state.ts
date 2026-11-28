@@ -13,9 +13,6 @@ import {
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
 
-/** How long a followed thread with nothing new stays in "My threads". */
-const QUIET_THREAD_MS = 24 * 60 * 60 * 1000;
-
 type ReadState = Pick<ThreadReadState, "byChatId">;
 
 export function threadUnread(
@@ -25,23 +22,25 @@ export function threadUnread(
   return isThreadUnread(state, thread.chat);
 }
 
-/**
- * Whether a thread is one of "My threads": followed, and either heard from
- * within the last day or still asking for the person.
- */
+/** Whether a thread is one of "My threads": followed, until it is unfollowed. */
 export function inMyThreads(
   state: ReadState,
   thread: TaskThreadSummary,
-  now: number,
 ): boolean {
-  if (!isThreadFollowed(state, thread.chat, thread.chat.ownedByViewer)) {
-    return false;
-  }
-  return (
-    thread.needsYou ||
-    thread.working ||
-    isThreadUnread(state, thread.chat) ||
-    now - thread.chat.updatedAt < QUIET_THREAD_MS
+  return isThreadFollowed(state, thread.chat, thread.chat.ownedByViewer);
+}
+
+/** Threads in the order a list shows them: unread first, then newest. */
+export function unreadFirst(
+  state: ReadState,
+  threads: ReadonlyArray<TaskThreadSummary>,
+): ReadonlyArray<TaskThreadSummary> {
+  const unread = (thread: TaskThreadSummary): number =>
+    isThreadUnread(state, thread.chat) ? 1 : 0;
+  return [...threads].sort(
+    (left, right) =>
+      unread(right) - unread(left) ||
+      right.chat.updatedAt - left.chat.updatedAt,
   );
 }
 

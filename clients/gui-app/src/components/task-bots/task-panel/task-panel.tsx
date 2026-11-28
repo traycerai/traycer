@@ -320,7 +320,7 @@ function footerText(view: TaskPanelView, myThreads: boolean): string | null {
       return "What every bot in this task knows how to do. Click one to read or change it.";
     case "threads":
       return myThreads
-        ? "Threads you follow. Quiet ones leave after a day."
+        ? "Threads you follow."
         : "Every thread in this task, followed or not.";
     case "open":
       return "Terminals, browsers and simulators in this task.";

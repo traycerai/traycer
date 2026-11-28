@@ -5,7 +5,7 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { openThread } from "@/lib/bots-in-tasks";
+import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import {
@@ -13,9 +13,15 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import type { TaskBotSummary } from "./task-bots-model";
+import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
 import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
-import { inMyThreads, panelTimeLabel, threadUnread } from "./task-thread-state";
+import {
+  inMyThreads,
+  panelTimeLabel,
+  threadUnread,
+  unreadFirst,
+} from "./task-thread-state";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   mine: "My threads",
@@ -39,10 +45,12 @@ export function TaskPanelThreadsTab(props: {
   const groups = props.bots
     .map((bot) => ({
       bot,
-      threads:
+      threads: unreadFirst(
+        readState,
         filter === "mine"
-          ? bot.threads.filter((thread) => inMyThreads(readState, thread, now))
+          ? bot.threads.filter((thread) => inMyThreads(readState, thread))
           : bot.threads,
+      ),
     }))
     .filter((group) => group.threads.length > 0);
   return (
@@ -79,39 +87,67 @@ export function TaskPanelThreadsTab(props: {
               action={null}
             />
             {threads.map((thread) => (
-              <PanelRow
+              <ThreadRow
                 key={thread.chat.id}
-                testId="task-panel-threads-row"
-                lead={
-                  <BotMascot
-                    chatId={bot.chat.id}
-                    appearance={bot.chat.appearance ?? null}
-                    size="xs"
-                  />
-                }
-                title={
-                  thread.chat.title.length > 0
-                    ? thread.chat.title
-                    : "Untitled thread"
-                }
-                bold={threadUnread(readState, thread)}
-                subtitle={null}
-                right={
-                  <>
-                    {thread.working ? <WorkingDots /> : null}
-                    {thread.needsYou ? <NeedsYouDot /> : null}
-                    <span>{panelTimeLabel(thread.chat.updatedAt, now)}</span>
-                  </>
-                }
-                active={false}
-                onClick={() => {
-                  openThread(props.epicId, thread.chat.id);
-                }}
+                epicId={props.epicId}
+                bot={bot}
+                thread={thread}
+                unread={threadUnread(readState, thread)}
+                time={panelTimeLabel(thread.chat.updatedAt, now)}
               />
             ))}
           </div>
         ))
       )}
     </div>
+  );
+}
+
+function ThreadRow(props: {
+  readonly epicId: string;
+  readonly bot: TaskBotSummary;
+  readonly thread: TaskThreadSummary;
+  readonly unread: boolean;
+  readonly time: string;
+}): ReactNode {
+  const { bot, thread } = props;
+  // Known only for a thread drawn in this window; nothing shows until then.
+  const newest = useCourierThreadSummary(thread.chat.id)?.newest ?? null;
+  return (
+    <PanelRow
+      testId="task-panel-threads-row"
+      lead={
+        <BotMascot
+          chatId={bot.chat.id}
+          appearance={bot.chat.appearance ?? null}
+          size="xs"
+        />
+      }
+      title={
+        thread.chat.title.length > 0 ? thread.chat.title : "Untitled thread"
+      }
+      bold={props.unread}
+      subtitle={
+        newest === null ? null : (
+          <span className="min-w-0 truncate">
+            <span className="font-semibold text-foreground">
+              {newest.mine ? "You" : displayTitle(bot.chat.title, "agent")}:
+            </span>{" "}
+            {threadTitleFromText(newest.text)}
+          </span>
+        )
+      }
+      right={
+        <>
+          {thread.working ? <WorkingDots /> : null}
+          {thread.needsYou ? <NeedsYouDot /> : null}
+          <span>{props.time}</span>
+        </>
+      }
+      active={false}
+      onClick={() => {
+        openThread(props.epicId, thread.chat.id);
+      }}
+    />
   );
 }
