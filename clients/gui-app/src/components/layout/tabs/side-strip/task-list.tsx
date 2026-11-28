@@ -301,7 +301,10 @@ function newControlFor(kind: TaskListCategory["kind"]): () => void {
 
 function TaskListCategoryBlock(props: {
   readonly category: TaskListCategory;
-  /** More tasks are listed than have loaded, so the count is a floor. */
+  /**
+   * More tasks are listed than have loaded, so a group that has rows may have
+   * more. The pages mix both groups, so an empty group stays a plain 0.
+   */
   readonly moreToLoad: boolean;
   readonly folded: boolean;
   readonly selectedId: string | null;
@@ -347,7 +350,7 @@ function TaskListCategoryBlock(props: {
           )}
           <span className="truncate">
             {name} {String(props.category.count)}
-            {props.moreToLoad ? "+" : null}
+            {props.moreToLoad && props.category.count > 0 ? "+" : null}
           </span>
           <TaskListFoldMark needsYou={needsYou} working={working} />
         </button>
