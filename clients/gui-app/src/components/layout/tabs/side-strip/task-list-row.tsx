@@ -125,7 +125,9 @@ function SummaryMark(props: {
   }
   if (props.mark.kind === "needs-you") {
     const sentence =
-      props.mark.count === 1 ? "Needs you" : `${String(props.mark.count)} need you`;
+      props.mark.count === 1
+        ? "Needs you"
+        : `${String(props.mark.count)} need you`;
     return (
       <>
         <NeedsYouDot />
@@ -151,10 +153,7 @@ function SummaryMark(props: {
 
 function NeedsYouDot(): ReactNode {
   return (
-    <span
-      aria-hidden
-      className="size-1.5 shrink-0 rounded-full bg-warning"
-    />
+    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
   );
 }
 

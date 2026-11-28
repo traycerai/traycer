@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
@@ -245,8 +239,11 @@ function TaskListCategoryBlock(props: {
     section.rows.some((row) => (props.workingById.get(row.id) ?? 0) > 0),
   );
   const name = props.category.kind === "factory" ? "Factories" : "Tasks";
-  const showLabel = props.folded ? `Show ${name.toLowerCase()}` : `Hide ${name.toLowerCase()}`;
-  const newLabel = props.category.kind === "factory" ? "New factory" : "New task";
+  const showLabel = props.folded
+    ? `Show ${name.toLowerCase()}`
+    : `Hide ${name.toLowerCase()}`;
+  const newLabel =
+    props.category.kind === "factory" ? "New factory" : "New task";
   return (
     <section className="flex flex-col">
       <div className="flex items-center">
@@ -351,7 +348,10 @@ function TaskListSectionBlock(props: {
           {props.section.dotClass === null ? null : (
             <span
               aria-hidden
-              className={cn("size-2 shrink-0 rounded-full", props.section.dotClass)}
+              className={cn(
+                "size-2 shrink-0 rounded-full",
+                props.section.dotClass,
+              )}
             />
           )}
           <span className="truncate">{props.section.heading}</span>

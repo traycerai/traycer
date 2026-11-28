@@ -95,7 +95,9 @@ interface Placement {
 export function taskListEnvironments(
   directory: readonly EnvironmentDescriptorV11[],
 ): readonly TaskListEnvironmentOption[] {
-  const personal = directory.find((environment) => environment.kind === "personal");
+  const personal = directory.find(
+    (environment) => environment.kind === "personal",
+  );
   const teams = directory.filter((environment) => environment.kind === "team");
   const options: TaskListEnvironmentOption[] = [
     {
@@ -146,7 +148,9 @@ export function environmentSwitchLabel(
   environments: readonly TaskListEnvironmentOption[],
   ticked: ReadonlySet<string>,
 ): string {
-  const picked = environments.filter((environment) => ticked.has(environment.id));
+  const picked = environments.filter((environment) =>
+    ticked.has(environment.id),
+  );
   if (picked.length === 0) return "None";
   if (picked.length === environments.length) return "All";
   if (picked.length === 1) return picked[0]?.label ?? "All";
@@ -250,8 +254,7 @@ function categoryOf(input: {
   readonly viewerId: string | null;
   readonly showEnvironmentHeadings: boolean;
 }): TaskListCategory {
-  const { kind, rows, environments, viewerId, showEnvironmentHeadings } =
-    input;
+  const { kind, rows, environments, viewerId, showEnvironmentHeadings } = input;
   const sections: TaskListSection[] = [];
   for (const environment of environments) {
     const own: TaskListGroupInput[] = [];
@@ -303,7 +306,8 @@ function placementOf(
     );
     if (team !== undefined) return { environmentId: team.id, shared: false };
   }
-  if (row.homeLocal) return { environmentId: TASK_LIST_LOCAL_ID, shared: false };
+  if (row.homeLocal)
+    return { environmentId: TASK_LIST_LOCAL_ID, shared: false };
   if (
     row.accessType === "direct" &&
     viewerId !== null &&

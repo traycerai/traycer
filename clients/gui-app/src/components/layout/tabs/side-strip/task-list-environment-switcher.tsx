@@ -73,7 +73,7 @@ export function TaskListEnvironmentSwitcher(): ReactNode {
             onCheckedChange={(checked) => {
               useSideTabStripStore
                 .getState()
-                .setEnvironmentTicked(environment.id,  checked);
+                .setEnvironmentTicked(environment.id, checked);
             }}
             onSelect={(event) => {
               event.preventDefault();
