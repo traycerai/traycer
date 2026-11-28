@@ -168,11 +168,17 @@ function keptTextsByTurn(
     if (reasons.length > 0) ids.set(key, reasons);
   }
   const { exchanges, startedByTraycer } = exchangesOf(messages);
+  const lastTurns = new Set((exchanges.at(-1) ?? []).map(turnKeyOf));
   exchanges.forEach((rows, index) => {
+    // The bot works on the last exchange, and on one a steer ended while its
+    // turn runs on into the last.
+    const workedOn =
+      index === exchanges.length - 1 ||
+      rows.some((row) => lastTurns.has(turnKeyOf(row)));
     const last = lastTextOf(rows, {
       judging,
       startedByTraycer,
-      working: working && index === exchanges.length - 1,
+      working: working && workedOn,
     });
     if (last === null) return;
     const turnIds = ids.get(last.turnKey);
@@ -190,15 +196,16 @@ function keptTextsByTurn(
  * The conversation's exchanges in order, each the assistant rows from one of
  * the person's messages up to their next, with the turns a message from
  * Traycer itself started (`isReservedAgentId`), such as its reminder at the
- * end of a turn that sent the person nothing. A turn a steer split runs on
- * across the person's message, so the exchanges it spans are one.
+ * end of a turn that sent the person nothing. A message the person steered
+ * into a running turn opens an exchange too: a send before it does not
+ * answer it.
  */
 function exchangesOf(messages: ReadonlyArray<ChatMessage>): {
   readonly exchanges: ReadonlyArray<ReadonlyArray<ChatMessage>>;
   readonly startedByTraycer: ReadonlySet<string>;
 } {
   const exchanges: ChatMessage[][] = [[]];
-  const exchangeOfTurn = new Map<string, number>();
+  const seenTurns = new Set<string>();
   const startedByTraycer = new Set<string>();
   let lastUserRow: ChatMessage | null = null;
   for (const row of messages) {
@@ -209,17 +216,11 @@ function exchangesOf(messages: ReadonlyArray<ChatMessage>): {
     }
     if (row.role !== "assistant") continue;
     const key = turnKeyOf(row);
-    const first = exchangeOfTurn.get(key);
-    if (first === undefined) {
-      exchangeOfTurn.set(key, exchanges.length - 1);
+    if (!seenTurns.has(key)) {
+      seenTurns.add(key);
       const sender = lastUserRow?.agentSenderInfo ?? null;
       if (sender !== null && isReservedAgentId(sender.agentId)) {
         startedByTraycer.add(key);
-      }
-    } else if (first < exchanges.length - 1) {
-      exchanges[first].push(...exchanges.splice(first + 1).flat());
-      for (const [turn, index] of exchangeOfTurn) {
-        if (index > first) exchangeOfTurn.set(turn, first);
       }
     }
     exchanges[exchanges.length - 1].push(row);
