@@ -4,7 +4,13 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
-import { openThread } from "@/lib/bots-in-tasks";
+import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import {
+  addBotAction,
+  botStartsThreads,
+} from "@/components/task-bots/task-panel-actions";
+import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
 import { useSampledNow } from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
@@ -15,19 +21,8 @@ import {
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
-  TaskBotAvatar,
 } from "./task-panel-parts";
 import { botStateLine, inMyThreads, threadUnread } from "./task-thread-state";
-
-export interface TaskBotActions {
-  readonly startFreshThread:
-    | ((taskId: string, botChatId: string) => void)
-    | null;
-  readonly openBotSettings:
-    | ((taskId: string, botChatId: string) => void)
-    | null;
-  readonly addBot: ((taskId: string) => void) | null;
-}
 
 /** Each bot with the threads the person follows nested under it. */
 export function TaskPanelBotsTab(props: {
@@ -35,10 +30,9 @@ export function TaskPanelBotsTab(props: {
   readonly sessionHostId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly frontBotId: string | null;
-  readonly actions: TaskBotActions;
 }): ReactNode {
-  const { epicId, actions } = props;
-  const addBot = actions.addBot;
+  const { epicId } = props;
+  const addBot = addBotAction;
   return (
     <div className="flex flex-col" data-testid="task-panel-bots">
       <PanelGroupHeading
@@ -67,7 +61,6 @@ export function TaskPanelBotsTab(props: {
             sessionHostId={props.sessionHostId}
             bot={bot}
             front={bot.chat.id === props.frontBotId}
-            actions={actions}
           />
         ))
       )}
@@ -80,18 +73,15 @@ function TaskBotBlock(props: {
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
   readonly front: boolean;
-  readonly actions: TaskBotActions;
 }): ReactNode {
-  const { epicId, bot, actions } = props;
+  const { epicId, bot } = props;
   const now = useSampledNow();
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const threads = bot.threads.filter((thread) =>
     inMyThreads(readState, thread, now),
   );
-  const startFreshThread = actions.startFreshThread;
-  const openBotSettings = actions.openBotSettings;
-  const hasHoverActions = startFreshThread !== null || openBotSettings !== null;
+  const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
   const line = botStateLine(bot.state, bot.chat, readState, now);
   return (
     <div className="flex flex-col">
@@ -103,16 +93,17 @@ function TaskBotBlock(props: {
           props.front && "bg-foreground/6",
         )}
       >
-        <TaskBotAvatar
+        <BotMascot
           chatId={bot.chat.id}
-          appearance={bot.chat.appearance}
+          appearance={bot.chat.appearance ?? null}
           size="sm"
         />
         <div
           className={cn(
             "flex min-w-0 flex-1 flex-col gap-px",
-            hasHoverActions &&
-              "group-hover/bot:pe-14 group-focus-within/bot:pe-14",
+            startsThreads
+              ? "group-focus-within/bot:pe-14 group-hover/bot:pe-14"
+              : "group-focus-within/bot:pe-7 group-hover/bot:pe-7",
           )}
         >
           <button
@@ -157,30 +148,26 @@ function TaskBotBlock(props: {
             </span>
           )}
         </div>
-        {hasHoverActions ? (
-          <span className="absolute end-1.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
-            {openBotSettings === null ? null : (
-              <PanelIconButton
-                label="Bot settings"
-                onClick={() => {
-                  openBotSettings(epicId, bot.chat.id);
-                }}
-              >
-                <Settings />
-              </PanelIconButton>
-            )}
-            {startFreshThread === null ? null : (
-              <PanelIconButton
-                label="New thread"
-                onClick={() => {
-                  startFreshThread(epicId, bot.chat.id);
-                }}
-              >
-                <Plus />
-              </PanelIconButton>
-            )}
-          </span>
-        ) : null}
+        <span className="absolute end-1.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
+          <PanelIconButton
+            label="Bot settings"
+            onClick={() => {
+              openBotSettings(epicId, bot.chat.id);
+            }}
+          >
+            <Settings />
+          </PanelIconButton>
+          {startsThreads ? (
+            <PanelIconButton
+              label="New thread"
+              onClick={() => {
+                startFreshThread(epicId, bot.chat.id);
+              }}
+            >
+              <Plus />
+            </PanelIconButton>
+          ) : null}
+        </span>
       </div>
       {threads.length === 0 ? null : (
         <div className="ms-6 mb-1 flex flex-col">

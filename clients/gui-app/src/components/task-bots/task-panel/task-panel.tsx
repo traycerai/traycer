@@ -11,11 +11,6 @@ import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
-import {
-  addBotAction,
-  openBotSettingsAction,
-  startFreshThreadAction,
-} from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,7 +31,6 @@ import {
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import type { TaskBotActions } from "./task-panel-bots-tab";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import {
@@ -55,12 +49,6 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   threads: "Threads",
   changes: "Changes",
   open: "Open",
-};
-
-const BOT_ACTIONS: TaskBotActions = {
-  startFreshThread: startFreshThreadAction,
-  openBotSettings: openBotSettingsAction,
-  addBot: addBotAction,
 };
 
 function isTaskPanelView(value: string): value is TaskPanelView {
@@ -115,7 +103,6 @@ export function TaskPanel(props: {
               sessionHostId={handle.hostId}
               bots={bots}
               frontBotId={frontBotId}
-              actions={BOT_ACTIONS}
             />
           </ScrollContent>
           <ScrollContent value="artifacts">

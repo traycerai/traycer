@@ -2,9 +2,10 @@ import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRight, Maximize2, Plus } from "lucide-react";
 import { useStore } from "zustand";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
   addBotAction,
-  startFreshThreadAction,
+  botStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import {
   needsYouByChat,
@@ -19,16 +20,14 @@ import {
   openBotTab,
   showTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-open";
-import {
-  PanelIconButton,
-  TaskBotAvatar,
-} from "@/components/task-bots/task-panel/task-panel-parts";
+import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { displayTitle } from "@/lib/display-title";
+import { startFreshThread } from "@/lib/bots-in-tasks";
 import { useHostClient } from "@/lib/host/runtime";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
@@ -111,6 +110,7 @@ function OpenTaskCard(props: {
       terminalAgents={links}
       loading={false}
       sessionHostId={props.handle.hostId}
+      taskOpen
     />
   );
 }
@@ -169,6 +169,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       terminalAgents={NO_AGENTS}
       loading={records.isPending}
       sessionHostId={hostId ?? ""}
+      taskOpen={false}
     />
   );
 }
@@ -179,6 +180,8 @@ function TaskCardView(props: {
   readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
   readonly loading: boolean;
   readonly sessionHostId: string;
+  /** Whether the task's session is open, which a fresh thread needs. */
+  readonly taskOpen: boolean;
 }): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
@@ -256,6 +259,11 @@ function TaskCardView(props: {
           key={bot.chat.id}
           taskId={task.id}
           bot={bot}
+          startsThreads={
+            props.taskOpen
+              ? botStartsThreads(bot.chat.hostId, props.sessionHostId)
+              : false
+          }
           word={botStateWord(bot.state, bot.chat, readState, now)}
           onOpen={() => {
             task.onOpen();
@@ -288,11 +296,11 @@ function TaskCardView(props: {
 function CardBotRow(props: {
   readonly taskId: string;
   readonly bot: TaskBotSummary;
+  readonly startsThreads: boolean;
   readonly word: string;
   readonly onOpen: () => void;
 }): ReactNode {
   const { bot } = props;
-  const startFreshThread = startFreshThreadAction;
   return (
     <div className="group/card-bot relative flex min-w-0 items-center">
       <button
@@ -301,9 +309,9 @@ function CardBotRow(props: {
         className="flex min-h-8 w-full min-w-0 items-center gap-2 px-3 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
         onClick={props.onOpen}
       >
-        <TaskBotAvatar
+        <BotMascot
           chatId={bot.chat.id}
-          appearance={bot.chat.appearance}
+          appearance={bot.chat.appearance ?? null}
           size="xs"
         />
         <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
@@ -315,7 +323,7 @@ function CardBotRow(props: {
             bot.state.kind === "needs-you"
               ? "text-warning-foreground"
               : "text-muted-foreground",
-            startFreshThread !== null && "group-hover/card-bot:invisible",
+            props.startsThreads && "group-hover/card-bot:invisible",
           )}
         >
           {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
@@ -323,7 +331,7 @@ function CardBotRow(props: {
           {props.word}
         </span>
       </button>
-      {startFreshThread === null ? null : (
+      {props.startsThreads ? (
         <span className="absolute end-2 hidden group-hover/card-bot:flex">
           <PanelIconButton
             label="New thread"
@@ -334,7 +342,7 @@ function CardBotRow(props: {
             <Plus />
           </PanelIconButton>
         </span>
-      )}
+      ) : null}
     </div>
   );
 }

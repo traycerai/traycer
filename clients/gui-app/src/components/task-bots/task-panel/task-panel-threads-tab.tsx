@@ -3,6 +3,7 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { openThread } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
@@ -13,12 +14,7 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { TaskBotSummary } from "./task-bots-model";
-import {
-  PanelEmpty,
-  PanelGroupHeading,
-  PanelRow,
-  TaskBotAvatar,
-} from "./task-panel-parts";
+import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { inMyThreads, panelTimeLabel, threadUnread } from "./task-thread-state";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
@@ -87,9 +83,9 @@ export function TaskPanelThreadsTab(props: {
                 key={thread.chat.id}
                 testId="task-panel-threads-row"
                 lead={
-                  <TaskBotAvatar
+                  <BotMascot
                     chatId={bot.chat.id}
-                    appearance={bot.chat.appearance}
+                    appearance={bot.chat.appearance ?? null}
                     size="xs"
                   />
                 }

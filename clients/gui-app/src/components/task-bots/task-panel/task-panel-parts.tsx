@@ -1,40 +1,7 @@
 import type { ReactNode } from "react";
-import {
-  botAppearanceSchema,
-  type BotAppearance,
-} from "@traycer/protocol/host/bot/schemas";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { BotMascotFrame } from "@/components/bots/bot-mascot-frame";
-import type { IdentityAvatarSize } from "@/components/bots/bot-mascot-frame";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { botMascot, MASCOT_AT_REST } from "@/lib/bots/mascot-mark";
 import { cn } from "@/lib/utils";
-
-/** A bot's mascot; a thread passes its bot's id and look. */
-export function TaskBotAvatar(props: {
-  readonly chatId: string;
-  readonly appearance: ChatAppearance | undefined;
-  readonly size: IdentityAvatarSize;
-}): ReactNode {
-  return (
-    <BotMascotFrame
-      mascot={botMascot(props.chatId, drawableLook(props.appearance), false)}
-      pose={MASCOT_AT_REST}
-      size={props.size}
-      testId={`task-bot-mascot-${props.chatId}`}
-    />
-  );
-}
-
-/** The look a chat names, when it names one this build can draw. */
-function drawableLook(
-  appearance: ChatAppearance | undefined,
-): BotAppearance | null {
-  if (appearance === undefined) return null;
-  const parsed = botAppearanceSchema.safeParse(appearance);
-  return parsed.success ? parsed.data : null;
-}
 
 /** A section's uppercase label, its count and, when given, its action. */
 export function PanelGroupHeading(props: {
