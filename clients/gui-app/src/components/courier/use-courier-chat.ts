@@ -1,20 +1,34 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+} from "@/lib/bots-in-tasks";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 
 /**
- * Whether this task's GUI chat is drawn as a bot's conversation: every chat
- * whose parent is not another chat or terminal agent of the same task. A child
- * agent's chat, whose parent is one, keeps the full transcript.
+ * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
+ * thread of one. A child agent's chat keeps the full transcript.
  */
 export function useIsCourierChat(chatId: string): boolean {
   return useEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, chatId)) return false;
-    const parentId = s.chats.byId[chatId].parentId;
-    if (parentId === null) return true;
-    return (
-      !Object.hasOwn(s.chats.byId, parentId) &&
-      !Object.hasOwn(s.tuiAgents.byId, parentId)
-    );
+    const chat = s.chats.byId[chatId];
+    const parentId = chat.parentId;
+    // Classification reads the census only for this chat's parent, so a
+    // census of that one id answers as the whole task's would.
+    const census = censusOf({
+      chatIds:
+        parentId !== null && Object.hasOwn(s.chats.byId, parentId)
+          ? [parentId]
+          : [],
+      terminalAgentIds:
+        parentId !== null && Object.hasOwn(s.tuiAgents.byId, parentId)
+          ? [parentId]
+          : [],
+    });
+    const role = classifyTaskChat(classifiableChat(chat), census);
+    return role === "bot" || role === "thread";
   });
 }
 

@@ -570,6 +570,13 @@ export const PERSIST_STORES = [
     leaf: "bot-search-recents",
     kind: "static",
   },
+  // Per device, per thread chat: whether the person follows it and when they
+  // last saw it (`thread-read-store.ts`). A chat id is unique across hosts.
+  {
+    camelName: "taskThreadReads",
+    leaf: "task-thread-reads",
+    kind: "static",
+  },
 
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).

@@ -79,7 +79,7 @@ export function reconcileAgentActivityByEpic(
     const bucket = byEpic[epicId];
     const working = new Set(bucket.working);
     const turn = new Set(bucket.turn);
-    const doing = doingOf(bucket);
+    const doing = doingOf(bucket.doing);
     const prior = previous.get(epicId);
     if (
       prior !== undefined &&
@@ -96,18 +96,14 @@ export function reconcileAgentActivityByEpic(
   return changed ? next : previous;
 }
 
-/**
- * The bucket's per-agent doing lines. A host that predates them sends none,
- * so the field is read as optional and anything but a string per agent is
- * dropped.
- */
-function doingOf(bucket: object): ReadonlyMap<string, string> {
-  const raw: unknown = Reflect.get(bucket, "doing");
-  if (raw === null || typeof raw !== "object") return EMPTY_DOING;
-  const doing = new Map<string, string>();
-  for (const [agentId, line] of Object.entries(raw)) {
-    if (typeof line === "string" && line.length > 0) doing.set(agentId, line);
-  }
+/** The bucket's per-agent doing lines; a host below `@1.4` sends none. */
+function doingOf(
+  lines: Readonly<Record<string, string>> | undefined,
+): ReadonlyMap<string, string> {
+  if (lines === undefined) return EMPTY_DOING;
+  const doing = new Map(
+    Object.entries(lines).filter(([, line]) => line.length > 0),
+  );
   return doing.size === 0 ? EMPTY_DOING : doing;
 }
 
