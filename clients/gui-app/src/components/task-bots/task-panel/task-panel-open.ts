@@ -22,10 +22,7 @@ import {
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import {
-  useTaskPanelStore,
-  type TaskPanelView,
-} from "@/stores/task-bots/task-panel-store";
+import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
 import type { TaskChatRow } from "./task-bots-model";
 
@@ -86,15 +83,20 @@ export function openBotWithDraft(
   openBotTab(taskId, bot, sessionHostId);
 }
 
-/** Shows `view` in the task's panel, opening the panel. */
-export function showTaskPanel(taskId: string, view: TaskPanelView): void {
+/**
+ * Shows `panelId` in the task's sidebar, opening the sidebar; held until the
+ * task's tab exists when it does not yet.
+ */
+export function showTaskSidebarPanel(
+  taskId: string,
+  panelId: LeftPanelId,
+): void {
   const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
   if (tabId === null) {
-    useTaskPanelStore.getState().requestView(taskId, view);
+    useLeftPanelStore.getState().requestPanel(taskId, panelId);
     return;
   }
-  useTaskPanelStore.getState().showView(tabId, view);
-  useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
 }
 
 function openInTask(

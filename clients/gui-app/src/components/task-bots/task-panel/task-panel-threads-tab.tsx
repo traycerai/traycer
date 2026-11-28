@@ -10,9 +10,9 @@ import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import {
-  useTaskPanelStore,
+  useLeftPanelStore,
   type TaskThreadFilter,
-} from "@/stores/task-bots/task-panel-store";
+} from "@/stores/epics/left-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -40,8 +40,8 @@ function isThreadFilter(value: string): value is TaskThreadFilter {
 /** The Threads panel: the task's threads, grouped by the bot each branched from. */
 export function ThreadsPanelBody(props: LeftPanelSlotProps): ReactNode {
   const bots = useOpenTaskBots(props.epicId);
-  const filter = useTaskPanelStore((state) => state.threadFilter);
-  const setThreadFilter = useTaskPanelStore((state) => state.setThreadFilter);
+  const filter = useLeftPanelStore((state) => state.threadFilter);
+  const setThreadFilter = useLeftPanelStore((state) => state.setThreadFilter);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const now = useSampledNow();

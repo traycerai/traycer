@@ -86,7 +86,6 @@ import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   chatProjection,
   coolAllEpics,
@@ -2385,7 +2384,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     coolAllEpics();
   });
 
-  /** File Tree is off in the shipped layout's rail. */
+  /** File Tree is off in the shipped layout, and a workspace file is only revealed in it. */
   function showFileTree(): void {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -2443,27 +2442,24 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBe("file-tree");
   });
 
-  it("reveals a workspace file in the task panel's Files while the rail's File Tree is off", () => {
+  it("offers no Reveal in Sidebar on a workspace file tab while File Tree is off, and still does on an artifact tab", () => {
     const tabs = [SPEC, WORKSPACE_FILE_TAB];
     seedCanvas(tabs, SPEC.instanceId);
-    useEpicLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, true);
     render(groupView(tabs, SPEC.instanceId, true));
 
     fireEvent.contextMenu(
       screen.getByTestId(`tab-item-${WORKSPACE_FILE_TAB.instanceId}`),
     );
-    fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
-    );
-
+    expect(screen.getByRole("menu")).toBeDefined();
     expect(
-      useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID]
-        ?.filePath,
-    ).toBe("src/lib/a.ts");
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("files");
-    expect(useEpicLeftPanelStore.getState().isMainCollapsed(VIEW_TAB_ID)).toBe(
-      false,
-    );
+      screen.queryByRole("menuitem", { name: "Reveal in Sidebar" }),
+    ).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    fireEvent.contextMenu(screen.getByTestId(`tab-item-${SPEC.instanceId}`));
+    expect(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+    ).toBeDefined();
   });
 
   it("writes a reveal request for an artifact tab and switches to its own panel", () => {
@@ -2546,7 +2542,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBeUndefined();
   });
 
-  it("reveals a bot's tab on its row in the task panel's Bots", () => {
+  it("reveals a bot's tab on its row in the Bots panel", () => {
     warmEpic("epic-1", [chatProjection(CHAT.id, {})]);
     const session = __getOpenEpicRegistryForTests().peek("epic-1");
     if (session === null) throw new Error("epic-1 is not warm");
@@ -2566,7 +2562,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1 });
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
+    expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
+      "chats",
+    );
   });
 
   it("targets a host-bound terminal row", () => {

@@ -42,10 +42,12 @@ export interface TabStripContextMenuProps {
     leading: boolean,
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
+  /** Whether the panel that lists this tab is on, so a reveal can land. */
+  readonly canRevealInSidebar: boolean;
   /**
-   * The task panel row a chat or terminal-agent tab's reveal lands on;
-   * `null` for every other tab. A tab whose row is not in the panel offers
-   * no reveal.
+   * The sidebar row a chat or terminal-agent tab's reveal lands on; `null`
+   * for every other tab. A tab whose row the sidebar does not list offers no
+   * reveal.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
@@ -133,6 +135,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onCloseAll,
     onSplit,
     onRevealInSidebar,
+    canRevealInSidebar,
     revealRow,
     onCopyFilePath,
     canRename,
@@ -202,14 +205,15 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           Copy File Path
         </ContextMenuItem>
       )}
-      {revealRow === null ? (
-        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tabId)} />
-      ) : (
+      {revealRow === null ? null : (
         <RevealRowInSidebarItem
           row={revealRow}
           onSelect={() => onRevealInSidebar(tabId)}
         />
       )}
+      {revealRow === null && canRevealInSidebar ? (
+        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tabId)} />
+      ) : null}
       {chatRouting === null ? null : (
         <>
           <ContextMenuSeparator />

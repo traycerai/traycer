@@ -657,16 +657,6 @@ function getLeftPanelDefinition(
   return definition;
 }
 
-/** Hands a panel's live title, body and header slots to a surface that lays them out without the rail. */
-export function EpicLeftPanelSlots(props: {
-  readonly panelId: LeftPanelId;
-  readonly children: (panel: LeftPanelDefinition) => ReactNode;
-}): ReactNode {
-  return props.children(
-    getLeftPanelDefinition(EPIC_LEFT_PANEL_DEFINITIONS_BY_ID, props.panelId),
-  );
-}
-
 /**
  * What the sidebar body draws: the active panel, and the panels drawn with it.
  *
@@ -2167,7 +2157,7 @@ function useCollapseAllPanelAction(
   }, [collapseAll, expandedIds, panelId, tabId]);
 }
 
-export function TreePanelActions(props: TreePanelActionsProps) {
+function TreePanelActions(props: TreePanelActionsProps) {
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -2283,7 +2273,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       const pendingName = DEFAULT_EPIC_NODE_NAMES[type];
       setLocalRootCreatePending(props.epicId, props.panelId, pendingName);
       // Settled on the returned promise rather than per-call callbacks, which
-      // stop firing once this control unmounts (a task panel tab switch) and
+      // stop firing once this control unmounts (a switch to another panel) and
       // would leave the pending flag holding Add disabled.
       void createArtifact
         .mutateAsync({

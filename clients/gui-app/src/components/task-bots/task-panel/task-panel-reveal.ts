@@ -7,13 +7,10 @@ import {
   TILE_KIND_PUBLISHED_CHAT,
   TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
+import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
-import {
-  useTaskPanelStore,
-  type TaskPanelView,
-} from "@/stores/task-bots/task-panel-store";
 import {
   isThreadFollowed,
   useThreadReadStore,
@@ -34,7 +31,7 @@ export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
   }
 }
 
-/** The task panel row a tile's reveal lands on; null for any other tile. */
+/** The sidebar row a chat or terminal-agent tile's reveal lands on; null for any other tile. */
 export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
   if (tab.type === "terminal-agent")
     return { kind: "terminal-agent", id: tab.id };
@@ -43,12 +40,12 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 }
 
 /**
- * Shows the list that has a row for a chat and asks it to reveal the row: a
- * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person does not follow this one. Any other chat has no row, so nothing
- * moves.
+ * Shows the sidebar panel that has a row for a chat and asks it to reveal the
+ * row: a bot in Bots, a thread in Threads, switching Threads to every thread
+ * when the person does not follow this one. Any other chat has no row, so
+ * nothing moves.
  */
-export function revealChatInTaskPanel(
+export function revealChatInSidebar(
   handle: OpenEpicStoreHandle,
   tabId: string,
   chatId: string,
@@ -61,17 +58,17 @@ export function revealChatInTaskPanel(
     if (
       !isThreadFollowed(useThreadReadStore.getState(), chat, chat.ownedByViewer)
     ) {
-      useTaskPanelStore.getState().setThreadFilter("all");
+      useLeftPanelStore.getState().setThreadFilter("all");
     }
   }
-  revealIn(tabId, list, chatId);
+  revealIn(tabId, list === "bots" ? "chats" : "threads", chatId);
 }
 
 /**
- * Reveals a skill's row in Skills, which its old sidebar panel (Artifacts)
- * does not list. False for an artifact that is not one of the task's skills.
+ * Reveals a skill's row in Skills, which Artifacts does not list. False for
+ * an artifact that is not one of the task's skills.
  */
-export function revealSkillInTaskPanel(
+export function revealSkillInSidebar(
   handle: OpenEpicStoreHandle,
   tabId: string,
   artifactId: string,
@@ -81,8 +78,7 @@ export function revealSkillInTaskPanel(
   return true;
 }
 
-function revealIn(tabId: string, view: TaskPanelView, nodeId: string): void {
+function revealIn(tabId: string, panelId: LeftPanelId, nodeId: string): void {
   requestSidebarNodeReveal(tabId, nodeId);
-  useTaskPanelStore.getState().showView(tabId, view);
-  useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
 }

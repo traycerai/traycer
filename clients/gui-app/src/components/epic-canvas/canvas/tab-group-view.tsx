@@ -114,9 +114,9 @@ import {
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  revealChatInTaskPanel,
+  revealChatInSidebar,
   revealedChatIdOf,
-  revealSkillInTaskPanel,
+  revealSkillInSidebar,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -142,7 +142,7 @@ function positionFor(
 function panelIdForTabType(
   tabType: EpicCanvasTileRef["type"] | undefined,
 ): LeftPanelId {
-  // A terminal agent's row is with the task's terminals, under Open.
+  // A terminal agent's row is listed above the task's terminals.
   if (tabType === "terminal" || tabType === "terminal-agent") {
     return "terminals";
   }
@@ -440,7 +440,7 @@ export const TabGroupView = memo(function TabGroupView(
       const chatId = tab === undefined ? null : revealedChatIdOf(tab);
       if (chatId !== null) {
         if (epicHandle !== null) {
-          revealChatInTaskPanel(epicHandle, tabId, chatId);
+          revealChatInSidebar(epicHandle, tabId, chatId);
         }
         return;
       }
@@ -449,7 +449,7 @@ export const TabGroupView = memo(function TabGroupView(
       if (
         sidebarNodeId !== null &&
         epicHandle !== null &&
-        revealSkillInTaskPanel(epicHandle, tabId, sidebarNodeId)
+        revealSkillInSidebar(epicHandle, tabId, sidebarNodeId)
       ) {
         return;
       }

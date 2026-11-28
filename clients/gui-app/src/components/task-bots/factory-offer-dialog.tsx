@@ -40,10 +40,10 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
+import type { FactoryMenuOffer } from "./factory-menu-offer";
 import { useListedTask, useNextFactoryBadgeColor } from "./listed-task";
 import {
   closeFactoryOffer,
-  factoryOfferApplies,
   openFactoryOffer,
   useFactoryOfferStore,
   useListedTaskFactoryBadgeColor,
@@ -77,18 +77,12 @@ export function FactoryOfferDialogMount(props: {
   return <FactoryOfferDialog taskId={target.taskId} />;
 }
 
-/**
- * The task panel's "Make this task a factory", or "Change contact" for a
- * factory, for the task whose session it is in; nothing where neither applies
- * or the task's computer cannot write either.
- */
-export function FactoryMenuItem(): ReactNode {
+/** The More menu's "Make this task a factory", or "Change contact" for a factory. */
+export function FactoryMenuItem(props: {
+  readonly offer: FactoryMenuOffer;
+}): ReactNode {
   const handle = useOpenEpicHandle();
-  const row = useListedTask(handle.epicId);
-  const hostCanMake = useHostSupportsMethod(handle.hostId, "epic.setTaskKind");
-  if (row === null || !hostCanMake) return null;
-  const factory = row.kind === "factory";
-  if (!factory && !factoryOfferApplies(row)) return null;
+  const factory = props.offer === "change";
   return (
     <DropdownMenuItem
       onSelect={() => {
