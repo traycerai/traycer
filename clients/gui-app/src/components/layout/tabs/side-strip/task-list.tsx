@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
@@ -24,7 +25,18 @@ import { IntroDraftRows } from "@/components/task-bots/intro-draft-rows";
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { Button } from "@/components/ui/button";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
+import {
+  cloudEpicTasksPageIdentity,
+  useCloudEpicTasksPagesStore,
+} from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
@@ -32,7 +44,10 @@ import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ChatsSlice,
+  TerminalAgentsSlice,
+} from "@/stores/epics/open-epic/types";
 import {
   useActiveEpicId,
   useActiveTabId,
@@ -184,9 +199,10 @@ export function TaskList(): ReactNode {
     onOpenItem: null,
   });
   const needsYouItems = useNeedsYouItems();
+  const selectedAncestry = useTaskAncestry(useActiveEpicId());
   const needsYouByEpic = useMemo(
-    () => needsYouConversationsByEpic(needsYouItems),
-    [needsYouItems],
+    () => needsYouConversationsByEpic(needsYouItems, selectedAncestry),
+    [needsYouItems, selectedAncestry],
   );
   const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
   const workingCounts = useEpicsWorkingCounts(rowIds);
@@ -208,6 +224,10 @@ export function TaskList(): ReactNode {
     [activeTabId, headerTabs, recentTabIdByEpic],
   );
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
+  const pagingScope = usePagingScope(
+    tasksQuery.hostId,
+    tasksQuery.currentUserId,
+  );
   const onOpen = useCallback(
     (row: TaskListGroupInput) => {
       const item = historyById.get(row.id);
@@ -264,6 +284,7 @@ export function TaskList(): ReactNode {
           <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
         )}
         <LoadMoreSentinel
+          scope={pagingScope}
           cursor={tasksQuery.hasNextPage ? tasksQuery.nextCursor : null}
           fetching={tasksQuery.isFetchingNextPage}
           onLoadMore={tasksQuery.fetchNextPage}
@@ -504,11 +525,29 @@ function Row(props: {
 }
 
 /**
+ * Which run of the list's pages a cursor belongs to: its paging identity and
+ * generation. A first-page refresh that drops the loaded pages starts a new
+ * generation; one that keeps them does not.
+ */
+function usePagingScope(hostId: string | null, userId: string | null): string {
+  const identity =
+    hostId === null || userId === null
+      ? null
+      : cloudEpicTasksPageIdentity(hostId, userId, LIST_CLOUD_TASKS_REQUEST);
+  const generation = useCloudEpicTasksPagesStore((state) =>
+    identity === null ? 0 : (state.generationByIdentity[identity] ?? 0),
+  );
+  return `${identity ?? ""}#${String(generation)}`;
+}
+
+/**
  * Loads the next page while the end of the list is in view. Each cursor is
- * requested once: a page that fails leaves the same cursor, which then waits
- * for the person's Retry instead of being requested again.
+ * requested once per paging scope: a page that fails leaves the same cursor,
+ * which then waits for the person's Retry instead of being requested again.
+ * A new scope has attempted nothing yet, even at the same cursor.
  */
 function LoadMoreSentinel(props: {
+  readonly scope: string;
   /** The next page's cursor, or `null` when no next page may load. */
   readonly cursor: string | null;
   readonly fetching: boolean;
@@ -517,10 +556,12 @@ function LoadMoreSentinel(props: {
   const ref = useRef<HTMLDivElement | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const [attempted, setAttempted] = useState<string | null>(null);
-  const { cursor, fetching, onLoadMore } = props;
+  const { scope, cursor, fetching, onLoadMore } = props;
+  const attemptKey = cursor === null ? null : `${scope}|${cursor}`;
   const loadInView = useEffectEvent((inView: boolean) => {
-    if (!inView || cursor === null || fetching || cursor === attempted) return;
-    setAttempted(cursor);
+    if (!inView || attemptKey === null || fetching) return;
+    if (attemptKey === attempted) return;
+    setAttempted(attemptKey);
     onLoadMore();
   });
   useEffect(() => {
@@ -546,8 +587,8 @@ function LoadMoreSentinel(props: {
     }
     observer.unobserve(node);
     observer.observe(node);
-  }, [cursor, fetching]);
-  const failed = cursor !== null && !fetching && cursor === attempted;
+  }, [attemptKey, cursor, fetching]);
+  const failed = attemptKey !== null && !fetching && attemptKey === attempted;
   return (
     <div ref={ref} className="flex min-h-px w-full flex-col">
       {failed ? (
@@ -638,6 +679,40 @@ function needsYouCount(
   return byEpic.get(id) ?? 0;
 }
 
+/** A task's chats and terminal agents: what a request's conversation is found from. */
+interface TaskAncestry {
+  readonly epicId: string;
+  readonly chats: ChatsSlice;
+  readonly terminalAgents: TerminalAgentsSlice;
+}
+
+/** The selected task's ancestry, kept current as its chats and agents change. */
+function useTaskAncestry(epicId: string | null): TaskAncestry | null {
+  const handle = useActiveEpicHandle(epicId);
+  const subscribe = useCallback(
+    (onChange: () => void): (() => void) =>
+      handle === null ? () => undefined : handle.store.subscribe(onChange),
+    [handle],
+  );
+  const chats = useSyncExternalStore(
+    subscribe,
+    () => handle?.store.getState().chats ?? null,
+    () => null,
+  );
+  const terminalAgents = useSyncExternalStore(
+    subscribe,
+    () => handle?.store.getState().tuiAgents ?? null,
+    () => null,
+  );
+  return useMemo(
+    () =>
+      epicId === null || chats === null || terminalAgents === null
+        ? null
+        : { epicId, chats, terminalAgents },
+    [chats, epicId, terminalAgents],
+  );
+}
+
 /**
  * How many conversations wait on the person in each task: a bot or a thread
  * counts once however many requests it holds. In an open task a request from
@@ -646,18 +721,29 @@ function needsYouCount(
  */
 function needsYouConversationsByEpic(
   items: ReadonlyArray<NeedsYouItem>,
+  selected: TaskAncestry | null,
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
   for (const [epicId, group] of groupNeedsYouByEpic(items)) {
-    const chats =
-      getOpenEpicRegistry().peek(epicId)?.store.getState().chats.byId ?? null;
+    const ancestry =
+      selected !== null && selected.epicId === epicId
+        ? selected
+        : openTaskAncestry(epicId);
+    const census =
+      ancestry === null
+        ? null
+        : censusOf({
+            chatIds: ancestry.chats.allIds,
+            terminalAgentIds: ancestry.terminalAgents.allIds,
+            artifactIds: null,
+          });
     const conversations = new Set<string>();
     group.forEach((item, index) => {
       const chatId = needsYouItemChatId(item);
       conversations.add(
         chatId === null
           ? `request:${String(index)}`
-          : conversationOf(chatId, chats),
+          : conversationOf(chatId, ancestry, census),
       );
     });
     counts.set(epicId, conversations.size);
@@ -665,20 +751,48 @@ function needsYouConversationsByEpic(
   return counts;
 }
 
-/** The bot or thread a chat belongs to: itself, a thread, or its top-level ancestor. */
+function openTaskAncestry(epicId: string): TaskAncestry | null {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) return null;
+  const state = handle.store.getState();
+  return { epicId, chats: state.chats, terminalAgents: state.tuiAgents };
+}
+
+/**
+ * The bot or thread a chat belongs to, by the panel's own classification:
+ * an agent's chat or terminal agent answers to its parent, up to the first
+ * chat that is not an agent. Where an agent's parent is a chat or a terminal
+ * agent, the census decides it, so its artifacts are not needed.
+ */
 function conversationOf(
   chatId: string,
-  chats: Readonly<Record<string, ChatProjection>> | null,
+  ancestry: TaskAncestry | null,
+  census: TaskChatCensus | null,
 ): string {
-  if (chats === null) return chatId;
+  if (ancestry === null || census === null) return chatId;
+  const chats = ancestry.chats.byId;
+  const agents = ancestry.terminalAgents.byId;
   const seen = new Set<string>();
   let id = chatId;
-  while (Object.hasOwn(chats, id) && !seen.has(id)) {
+  while (!seen.has(id)) {
     seen.add(id);
-    const chat = chats[id];
-    const threadOf = chat.threadOf ?? "";
-    if (threadOf.length > 0 || chat.parentId === null) return id;
-    id = chat.parentId;
+    if (Object.hasOwn(chats, id)) {
+      const chat = chats[id];
+      const parentId = chat.parentId;
+      if (
+        parentId === null ||
+        classifyTaskChat(classifiableChat(chat), census) !== "agent"
+      ) {
+        return id;
+      }
+      id = parentId;
+    } else if (Object.hasOwn(agents, id)) {
+      const parentId = agents[id].parentId;
+      if (parentId === null) return id;
+      id = parentId;
+    } else {
+      return id;
+    }
   }
   return id;
 }

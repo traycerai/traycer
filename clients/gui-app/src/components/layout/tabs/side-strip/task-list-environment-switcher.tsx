@@ -72,9 +72,15 @@ export function TaskListEnvironmentSwitcher(): ReactNode {
             checked={ticked.has(environment.id)}
             onCheckedChange={(checked) => {
               if (!checked && ticked.size === 1) return;
-              useSideTabStripStore
-                .getState()
-                .setEnvironmentTicked(environment.id, checked);
+              const store = useSideTabStripStore.getState();
+              // With every shown one unticked in storage, all show ticked:
+              // storage takes what is shown first, so the click changes it.
+              for (const option of environments) {
+                if (ticked.has(option.id) && excluded.includes(option.id)) {
+                  store.setEnvironmentTicked(option.id, true);
+                }
+              }
+              store.setEnvironmentTicked(environment.id, checked);
             }}
             onSelect={(event) => {
               event.preventDefault();
