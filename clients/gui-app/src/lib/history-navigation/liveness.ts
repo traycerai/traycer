@@ -4,7 +4,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { parseNestedFocusTargetFromHref } from "@/lib/epic-nested-focus-route";
-import { hrefPathname } from "@/lib/routes";
+import { hrefPathname, isRetiredRouteHref } from "@/lib/routes";
 
 /**
  * Conservative liveness predicate for a persisted history entry.
@@ -77,16 +77,6 @@ export function isHistoryEntryDead(href: string): boolean {
 
   // Every other route shape, unknown and unparseable ones included, is kept.
   return isRetiredRouteHref(href);
-}
-
-/**
- * Whether `href` is `/bot` or under it: saved history can name it, but the
- * router has no such route. The prune removes such an entry and back/forward
- * never lands on one.
- */
-export function isRetiredRouteHref(href: string): boolean {
-  const pathname = hrefPathname(href);
-  return pathname === "/bot" || pathname.startsWith("/bot/");
 }
 
 /** Split an href into its non-empty pathname segments (query/hash stripped). */

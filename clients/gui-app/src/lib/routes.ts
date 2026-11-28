@@ -13,6 +13,15 @@ export function hrefPathname(href: string): string {
   return boundary === -1 ? href : href.slice(0, boundary);
 }
 
+/**
+ * Whether `href` is `/bot` or under it: saved history and old links can name
+ * it, but the router has no such route.
+ */
+export function isRetiredRouteHref(href: string): boolean {
+  const pathname = hrefPathname(href);
+  return pathname === "/bot" || pathname.startsWith("/bot/");
+}
+
 export function draftRoute(draftId: string): NavigateOptions {
   return {
     to: "/draft/$draftId",

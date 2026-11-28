@@ -3,10 +3,8 @@ import {
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { parseNestedFocusTargetFromHref } from "@/lib/epic-nested-focus-route";
-import {
-  isRetiredRouteHref,
-  parseEpicTabHref,
-} from "@/lib/history-navigation/liveness";
+import { parseEpicTabHref } from "@/lib/history-navigation/liveness";
+import { isRetiredRouteHref } from "@/lib/routes";
 
 export type HistoryEligibilityState = Pick<
   EpicCanvasStore,
