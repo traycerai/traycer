@@ -1496,17 +1496,14 @@ describe("the phone shell's strip", () => {
     setMobileApp(false);
   });
 
-  it("draws the rail beside the header over a stored expanded choice, with Tracy after Home and no hamburger or bell", async () => {
+  it("draws the rail beside the header over a stored expanded choice, with no hamburger or header bell", async () => {
     mountPhoneShell(RAIL_WIDTH_PX);
 
     const strip = await screen.findByTestId("side-tab-strip");
     expect(strip.getAttribute("data-collapsed")).toBe("true");
     expect(strip.style.width).toBe(`${SIDE_STRIP_RAIL_WIDTH_PX}px`);
-    const home = await screen.findByTestId("tab-home");
-    const tracy = await screen.findByTestId("tab-tracy");
-    expect(
-      home.compareDocumentPosition(tracy) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
+    expect(screen.queryByTestId("tab-home")).toBeNull();
+    expect(screen.queryByTestId("tab-tracy")).toBeNull();
     expect(screen.queryByTestId("mobile-nav-trigger")).toBeNull();
     expect(screen.queryByTestId("mobile-header-bell")).toBeNull();
     expect(screen.getByTestId("mobile-header-title")).not.toBeNull();

@@ -12,6 +12,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 // Dynamic-handler dispatch never touches the router, so every field is a no-op.
 const NOOP_ROUTER: KeybindingRouter = {
@@ -51,8 +52,6 @@ function toggle(): boolean {
 
 function resetStores(): void {
   window.localStorage.clear();
-  // From the top: the chord.s mapping is written as top <-> a side, and the
-  // shipped left strip is the first press.s destination, not its start.
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
     arrangement: {
@@ -60,6 +59,7 @@ function resetStores(): void {
       tabStripPlacement: "top",
     },
   });
+  useSideTabStripStore.setState({ collapsed: false });
   useLayoutEditorStore.getState().endSession();
 }
 
@@ -71,29 +71,34 @@ afterEach(() => {
 });
 
 describe("<TabStripKeybindingBridge />", () => {
-  // The top -> left -> top round trip through the mounted shell is
-  // app-shell-lifecycle-bridges' "registers the vertical-tabs toggle in either
-  // placement". This file owns the rest of the chord's mapping and what the
-  // shell test cannot see.
-  it("brings the tabs back to the top from the right", () => {
+  // The show/hide round trip through the mounted shell is
+  // app-shell-lifecycle-bridges' "shows and hides the task list". This file
+  // owns the rest of the chord: what it reads, and that the arrangement stays.
+  it("hides the list and shows it again, leaving a side placement where it was", () => {
     setPlacement("right");
     render(<TabStripKeybindingBridge />);
 
     expect(toggle()).toBe(true);
-    expect(placement()).toBe("top");
+    expect(useSideTabStripStore.getState().collapsed).toBe(true);
+    expect(placement()).toBe("right");
+
+    expect(toggle()).toBe(true);
+    expect(useSideTabStripStore.getState().collapsed).toBe(false);
+    expect(placement()).toBe("right");
   });
 
-  it("reads the placement at invocation, not at registration", () => {
+  it("reads collapsed at invocation, not at registration", () => {
     render(<TabStripKeybindingBridge />);
     act(() => {
-      setPlacement("left");
+      useSideTabStripStore.setState({ collapsed: true });
     });
 
     toggle();
+    expect(useSideTabStripStore.getState().collapsed).toBe(false);
     expect(placement()).toBe("top");
   });
 
-  it("is one undo step inside a layout editor session", () => {
+  it("is not a layout-editor undo step", () => {
     useLayoutEditorStore.getState().beginSession({
       entry: "keyboard",
       source: "direct_ui",
@@ -103,19 +108,14 @@ describe("<TabStripKeybindingBridge />", () => {
     render(<TabStripKeybindingBridge />);
 
     toggle();
-    expect(useLayoutEditorStore.getState().history.past).toHaveLength(1);
-
-    useLayoutEditorStore.getState().undo();
+    expect(useLayoutEditorStore.getState().history.past).toHaveLength(0);
     expect(placement()).toBe("top");
+    expect(useSideTabStripStore.getState().collapsed).toBe(true);
   });
 
-  // This toggle now goes through the same one writer
-  // (`writeArrangementField`) as the placement bar's drop and the dock's
-  // rows - a gesture that touches a field this action does not own would be
-  // a second write path.
-  it("touches only tabStripPlacement", () => {
-    // A non-default field first: against the default arrangement, a write
-    // rebuilt from `DEFAULT_ARRANGEMENT` would look identical.
+  // Collapsed lives on the strip store, outside the arrangement, so a press
+  // must not write a field the placement bar or the dock owns.
+  it("does not change the arrangement", () => {
     useLayoutStore.getState().setArrangement({
       ...useLayoutStore.getState().arrangement,
       taskTabLayout: "shrink",
@@ -125,10 +125,8 @@ describe("<TabStripKeybindingBridge />", () => {
 
     toggle();
 
-    expect(useLayoutStore.getState().arrangement).toEqual({
-      ...before,
-      tabStripPlacement: "left",
-    });
+    expect(useLayoutStore.getState().arrangement).toEqual(before);
+    expect(useSideTabStripStore.getState().collapsed).toBe(true);
   });
 
   it("registers nothing in the installed mobile app", () => {

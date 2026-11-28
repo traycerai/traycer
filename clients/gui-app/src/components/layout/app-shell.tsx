@@ -13,11 +13,13 @@ import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-
 import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { MobileBotHeaderSlotProvider } from "@/components/layout/header/mobile-bot-header-slot";
 import {
   appColumnChrome,
   PHONE_SHELL_STRIP_CHROME,
   sideStripOwnsTitleBar,
+  type AppColumnChromeInput,
 } from "@/components/layout/header/app-title-band-kind";
 import { useAppColumnChromeInput } from "@/components/layout/use-app-column-chrome-input";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
@@ -123,11 +125,21 @@ function AppShellBody(props: AppShellProps) {
   const [appColumn, setAppColumn] = useState<HTMLDivElement | null>(null);
   const chromeInput = useAppColumnChromeInput();
   const mobileStripForm = useMobileStripForm();
+  const mobileHeaderActive = useMobileHeaderActive();
+  // A stored "top" still loads. On the desktop it is drawn as the left list,
+  // and the store is not written, so a later build can tell a saved top from
+  // a saved side. A narrow window on the mobile header, and the phone strip,
+  // keep the placement they already resolved.
+  const drawnInput = desktopListChromeInput(
+    chromeInput,
+    mobileHeaderActive,
+    mobileStripForm !== null,
+  );
   const chrome =
     mobileStripForm === null
-      ? appColumnChrome(chromeInput)
+      ? appColumnChrome(drawnInput)
       : PHONE_SHELL_STRIP_CHROME;
-  const stripEdge = sideTabStripEdge(chromeInput.placement);
+  const stripEdge = sideTabStripEdge(drawnInput.placement);
 
   return (
     <PrimaryFocusCoordinatorProvider>
@@ -149,7 +161,7 @@ function AppShellBody(props: AppShellProps) {
                     edge={stripEdge}
                     ownsTitleBar={
                       mobileStripForm === null &&
-                      sideStripOwnsTitleBar(chromeInput)
+                      sideStripOwnsTitleBar(drawnInput)
                     }
                   />
                 )
@@ -227,9 +239,9 @@ function AppShellBody(props: AppShellProps) {
                     installed mobile app, the same fact the palette reads to
                     drop its row. */}
                   <StatusBarKeybindingBridge />
-                  {/* App-wide, beside the status-bar bridge: the tabs are drawn
-                    by a different component in each placement, and "Toggle
-                    vertical tabs" has to exist in both. Mounted once. */}
+                  {/* App-wide, beside the status-bar bridge: showing or hiding
+                    the task list has to exist whether or not the list is on
+                    screen. Mounted once. */}
                   <TabStripKeybindingBridge />
                   {/* Once per window, for every strip placement: the fixed
                     Tracy entry's tab, its lock and its place first. */}
@@ -278,4 +290,24 @@ function AppShellBody(props: AppShellProps) {
       </DiffWorkerPoolProvider>
     </PrimaryFocusCoordinatorProvider>
   );
+}
+
+/**
+ * Draw a stored top placement as the left list without writing it back.
+ * The mobile header and the phone strip already picked their placement, and
+ * coercing either would mount a desktop-width list over that chrome.
+ */
+function desktopListChromeInput(
+  input: AppColumnChromeInput,
+  mobileHeaderActive: boolean,
+  phoneStrip: boolean,
+): AppColumnChromeInput {
+  if (phoneStrip || mobileHeaderActive || input.placement !== "top") {
+    return input;
+  }
+  return {
+    placement: "left",
+    platform: input.platform,
+    frameless: input.frameless,
+  };
 }

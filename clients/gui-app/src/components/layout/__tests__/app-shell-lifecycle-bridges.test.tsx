@@ -11,6 +11,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 const windowHost = window as { runnerHost?: unknown };
 const DESKTOP_VIEWPORT_WIDTH = 1280;
@@ -363,9 +364,10 @@ describe("<AppShell />", () => {
     windowHost.runnerHost = {};
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
     // Home hidden and the resource monitor shown are SHIPPED_DEFAULT_VALUES,
-    // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The tabs
-    // go across the top here, the header these cases are written about; the
-    // shipped left strip has its own cases below (`selectTabStripPlacement`).
+    // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The
+    // stored placement is top; the shell draws that as the left list and does
+    // not write it back. The shipped left strip has its own cases below
+    // (`selectTabStripPlacement`).
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
@@ -475,14 +477,14 @@ describe("<AppShell />", () => {
     expect(surfaceRow?.className).not.toContain("overflow-hidden");
   });
 
-  it("makes the capped tab strip leftover a desktop drag region", async () => {
+  it("draws the task list for a stored top placement and does not write it back", async () => {
     queryClient = renderAppShell();
 
     await screen.findByTestId("app-shell-child");
 
-    const tabRegion = screen.getByTestId("tab-strip").parentElement;
-    expect(tabRegion).not.toBeNull();
-    expect(tabRegion?.className).toContain("[-webkit-app-region:drag]");
+    expect(screen.getByTestId("side-tab-strip")).not.toBeNull();
+    expect(screen.queryByTestId("tab-strip")).toBeNull();
+    expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe("top");
   });
 
   it("registers the status-bar placement toggle on desktop", async () => {
@@ -708,16 +710,8 @@ describe("<AppShell />", () => {
     ).toBeTruthy();
   });
 
-  it("mounts no side strip at the top placement", async () => {
-    queryClient = renderAppShell();
-
-    await screen.findByTestId("app-shell-child");
-
-    expect(screen.queryByTestId("side-tab-strip")).toBeNull();
-    expect(screen.getByTestId("tab-strip")).not.toBeNull();
-  });
-
-  it("registers the vertical-tabs toggle in either placement", async () => {
+  it("shows and hides the task list without moving the stored placement", async () => {
+    useSideTabStripStore.setState({ collapsed: false });
     queryClient = renderAppShell();
 
     await screen.findByTestId("app-shell-child");
@@ -727,9 +721,8 @@ describe("<AppShell />", () => {
         true,
       );
     });
-    expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe(
-      "left",
-    );
+    expect(useSideTabStripStore.getState().collapsed).toBe(true);
+    expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe("top");
     expect(screen.getByTestId("side-tab-strip")).not.toBeNull();
 
     act(() => {
@@ -737,6 +730,7 @@ describe("<AppShell />", () => {
         true,
       );
     });
+    expect(useSideTabStripStore.getState().collapsed).toBe(false);
     expect(useLayoutStore.getState().arrangement.tabStripPlacement).toBe("top");
   });
 

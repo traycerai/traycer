@@ -31,7 +31,7 @@ import { useTabStripController } from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
-import { SideStripRowList } from "./side-strip-row-list";
+import { TaskList } from "./task-list";
 import { SideStripSkeleton } from "./side-strip-skeleton";
 import { SideStripTopBlock } from "./side-strip-top-block";
 import { StripNeedsYouScope } from "./strip-needs-you-scope";
@@ -111,7 +111,7 @@ export function SideTabStrip(props: {
       <HoverCardGroup>
         <nav
           ref={bindStrip}
-          aria-label="Tabs"
+          aria-label="Tasks"
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
@@ -152,18 +152,12 @@ export function SideTabStrip(props: {
             />
             <TabStripIndicatorScope indicators={controller.indicators}>
               <StripSectionsScope controller={controller}>
-                {hydrated ? (
-                  <SideStripRowList
-                    controller={controller}
-                    edge={edge}
-                    variant={variant}
-                  />
-                ) : (
-                  <SideStripSkeleton
-                    count={persistedStripCount}
-                    variant={variant}
-                  />
-                )}
+                <TaskListBody
+                  hydrated={hydrated}
+                  collapsed={collapsed}
+                  skeletonCount={persistedStripCount}
+                  variant={variant}
+                />
               </StripSectionsScope>
             </TabStripIndicatorScope>
           </StripNeedsYouScope>
@@ -192,6 +186,25 @@ export function SideTabStrip(props: {
       </HoverCardGroup>
     </ColumnEdgeContext.Provider>
   );
+}
+
+/**
+ * The tasks, once the windows bridge has hydrated. The rail has no room for
+ * a task title, so a collapsed strip draws none.
+ */
+function TaskListBody(props: {
+  readonly hydrated: boolean;
+  readonly collapsed: boolean;
+  readonly skeletonCount: number;
+  readonly variant: SideTabRowVariant;
+}): ReactNode {
+  if (!props.hydrated) {
+    return (
+      <SideStripSkeleton count={props.skeletonCount} variant={props.variant} />
+    );
+  }
+  if (props.collapsed) return null;
+  return <TaskList />;
 }
 
 /**
