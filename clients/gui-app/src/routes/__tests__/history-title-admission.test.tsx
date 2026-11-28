@@ -43,6 +43,7 @@ import { HostRuntimeContext } from "@/lib/host/runtime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import type { HeaderTab } from "@/stores/tabs/types";
 import {
   useStripTabItem,
@@ -574,6 +575,172 @@ describe("same-renderer task title admission across History and the tab strip", 
       expect.objectContaining({ title: "Successor after phone History reply" }),
     ]);
     successor.release();
+  });
+
+  it("keeps History blocked while an unsent strip title changes pool sessions", async () => {
+    const client = queryClient();
+    const messenger = historyRenameMessenger(
+      "history-after-pool-replacement",
+      [serverHistoryTaskLight(TASK_ID, null, directOwnerPermission())],
+      [],
+      undefined,
+    );
+    const binding = await prepareHistory(client, messenger);
+    const outgoingSends: string[] = [];
+    const successorSends: string[] = [];
+    const reply = deferred<{ hostId: string }>();
+    const started = deferred<void>();
+    const outgoing = openPoolWriteAdoptionFixture({
+      epicId: TASK_ID,
+      userId: USER_ID,
+      epoch: "history-outgoing",
+      write: (commandId) => {
+        outgoingSends.push(commandId);
+        return Promise.resolve({ hostId: POOL_HOST_ID });
+      },
+    });
+    const successor = openPoolWriteAdoptionFixture({
+      epicId: TASK_ID,
+      userId: USER_ID,
+      epoch: "history-successor",
+      write: (commandId) => {
+        successorSends.push(commandId);
+        started.resolve();
+        return reply.promise;
+      },
+    });
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquire(TASK_ID, () => outgoing.handle);
+    renderHistoryPanel(client, binding);
+    await renderStrip(client, binding);
+
+    const stripInput = await beginStripRename();
+    outgoing.pause();
+    submitStripRename(stripInput, "Queued before replacement");
+    await waitFor(() => {
+      expect(outgoing.handle.store.getState().writeCommands).toMatchObject([
+        { state: "pending", delivery: "queued" },
+      ]);
+    });
+    const command = outgoing.handle.store.getState().writeCommands[0];
+    const original = outgoing.handle.store
+      .getState()
+      .waitForWriteCommand(command.commandId);
+    const successorOccupancy: boolean[] = [];
+    const stop = registry.subscribe(() => {
+      if (registry.peek(TASK_ID) === successor.handle)
+        successorOccupancy.push(readRegisteredTaskTitleBusy(TASK_ID));
+    });
+    try {
+      act(() => {
+        outgoing.fence();
+        expect(
+          registry.replaceMounted(TASK_ID, outgoing.handle, successor.handle, {
+            hostStamp: null,
+            ownerIdentityKey: null,
+            editsTransferredToReplacement: false,
+            poolRecovery: true,
+          }),
+        ).toBe(true);
+      });
+      await started.promise;
+      const row = await screen.findByTestId("epics-list-row");
+      fireEvent.contextMenu(within(row).getByTestId("epics-list-row-card"));
+      const rename = await screen.findByRole("menuitem", { name: "Rename" });
+      expect(rename.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(rename);
+    } finally {
+      stop();
+      reply.resolve({ hostId: POOL_HOST_ID });
+      await successor.handle.flush();
+    }
+
+    await expect(original).resolves.toMatchObject({
+      commandId: command.commandId,
+      state: "committed",
+    });
+    expect(successorOccupancy.length).toBeGreaterThan(0);
+    expect(successorOccupancy).not.toContain(false);
+    expect(outgoingSends).toEqual([]);
+    expect(successorSends).toEqual([command.commandId]);
+    expect(titleUpdateCalls(messenger)).toEqual([]);
+    await act(async () => {
+      successor.echoTitle("Queued before replacement");
+      await successor.handle.flush();
+    });
+    await waitFor(() =>
+      expect(readRegisteredTaskTitleBusy(TASK_ID)).toBe(false),
+    );
+  });
+
+  it("keeps a direct History token across a real pool replacement", async () => {
+    const client = queryClient();
+    const reply = deferred<{ updated: true }>();
+    const started = deferred<void>();
+    const messenger = heldRenameMessenger(reply, started);
+    const binding = await prepareHistory(client, messenger);
+    const sent: string[] = [];
+    const write = (commandId: string) => {
+      sent.push(commandId);
+      return Promise.resolve({ hostId: POOL_HOST_ID });
+    };
+    const outgoing = openPoolWriteAdoptionFixture({
+      epicId: TASK_ID,
+      userId: USER_ID,
+      epoch: "direct-outgoing",
+      write,
+    });
+    const successor = openPoolWriteAdoptionFixture({
+      epicId: TASK_ID,
+      userId: USER_ID,
+      epoch: "direct-successor",
+      write,
+    });
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquire(TASK_ID, () => outgoing.handle);
+    historyViewportState.isMobile = true;
+    renderHistoryPanel(client, binding);
+
+    await renamePhoneHistoryRow(TASK_ID, "Direct during replacement");
+    await started.promise;
+    const successorOccupancy: boolean[] = [];
+    const stop = registry.subscribe(() => {
+      if (registry.peek(TASK_ID) === successor.handle)
+        successorOccupancy.push(readRegisteredTaskTitleBusy(TASK_ID));
+    });
+    try {
+      act(() => {
+        outgoing.fence();
+        expect(
+          registry.replaceMounted(TASK_ID, outgoing.handle, successor.handle, {
+            hostStamp: null,
+            ownerIdentityKey: null,
+            editsTransferredToReplacement: false,
+            poolRecovery: true,
+          }),
+        ).toBe(true);
+      });
+      expect(
+        successor.handle.store.getState().submitWriteCommand({
+          kind: "update-epic-title",
+          title: "Competing successor title",
+          updatedAt: 23,
+        }),
+      ).toBe("busy");
+    } finally {
+      stop();
+      await act(async () => {
+        reply.resolve({ updated: true });
+        await reply.promise;
+      });
+    }
+    await waitFor(() =>
+      expect(readRegisteredTaskTitleBusy(TASK_ID)).toBe(false),
+    );
+    expect(successorOccupancy.length).toBeGreaterThan(0);
+    expect(successorOccupancy).not.toContain(false);
+    expect(titleUpdateCalls(messenger)).toHaveLength(1);
+    expect(sent).toEqual([]);
   });
 
   it("admits only one direct title operation for a task", async () => {
