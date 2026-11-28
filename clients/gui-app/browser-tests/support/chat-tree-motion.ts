@@ -512,7 +512,10 @@ function expectGlide(
   const start = startTop(recording, id);
   const end = start + delta;
   const rows = drawn(recording, id);
-  expect(rows.length, `${id} is drawn`).toBeGreaterThan(0);
+  expect(
+    rows.map((row) => row.frame),
+    "one gliding row per frame",
+  ).toEqual(recording.map((_, frame) => frame));
   expect(rows[rows.length - 1].top, `${id} ends`).toBeCloseTo(end, 0);
   for (const row of rows) {
     expect(
@@ -691,6 +694,14 @@ export function expectFadesOut(
     ).toBeLessThanOrEqual(rows[i - 1].opacity + 0.02);
   }
   const last = rows[rows.length - 1];
+  expect(
+    recording[0].filter((row) => row.id === id),
+    "one copy before the change",
+  ).toHaveLength(1);
+  expect(
+    rows.map((row) => row.frame),
+    "one fading copy per frame until it is gone",
+  ).toEqual(recording.slice(1, last.frame + 1).map((_, index) => index + 1));
   expect(last.frame, `${id} is gone before the recording ends`).toBeLessThan(
     recording.length - 1,
   );

@@ -1036,6 +1036,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         prepareOpenTileInBackgroundTabFocusTargetFromSource: recordPreparedOpen,
         closedTilePayloadsByTabId: {},
         discardClosedTilePayload: vi.fn(),
+        markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
+        unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
       }),
     },
   ),
@@ -2821,6 +2823,66 @@ describe("epic sidebar selection mode", () => {
     expect(dialog.textContent).toContain(
       "1 agent nested under it will be kept and moved to the top level.",
     );
+  });
+
+  it("keeps a rejected chat delete's row and child link after the dialog unmounts", async () => {
+    seedChatTree();
+    const tree = testState.tree;
+    const child = tree.nodeById["chat-child"];
+    if (child === undefined) throw new Error("Missing seeded chat child");
+    const result = Promise.withResolvers<{ readonly deleted: boolean }>();
+    testState.deleteChatMutateAsync.mockReturnValueOnce(result.promise);
+    testState.localDeleteArtifact.mockImplementation(() => {
+      testState.tree = {
+        rootIds: ["chat-child", "agent-root"],
+        childrenByParent: {},
+        nodeById: {
+          "agent-root": tree.nodeById["agent-root"],
+          "chat-child": { ...child, parentId: null },
+        },
+      };
+      return Promise.resolve(true);
+    });
+
+    try {
+      const view = render(
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
+      );
+      fireEvent.click(dropdownItem("delete-chat-root"));
+      const dialog = await screen.findByTestId("confirm-destructive-dialog");
+      fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+      expect(testState.tree.nodeById["chat-child"]?.parentId).toBe("chat-root");
+      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        chatId: "chat-root",
+        hostId: testState.rowHostId,
+      });
+      expect(testState.markArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-root",
+      );
+
+      view.unmount();
+      await act(async () => {
+        result.reject(new Error("Host refused deletion"));
+        await result.promise.catch(() => undefined);
+      });
+      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-root",
+      );
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      expect(
+        screen.queryByTestId("epic-sidebar-item-chat-root"),
+      ).not.toBeNull();
+      expect(
+        screen
+          .getByTestId("epic-sidebar-item-chat-child")
+          .closest('[role="treeitem"]')
+          ?.getAttribute("aria-level"),
+      ).toBe("2");
+    } finally {
+      testState.localDeleteArtifact.mockReset();
+    }
   });
 
   it("counts only the agents directly under a deleted agent", async () => {

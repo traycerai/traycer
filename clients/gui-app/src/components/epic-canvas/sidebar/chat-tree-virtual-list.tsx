@@ -179,6 +179,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
       withPinnedIndexes(defaultRangeExtractor(range), pinnedKeys, indexByKey),
     [pinnedKeys, indexByKey],
   );
+  const getItemKey = useCallback((index: number) => rows[index].key, [rows]);
   // Measurements are read here on each render, never passed through memoized
   // children - the same arrangement as the canvas layers tree.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -186,7 +187,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
     count: rows.length,
     getScrollElement: () => scrollElement,
     estimateSize: (index) => rowEstimate(rows[index]),
-    getItemKey: (index) => rows[index].key,
+    getItemKey,
     overscan: ROW_OVERSCAN,
     scrollMargin,
     rangeExtractor,

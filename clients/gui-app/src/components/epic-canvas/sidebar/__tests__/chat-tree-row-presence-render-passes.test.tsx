@@ -19,6 +19,10 @@ import type { EpicTreeIndex } from "@/lib/epic-selectors";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import {
+  SidebarBulkSelectionProvider,
+  useSidebarBulkSelection,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import {
   flattenChatTreeRows,
   indexRowsByKey,
   type ChatTreeRowModel,
@@ -142,6 +146,15 @@ afterEach(() => {
   });
 });
 
+function EnterSelectionMode() {
+  const selection = useSidebarBulkSelection();
+  return (
+    <button type="button" onClick={selection.enterSelectionMode}>
+      Enter selection mode
+    </button>
+  );
+}
+
 /**
  * The tree as the app draws it: inside `LazyMotion`, which is what lets a row
  * that leaves fade out where it stood instead of going at once.
@@ -154,11 +167,14 @@ function mountTree(): OpenedStoreForTest {
       <EpicSessionContext.Provider value={opened}>
         <DndContext>
           <LazyMotion features={domMax}>
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
+            <SidebarBulkSelectionProvider panelId="chats">
+              <EnterSelectionMode />
+              <ChatTreePanelBody
+                epicId={EPIC_ID}
+                tabId={TAB_ID}
+                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
+              />
+            </SidebarBulkSelectionProvider>
           </LazyMotion>
         </DndContext>
       </EpicSessionContext.Provider>
@@ -284,6 +300,57 @@ describe("the row presence's render passes per update", () => {
     ).toBe(counts.commits);
     expect(mountedChatIds()).toEqual(["root", "child-a", "child-b"]);
   });
+});
+
+it("binds each selection label to its own checkbox while a moved row fades", async () => {
+  useEpicSidebarExpansionStore.getState().expand(TAB_ID, "chats", "child-a");
+  const handle = mountTree();
+  act(() =>
+    screen.getByRole("button", { name: "Enter selection mode" }).click(),
+  );
+
+  const mountedCopies = Promise.withResolvers<
+    readonly {
+      readonly id: string | undefined;
+      readonly ownsControl: boolean;
+    }[]
+  >();
+  const list = treeList();
+  const watcher = new MutationObserver(() => {
+    const labels = Array.from(
+      list.querySelectorAll<HTMLLabelElement>(
+        'label[data-sidebar-node-id="child-b"]',
+      ),
+    );
+    if (labels.length !== 2) return;
+    mountedCopies.resolve(
+      labels.map((label) => {
+        const checkbox = label.querySelector<HTMLInputElement>(
+          'input[type="checkbox"]',
+        );
+        return {
+          id: checkbox?.id,
+          ownsControl: checkbox !== null && label.control === checkbox,
+        };
+      }),
+    );
+  });
+  watcher.observe(list, { childList: true, subtree: true });
+  try {
+    await act(async () => {
+      upsertChat(handle, {
+        id: "child-b",
+        parentId: "child-a",
+        updatedAt: 700,
+      });
+      await handle.flush();
+    });
+    const copies = await mountedCopies.promise;
+    expect(copies.every((copy) => copy.ownsControl)).toBe(true);
+    expect(new Set(copies.map((copy) => copy.id)).size).toBe(2);
+  } finally {
+    watcher.disconnect();
+  }
 });
 
 function presenceModel(

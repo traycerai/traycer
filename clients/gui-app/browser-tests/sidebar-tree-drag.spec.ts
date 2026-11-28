@@ -57,12 +57,6 @@ function dropWrapper(page: Page, id: string): Locator {
     .filter({ has: row(page, id) });
 }
 
-async function isVirtualTree(page: Page): Promise<boolean> {
-  return (
-    (await scroller(page).locator("ul[data-chat-tree-row-count]").count()) === 1
-  );
-}
-
 async function mountedIds(page: Page): Promise<string[]> {
   return page.evaluate(
     (prefix) =>
@@ -469,13 +463,10 @@ async function dragToOffscreenRow(
     5_000,
   );
   const target = await rowNearest(page, middle, [SOURCE]);
-  // Only the windowed tree can demonstrate new mounting on the same input.
-  if (await isVirtualTree(page)) {
-    expect(
-      initial,
-      "the target must not have been mounted at drag start",
-    ).not.toContain(target);
-  }
+  expect(
+    initial,
+    "the target must not have been mounted at drag start",
+  ).not.toContain(target);
   const at = await centreOf(row(page, target));
   await page.mouse.move(start.x, at.y, { steps: 3 });
   return { target };
@@ -706,30 +697,36 @@ test("H: a row slide after auto-scroll does not stale the targets: the drop land
     () => page.mouse.move(start.x, middle, { steps: 4 }),
     5_000,
   );
-  // A collapsed folder in the upper part of the window, whose opening slides
-  // the rows below it by its three children. The band starts below dnd-kit's
-  // top auto-scroll zone (the top 20% of the scroller), so hovering the
-  // folder scrolls nothing, and ends high enough that the slid target stays
-  // above the bottom zone (from 80%). Folders sit every second root (60px),
-  // so the band (18% of 362px) always holds one.
-  const mounted = await mountedIds(page);
-  let folder: string | null = null;
-  for (const id of folders) {
-    if (!mounted.includes(id)) continue;
-    const at = await centreOf(row(page, id));
-    if (at.y > box.y + box.height * 0.22 && at.y < box.y + box.height * 0.4) {
-      folder = id;
+  // Pick the folder and confirm its next sibling is mounted in one DOM read.
+  // The virtual window can change between separate locator calls as scrolling
+  // and spring-open settle. Leave room for the sibling to slide down.
+  const aim = await scroller(page).evaluate((pane, prefix) => {
+    const { top, height } = pane.getBoundingClientRect();
+    for (const item of pane.querySelectorAll(
+      'ul[role="tree"] > li[aria-expanded="false"]',
+    )) {
+      const button = item.querySelector(`[data-testid^="${prefix}"]`);
+      if (button === null) continue;
+      const folder = (button.getAttribute("data-testid") ?? "").slice(
+        prefix.length,
+      );
+      const { top: rowTop, height: rowHeight } = button.getBoundingClientRect();
+      const y = rowTop + rowHeight / 2;
+      if (y <= top + height * 0.22 || y >= top + height * 0.4) continue;
+      const target = `chat-${String(Number(folder.slice(5)) + 1).padStart(3, "0")}`;
+      if (pane.querySelector(`[data-testid="${prefix}${target}"]`) !== null) {
+        return { folder, target, y };
+      }
     }
-  }
-  if (folder === null)
-    throw new Error("no collapsed folder in the upper window");
-  const target = `chat-${String(Number(folder.slice(5)) + 1).padStart(3, "0")}`;
-  expect(mounted, "the target must be mounted before the slide").toContain(
-    target,
-  );
+    return null;
+  }, ROW_PREFIX);
+  if (aim === null)
+    throw new Error(
+      "no collapsed folder with a mounted sibling in the upper window",
+    );
+  const { folder, target } = aim;
   await watchSlide(page, target);
-  const folderAt = await centreOf(row(page, folder));
-  await page.mouse.move(start.x, folderAt.y, { steps: 4 });
+  await page.mouse.move(start.x, aim.y, { steps: 4 });
   await expect(
     row(page, `${folder}-a`),
     "the folder must spring open",
@@ -756,24 +753,6 @@ test("H: a row slide after auto-scroll does not stale the targets: the drop land
     .poll(() => reparentRequests(page))
     .toEqual([{ chatId: SOURCE, newParentId: target }]);
 });
-
-function idsInViewport(page: Page): Promise<string[]> {
-  return scroller(page).evaluate((list, prefix) => {
-    const viewport = list.getBoundingClientRect();
-    const visible: string[] = [];
-    for (const row of list.querySelectorAll(
-      '[data-testid^="' + prefix + '"]',
-    )) {
-      const { top, bottom } = row.getBoundingClientRect();
-      if (top < viewport.bottom && bottom > viewport.top) {
-        visible.push(
-          (row.getAttribute("data-testid") ?? "").slice(prefix.length),
-        );
-      }
-    }
-    return visible;
-  }, ROW_PREFIX);
-}
 
 async function highlighted(page: Page): Promise<string | null> {
   return page.evaluate((prefix) => {
@@ -825,8 +804,7 @@ test("G: a keyboard drag carried past the window mounts rows that were not there
   page,
 }) => {
   await openTree(page, CHAT_COUNT);
-  const virtual = await isVirtualTree(page);
-  const initial = virtual ? await mountedIds(page) : await idsInViewport(page);
+  const initial = await mountedIds(page);
   await row(page, SOURCE).focus();
   await page.keyboard.press("Space");
   await expect(overlay(page)).toHaveCount(1);

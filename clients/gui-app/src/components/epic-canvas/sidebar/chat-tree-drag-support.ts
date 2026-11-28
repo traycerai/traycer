@@ -16,7 +16,8 @@ import { useVirtualRowPin } from "@/components/epic-canvas/sidebar/virtual-row-p
  */
 export function ChatTreeDragSupport(props: { readonly tabId: string }): null {
   const { tabId } = props;
-  const { model, virtualizer, measureVersion } = useChatTreeVirtual();
+  const { model, virtualizer, measureVersion, scrollElement } =
+    useChatTreeVirtual();
   const draggedNodeId = useEpicDndStore((state) =>
     state.activeSource?.kind === SIDEBAR_NODE_DND_TYPE &&
     state.activeSource.viewTabId === tabId
@@ -40,6 +41,29 @@ export function ChatTreeDragSupport(props: { readonly tabId: string }): null {
 
   const dnd = useDndContext();
   const dragging = dnd.active !== null;
+  const overId = dnd.over?.id;
+  const refreshScrollTarget = useEffectEvent(() => {
+    const scroller = scrollElement();
+    const id = dnd.over?.id;
+    if (
+      scroller === null ||
+      id === undefined ||
+      dnd.scrollableAncestors.includes(scroller)
+    ) {
+      return;
+    }
+    const target = dnd.droppableContainers.get(id)?.node.current;
+    if (target && scroller.contains(target)) {
+      dnd.measureDroppableContainers([id]);
+    }
+  });
+  useEffect(() => {
+    // dnd-kit reads scroll ancestors from the previous collision until the next
+    // render. Refresh a newly hovered row inside the scroller even if the
+    // pointer stays still after crossing in from a target outside the list.
+    if (draggedNodeId !== null && overId !== undefined) refreshScrollTarget();
+  }, [draggedNodeId, overId]);
+
   const shown = (virtualizer.scrollRect?.height ?? 0) > 0;
   // An empty list measures every target.
   const measureTargets = useEffectEvent(() => {

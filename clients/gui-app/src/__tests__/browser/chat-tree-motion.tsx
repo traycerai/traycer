@@ -453,7 +453,7 @@ export function Fixture(): ReactNode {
     probe.ready = true;
   }, []);
   return (
-    <div className="flex h-[480px] max-h-dvh w-full bg-canvas text-canvas-foreground">
+    <div className="flex h-safe-dvh max-h-[480px] w-full bg-canvas text-canvas-foreground">
       <div
         data-fixture-panel
         className="flex h-full w-full max-w-72 flex-col border-r border-border bg-background"

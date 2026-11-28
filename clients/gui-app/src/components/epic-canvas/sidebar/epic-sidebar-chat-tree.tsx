@@ -253,6 +253,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -2104,25 +2105,28 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   };
 
   const confirmDelete = () => {
-    const rollback = prepareAgentDelete(
-      epicHandle,
-      nodeId,
-      artifactType === "chat" ? "chat" : "terminal-agent",
+    if (artifactType !== "chat" && artifactType !== "terminal-agent") return;
+    const rollback = prepareAgentDelete(nodeId, artifactType);
+    const deletion =
+      artifactType === "chat"
+        ? deleteChat.mutateAsync({
+            epicId,
+            chatId: nodeId,
+            hostId: mutationHostId,
+          })
+        : deleteTerminalAgent.mutateAsync({
+            epicId,
+            tuiAgentId: nodeId,
+            hostId: mutationHostId,
+          });
+    settleDetachedEpicMutation(
+      deletion.then(({ deleted }) => {
+        if (!deleted) rollback();
+        setConfirmDeleteOpen(false);
+      }, rollback),
+      "sidebar tree",
+      "delete settlement",
     );
-    const handleDeleteSuccess = () => {
-      setConfirmDeleteOpen(false);
-    };
-    if (artifactType === "chat") {
-      deleteChat.mutate(
-        { epicId, chatId: nodeId, hostId: mutationHostId },
-        { onSuccess: handleDeleteSuccess, onError: rollback },
-      );
-    } else if (artifactType === "terminal-agent") {
-      deleteTerminalAgent.mutate(
-        { epicId, tuiAgentId: nodeId, hostId: mutationHostId },
-        { onSuccess: handleDeleteSuccess, onError: rollback },
-      );
-    }
   };
 
   if (node === null) return null;
@@ -3341,7 +3345,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     isActive,
     revealRowControls,
   });
-  const selectionInputId = `epic-sidebar-select-input-${nodeId}`;
+  const selectionInputId = useId();
   if (selectionMode) {
     const selectionRow = (
       <label
