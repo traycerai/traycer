@@ -148,9 +148,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords with @1.0-@1.6 minors, latestMinor 6", () => {
+  it("installs epic.listChatRecords with @1.0-@1.7 minors, latestMinor 7", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(6);
+    expect(majorLine.latestMinor).toBe(7);
     expect(majorLine.versions[0].contract.schemaVersion).toEqual({
       major: 1,
       minor: 0,
@@ -188,6 +188,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(majorLine.versions[6].contract.schemaVersion).toEqual({
       major: 1,
       minor: 6,
+    });
+    // @1.7 carries each row's appearance, thread origin and creator kind.
+    expect(majorLine.versions[7].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 7,
     });
   });
 });
