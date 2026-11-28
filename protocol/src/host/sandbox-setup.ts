@@ -69,7 +69,12 @@ const versionCardSchema = lazySchema(() =>
 );
 
 const offerCardSchema = lazySchema(() =>
-  z.object({ kind: z.literal("offer"), repository: repositorySchema }),
+  z.object({
+    kind: z.literal("offer"),
+    repository: repositorySchema,
+    /** The ordinary task chat that produced this offer, when it has one. */
+    originChatId: z.string().min(1).optional(),
+  }),
 );
 
 /** The app reads the proposal on the viewer's sign-in to decide what to show. */
@@ -125,7 +130,7 @@ const setupPanelSchema = lazySchema(() =>
 );
 export type SandboxSetupPanel = z.infer<typeof setupPanelSchema>;
 
-const toolSwitchSchema = lazySchema(() =>
+export const sandboxSetupToolSwitchSchema = lazySchema(() =>
   z.object({
     switchId: z.string().min(1),
     createdAt: z.number().int().nonnegative(),
@@ -140,7 +145,9 @@ const toolSwitchSchema = lazySchema(() =>
       .min(1),
   }),
 );
-export type SandboxSetupToolSwitch = z.infer<typeof toolSwitchSchema>;
+export type SandboxSetupToolSwitch = z.infer<
+  typeof sandboxSetupToolSwitchSchema
+>;
 
 /** Wire length bounds. The host checks UTF-8 bytes before accepting a handover. */
 export const SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS = 8 * 1024 * 1024;
@@ -170,6 +177,8 @@ const startSourceSchema = lazySchema(() =>
 export const sandboxSetupStartRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
+    /** The chat linked by a Set up card in this task. */
+    originChatId: z.string().min(1).optional(),
     repository: repositorySchema,
     /** Issued for this sandbox by Start on the person's sign-in. */
     setupId: z.uuid(),
@@ -269,7 +278,7 @@ export const sandboxSetupSubscribeServerFrameSchema = lazySchema(() =>
           /** Offers, the viewer's setup cards, and waiting version IDs the app can authorize for review. */
           cards: z.array(taskCardSchema),
           /** Durable switch rows from the task's bounded chat history. */
-          toolSwitches: z.array(toolSwitchSchema),
+          toolSwitches: z.array(sandboxSetupToolSwitchSchema),
         })
         .refine(
           ({ setupChat, cards }) =>

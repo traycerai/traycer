@@ -8,6 +8,8 @@ import type {
   SandboxSetupVersionActionRequest,
 } from "../../sandbox-setup";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
+import { z } from "zod";
 
 /** Catalog slice copied from Desktop 1.5.4 at the immutable release commit. */
 export const desktop154SandboxSetupCatalog = {
@@ -296,6 +298,48 @@ export const sandboxSetupStartRequests: Record<string, SandboxSetupStartRequest>
     source: { kind: "continue", ...sandboxSetupContinuePersonRead },
   },
 };
+
+export const sandboxSetupOriginChatFixtures = {
+  linkedOffer: {
+    kind: "offer" as const,
+    repository: sandboxSetupRepository,
+    originChatId: "task-chat-that-offered-setup",
+  },
+  linkedStartRequest: {
+    ...sandboxSetupStartRequests.offer,
+    originChatId: "task-chat-that-offered-setup",
+  },
+  unlinkedOffer: {
+    kind: "offer" as const,
+    repository: sandboxSetupRepository,
+  },
+  unlinkedSettingsStartRequest: sandboxSetupStartRequests.settings,
+} satisfies {
+  readonly linkedOffer: SandboxSetupTaskCard;
+  readonly linkedStartRequest: SandboxSetupStartRequest;
+  readonly unlinkedOffer: SandboxSetupTaskCard;
+  readonly unlinkedSettingsStartRequest: SandboxSetupStartRequest;
+};
+
+/** Snapshot of the start contract at 77d0e003a, before originChatId existed. */
+export const sandboxSetupOfferStartRequestSchemaPreOriginChat = z.object({
+  epicId: z.string().min(1),
+  repository: z.object({ owner: z.string().min(1), repo: z.string().min(1) }),
+  setupId: z.uuid(),
+  operationId: z.uuid(),
+  turnOnCount: z.number().int().nonnegative(),
+  agent: chatRunSettingsSchema.nullable(),
+  source: z.object({ kind: z.literal("offer") }),
+});
+
+/** Offer-card slice of the integration schema at 77d0e003a. */
+export const sandboxSetupOfferCardSchemaPreOriginChat = z.object({
+  kind: z.literal("offer"),
+  repository: z.object({
+    owner: z.string().min(1),
+    repo: z.string().min(1),
+  }),
+});
 
 export const sandboxSetupSettingsHandover = {
   setupId: sandboxSetupId,
