@@ -16,6 +16,7 @@ export async function exerciseWindowsRecoveryReceipt(opts: {
   readonly workerCode: string;
   readonly waitForExitMargin: boolean;
   readonly expectedExitMarginMs: number | null;
+  readonly elapsedAfterReadinessMs: number;
 }): Promise<unknown> {
   const { scheduleFinalizationHelper } =
     await import("../../upgrade/finalize-helper");
@@ -86,7 +87,7 @@ export async function exerciseWindowsRecoveryReceipt(opts: {
     functions,
     "$swapMode = 'swap'",
     initial,
-    "$startUntil = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 1500",
+    `$startUntil = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 1500 - ${opts.elapsedAfterReadinessMs}`,
     `$workerExitUntil = $startUntil + ${exitMarginMs}`,
     `$scriptPath = ${powershellSingleQuoted(fixture)}`,
     `$info = [Diagnostics.ProcessStartInfo]::new(${powershellSingleQuoted(process.execPath)}, ('"' + $scriptPath + '"'))`,

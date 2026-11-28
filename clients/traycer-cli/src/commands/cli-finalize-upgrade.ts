@@ -63,7 +63,6 @@ import { publicWindowsCliDiagnostic } from "../upgrade/windows-cli-publication";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
-  WINDOWS_RESTART_READINESS_SAMPLE_MAX_MS,
   WINDOWS_RESTORE_RECEIPT_WRITE_FAILED,
   WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
   WINDOWS_RESTORE_UNCONFIRMED,
@@ -593,8 +592,7 @@ async function recoverWindowsService(
   const now = windowsRecoveryClock;
   const readyUntil = mode.admissionDeadlineMs + HOST_START_ADOPTION_MAX_AGE_MS;
   const observe = (remaining: number) =>
-    remaining <= 0 ||
-    readyUntil - now() < WINDOWS_RESTART_READINESS_SAMPLE_MAX_MS
+    remaining <= 0
       ? Promise.resolve(null)
       : observeWindowsReadyRuntime(
           environment,

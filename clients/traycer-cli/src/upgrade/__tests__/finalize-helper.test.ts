@@ -346,6 +346,7 @@ describe("scheduleFinalizationHelper", () => {
         home: workHome,
         waitForExitMargin: mode === "readiness-timeout",
         expectedExitMarginMs: null,
+        elapsedAfterReadinessMs: 0,
         workerCode: [
           `const mode = ${JSON.stringify(mode)};`,
           'if (mode === "exit-before-swap") process.exit(3);',

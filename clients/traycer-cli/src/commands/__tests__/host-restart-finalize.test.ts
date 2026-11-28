@@ -75,6 +75,7 @@ const windowsHandoff = vi.hoisted(() => ({
   sampleClockMs: null as number | null,
   lastSampleRemainingMs: null as number | null,
   identityChecks: 0,
+  identityCheckMs: 0,
 }));
 const fsMocks = vi.hoisted(() => ({
   failHelperPreparation: false,
@@ -189,7 +190,7 @@ vi.mock("../../store/process-identity", async (importOriginal) => ({
   getPublishedProcessIdentityVerdict: async (pid: number) => {
     if (pid === 99003 && windowsHandoff.sampleClockMs !== null) {
       windowsHandoff.identityChecks += 1;
-      windowsHandoff.sampleClockMs += foreignIdentityBudgetMs;
+      windowsHandoff.sampleClockMs += windowsHandoff.identityCheckMs;
     }
     return windowsHandoff.gonePids.includes(pid)
       ? "dead"
@@ -363,6 +364,7 @@ beforeEach(async () => {
   windowsHandoff.sampleClockMs = null;
   windowsHandoff.lastSampleRemainingMs = null;
   windowsHandoff.identityChecks = 0;
+  windowsHandoff.identityCheckMs = 0;
   signingKey = createFeedSigningKey();
   previousTrustedKeys = config.hostTrustedPubkeys;
   previousEnvironment = config.environment;
@@ -1168,15 +1170,19 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   );
 
   it.each([
-    { time: "at the limit", remainingMs: sampleBudgetMs, ready: true },
     {
-      time: "one millisecond short",
-      remainingMs: sampleBudgetMs - 1,
-      ready: false,
+      time: "210 seconds into readiness",
+      remainingMs: HOST_START_ADOPTION_MAX_AGE_MS - 210_000,
+      identityCheckMs: 1,
+    },
+    {
+      time: "one millisecond before the cutoff",
+      remainingMs: 1,
+      identityCheckMs: foreignIdentityBudgetMs,
     },
   ])(
-    "observes a readiness sample only within the worker deadline ($time)",
-    async ({ remainingMs, ready }) => {
+    "records a ready sample started $time",
+    async ({ remainingMs, identityCheckMs }) => {
       Object.defineProperty(process, "platform", { value: "win32" });
       const { buildCliFinalizeUpgradeCommand } =
         await import("../cli-finalize-upgrade");
@@ -1185,13 +1191,17 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       if (intent === null) throw new Error("Missing restart intent");
       windowsHandoff.waitingForDemand = true;
       windowsHandoff.lastSampleRemainingMs = remainingMs;
+      windowsHandoff.identityCheckMs = identityCheckMs;
       let requests = 0;
+      const answer = (): void => {
+        const clock = windowsHandoff.sampleClockMs;
+        if (clock === null) throw new Error("Missing readiness clock");
+        windowsHandoff.sampleClockMs = clock + 1;
+        requests += 1;
+      };
       await useReadinessServer(
         createServer((_request, response) => {
-          const clock = windowsHandoff.sampleClockMs;
-          if (clock === null) throw new Error("Missing readiness clock");
-          windowsHandoff.sampleClockMs = clock + ACTIVITY_PROBE_TIMEOUT_MS;
-          requests += 1;
+          answer();
           response.writeHead(200, { "content-type": "application/json" });
           response.end('{"busy":false}');
         }),
@@ -1209,29 +1219,44 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           `restart start-only ${admitUntil} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
         ]),
       });
+      // Return a 200 within the one millisecond left for HTTP without
+      // depending on the real scheduler to serve a loopback request that fast.
+      const fetchSpy =
+        remainingMs === 1
+          ? vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+              expect(String(url)).toBe(
+                `http://127.0.0.1:${windowsHandoff.readinessPort}/activity`,
+              );
+              answer();
+              return new Response('{"busy":false}', { status: 200 });
+            })
+          : null;
       try {
         const outcome = await buildCliFinalizeUpgradeCommand({
           expectedStagedPath: join(workHome, "pending.exe"),
           windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
         })(finalizeContext());
-        const observation = ready
-          ? {
-              status: "endpoint-ready",
-              metadataRuntimeVersion: "1.4.0",
-              pidRecordCurrentBeforeAndAfter: true,
-            }
-          : { status: "not-ready" };
+        const observation = {
+          status: "endpoint-ready",
+          metadataRuntimeVersion: "1.4.0",
+          pidRecordCurrentBeforeAndAfter: true,
+        };
         expect(outcome.data).toEqual({
           swapStatus: "deferred",
           serviceObservation: observation,
         });
         expect(windowsHandoff.serviceStartCalls).toBe(1);
-        expect(windowsHandoff.identityChecks).toBe(ready ? 2 : 0);
-        expect(requests).toBe(ready ? 1 : 0);
-        expect(windowsHandoff.sampleClockMs).toBe(
-          admitUntil + HOST_START_ADOPTION_MAX_AGE_MS,
-        );
-        if (ready && windowsReceiptTestPowerShell !== undefined) {
+        expect(windowsHandoff.identityChecks).toBe(2);
+        expect(requests).toBe(1);
+        const readyUntil = admitUntil + HOST_START_ADOPTION_MAX_AGE_MS;
+        const sampleFinishedMs =
+          readyUntil - remainingMs + 2 * identityCheckMs + 1;
+        expect(windowsHandoff.sampleClockMs).toBe(sampleFinishedMs);
+        if (windowsReceiptTestPowerShell !== undefined) {
+          const elapsedAfterReadinessMs = Math.max(
+            0,
+            sampleFinishedMs - readyUntil,
+          );
           const line = JSON.stringify({
             type: "result",
             status: "ok",
@@ -1242,8 +1267,9 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
             powerShell: windowsReceiptTestPowerShell,
             waitForExitMargin: true,
             expectedExitMarginMs: sampleBudgetMs + DRAIN_WATCHDOG_MS,
+            elapsedAfterReadinessMs,
             workerCode: `setTimeout(() => console.log(${JSON.stringify(line)}),
-              Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + 50));`,
+              Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + ${elapsedAfterReadinessMs} + 50));`,
           });
           expect(receipt).toMatchObject({
             status: "start-only",
@@ -1251,6 +1277,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           });
         }
       } finally {
+        fetchSpy?.mockRestore();
         Object.defineProperty(process, "stdin", stdin);
       }
     },
