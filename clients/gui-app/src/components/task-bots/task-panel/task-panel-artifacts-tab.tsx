@@ -5,15 +5,26 @@ import { DeletedArtifactsOpenMenuItem } from "@/components/epic-canvas/deleted-a
 import { ArtifactNodeIcon } from "@/components/epic-canvas/sidebar/artifact-row-view";
 import { TreePanelActions } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
+import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
+import { SidebarContextMenuItems } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
+import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
+import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
+import { useArtifactRowMenuEntries } from "@/components/epic-canvas/sidebar/use-artifact-row-menu-entries";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -22,8 +33,14 @@ import {
   FILE_ARTIFACT_VIEWER_ICONS,
 } from "@/lib/artifacts/node-display";
 import { displayTitle } from "@/lib/display-title";
-import { useEpicFileArtifactViewer } from "@/lib/epic-selectors";
+import { isEditableRole } from "@/lib/epic-permissions";
+import {
+  useEpicConnectionStatus,
+  useEpicFileArtifactViewer,
+  useEpicPermissionRole,
+} from "@/lib/epic-selectors";
 import { useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
 import {
   isArtifactUnread,
   useArtifactReadStateStore,
@@ -55,33 +72,52 @@ export function TaskPanelArtifactsTab(props: {
     [artifacts, chats, comments, props.bots],
   );
   const region = usePanelNodeReveal<HTMLDivElement>(entries);
+  const tabId = useEpicViewTabId();
+  const permissionRole = useEpicPermissionRole();
+  const connectionStatus = useEpicConnectionStatus();
+  const canMutate =
+    isEditableRole(permissionRole) && connectionStatus !== "closed";
   return (
     <div
       ref={region}
       className="flex flex-col"
       data-testid="task-panel-artifacts"
     >
-      <TaskArtifactsActions epicId={props.epicId} />
+      <TaskArtifactsActions epicId={props.epicId} tabId={tabId} />
       {entries.length === 0 ? (
         <PanelEmpty text="No artifacts in this task yet." />
       ) : (
-        entries.map((entry) => (
-          <TaskArtifactRow
-            key={entry.artifact.id}
-            epicId={props.epicId}
-            sessionHostId={props.sessionHostId}
-            entry={entry}
-          />
-        ))
+        entries.map((entry) =>
+          tabId === null ? (
+            <TaskArtifactRowView
+              key={entry.artifact.id}
+              epicId={props.epicId}
+              sessionHostId={props.sessionHostId}
+              entry={entry}
+              rightClassName={null}
+            />
+          ) : (
+            <TaskArtifactRow
+              key={entry.artifact.id}
+              epicId={props.epicId}
+              sessionHostId={props.sessionHostId}
+              tabId={tabId}
+              canMutate={canMutate}
+              entry={entry}
+            />
+          ),
+        )
       )}
     </div>
   );
 }
 
 /** Adding an artifact, the deleted ones, and clearing what is unread. */
-function TaskArtifactsActions(props: { readonly epicId: string }): ReactNode {
-  const { epicId } = props;
-  const tabId = useEpicViewTabId();
+function TaskArtifactsActions(props: {
+  readonly epicId: string;
+  readonly tabId: string | null;
+}): ReactNode {
+  const { epicId, tabId } = props;
   const unread = useUnreadArtifactReadTargets(epicId);
   const markRead = useArtifactReadStateStore((state) => state.markRead);
   const placement = useColumnOverlayPlacement("row");
@@ -141,10 +177,119 @@ function TaskArtifactsActions(props: { readonly epicId: string }): ReactNode {
   );
 }
 
+/**
+ * An artifact's row with its actions: the tree's row menu (export, rename,
+ * copy ID, delete) on its "…" and on right-click, rename in place, and the
+ * same confirmed delete.
+ */
 function TaskArtifactRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
+  readonly tabId: string;
+  readonly canMutate: boolean;
   readonly entry: TaskArtifactEntry;
+}): ReactNode {
+  const { epicId, tabId, canMutate, entry } = props;
+  const { artifact } = entry;
+  const nodeName = artifact.title;
+  const {
+    isRenaming,
+    renameValue,
+    setRenameValue,
+    renameInputRef,
+    startRename,
+    commitRename,
+    handleRenameKeyDown,
+    performDelete,
+    confirmDelete,
+    confirmDeleteOpen,
+    renderDeleteDialog,
+    changeConfirmDeleteOpen,
+    deleteDisclosure,
+    deletePending,
+  } = useArtifactRenameDelete({
+    epicId,
+    tabId,
+    nodeId: artifact.id,
+    nodeName,
+    canMutate,
+  });
+  const menuEntries = useArtifactRowMenuEntries({
+    nodeId: artifact.id,
+    nodeName,
+    canMutate,
+    onStartRename: startRename,
+    onPerformDelete: performDelete,
+  });
+  return (
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild disabled={isRenaming}>
+          <div className="group/artifact-row relative">
+            {isRenaming ? (
+              <div className="flex items-center gap-2.5 px-2 py-1">
+                <span className="flex shrink-0 text-muted-foreground">
+                  <TaskArtifactIcon artifact={artifact} />
+                </span>
+                <Input
+                  ref={renameInputRef}
+                  size="sm"
+                  value={renameValue}
+                  onChange={(event) => {
+                    setRenameValue(event.target.value);
+                  }}
+                  onBlur={commitRename}
+                  onKeyDown={handleRenameKeyDown}
+                  aria-label={`Rename ${nodeName}`}
+                  data-testid="task-panel-artifact-rename-input"
+                />
+              </div>
+            ) : (
+              <>
+                <TaskArtifactRowView
+                  epicId={epicId}
+                  sessionHostId={props.sessionHostId}
+                  entry={entry}
+                  rightClassName="group-hover/artifact-row:invisible group-has-[[aria-expanded=true]]/artifact-row:invisible"
+                />
+                <SidebarRowMoreMenu
+                  nodeId={artifact.id}
+                  label={`Artifact actions for ${nodeName}`}
+                  entries={menuEntries}
+                  className="absolute end-1.5 top-1.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/artifact-row:opacity-100 aria-expanded:opacity-100"
+                />
+              </>
+            )}
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <SidebarContextMenuItems entries={menuEntries} />
+        </ContextMenuContent>
+      </ContextMenu>
+      {renderDeleteDialog ? (
+        <LazySidebarConfirmDialog
+          blockedReason={null}
+          open={confirmDeleteOpen}
+          onOpenChange={changeConfirmDeleteOpen}
+          title={`Delete ${artifact.kind} "${nodeName}"?`}
+          description={deleteDisclosure.description}
+          cascadeSummary={deleteDisclosure.cascadeSummary}
+          cascadeNestedUnder={deleteDisclosure.cascadeNestedUnder}
+          actionLabel="Delete"
+          isPending={deletePending}
+          onConfirm={confirmDelete}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function TaskArtifactRowView(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly entry: TaskArtifactEntry;
+  /** Hides the time while the row's "…" takes its place. */
+  readonly rightClassName: string | null;
 }): ReactNode {
   const { epicId, entry } = props;
   const { artifact } = entry;
@@ -174,7 +319,7 @@ function TaskArtifactRow(props: {
         </span>
       }
       right={
-        <>
+        <span className={cn("flex items-center gap-1.5", props.rightClassName)}>
           {entry.openComments > 0 ? (
             <span
               className="flex items-center gap-0.5"
@@ -185,7 +330,7 @@ function TaskArtifactRow(props: {
             </span>
           ) : null}
           <span>{panelTimeLabel(artifact.updatedAt, now)}</span>
-        </>
+        </span>
       }
       active={false}
       onClick={() => {
