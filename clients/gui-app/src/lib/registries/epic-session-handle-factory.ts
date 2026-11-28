@@ -9,11 +9,14 @@ import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
   classifyEpicWriteCommandFailure,
+  EpicWriteCommandTransportUnavailableError,
   readWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { appLogger } from "@/lib/logger";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   createOpenEpicStore,
   isProjectionPatch,
@@ -407,6 +410,15 @@ export function createEpicSessionHandle(
           };
         }
         try {
+          // A retained pool worker can have posted this call before its
+          // transport ended. Its old request context no longer owns a send.
+          if (
+            hostId === POOL_HOST_ID &&
+            (transportClosed ||
+              (useAuthStore.getState().profile?.userId ?? null) !== userId)
+          ) {
+            throw new EpicWriteCommandTransportUnavailableError();
+          }
           const sent = await dispatchEpicWriteCommand(
             { epicId, requester: requesterForHandleHost },
             commandId,

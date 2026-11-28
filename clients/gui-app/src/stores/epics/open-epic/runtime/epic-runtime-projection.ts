@@ -44,6 +44,7 @@ import type {
   TerminalAgentsSlice,
 } from "../types";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
+import type { EpicWriteAdoptionBaseline } from "./epic-write-adoption-baseline";
 import {
   EMPTY_ARTIFACT_ROOM_DIRTY,
   EMPTY_ARTIFACT_ROOMS_SLICE,
@@ -56,6 +57,7 @@ import {
 export interface PoolReplacementWriteEvidence {
   readonly commandId: string;
   readonly dispatch: "not-sent" | "sent-or-possibly-sent";
+  readonly baseline: EpicWriteAdoptionBaseline | null;
 }
 
 export interface SnapshotFetchError {

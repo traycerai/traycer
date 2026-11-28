@@ -4,7 +4,11 @@ import type {
   PoolReplacementWriteSettlements,
 } from "@/stores/epics/open-epic/store";
 import type { PoolReplacementWriteEvidence } from "./runtime/epic-runtime-projection";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type {
+  AdoptedCommand,
+  CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import type { EpicWriteCommandIntent } from "./runtime/epic-write-command";
 import {
   createSessionRegistry,
@@ -231,6 +235,12 @@ export function isEpicSessionHandleDead(handle: OpenEpicStoreHandle): boolean {
  */
 const EPIC_SESSION_SCOPE = "epic";
 
+interface PoolReplacementWrite {
+  readonly command: AdoptedCommand<EpicWriteCommandIntent>;
+  readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
+  readonly baseline: PoolReplacementWriteEvidence["baseline"];
+}
+
 /**
  * Called inside the winning swap, before disposing the old handle. Return a
  * terminal promise for each fenced command whose outcome the disposition owns.
@@ -239,11 +249,47 @@ const EPIC_SESSION_SCOPE = "epic";
 export type PoolReplacementWriteDisposition = (replacement: {
   readonly outgoing: OpenEpicStoreHandle;
   readonly successor: OpenEpicStoreHandle;
-  readonly writes: readonly {
-    readonly command: CommandRecord<EpicWriteCommandIntent>;
-    readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
-  }[];
+  readonly ownsSuccessor: () => boolean;
+  readonly writes: readonly PoolReplacementWrite[];
 }) => PoolReplacementWriteSettlements;
+
+function collectPoolReplacementWrites(
+  state: OpenEpicState,
+  evidence: readonly PoolReplacementWriteEvidence[],
+): PoolReplacementWrite[] {
+  const commands = new Map(
+    state.writeCommands.map((command) => [command.commandId, command]),
+  );
+  const preparing = new Map(
+    state
+      .pendingPoolReplacementAdoptions()
+      .map((entry) => [entry.command.commandId, entry]),
+  );
+  const writes: PoolReplacementWrite[] = [];
+  for (const { commandId, dispatch, baseline } of evidence) {
+    const projected = commands.get(commandId);
+    const command = projected ?? preparing.get(commandId)?.command;
+    preparing.delete(commandId);
+    if (
+      command !== undefined &&
+      (projected === undefined || projected.state === "pending")
+    ) {
+      writes.push({ command, dispatch, baseline });
+    }
+  }
+  for (const { command, activationPosted } of preparing.values()) {
+    const projected = commands.get(command.commandId);
+    if (projected !== undefined && projected.state !== "pending") continue;
+    // Without positive worker evidence this entry can settle its original
+    // waiter but cannot move. An activation message may already have run.
+    writes.push({
+      command,
+      dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
+      baseline: null,
+    });
+  }
+  return writes;
+}
 
 export interface OpenEpicSessionRegistryOptions {
   /**
@@ -1406,7 +1452,8 @@ export class OpenEpicSessionRegistry {
       successor.hostId !== POOL_HOST_ID ||
       outgoing.epicId !== successor.epicId ||
       outgoing.userId === null ||
-      outgoing.userId !== successor.userId
+      outgoing.userId !== successor.userId ||
+      outgoing.userId !== useAuthStore.getState().profile?.userId
     ) {
       return;
     }
@@ -1421,16 +1468,19 @@ export class OpenEpicSessionRegistry {
     ) {
       return;
     }
-    const commands = new Map(
-      state.writeCommands.map((command) => [command.commandId, command]),
-    );
-    const writes = evidence.flatMap(({ commandId, dispatch }) => {
-      const command = commands.get(commandId);
-      return command?.state === "pending" ? [{ command, dispatch }] : [];
-    });
+    const writes = collectPoolReplacementWrites(state, evidence);
     // The successor now owns the registry entry, but subscribers have not
     // seen the swap and disposal has not rejected the outgoing waiters.
-    const settlements = disposition({ outgoing, successor, writes });
+    const ownsSuccessor = () =>
+      this.peek(successor.epicId) === successor &&
+      !successor.store.getState().writeSessionEnded &&
+      successor.userId === useAuthStore.getState().profile?.userId;
+    const settlements = disposition({
+      outgoing,
+      successor,
+      writes,
+      ownsSuccessor,
+    });
     const claimed = new Map<
       string,
       Promise<CommandRecord<EpicWriteCommandIntent>>

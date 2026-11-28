@@ -183,10 +183,8 @@ describe("the bridge vocabulary and its version", () => {
     // 14 since incremental replica-data settlements and provisional root
     // updates. The worker now reports retained task-row bytes separately, so
     // an older worker would leave that managed data invisible to main.
-    // 15 since the worker dispatches `expire-pending-chat-creation-for-cloud-row`.
-    // A v14 worker would drop that command, leaving a team host's stand-in in
-    // place after the environment arm serves the chat.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(15);
+    // 16 since the worker can prepare and activate replacement write custody.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(16);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -234,6 +232,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/update",
       "mutation/apply",
       "command/enqueue",
+      "command/adopt-replacement",
       "root/encode",
       "root/apply",
       "attachment/await",

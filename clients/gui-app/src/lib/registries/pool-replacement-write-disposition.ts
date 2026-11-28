@@ -1,43 +1,60 @@
 import type { PoolReplacementWriteDisposition } from "@/stores/epics/open-epic/session-registry";
+import type { PoolReplacementWriteSettlements } from "@/stores/epics/open-epic/store";
+import type { EpicWriteAdoptionCandidate } from "@/stores/epics/open-epic/runtime/epic-write-adoption-prefix";
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 
-export const failPoolReplacementWrites: PoolReplacementWriteDisposition = ({
+export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   outgoing,
   successor,
+  ownsSuccessor,
   writes,
 }) => {
-  const reparentFailures = [
-    ...outgoing.store.getState().poolReplacementReparentFailures,
-  ];
+  const previous = outgoing.store.getState();
+  const reparentFailures = [...previous.poolReplacementReparentFailures];
+  for (const { commandId, state, intent } of previous.writeCommands) {
+    if (state === "abandoned" && intent.kind === "reparent-artifact") {
+      reparentFailures.push({ state, commandId, intent });
+    }
+  }
+
+  const prefix: EpicWriteAdoptionCandidate[] = [];
   const settlements = new Map<string, Promise<never>>();
-  for (const { command, dispatch } of writes) {
+  for (const { command, dispatch, baseline } of writes) {
     const { commandId, intent } = command;
     if (dispatch === "sent-or-possibly-sent") {
-      // The old worker can no longer observe this attempt. Keep its outcome
-      // neutral and do not offer another attempt on the successor.
       toastIndeterminateHostWrite();
       settlements.set(
         commandId,
         Promise.reject(new ExpiredEpicWriteOutcomeError()),
       );
-      continue;
+    } else if (baseline !== null) {
+      prefix.push({ command, baseline });
+    } else {
+      if (intent.kind === "reparent-artifact") {
+        reparentFailures.push({ state: "abandoned", commandId, intent });
+      }
+      settlements.set(
+        commandId,
+        Promise.reject(new PoolReplacementAbandonedWriteError()),
+      );
     }
-    if (intent.kind === "reparent-artifact") {
-      reparentFailures.push({ state: "abandoned", commandId, intent });
-    }
-    settlements.set(
-      commandId,
-      Promise.reject(new PoolReplacementAbandonedWriteError()),
-    );
   }
+
+  // Preparing posts the prefix before any subscriber can submit a new write.
+  const adopted: PoolReplacementWriteSettlements =
+    prefix.length === 0
+      ? new Map()
+      : successor.store
+          .getState()
+          .preparePoolReplacementWrites(prefix, ownsSuccessor);
   if (reparentFailures.length > 0) {
     successor.store.setState({
       poolReplacementReparentFailures: reparentFailures,
     });
   }
-  return settlements;
+  return new Map([...settlements, ...adopted]);
 };

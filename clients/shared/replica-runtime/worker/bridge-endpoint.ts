@@ -595,6 +595,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "command/adopt-replacement": {
+        const reply = await handlers["command/adopt-replacement"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "command/enqueue": {
         const reply = await handlers["command/enqueue"](call.request);
         return {

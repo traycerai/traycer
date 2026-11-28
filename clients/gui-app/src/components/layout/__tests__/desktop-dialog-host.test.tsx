@@ -645,6 +645,8 @@ function createDirtyEpicHandle(
     enqueueWriteCommand: () => Promise.resolve(null),
     submitWriteCommand: (intent) => get().enqueueWriteCommand(intent),
     waitForWriteCommand: () => Promise.reject(new Error("unused in this test")),
+    preparePoolReplacementWrites: () => new Map(),
+    pendingPoolReplacementAdoptions: () => [],
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
     discardWriteCommand: () => undefined,

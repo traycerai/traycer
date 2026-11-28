@@ -50,6 +50,8 @@ export type CommandState =
   | "committed"
   /** The authority refused it. Terminal; the intent is retained. */
   | "rejected"
+  /** Retired locally before dispatch because its original precondition failed. */
+  | "abandoned"
   /**
    * Another writer's change won. Terminal; the intent is retained.
    *
@@ -59,6 +61,7 @@ export type CommandState =
   | "superseded";
 
 export type CommandResolution =
+  | { readonly kind: "abandoned" }
   | {
       readonly kind: "committed";
       /**

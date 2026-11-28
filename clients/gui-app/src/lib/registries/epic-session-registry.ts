@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type Context,
 } from "react";
-import { failPoolReplacementWrites } from "./pool-replacement-write-disposition";
+import { adoptPoolReplacementWrites } from "./pool-replacement-write-disposition";
 import { getEpicRuntimeWorkerFactoryOverride } from "./epic-runtime-worker-factory-slot";
 import {
   OpenEpicSessionRegistry,
@@ -205,7 +205,7 @@ export const registry = new OpenEpicSessionRegistry({
   // on every cap walk so the phone's smaller cap applies whenever its
   // bootstrap selected it.
   maxLive: () => getRetentionProfile().maxLiveEpics,
-  onPoolReplacementWrites: failPoolReplacementWrites,
+  onPoolReplacementWrites: adoptPoolReplacementWrites,
 });
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 

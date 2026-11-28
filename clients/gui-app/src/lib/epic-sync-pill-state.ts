@@ -160,6 +160,7 @@ export function summarizeEpicWriteCommands<TIntent>(
         }
         break;
       case "committed":
+      case "abandoned":
         break;
     }
   }

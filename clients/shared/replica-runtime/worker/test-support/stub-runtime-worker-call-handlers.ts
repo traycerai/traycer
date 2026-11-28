@@ -32,6 +32,8 @@ export function stubRuntimeWorkerCallHandlers(
     // FAIL-CLOSED: refused, never a minted id. A stub that answered
     // `enqueued` would hand a caller an id to wait on for a command nothing
     // queued, which is the never-settles hang this call kind exists to avoid.
+    "command/adopt-replacement": () =>
+      Promise.resolve({ value: { accepted: false }, transfer: NO_TRANSFER }),
     "command/enqueue": () =>
       Promise.resolve({
         value: { outcome: "refused" as const },
