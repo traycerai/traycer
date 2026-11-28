@@ -984,6 +984,8 @@ import {
   epicListChatRecordsV16,
   epicListChatRecordsV17,
   epicSetChatAppearanceV10,
+  epicGetChatMemoryV10,
+  epicSetChatMemoryV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -10580,13 +10582,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional (non-floor) capability: durable host-backed archive toggle for a
-  // chat OR terminal-agent record (single method keyed by id). The
-  // `degrade: unsupported` strategy EXCLUDES it from the released floor and the
-  // released-method-names snapshot - adding it to the floor would be
-  // handshake-fatal for existing clients. Old peers lack it in their optional
-  // manifest; the caller gets E_HOST_UNSUPPORTED for this call only and hides
-  // the archive affordance.
   // Optional (non-floor) capability: a chat's appearance, owner only. An old
   // peer answers E_HOST_UNSUPPORTED for this call alone and the caller keeps
   // the appearance it derives from the chat's id.
@@ -10603,6 +10598,41 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor) capabilities: a chat's memory text, owner only. An
+  // old peer answers E_HOST_UNSUPPORTED for these calls alone.
+  "epic.getChatMemory": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetChatMemoryV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.setChatMemory": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicSetChatMemoryV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capability: durable host-backed archive toggle for a
+  // chat OR terminal-agent record (single method keyed by id). The
+  // `degrade: unsupported` strategy EXCLUDES it from the released floor and the
+  // released-method-names snapshot - adding it to the floor would be
+  // handshake-fatal for existing clients. Old peers lack it in their optional
+  // manifest; the caller gets E_HOST_UNSUPPORTED for this call only and hides
+  // the archive affordance.
   "epic.setChatArchived": {
     1: {
       latestMinor: 1,

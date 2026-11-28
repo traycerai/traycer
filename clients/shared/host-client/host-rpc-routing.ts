@@ -624,6 +624,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.revokeCollaborator": "target-host",
   "epic.searchArtifacts": "target-host",
   "epic.setChatAppearance": "target-host",
+  "epic.getChatMemory": "target-host",
+  "epic.setChatMemory": "target-host",
   "epic.setChatArchived": "target-host",
   "epic.setChatSharingDefault": "target-host",
   "epic.setCloudChatVisibility": "target-host",
