@@ -81,8 +81,8 @@ type OpenTarget =
  *   artifact id and only focuses the epic.
  *
  * These components live in the global `DEFAULT_COMPONENTS` map and may render
- * where no `<EpicSessionProvider>` exists, such as a bot's channel: with no
- * open epic every reference is a cross-epic one and navigates.
+ * where no `<EpicSessionProvider>` exists: with no open epic every reference
+ * is a cross-epic one and navigates.
  */
 export function useTraycerReferenceOpenHandler(input: {
   readonly epicId: string | undefined;

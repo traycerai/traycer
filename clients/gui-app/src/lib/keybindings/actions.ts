@@ -901,8 +901,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   "composer.dictation.toggle": {
     id: "composer.dictation.toggle",
     label: "Voice input",
-    description:
-      "Dictate into the composer. Tap to toggle, or hold to talk. In a bot's channel or thread, starts or ends a call.",
+    description: "Dictate into the composer. Tap to toggle, or hold to talk.",
     category: "app",
     kind: "chord",
     // Control+Shift+M - uses the Control key specifically (the separate ⌃ key on
