@@ -208,6 +208,40 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
   );
 }
 
+function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
+  task.onOpen();
+  whenTaskChatReady(
+    task.id,
+    bot.id,
+    (handle, chat) => {
+      openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
+    },
+    {
+      message: `Couldn't open ${displayTitle(bot.title, "agent")}: the task took too long to load.`,
+      retry: () => {
+        openBotWhenReady(task, bot);
+      },
+    },
+  );
+}
+
+function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
+  task.onOpen();
+  whenTaskChatReady(
+    task.id,
+    bot.id,
+    () => {
+      startFreshThread(task.id, bot.id);
+    },
+    {
+      message: `Couldn't start a thread with ${displayTitle(bot.title, "agent")}: the task took too long to load.`,
+      retry: () => {
+        startThreadWhenReady(task, bot);
+      },
+    },
+  );
+}
+
 function TaskCardView(props: {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -322,16 +356,10 @@ function TaskCardView(props: {
           // and the bot's row to arrive, then runs on the session's own view
           // of the bot, with the bot's own computer.
           onOpen={() => {
-            task.onOpen();
-            whenTaskChatReady(task.id, bot.chat.id, (handle, chat) => {
-              openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
-            });
+            openBotWhenReady(task, bot.chat);
           }}
           onStartThread={() => {
-            task.onOpen();
-            whenTaskChatReady(task.id, bot.chat.id, () => {
-              startFreshThread(task.id, bot.chat.id);
-            });
+            startThreadWhenReady(task, bot.chat);
           }}
         />
       ))}
