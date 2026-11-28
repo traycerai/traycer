@@ -103,6 +103,8 @@ import {
 } from "vitest";
 
 import { setMobileApp } from "@/lib/mobile-app";
+import { pendingSandboxRecoveryDraftId } from "@/lib/sandboxes/pending-sandbox-send";
+import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -205,12 +207,34 @@ import {
   resetPaneOpenerFocusForTests,
 } from "@/lib/canvas/focus-pane-opener";
 
-// The lifecycle tests exercise the app's return decisions with an available pool.
+interface WholeDraftSaveRequest {
+  readonly save: {
+    readonly draftId: string;
+    readonly head: DraftComposerHeadV11;
+  };
+  readonly userId: string | null;
+}
+
+const wholeDraftSaveTransport = vi.hoisted(() => ({
+  queued: [] as Array<{
+    readonly answer: Promise<DraftComposerHeadV11 | null>;
+    readonly started: (request: WholeDraftSaveRequest) => void;
+  }>,
+}));
+
+// Keep the lifecycle stores and mounted consumer real; this is the pool save boundary.
 vi.mock("@/lib/drafts/save-unsent-whole-draft", async (load) => ({
   ...(await load<typeof import("@/lib/drafts/save-unsent-whole-draft")>()),
-  saveUnsentWholeDraft: (save: {
-    readonly head: import("@traycer/protocol/persistence/draft/schemas").DraftComposerHeadV11;
-  }) => Promise.resolve(save.head),
+  saveUnsentWholeDraft: (
+    save: WholeDraftSaveRequest["save"],
+    userId: string | null,
+  ) => {
+    const request = { save, userId };
+    const queued = wholeDraftSaveTransport.queued.shift();
+    if (queued === undefined) return Promise.resolve(save.head);
+    queued.started(request);
+    return queued.answer;
+  },
 }));
 
 const LOCAL_FILE_MESSAGE: JsonContent = {
@@ -229,8 +253,24 @@ const LOCAL_FILE_MESSAGE: JsonContent = {
   ],
 };
 
-beforeEach(() => setMobileApp(true));
+beforeEach(() => {
+  setMobileApp(true);
+  wholeDraftSaveTransport.queued.length = 0;
+});
 afterEach(() => setMobileApp(false));
+
+function holdWholeDraftSave(): {
+  readonly answer: Deferred<DraftComposerHeadV11 | null>;
+  readonly started: Deferred<WholeDraftSaveRequest>;
+} {
+  const answer = deferred<DraftComposerHeadV11 | null>();
+  const started = deferred<WholeDraftSaveRequest>();
+  wholeDraftSaveTransport.queued.push({
+    answer: answer.promise,
+    started: (request) => started.resolve(request),
+  });
+  return { answer, started };
+}
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -2446,6 +2486,30 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     });
   }
 
+  function seedRestedNewAgent(
+    content: JsonContent,
+    occupyTaskBox: boolean,
+  ): void {
+    if (occupyTaskBox)
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+    seed({
+      ...SEEDED,
+      target: RESUME_TARGET,
+      send: {
+        request: { kind: "chat", parentId: null, placement: null },
+        content,
+      },
+      phase: "handoff",
+      created: true,
+    });
+    mocks.listReadAt = FRESH;
+    mocks.sandboxes = [rowIn("suspended")];
+    mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("suspended")]));
+    answerHost(SANDBOX_HOST, CODEX_READY);
+  }
+
   it.each(["suspended", "stopped"] as const)(
     "brings the message back past handoff when a %s sandbox rests, and wakes nothing",
     async (state) => {
@@ -2512,6 +2576,236 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     expect(line.textContent).toContain(
       "build-box is suspended · your next message resumes it",
     );
+  });
+
+  it("retries a refused Drafts save with the same head and retains the rested receipt and suspended line", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(MESSAGE_CONTENT, true);
+    const firstAttempt = holdWholeDraftSave();
+    mount();
+
+    const firstRequest = await firstAttempt.started.promise;
+    const firstStoredSave =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
+        ?.save;
+    if (firstStoredSave === undefined)
+      throw new Error("expected the save intent to be durable before the RPC");
+    expect(firstRequest.save).toEqual(firstStoredSave);
+    expect(
+      JSON.parse(
+        localStorage.getItem(
+          recordMapStorageKey(
+            persistKey(STORE_KEYS.pendingSandboxSend),
+            SEND_ID,
+          ),
+        ) ?? "null",
+      ),
+    ).toMatchObject({ returnRequested: { save: firstRequest.save } });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+    await act(async () => {
+      firstAttempt.answer.resolve(null);
+      await firstAttempt.answer.promise;
+    });
+    await screen.findByText(
+      "Couldn't return your message. It is still kept here.",
+    );
+
+    const retryAttempt = holdWholeDraftSave();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel the message" }));
+    const retryRequest = await retryAttempt.started.promise;
+    expect(retryRequest.save).toEqual(firstRequest.save);
+    retryAttempt.answer.resolve(retryRequest.save.head);
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    const draftId = pendingSandboxRecoveryDraftId(SEND_ID);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: draftId, content: MESSAGE_CONTENT, closed: true },
+    ]);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({ content: OCCUPIED_NEW_CHAT_CONTENT });
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toMatchObject({
+      kind: "rested",
+      sandboxId: SANDBOX_ID,
+      hostId: SANDBOX_HOST,
+      returned: { kind: "landing-draft", draftId },
+    });
+    const line = await screen.findByTestId("sandbox-stopped-line");
+    expect(line.textContent).toContain(
+      "build-box is suspended. Your message wasn't sent; it's saved in your drafts.",
+    );
+    fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
+    expect(mocks.wake).not.toHaveBeenCalled();
+    expect(createChatCalls()).toEqual([]);
+  });
+
+  it("replays a saved whole-draft head after its reply is lost, even after the occupied task box is cleared", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(MESSAGE_CONTENT, true);
+    const firstAttempt = holdWholeDraftSave();
+    mount();
+
+    const firstRequest = await firstAttempt.started.promise;
+    const durableSave =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
+        ?.save;
+    if (durableSave === undefined)
+      throw new Error("expected the save intent to be durable before the RPC");
+    expect(firstRequest.save).toEqual(durableSave);
+    expect(
+      JSON.parse(
+        localStorage.getItem(
+          recordMapStorageKey(
+            persistKey(STORE_KEYS.pendingSandboxSend),
+            SEND_ID,
+          ),
+        ) ?? "null",
+      ),
+    ).toMatchObject({ returnRequested: { save: firstRequest.save } });
+
+    const remotelyCommitted = new Map<string, DraftComposerHeadV11>();
+    remotelyCommitted.set(firstRequest.save.draftId, firstRequest.save.head);
+    await act(async () => {
+      firstAttempt.answer.resolve(null);
+      await firstAttempt.answer.promise;
+    });
+    await screen.findByText(
+      "Couldn't return your message. It is still kept here.",
+    );
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+    useNewConversationModalStore.getState().resetForTests();
+    await reloadPendingSandboxStores();
+    await reloadTaskDrafts();
+    const replayAttempt = holdWholeDraftSave();
+    mount();
+
+    const replayRequest = await replayAttempt.started.promise;
+    expect(replayRequest.save).toEqual(firstRequest.save);
+    expect(remotelyCommitted.get(replayRequest.save.draftId)).toEqual(
+      replayRequest.save.head,
+    );
+    replayAttempt.answer.resolve(replayRequest.save.head);
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      {
+        id: pendingSandboxRecoveryDraftId(SEND_ID),
+        content: MESSAGE_CONTENT,
+        closed: true,
+      },
+    ]);
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId,
+    ).toEqual({});
+  });
+
+  it("replays a task-box return refused before installation, then installs one durable box", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(LOCAL_FILE_MESSAGE, false);
+    const taskBoxKey = persistKey(STORE_KEYS.newConversationDraft);
+    const originalPatch = localStorage.getItem(taskBoxKey);
+    const attemptedWrite = deferred<void>();
+    const write = localStorage.setItem.bind(localStorage);
+    const refusal = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === taskBoxKey) {
+          attemptedWrite.resolve();
+          throw new Error("task box write refused");
+        }
+        write.call(this, key, value);
+      });
+    try {
+      mount();
+      await attemptedWrite.promise;
+      await screen.findByText(
+        "Couldn't return your message. It is still kept here.",
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(localStorage.getItem(taskBoxKey)).toBe(originalPatch);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    } finally {
+      refusal.mockRestore();
+    }
+
+    await reloadPendingSandboxStores();
+    await reloadTaskDrafts();
+    mount();
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: SEND_ID,
+      content: LOCAL_FILE_MESSAGE,
+      returnedSandbox: {
+        target: { kind: "existing", sandboxId: SANDBOX_ID, verb: "resume" },
+      },
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("replays after task-box installation is durable but the send tombstone is refused", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(LOCAL_FILE_MESSAGE, false);
+    const taskBoxKey = persistKey(STORE_KEYS.newConversationDraft);
+    const sendRecordKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const tombstoneWrite = deferred<string | null>();
+    const write = localStorage.setItem.bind(localStorage);
+    const refusal = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === sendRecordKey && value === "null") {
+          tombstoneWrite.resolve(localStorage.getItem(taskBoxKey));
+          throw new Error("send tombstone refused");
+        }
+        write.call(this, key, value);
+      });
+    try {
+      mount();
+      const installedPatch = await tombstoneWrite.promise;
+      expect(installedPatch).not.toBeNull();
+      expect(JSON.parse(installedPatch ?? "null")).toMatchObject({
+        state: {
+          draftPatchesByEpicId: {
+            "epic-1": { draftId: SEND_ID, content: LOCAL_FILE_MESSAGE },
+          },
+        },
+      });
+      expect(localStorage.getItem(sendRecordKey)).not.toBe("null");
+    } finally {
+      refusal.mockRestore();
+    }
+
+    await reloadPendingSandboxStores();
+    await reloadTaskDrafts();
+    mount();
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({ draftId: SEND_ID, content: LOCAL_FILE_MESSAGE });
+    expect(
+      Object.keys(useNewConversationModalStore.getState().draftPatchesByEpicId),
+    ).toEqual(["epic-1"]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
   it("cancels a terminal request from a legacy handoff whose sandbox rests, waking nothing", async () => {
@@ -2962,6 +3256,15 @@ describe("a message for an existing chat whose sandbox rests", () => {
             },
           }));
           await reloadPendingSandboxStores();
+          const legacyIntent =
+            usePendingSandboxSendStore.getState().sends[SEND_ID]
+              ?.returnRequested;
+          if (legacyIntent === undefined)
+            throw new Error("expected the legacy return intent after reload");
+          expect(Object.keys(legacyIntent).sort()).toEqual([
+            "destination",
+            "saveInDrafts",
+          ]);
           mountInChat();
 
           await waitFor(() =>
@@ -2977,6 +3280,49 @@ describe("a message for an existing chat whose sandbox rests", () => {
         }
       },
     );
+
+    it("replays the legacy live-chat marker into its empty chat composer", async () => {
+      const restoreLocks = installImmediateExclusiveLocks();
+      try {
+        seedWaking(MESSAGE_CONTENT);
+        const destination = {
+          target: RESUME_TARGET,
+          clientRequestId: null,
+        } as const;
+        usePendingSandboxSendStore.setState((state) => ({
+          sends: {
+            ...state.sends,
+            [SEND_ID]: {
+              ...state.sends[SEND_ID],
+              returnRequested: { saveInDrafts: false, destination },
+            },
+          },
+        }));
+        await reloadPendingSandboxStores();
+        const legacyIntent =
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested;
+        if (legacyIntent === undefined)
+          throw new Error("expected the legacy return intent after reload");
+        expect(Object.keys(legacyIntent).sort()).toEqual([
+          "destination",
+          "saveInDrafts",
+        ]);
+        expect(legacyIntent).toEqual({ saveInDrafts: false, destination });
+
+        mountInChat();
+        await waitFor(() => {
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        });
+        expect(
+          useComposerDraftStore.getState().drafts["existing-chat"]?.content,
+        ).toEqual(MESSAGE_CONTENT);
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        expect(mocks.wake).not.toHaveBeenCalled();
+        expect(createChatCalls()).toEqual([]);
+      } finally {
+        restoreLocks();
+      }
+    });
   });
 
   describe("once its sandbox is awake", () => {
