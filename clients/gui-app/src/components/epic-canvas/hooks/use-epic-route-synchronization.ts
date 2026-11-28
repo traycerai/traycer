@@ -51,6 +51,7 @@ import {
 import {
   resolveAutoOpenTarget,
   type AutoOpenRecencyByNodeId,
+  type AutoOpenRecord,
 } from "@/lib/epic-auto-open";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -77,6 +78,11 @@ import {
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+} from "@/lib/bots-in-tasks";
 import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
@@ -585,7 +591,7 @@ export function useEpicRouteSynchronization(
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
     const target = resolveAutoOpenTarget(
-      records,
+      autoOpenCandidates(records, hasExplicitFocus, handle.store.getState()),
       focusArtifactId ?? null,
       persistedFocus,
       landingRecency(handle.store.getState(), agentRecordsAnswered),
@@ -895,6 +901,31 @@ function replaceNestedFocusRoute(
     // next canvas change re-derives it. Swallow it rather than surfacing an
     // unhandled rejection for something no caller is awaiting.
   ).catch(() => undefined);
+}
+
+/**
+ * The records auto-open may choose. An explicit request may name any of
+ * them; a landing leaves out the chats only the task panes open: a thread
+ * opens beside its bot, and a bot's agents have no tab.
+ */
+function autoOpenCandidates(
+  records: ReadonlyArray<AutoOpenRecord>,
+  hasExplicitFocus: boolean,
+  epicState: OpenEpicState,
+): ReadonlyArray<AutoOpenRecord> {
+  if (hasExplicitFocus) return records;
+  const chats = epicState.chats.byId;
+  const census = censusOf({
+    chatIds: epicState.chats.allIds,
+    terminalAgentIds: epicState.tuiAgents.allIds,
+  });
+  return records.filter((record) => {
+    if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
+      return true;
+    }
+    const role = classifyTaskChat(classifiableChat(chats[record.id]), census);
+    return role !== "thread" && role !== "agent";
+  });
 }
 
 /**
