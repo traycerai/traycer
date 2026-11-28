@@ -384,31 +384,63 @@ test("Escape in the second card's draft asks about discarding it, and keeping it
   await expect(draftText(page)).toHaveText("typed words");
 });
 
-test("a create that fails after the comment id was written keeps the draft, and posting again succeeds", async ({
-  page,
-}) => {
-  recordConfirms(page);
-  await open(page);
-  await bringIntoView(page, CARD_A);
-  await raiseCard(page, CARD_A);
-  await openDraft(page, CARD_A, "#plain", "first try");
-  await callProbe(page, "failNextCreate");
+// Its Comment presses are the spec's only pointer presses on a control laid
+// over the cross-origin page frame (every other control is driven by focus
+// and Enter), and a press that never reaches the button leaves nothing in a
+// screenshot to say where it went. A trace keeps the pointer events, their
+// targets and the draft box's position at each action. CI records no traces,
+// and a describe cannot turn the `trace` option on (it would need a worker of
+// its own), so this case records one itself and keeps it only when it fails.
+test.describe(() => {
+  test.beforeEach(async ({ context }) => {
+    await context.tracing.start({ screenshots: true, snapshots: true });
+  });
 
-  const draft = page.getByRole("dialog", { name: "New comment" });
-  await draft.getByRole("button", { name: "Comment", exact: true }).click();
+  test.afterEach(async ({ context }, testInfo) => {
+    const failed = testInfo.status !== testInfo.expectedStatus;
+    const path = testInfo.outputPath("trace.zip");
+    try {
+      await context.tracing.stop(failed ? { path } : {});
+    } catch (error) {
+      // Tracing that never started, or a context already closed: the case's
+      // own result stands, and the note says why no trace came with it.
+      testInfo.annotations.push({
+        type: "trace not kept",
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    if (failed) {
+      await testInfo.attach("trace", { path, contentType: "application/zip" });
+    }
+  });
 
-  await expect(page.locator("body")).toHaveAttribute("data-edits", "1");
-  // The id insert moved the head past the card's capture: the card shows an
-  // older version, and the toggle gives way to the disabled notice.
-  await expectLatestVersionNotice(page, CARD_A);
-  await expect(draft.getByRole("alert")).toBeVisible();
-  await expect(page.locator("body")).toHaveAttribute("data-creates", "0");
-  await expect(draftText(page)).toHaveText("first try");
+  test("a create that fails after the comment id was written keeps the draft, and posting again succeeds", async ({
+    page,
+  }) => {
+    recordConfirms(page);
+    await open(page);
+    await bringIntoView(page, CARD_A);
+    await raiseCard(page, CARD_A);
+    await openDraft(page, CARD_A, "#plain", "first try");
+    await callProbe(page, "failNextCreate");
 
-  await draft.getByRole("button", { name: "Comment", exact: true }).click();
+    const draft = page.getByRole("dialog", { name: "New comment" });
+    await draft.getByRole("button", { name: "Comment", exact: true }).click();
 
-  await expect(page.locator("body")).toHaveAttribute("data-creates", "1");
-  await expect(draft).toHaveCount(0);
+    await expect(page.locator("body")).toHaveAttribute("data-edits", "1");
+    // The id insert moved the head past the card's capture: the card shows an
+    // older version, and the toggle gives way to the disabled notice.
+    await expectLatestVersionNotice(page, CARD_A);
+    await expect(draft.getByRole("alert")).toBeVisible();
+    await expect(page.locator("body")).toHaveAttribute("data-creates", "0");
+    await expect(draftText(page)).toHaveText("first try");
+
+    await draft.getByRole("button", { name: "Comment", exact: true }).click();
+
+    await expect(page.locator("body")).toHaveAttribute("data-creates", "1");
+    await expect(draft).toHaveCount(0);
+  });
 });
 
 test("starting a comment in another card asks before it replaces a parked draft, and declining keeps it", async ({
