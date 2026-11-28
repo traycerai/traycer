@@ -40,6 +40,7 @@ import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-ty
 import type { LocalHistoryReadResponse } from "@traycer/protocol/host/epic/local-history";
 import {
   type BatchDeleteResponse,
+  type CreateArtifactRequest,
   type GetTaskContextsResponse,
   listTasksRequestSchema,
   setEpicPinnedRequestSchema,
@@ -63,6 +64,7 @@ import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { cloudEpicTasksPageIdentity } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
+import { useEpicCreateArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
@@ -83,6 +85,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query/client-registry";
 import { queryClient as appQueryClient } from "@/lib/query-client";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
@@ -104,6 +107,7 @@ import {
 } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { toast } from "sonner";
 import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { resolveHistoryTitleRequester } from "@/lib/epic-title-requester";
@@ -685,10 +689,33 @@ function targetedTitleWriteError(
   return error;
 }
 
+function targetedPinWriteError(
+  requestId: string,
+  code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN" | "E_WRITE_NOT_STARTED",
+): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    {
+      code,
+      message:
+        code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+          ? "The pool could not confirm whether the pin was saved."
+          : "The pool refused the pin write before starting it.",
+    },
+    requestId,
+    "epic.setPinned",
+  );
+  markTargetAnswer(error);
+  return error;
+}
+
 function mixedHistoryMessenger(
   requestId: string,
   failingPeerIds: ReadonlyArray<string>,
   unsupportedComputer: boolean,
+  poolWireCode:
+    | "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+    | "E_WRITE_NOT_STARTED"
+    | undefined,
 ): MockHostMessenger<HostRpcRegistry> {
   return new MockHostMessenger({
     registry: hostRpcRegistry,
@@ -725,6 +752,24 @@ function mixedHistoryMessenger(
       "epic.batchDelete": ({ ids }) => {
         if (ids.includes("computer-local-row") && unsupportedComputer) {
           throw receivedUnsupportedMethodError(requestId, "epic.batchDelete");
+        }
+        if (
+          ids.some((id) => id !== "computer-local-row") &&
+          poolWireCode !== undefined
+        ) {
+          const error = HostRpcError.fromWireEnvelope(
+            {
+              code: poolWireCode,
+              message:
+                poolWireCode === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+                  ? "The pool could not confirm the delete outcome."
+                  : "The pool refused the delete before starting it.",
+            },
+            requestId,
+            "epic.batchDelete",
+          );
+          markTargetAnswer(error);
+          throw error;
         }
         if (
           ids.includes("computer-local-row") &&
@@ -2105,99 +2150,225 @@ describe("History routes its loader, hook, and retained pages through one answer
     ).toHaveLength(2);
   });
 
-  it("keeps a pool pin's applied state after the reply is lost and reconciles the pool page", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    let pinned = false;
-    let pageReads = 0;
-    const requestId = "history-pool-pin-lost-reply";
-    const messenger = new MockHostMessenger({
-      registry: hostRpcRegistry,
-      requestId: () => requestId,
-      handlers: {
-        "epic.listTasks": (): ListTasksResponse => {
-          pageReads++;
-          return settledPoolHistoryPage(
-            [
-              poolListedTaskAt16({
-                id: "pool-pin-lost-reply-row",
-                title: "pool-pin-lost-reply-row",
-                grant: directOwnerPermission(),
-                pinned,
-                updatedAt: 1,
-              }),
-            ],
-            false,
-            undefined,
-          );
+  it.each([
+    ["E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
+    ["E_WRITE_NOT_STARTED", false],
+  ] as const)(
+    "keeps artifact create %s on its wire answer path for the pool session",
+    async (code, unknown) => {
+      const requestId = `pool-artifact-create-${code}`;
+      const messenger = new MockHostMessenger({
+        registry: hostRpcRegistry,
+        requestId: () => requestId,
+        handlers: {
+          "epic.createArtifact": () => {
+            const error = HostRpcError.fromWireEnvelope(
+              {
+                code,
+                message:
+                  code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+                    ? "The pool could not confirm whether the artifact was created."
+                    : "The pool refused artifact creation before starting it.",
+              },
+              requestId,
+              "epic.createArtifact",
+            );
+            markTargetAnswer(error);
+            throw error;
+          },
         },
-        "epic.localHistory.read": () => emptyLocalHistory,
-        "epic.setPinned": ({ pinned: nextPinned }) => {
-          pinned = nextPinned;
-          throw new HostTransportFailureError({
-            code: "RPC_ERROR",
-            requestId,
-            method: "epic.setPinned",
-            message: "Remote session dropped before the response arrived",
-            fatalDetails: null,
-          });
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
         },
-      },
-    });
-    const binding = await makeBinding(queryClient, messenger, null, undefined);
-    recordNegotiatedHostManifest(POOL_HOST_ID, {
-      "epic.listTasks": { major: 1, minor: 6 },
-      "epic.setPinned": { major: 1, minor: 1 },
-    });
-    await mountServingPeer({ kind: "pool" }, [], null);
-    const noticesBefore = toast.getToasts().length;
-    renderHistoryPanel(queryClient, binding);
-    const pin = await screen.findByTestId("epics-list-row-pin");
-    fireEvent.click(pin);
+      });
+      const binding = await makeBinding(
+        queryClient,
+        messenger,
+        null,
+        undefined,
+      );
+      recordNegotiatedHostManifest(POOL_HOST_ID, {
+        "epic.createArtifact": { major: 1, minor: 1 },
+      });
+      await mountServingPeer({ kind: "pool" }, [], null);
+      const noticesBefore = toast.getToasts().length;
+      const error = vi.spyOn(toast, "error");
+      const track = vi.spyOn(Analytics.getInstance(), "track");
+      const hostWrapper = makeWrapper(queryClient, binding);
+      const wrapper = ({ children }: { readonly children: ReactNode }) =>
+        createElement(
+          EpicSessionHostClientContext.Provider,
+          {
+            value: binding.hostClient.createRequesterForHostId(POOL_HOST_ID),
+          },
+          createElement(hostWrapper, null, children),
+        );
+      const { result } = renderHook(() => useEpicCreateArtifact(), {
+        wrapper,
+      });
+      const variables = {
+        epicId: "pool-create-epic",
+        parentId: null,
+        artifactType: "spec",
+        title: "Pool-created artifact",
+      } satisfies CreateArtifactRequest;
 
-    await waitFor(() => {
+      await act(async () => {
+        await expect(
+          result.current.mutateAsync(variables),
+        ).rejects.toMatchObject({ code });
+      });
+
       expect(
-        queryClient.getMutationCache().find({ mutationKey: ["epic.setPinned"] })
-          ?.state.status,
-      ).toBe("error");
-      expect(pageReads).toBeGreaterThan(1);
-      expect(pin.getAttribute("aria-pressed")).toBe("true");
-      expect(
-        queryClient.getQueryData<ListTasksResponse>(
-          cloudEpicTasksQueryKey(
-            POOL_HOST_ID,
-            USER_ID,
-            LIST_CLOUD_TASKS_REQUEST,
-          ),
-        )?.tasks[0]?.pinned,
-      ).toBe(true);
+        messenger.calls.map((call) => ({
+          hostId: call.authority.endpoint.hostId,
+          method: call.method,
+          params: call.params,
+        })),
+      ).toEqual([
+        {
+          hostId: POOL_HOST_ID,
+          method: "epic.createArtifact",
+          params: variables,
+        },
+      ]);
       expect(
         toast
           .getToasts()
           .slice(noticesBefore)
           .filter(
-            (notice) => "title" in notice && notice.title === LOST_DELETE_REPLY,
+            (notice) =>
+              "title" in notice && notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
           ),
-      ).toHaveLength(1);
-    });
-    expect(
-      messenger.calls
-        .filter((call) => call.method === "epic.setPinned")
-        .map((call) => ({
-          hostId: call.authority.endpoint.hostId,
-          params: setEpicPinnedRequestSchema.parse(call.params),
-        })),
-    ).toEqual([
-      {
-        hostId: POOL_HOST_ID,
-        params: { epicId: "pool-pin-lost-reply-row", pinned: true },
-      },
-    ]);
-  });
+      ).toHaveLength(unknown ? 1 : 0);
+      expect(error).toHaveBeenCalledTimes(unknown ? 0 : 1);
+      if (!unknown)
+        expect(error).toHaveBeenCalledWith("Couldn't create artifact.");
+      expect(track).not.toHaveBeenCalledWith(
+        AnalyticsEvent.ArtifactCreated,
+        expect.objectContaining({ kind: "spec" }),
+      );
+    },
+  );
+
+  it.each([
+    ["E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
+    ["E_IDEMPOTENCY_OUTCOME_UNKNOWN", false],
+    ["E_WRITE_NOT_STARTED", true],
+  ] as const)(
+    "keeps pool History %s outcome distinct when setting pinned=%s",
+    async (wireCode, targetPinned) => {
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      let pinned = !targetPinned;
+      let pageReads = 0;
+      const requestId = "history-pool-pin-lost-reply";
+      const messenger = new MockHostMessenger({
+        registry: hostRpcRegistry,
+        requestId: () => requestId,
+        handlers: {
+          "epic.listTasks": (): ListTasksResponse => {
+            pageReads++;
+            return settledPoolHistoryPage(
+              [
+                poolListedTaskAt16({
+                  id: "pool-pin-lost-reply-row",
+                  title: "pool-pin-lost-reply-row",
+                  grant: directOwnerPermission(),
+                  pinned,
+                  updatedAt: 1,
+                }),
+              ],
+              false,
+              undefined,
+            );
+          },
+          "epic.localHistory.read": () => emptyLocalHistory,
+          "epic.setPinned": ({ pinned: nextPinned }) => {
+            expect(nextPinned).toBe(targetPinned);
+            if (wireCode === "E_WRITE_NOT_STARTED")
+              throw targetedPinWriteError(requestId, wireCode);
+            pinned = nextPinned;
+            throw targetedPinWriteError(requestId, wireCode);
+          },
+        },
+      });
+      const binding = await makeBinding(
+        queryClient,
+        messenger,
+        null,
+        undefined,
+      );
+      recordNegotiatedHostManifest(POOL_HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.setPinned": { major: 1, minor: 1 },
+      });
+      await mountServingPeer({ kind: "pool" }, [], null);
+      const noticesBefore = toast.getToasts().length;
+      const error = vi.spyOn(toast, "error");
+      renderHistoryPanel(queryClient, binding);
+      const pin = await screen.findByTestId("epics-list-row-pin");
+      fireEvent.click(pin);
+
+      await waitFor(() => {
+        expect(
+          queryClient
+            .getMutationCache()
+            .find({ mutationKey: ["epic.setPinned"] })?.state.status,
+        ).toBe("error");
+        const unknown = wireCode === "E_IDEMPOTENCY_OUTCOME_UNKNOWN";
+        if (unknown) expect(pageReads).toBeGreaterThan(1);
+        else expect(pageReads).toBe(1);
+        expect(pin.getAttribute("aria-pressed")).toBe(
+          String(unknown ? targetPinned : !targetPinned),
+        );
+        expect(
+          queryClient.getQueryData<ListTasksResponse>(
+            cloudEpicTasksQueryKey(
+              POOL_HOST_ID,
+              USER_ID,
+              LIST_CLOUD_TASKS_REQUEST,
+            ),
+          )?.tasks[0]?.pinned,
+        ).toBe(unknown ? targetPinned : !targetPinned);
+        expect(
+          toast
+            .getToasts()
+            .slice(noticesBefore)
+            .filter(
+              (entry) =>
+                "title" in entry &&
+                entry.title ===
+                  (unknown ? HOST_UNKNOWN_OUTCOME_NOTICE : undefined),
+            ),
+        ).toHaveLength(unknown ? 1 : 0);
+      });
+      const unknown = wireCode === "E_IDEMPOTENCY_OUTCOME_UNKNOWN";
+      expect(error).toHaveBeenCalledTimes(unknown ? 0 : 1);
+      if (!unknown)
+        expect(error).toHaveBeenCalledWith("Couldn't update pinned task.");
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "epic.setPinned")
+          .map((call) => ({
+            hostId: call.authority.endpoint.hostId,
+            params: setEpicPinnedRequestSchema.parse(call.params),
+          })),
+      ).toEqual([
+        {
+          hostId: POOL_HOST_ID,
+          params: { epicId: "pool-pin-lost-reply-row", pinned: targetPinned },
+        },
+      ]);
+    },
+  );
 
   it("routes Recent activity from a pool page to a personal computer without a list method", async () => {
     const id = "recent-activity-only";
@@ -2497,6 +2668,7 @@ describe("History routes its loader, hook, and retained pages through one answer
         "history-mixed-delete-request",
         failingPeerIds,
         unsupportedComputer,
+        undefined,
       );
       const binding = await makeBinding(
         queryClient,
@@ -2588,6 +2760,131 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(invalidateQueries).toHaveBeenCalledWith({
         queryKey: hostQueryKeys.scope(POOL_HOST_ID),
       });
+    },
+  );
+
+  it.each([
+    {
+      code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+      expectedResults: [
+        { taskId: "computer-local-row", success: true, home: "local" },
+      ],
+    },
+    {
+      code: "E_WRITE_NOT_STARTED",
+      expectedResults: [
+        {
+          taskId: "personal-cloud-row",
+          success: false,
+          errorMessage: "Couldn't delete tasks.",
+        },
+        {
+          taskId: "team-shared-cloud-row",
+          success: false,
+          errorMessage: "Couldn't delete tasks.",
+        },
+        { taskId: "computer-local-row", success: true, home: "local" },
+      ],
+    },
+  ] as const)(
+    "keeps the exact pool $code answer distinct beside a known History delete",
+    async ({ code, expectedResults }) => {
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const requestId = `history-pool-delete-${code}`;
+      const messenger = mixedHistoryMessenger(requestId, [], false, code);
+      const binding = await makeBinding(
+        queryClient,
+        messenger,
+        TEAM_HOST_ID,
+        undefined,
+      );
+      recordNegotiatedHostManifest(TEAM_HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 6 },
+        "epic.localHistory.read": { major: 1, minor: 0 },
+        "epic.batchDelete": { major: 1, minor: 1 },
+        "worktree.listAllForHost": { major: 1, minor: 7 },
+      });
+      recordNegotiatedHostManifest(POOL_HOST_ID, {
+        "epic.listTasks": { major: 1, minor: 9 },
+        "epic.batchDelete": { major: 1, minor: 1 },
+      });
+      await mountServingPeer(
+        { kind: "computer", hostId: TEAM_HOST_ID },
+        [],
+        TEAM_HOST_ID,
+      );
+      const warning = vi.spyOn(toast, "warning");
+      const noticesBefore = toast.getToasts().length;
+      const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+      renderHistoryPanel(queryClient, binding);
+      await waitFor(() =>
+        expect(screen.getAllByTestId("epics-list-row-card")).toHaveLength(3),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Select history items" }),
+      );
+      for (const id of MIXED_HISTORY_IDS)
+        fireEvent.click(screen.getByRole("checkbox", { name: `Select ${id}` }));
+      fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
+      expect(await screen.findByText("Delete 3 tasks?")).toBeTruthy();
+      await waitForDeleteConfirmationReady();
+      fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
+
+      await waitFor(() => {
+        expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
+          "success",
+        );
+      });
+      expect(findBatchDeleteMutation(queryClient)?.state.data).toEqual({
+        results: expectedResults,
+      });
+      expect(
+        toast
+          .getToasts()
+          .slice(noticesBefore)
+          .filter(
+            (notice) =>
+              "title" in notice && notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
+          ),
+      ).toHaveLength(code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN" ? 1 : 0);
+      if (code === "E_WRITE_NOT_STARTED")
+        expect(warning).toHaveBeenCalledWith("Deleted 1 of 3; 2 failed.", {
+          description: "Couldn't delete tasks.",
+        });
+      expect(warning).toHaveBeenCalledTimes(
+        code === "E_WRITE_NOT_STARTED" ? 1 : 0,
+      );
+
+      const requests = messenger.calls
+        .filter((call) => call.method === "epic.batchDelete")
+        .map((call) => ({
+          hostId: call.authority.endpoint.hostId,
+          ids: (call.params as { readonly ids: ReadonlyArray<string> }).ids,
+        }))
+        .sort((left, right) => left.hostId.localeCompare(right.hostId));
+      expect(requests).toEqual(
+        [
+          { hostId: POOL_HOST_ID, ids: MIXED_HISTORY_IDS.slice(0, 2) },
+          { hostId: TEAM_HOST_ID, ids: ["computer-local-row"] },
+        ].sort((left, right) => left.hostId.localeCompare(right.hostId)),
+      );
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: hostQueryKeys.scope(POOL_HOST_ID),
+      });
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: hostQueryKeys.scope(TEAM_HOST_ID),
+      });
+      expect(
+        screen.getByRole("checkbox", { name: "Select personal-cloud-row" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("checkbox", { name: "Select team-shared-cloud-row" }),
+      ).toBeTruthy();
     },
   );
 
@@ -2863,6 +3160,7 @@ describe("History routes its loader, hook, and retained pages through one answer
       "history-mixed-delete-unknown-request",
       [TEAM_HOST_ID, POOL_HOST_ID],
       false,
+      undefined,
     );
     const binding = await makeBinding(
       queryClient,

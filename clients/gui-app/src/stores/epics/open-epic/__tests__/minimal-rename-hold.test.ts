@@ -2323,6 +2323,193 @@ describe("unknown outcome expiry presentation", () => {
 
 describe("artifact write echo holds through the real records lane and queue", () => {
   it.each(POOL_ARTIFACT_WIRE_CASES)(
+    "commits the held $name after its exact unknown answer follows the matching frame",
+    async ({ scenario, method, field }) => {
+      const wire = poolWireWriteHarness("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
+      const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
+      const key =
+        field === null
+          ? null
+          : writeFieldKey(field, scenario.intent.artifactId);
+      try {
+        await seedArtifactScenario(rig, scenario);
+        const dispatch = rig.nextDispatch();
+        const submission = rig.handle.store
+          .getState()
+          .submitWriteCommand(scenario.intent);
+        if (submission === "busy")
+          throw new Error(`the initial ${scenario.name} was unexpectedly busy`);
+        const commandId = await submission;
+        if (commandId === null)
+          throw new Error(`the ${scenario.name} was not enqueued`);
+        const sent = await dispatch;
+        const result = rig.handle.store
+          .getState()
+          .waitForWriteCommand(commandId);
+
+        await emitScenarioTarget(rig, scenario, 3);
+        expect(recordFor(rig.handle, commandId)).toMatchObject({
+          state: "pending",
+          delivery: "sending",
+        });
+        if (key !== null)
+          expect(rig.handle.store.getState().occupiedWriteFields[key]).toBe(
+            true,
+          );
+        expect(wire.messenger.calls).toMatchObject([
+          {
+            method,
+            idempotencyKey: commandId,
+            authority: { endpoint: { hostId: POOL_HOST } },
+          },
+        ]);
+
+        wire.releaseAnswer();
+        expect(await result).toMatchObject({
+          state: "committed",
+          delivery: "settled",
+        });
+        await sent.completion;
+        await drain(rig.handle);
+
+        expect(wire.messenger.calls).toHaveLength(1);
+        expect(recordFor(rig.handle, commandId).state).toBe("committed");
+        if (key !== null)
+          expect(
+            rig.handle.store.getState().occupiedWriteFields[key],
+          ).toBeUndefined();
+        expect(writeCommandAlert(rig)).toBeNull();
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      } finally {
+        wire.dispose();
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it("keeps an interrupted artifact hold superseded after its exact pool unknown answer arrives", async () => {
+    const wire = poolWireWriteHarness("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
+    const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
+    try {
+      await seedArtifactScenario(rig, RENAME_HOLD);
+      const dispatch = rig.nextDispatch();
+      const commandId = await enqueueArtifactWrite(
+        rig.handle,
+        RENAME_HOLD.intent,
+      );
+      const sent = await dispatch;
+      const result = rig.handle.store.getState().waitForWriteCommand(commandId);
+
+      await emitScenarioTarget(rig, RENAME_HOLD, 3);
+      expect(recordFor(rig.handle, commandId)).toMatchObject({
+        state: "pending",
+        delivery: "sending",
+      });
+      await rig.emitArtifactReplacement([
+        specRecord(ARTIFACT_ID, "Beta", null, 3),
+      ]);
+      expect(await result).toMatchObject({
+        state: "superseded",
+        delivery: "settled",
+      });
+      expect(
+        rig.handle.store.getState().artifacts.byId[ARTIFACT_ID]?.title,
+      ).toBe("Beta");
+
+      wire.releaseAnswer();
+      await sent.completion;
+      await drain(rig.handle);
+
+      expect(wire.messenger.calls).toHaveLength(1);
+      expect(recordFor(rig.handle, commandId)).toMatchObject({
+        state: "superseded",
+        resolution: { kind: "superseded" },
+      });
+      expect(
+        rig.handle.store.getState().artifacts.byId[ARTIFACT_ID]?.title,
+      ).toBe("Beta");
+    } finally {
+      wire.dispose();
+      rig.handle.dispose();
+    }
+  });
+
+  it.each(ARTIFACT_SUCCESSOR_CASES)(
+    "reconciles the transferred $name predecessor from its exact unknown wire answer",
+    async ({ first: scenario, successor, successorUpserts }) => {
+      const wire = poolWireWriteHarness("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
+      const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
+      try {
+        await seedArtifactScenario(rig, scenario);
+        const firstDispatch = rig.nextDispatch();
+        const firstId = await enqueueArtifactWrite(rig.handle, scenario.intent);
+        const first = await firstDispatch;
+        const firstResult = rig.handle.store
+          .getState()
+          .waitForWriteCommand(firstId);
+
+        await emitScenarioTarget(rig, scenario, 3);
+        const successorDispatch = rig.nextDispatch();
+        const successorId = await enqueueArtifactWrite(rig.handle, successor);
+        const successorResult = rig.handle.store
+          .getState()
+          .waitForWriteCommand(successorId);
+        expect(recordFor(rig.handle, firstId)).toMatchObject({
+          state: "pending",
+          delivery: "sending",
+        });
+        expect(recordFor(rig.handle, successorId)).toMatchObject({
+          state: "pending",
+          delivery: "queued",
+          attempts: 0,
+        });
+        expect(wire.messenger.calls).toHaveLength(1);
+
+        wire.releaseAnswer();
+        expect(await firstResult).toMatchObject({
+          state: "committed",
+          delivery: "settled",
+        });
+        await first.completion;
+
+        const next = await successorDispatch;
+        expect(next.commandId).toBe(successorId);
+        expect(next.intent).toEqual(successor);
+        expect(next.commandStatesAtDispatch.get(firstId)).toBe("committed");
+        const unknownSuccessor = waitForRecord(
+          rig.handle,
+          successorId,
+          (record) => record.delivery === "unknown-outcome",
+        );
+        await next.completion;
+        await drain(rig.handle);
+        await unknownSuccessor;
+        expect(recordFor(rig.handle, successorId)).toMatchObject({
+          state: "pending",
+          delivery: "unknown-outcome",
+          attempts: 1,
+        });
+        expect(wire.messenger.calls).toHaveLength(2);
+        expect(wire.messenger.calls.map((call) => call.idempotencyKey)).toEqual(
+          [firstId, successorId],
+        );
+
+        await rig.emitArtifactChanges(successorUpserts, [], 4);
+        expect(await successorResult).toMatchObject({
+          state: "committed",
+          delivery: "settled",
+        });
+        expect(recordFor(rig.handle, firstId).state).toBe("committed");
+        expect(recordFor(rig.handle, successorId).state).toBe("committed");
+        expect(writeCommandAlert(rig)).toBeNull();
+      } finally {
+        wire.dispose();
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it.each(POOL_ARTIFACT_WIRE_CASES)(
     "keeps pool $name pending after its exact unknown wire answer",
     async ({ scenario, method, field }) => {
       const wire = poolWireWriteHarness("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
