@@ -160,6 +160,7 @@ import {
   canWithdrawPendingSandboxSend,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
+  returnStoppedSandboxMessage,
   returnPendingSandboxMessage,
   returnPendingSandboxSendToDraft,
   returnPendingSandboxSendToSandbox,
@@ -287,7 +288,10 @@ function giveBackStopped(
     return rowState === "suspended" && stage !== undefined
       ? returnPendingSandboxSendToSandbox(
           send.id,
-          returnedSandboxPick(send, stage, rowState),
+          {
+            ...returnedSandboxPick(send, stage, rowState),
+            stopPlacement: true,
+          },
           receipt,
         )
       : returnPendingSandboxSendToDraft(send.id, receipt);
@@ -337,16 +341,14 @@ function returnStoppedPendingSend(
     )
       attempt.returned = true;
   };
-  const receipt = stoppedReceipt(send, stage, rowState) ?? {
-    kind: "silent-stop" as const,
-  };
+  const receipt = stoppedReceipt(send, stage, rowState);
   if (send.request.kind === "message") {
     const saveInDrafts =
       attention === undefined ||
       attention.userId !== (useAuthStore.getState().profile?.userId ?? null);
     const boundReceipt =
       rowState === "suspended" ? { kind: "cancelled" as const } : receipt;
-    void returnPendingSandboxMessage(id, saveInDrafts, false, boundReceipt)
+    void returnStoppedSandboxMessage(id, saveInDrafts, boundReceipt)
       .then(markReturnOwned)
       .catch(() => undefined);
   } else {
@@ -442,7 +444,6 @@ function PendingMessageReturnDriver(props: {
   const { id, returnRequested } = props.send;
   useEffect(() => {
     if (returnRequested === undefined) return;
-    // As it was decided when it began, sandbox and all.
     void resumePendingSandboxMessageReturn(id).catch(() => undefined);
   }, [id, returnRequested]);
   return null;
@@ -2803,7 +2804,6 @@ function PendingMessageReturnItem(props: {
   const { send } = props;
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  // As it was decided when it began, sandbox and all.
   const giveBack = useCallback(
     () => resumePendingSandboxMessageReturn(send.id),
     [send.id],
@@ -3354,7 +3354,10 @@ function PendingStagedSendItem(props: {
           giveBack: (rowState, receipt) =>
             backToComposer(
               false,
-              returnedSandboxPick(send, stage, rowState),
+              {
+                ...returnedSandboxPick(send, stage, rowState),
+                stopPlacement: true,
+              },
               receipt,
             ),
         };

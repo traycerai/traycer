@@ -178,7 +178,8 @@ import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annota
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
+  removeNewConversationAnnotation,
+  useNewConversationAnnotations,
 } from "@/stores/epics/new-conversation-annotation-store";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -352,8 +353,6 @@ async function confirmCreateAttachmentHashes(input: {
   return confirmed.byHash;
 }
 
-const NO_ANNOTATIONS: readonly never[] = [];
-
 /** A staged sandbox's create carries no sidecar, so a capture cannot ride it. */
 const STAGED_SANDBOX_CAPTURE_UNAVAILABLE =
   "A chat waiting for a sandbox can't start with a capture. Remove the capture to send.";
@@ -412,9 +411,7 @@ function useHasSubmittableContent(
       state.draftPatchesByEpicId[epicId]?.content ?? seed.content,
     ),
   );
-  const hasCards = useNewConversationAnnotationStore(
-    (state) => (state.byEpicId[epicId]?.length ?? 0) > 0,
-  );
+  const hasCards = useNewConversationAnnotations(epicId).length > 0;
   return hasText || hasCards;
 }
 
@@ -456,9 +453,7 @@ function NewConversationModalAttachmentStrip(props: {
     props.hostId,
   );
   // The cards a selection sent to "New chat" brought along, beside the images.
-  const annotations = useNewConversationAnnotationStore(
-    (state) => state.byEpicId[props.epicId] ?? NO_ANNOTATIONS,
-  );
+  const annotations = useNewConversationAnnotations(props.epicId);
   const annotationImageFetcher = useLandingImageFetcher();
   return (
     <>
@@ -475,9 +470,7 @@ function NewConversationModalAttachmentStrip(props: {
                   key={record.annotationId}
                   record={record}
                   onRemove={(annotationId) =>
-                    useNewConversationAnnotationStore
-                      .getState()
-                      .remove(props.epicId, annotationId)
+                    removeNewConversationAnnotation(props.epicId, annotationId)
                   }
                   imageFetcher={annotationImageFetcher}
                   sessionObjectUrl={sessionObjectUrl}
@@ -1673,7 +1666,6 @@ function ComputerNewConversationModalBody(
   const cleanupAfterSubmit = useCallback((): void => {
     if (mirrorLineShown) markMirrorLineSeen();
     clearDraft(epicId);
-    useNewConversationAnnotationStore.getState().clear(epicId);
     clearStagedIntent(stagingKey);
     editorRef.current?.clear();
     onSubmitted();

@@ -150,7 +150,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes exactly the four pool-only streams to the pool", () => {
+  it("routes exactly the pool-only streams and whole-draft mutation to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -160,6 +160,7 @@ describe("host RPC routing table", () => {
       .sort();
     expect(poolOnly).toEqual([
       "chat.serving.subscribe",
+      "drafts.mutateWhole",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.plainTerminals.subscribe",

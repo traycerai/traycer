@@ -115,13 +115,12 @@ export interface PendingSandboxSendDispatch {
   readonly blocker?: PendingSendBlocker;
 }
 
-export type PendingSandboxReturnReceipt =
-  | ReceiptOutcome
-  | { readonly kind: "silent-stop" };
+export type PendingSandboxReturnReceipt = ReceiptOutcome;
 
 export interface PendingSandboxReturnIntent {
   readonly saveInDrafts: boolean;
-  readonly wholeDraft?: true;
+  /** False preserves Stop's local return placement, including on replay. */
+  readonly wholeDraft?: boolean;
   readonly destination?: ReturnedSandbox | null;
   readonly requestedAt?: number;
   readonly receipt?: PendingSandboxReturnReceipt | null;
@@ -802,11 +801,14 @@ export const usePendingSandboxSendStore =
                   save: previous.save ?? requested.save,
                   savedLocally: previous.savedLocally ?? requested.savedLocally,
                 };
+          const serialized = JSON.stringify(intent);
+          const storedIntentMatches = () =>
+            JSON.stringify(storedSend(id)?.returnRequested) === serialized;
           if (
             previous !== undefined &&
-            JSON.stringify(previous) === JSON.stringify(intent) &&
-            JSON.stringify(storedSend(id)?.returnRequested) ===
-              JSON.stringify(intent)
+            previous.save === intent.save &&
+            previous.savedLocally === intent.savedLocally &&
+            storedIntentMatches()
           )
             return true;
           try {
@@ -819,11 +821,7 @@ export const usePendingSandboxSendStore =
           } catch {
             /* The record write may precede a failed header write. */
           }
-          if (
-            JSON.stringify(storedSend(id)?.returnRequested) ===
-            JSON.stringify(intent)
-          )
-            return true;
+          if (storedIntentMatches()) return true;
           try {
             set({ sends });
           } catch {

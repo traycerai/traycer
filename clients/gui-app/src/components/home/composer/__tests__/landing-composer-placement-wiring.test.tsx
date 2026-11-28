@@ -243,7 +243,9 @@ vi.mock("@/stores/settings/settings-store", () => {
   };
 });
 
-vi.mock("@/stores/home/landing-draft-store", () => {
+vi.mock("@/stores/home/landing-draft-store", async (importOriginal) => {
+  const { landingDraftAnnotations } =
+    await importOriginal<typeof import("@/stores/home/landing-draft-store")>();
   const state = {
     drafts: [],
     setDraftComposerMode: vi.fn(),
@@ -265,6 +267,7 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     { getState: () => state, subscribe: () => () => undefined },
   );
   return {
+    landingDraftAnnotations,
     useLandingDraftStore,
     // No draft in this suite was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,

@@ -15,7 +15,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
+  addNewConversationAnnotation,
 } from "@/stores/epics/new-conversation-annotation-store";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
@@ -642,7 +642,6 @@ beforeEach(() => {
   imageStoreMocks.sessionImageBytes.mockImplementation((hash) =>
     hash === CROP_HASH ? CROP_BYTES : null,
   );
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   resetDraftBlobTransportForTests();
   vi.mocked(toast.error).mockClear();
 });
@@ -650,7 +649,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ profile: null, contextMetadata: null });
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   testState.bodySubmit = null;
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
@@ -676,9 +674,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 5 },
     });
-    useNewConversationAnnotationStore
-      .getState()
-      .add(EPIC_ID, annotationRecord());
+    addNewConversationAnnotation(EPIC_ID, annotationRecord());
     renderModal(TEXT);
 
     expect(await screen.findByTestId("browser-annotation-cards")).toBeDefined();
@@ -689,7 +685,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     const record = annotationRecord();
-    useNewConversationAnnotationStore.getState().add(EPIC_ID, record);
+    addNewConversationAnnotation(EPIC_ID, record);
     renderModal(TEXT);
 
     submit();
@@ -712,7 +708,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 4 },
     });
     const record = annotationRecord();
-    useNewConversationAnnotationStore.getState().add(EPIC_ID, record);
+    addNewConversationAnnotation(EPIC_ID, record);
     renderModal(TEXT);
 
     submit();

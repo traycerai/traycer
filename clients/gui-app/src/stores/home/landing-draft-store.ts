@@ -102,6 +102,8 @@ export interface LandingDraftTab {
   readonly id: string;
   /** Present only on the app's projection of a whole cloud draft, even if empty. */
   readonly wholeDraftAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+  /** Digest of the acknowledged whole head, on the in-memory projection only. */
+  readonly wholeDraftHeadSha256?: string;
   readonly localAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   /**
    * Full editor JSON - the persisted source of truth for the draft. Replaces
@@ -204,6 +206,7 @@ export interface InstallLandingDraftInput {
   readonly id: string;
   readonly replaceWholeDraft?: LandingDraftTab;
   readonly wholeDraftAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly wholeDraftHeadSha256?: string;
   readonly localAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
@@ -907,7 +910,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           localAnnotations: input.localAnnotations,
           ...(input.wholeDraftAnnotations === undefined
             ? {}
-            : { wholeDraftAnnotations: input.wholeDraftAnnotations }),
+            : {
+                wholeDraftAnnotations: input.wholeDraftAnnotations,
+                wholeDraftHeadSha256: input.wholeDraftHeadSha256,
+              }),
           content: input.content,
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
