@@ -1,16 +1,13 @@
 import type { ReactNode } from "react";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
-import { TabStrip } from "@/components/layout/tabs/tab-strip";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import { HistoryButton } from "@/components/layout/header/history-button";
-import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { DesktopMenuBar } from "@/components/layout/header/desktop-menu-bar";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import {
   HeaderBarCluster,
   HeaderIdentity,
-  HeaderNotificationsBell,
 } from "@/components/layout/header/header-actions";
 import {
   isFramelessDesktop,
@@ -31,7 +28,8 @@ export interface AppHeaderProps {
 /**
  * App navigation chrome. Browser/mobile viewports below 768px use the
  * hamburger header. Installed Windows/Linux shells keep the desktop menu
- * and tab row at every zoom level.
+ * at every zoom level. The task list is the left column, so this row has
+ * no tab strip and no notifications bell.
  */
 export function AppHeader(props: AppHeaderProps): ReactNode {
   // A zoomed desktop window still needs its menu row and native control insets;
@@ -45,17 +43,15 @@ export function AppHeader(props: AppHeaderProps): ReactNode {
 
 /**
  * Desktop navigation chrome. Frameless desktop shells use this row as the
- * native title bar: tabs and controls stay interactive, while the empty spacer
- * before the right-side controls remains available for window dragging.
+ * native title bar when it is the window's top band. The task list owns the
+ * tabs, the bell and the back/forward arrows, so the empty spacers here stay
+ * available for window dragging.
  */
 function DesktopAppHeader(props: AppHeaderProps): ReactNode {
   const { variant } = props;
-  const showTabStrip = variant === "app";
   // Host-loading renders above the router and above the
-  // notifications provider: nav links would crash, and the bell would
-  // throw when its hooks can't find the stream context.
+  // notifications provider: nav links would crash.
   const navDisabled = variant === "host-loading";
-  const showBell = variant !== "host-loading";
   const framelessDesktop = isFramelessDesktop();
   // A header-anchored overlay (e.g. the resource monitor) needs the title bar to
   // stop swallowing clicks so a click there dismisses it. Drop drag while any
@@ -74,7 +70,6 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
         // slot so their card does not move when the header appears under it.
         APP_HEADER_HEIGHT_CLASS,
         "relative z-20 flex shrink-0 items-center bg-canvas text-canvas-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-['']",
-        { "md:bg-transparent md:after:hidden": showTabStrip },
         framelessDesktop
           ? cn(
               "pl-3 pr-3",
@@ -85,37 +80,12 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
       )}
     >
       <DesktopMenuBar />
-      {showTabStrip ? <HistoryNavButtons /> : null}
-      {/* Left drag handle: breathing room beside the traffic lights +
-          back/forward arrows so the window can be grabbed from the left end
-          too. Desktop-only (the browser app has neither traffic lights nor
-          arrows, so a left gap there would be stray).
-
-          IMPORTANT: this must be a DIRECT child of <header> (a top-level
-          title-bar element), mirroring the right-side spacer below. An
-          otherwise-identical drag spacer nested inside the flex tab-strip
-          section was NOT honored as a draggable region (only the right
-          spacer, a direct header child, dragged). Electron registers
-          `-webkit-app-region: drag` reliably only on top-level title-bar
-          elements. */}
-      {showTabStrip && framelessDesktop ? (
-        <div
-          aria-hidden
-          className="relative z-10 hidden h-full shrink-0 basis-[clamp(2rem,6vw,6rem)] md:block"
-          style={spacerDragStyle}
-        />
-      ) : null}
-      <div className={tabStripBoxClass(showTabStrip, draggable)}>
-        {showTabStrip ? <TabStrip /> : null}
-      </div>
+      {/* Direct children of the header: Electron honours a drag region
+          reliably only on top-level title-bar elements. */}
+      <div className={headerDragSpacerClass(draggable)} />
       <div
         aria-hidden
-        className={cn(
-          "relative z-10 h-full",
-          showTabStrip
-            ? "hidden shrink-0 basis-[clamp(2rem,6vw,6rem)] md:block"
-            : "min-w-0 flex-1",
-        )}
+        className="relative z-10 h-full min-w-0 flex-1"
         style={spacerDragStyle}
       />
       {/* Shrinkable for the readings in it alone: the controls after them
@@ -128,7 +98,6 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
         {!navDisabled ? <HeaderBarCluster /> : null}
         <div className="flex shrink-0 items-center gap-2">
           {!navDisabled ? <HistoryButton /> : null}
-          {showBell ? <HeaderNotificationsBell /> : null}
           <HeaderIdentity
             showAppSettings={!navDisabled}
             hostsSignOutConfirm={navDisabled}
@@ -139,17 +108,10 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
   );
 }
 
-/**
- * The tab strip's box. From md the tabs keep a floor of the header, so readings
- * moved up here shrink before they do. Below md there is no floor: Windows and
- * Linux keep this header in a zoomed window that narrow, where the menu, the
- * arrows and the header's own controls already fill the row, and a floor would
- * push those controls under the native window buttons.
- */
-function tabStripBoxClass(showTabStrip: boolean, draggable: boolean): string {
+/** The header's spare width, which is the window's drag region when frameless. */
+function headerDragSpacerClass(draggable: boolean): string {
   return cn(
     "relative z-10 flex min-w-0 flex-1 items-center",
-    showTabStrip && "md:min-w-[30%]",
     draggable && "[-webkit-app-region:drag]",
   );
 }

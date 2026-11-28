@@ -6,6 +6,8 @@ import {
   PanelRightClose,
   PanelRightOpen,
 } from "lucide-react";
+import { HeaderNotificationsBell } from "@/components/layout/header/header-actions";
+import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { WINDOW_LEADING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
 import { Button } from "@/components/ui/button";
@@ -15,19 +17,11 @@ import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
-import { SideHomeRow } from "./side-home-row";
-import { SideTracyRow } from "./side-tracy-row";
 import type { TracyStripEntry } from "../tab-strip-controller";
-import {
-  SideStripNavRows,
-  SideStripNewTask,
-  SideStripTasksLabel,
-} from "./side-strip-nav-rows";
-import { useLiveAgentsInStrip, useSectionedStrip } from "./strip-agents-mode";
 import type { SideTabRowVariant } from "./side-tab-row";
+import { TaskListEnvironmentSwitcher } from "./task-list-environment-switcher";
 import {
   SIDE_STRIP_INSET_CLASS,
-  SIDE_STRIP_RAIL_DIVIDER_CLASS,
   SIDE_STRIP_RAIL_NAV_CLASS,
 } from "./side-strip-tokens";
 
@@ -41,7 +35,7 @@ export interface SideStripTopBlockProps {
   readonly homeTabDrawn: boolean;
   readonly homeIsActive: boolean;
   readonly onHomeTab: () => void;
-  /** The fixed Tracy entry, drawn right after Home; `null` with none. */
+  /** The fixed Tracy entry. Home and Tracy are no longer rows of this list. */
   readonly tracy: TracyStripEntry | null;
   readonly onNewTab: () => void;
   /**
@@ -49,30 +43,25 @@ export interface SideStripTopBlockProps {
    * draws no toggle, where the phone shell has no room for the expanded strip.
    */
   readonly onToggleCollapsed: (() => void) | null;
-  /** How many tabs the rows below list, for the "Tasks" label. */
+  /** How many tabs the rows below list. The list draws its own counts. */
   readonly taskCount: number;
 }
 
 /**
- * What leads in the header, in the strip. Expanded: history back and
- * forward beside the collapse toggle, the Notifications and All tasks nav rows,
- * Home, New Task as the primary last row, then the "Tasks" label over the
- * rows (the Activity view's section headers replace it). On macOS with the
- * strip at the left the first row is the title bar: a drag row that reserves
- * the traffic lights and puts the arrows right of them.
+ * What leads the task list.
  *
- * Collapsed, one centred column: the title bar's lights, the expand
- * toggle, Notifications, All tasks and New Task as 32px tiles 4px apart, a divider,
- * then Home as the first tile of the rail's 8px rhythm the task tiles
- * continue. The arrows are not drawn; their shortcuts still work.
+ * Expanded: back and forward beside the collapse toggle, then the environment
+ * switcher, the notifications bell and History. On macOS with the strip at
+ * the left the first row is the title bar: a drag row that reserves the
+ * traffic lights and puts the arrows right of them.
+ *
+ * Collapsed, one centred column: the expand toggle, the bell and History.
+ * Task titles are not drawn here. The arrows are not drawn either; their
+ * shortcuts still work. Home stays a chord, and Settings stays in the
+ * account menu.
  */
 export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
   const collapsed = props.variant === "collapsed";
-  // The Activity view's section headers say what the "Tasks" label does.
-  const sectioned = useLiveAgentsInStrip();
-  // The Activity rail opens each run of tiles with a hairline, which parts
-  // them from New Task where Home does not.
-  const sectionedRail = useSectionedStrip() && collapsed;
   const toggle =
     props.onToggleCollapsed === null ? null : (
       <SideStripCollapseToggle
@@ -81,10 +70,6 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
         onToggle={props.onToggleCollapsed}
       />
     );
-  const newTask = (
-    <SideStripNewTask variant={props.variant} onNewTab={props.onNewTab} />
-  );
-  const home = sideFixedRows(props);
   return (
     <div
       data-testid="side-strip-top-block"
@@ -108,34 +93,17 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
         </div>
       ) : null}
       {collapsed ? (
-        <>
-          <div
-            className={cn(
-              SIDE_STRIP_RAIL_NAV_CLASS,
-              "[-webkit-app-region:no-drag]",
-              !props.ownsTitleBar && "pt-2",
-            )}
-          >
-            {toggle}
-            <SideStripNavRows variant={props.variant} />
-            {newTask}
-          </div>
-          {/* The first run's hairline divides there, the list's 8px inset
-              above it as the divider's own margin was. */}
-          {sectionedRail && home === null ? null : (
-            <div
-              aria-hidden
-              data-testid="side-strip-rail-divider"
-              className={cn(
-                SIDE_STRIP_RAIL_DIVIDER_CLASS,
-                "shrink-0 self-center",
-                // Without Home the row list's own 8px inset is the gap below.
-                home === null && "mb-0",
-              )}
-            />
+        <div
+          className={cn(
+            SIDE_STRIP_RAIL_NAV_CLASS,
+            "[-webkit-app-region:no-drag]",
+            !props.ownsTitleBar && "pt-2",
           )}
-          {home}
-        </>
+        >
+          {toggle}
+          <HeaderNotificationsBell />
+          <HistoryButton />
+        </div>
       ) : (
         <div
           className={cn(
@@ -145,34 +113,21 @@ export function SideStripTopBlock(props: SideStripTopBlockProps): ReactNode {
           )}
         >
           {props.ownsTitleBar ? null : <FirstRow toggle={toggle} />}
-          <SideStripNavRows variant={props.variant} />
-          {home}
-          {newTask}
-          {sectioned ? null : <SideStripTasksLabel count={props.taskCount} />}
+          <ListControls />
         </div>
       )}
     </div>
   );
 }
 
-/**
- * The fixed rows: Home and the Tracy entry, or `null` with neither drawn.
- */
-function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
-  if (!props.homeTabDrawn && props.tracy === null) return null;
+/** The environment filter, the bell and History. One row, under the arrows. */
+function ListControls(): ReactNode {
   return (
-    <>
-      {props.homeTabDrawn ? (
-        <SideHomeRow
-          variant={props.variant}
-          isActive={props.homeIsActive}
-          onActivate={props.onHomeTab}
-        />
-      ) : null}
-      {props.tracy === null ? null : (
-        <SideTracyRow variant={props.variant} entry={props.tracy} />
-      )}
-    </>
+    <div className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]">
+      <TaskListEnvironmentSwitcher />
+      <HeaderNotificationsBell />
+      <HistoryButton />
+    </div>
   );
 }
 
@@ -207,7 +162,7 @@ function SideStripCollapseToggle(props: {
   readonly onToggle: () => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
-  const label = props.collapsed ? "Expand tabs" : "Collapse tabs";
+  const label = props.collapsed ? "Show the task list" : "Hide the task list";
   const chord = useBindingForAction("app.tabs.vertical.collapse");
   const tooltip =
     chord === null || !shortcutHintsVisible()

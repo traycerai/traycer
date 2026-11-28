@@ -111,7 +111,7 @@ export function SideTabStrip(props: {
       <HoverCardGroup>
         <nav
           ref={bindStrip}
-          aria-label="Tabs"
+          aria-label="Tasks"
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
