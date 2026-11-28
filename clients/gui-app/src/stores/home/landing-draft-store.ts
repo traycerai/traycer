@@ -47,6 +47,7 @@ import type {
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
+  admitWholeDraftProjection,
   completeLandingDraftDelete,
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
@@ -933,6 +934,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               : storeReturnedSandbox(input.returnedSandbox),
           namedHostId: input.namedHostId,
         };
+        if (!admitLandingDraftProjection(next, existing)) return false;
         const before = get().drafts;
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.
@@ -2017,6 +2019,28 @@ function workspaceFolderInfoByPathToDesktopValue(
       },
     ]),
   );
+}
+
+function admitLandingDraftProjection(
+  draft: LandingDraftTab,
+  existing: LandingDraftTab | undefined,
+): boolean {
+  const userId = useAuthStore.getState().contextMetadata?.userId;
+  if (
+    draft.wholeDraftAnnotations === undefined ||
+    userId === undefined ||
+    admitWholeDraftProjection(draft, userId)
+  )
+    return true;
+  if (existing !== undefined && landingDraftIsRetired(draft.id)) {
+    draftRuntimeRegistry.close(draft.id);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.filter((row) => row.id !== draft.id),
+      activeDraftId:
+        state.activeDraftId === draft.id ? null : state.activeDraftId,
+    }));
+  }
+  return false;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

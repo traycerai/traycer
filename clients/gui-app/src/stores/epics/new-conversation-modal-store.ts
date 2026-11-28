@@ -514,46 +514,50 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           NewConversationModalDraftPatch | undefined
         > = {};
         for (const [epicId, raw] of Object.entries(rawPatches)) {
-          if (!isRecord(raw)) continue;
-          // A patch with no restorable document is not a draft: it lists
-          // nothing and seeds nothing.
-          const browserAnnotations = parseBrowserAnnotationRecords(
-            raw.browserAnnotations,
-          );
+          const patch = parseStoredTaskBox(raw);
           if (
-            !isJsonContent(raw.content, 0) &&
-            !(raw.content === null && browserAnnotations.length > 0)
+            patch !== undefined &&
+            (patch.content !== null || patch.browserAnnotations?.length)
           )
-            continue;
-          const patch: NewConversationModalDraftPatch = {
-            content: raw.content,
-            browserAnnotations,
-            selection: parseNewChatSelection(raw.selection),
-            settings: parseChatRunSettings(raw.settings),
-            composerMode: parsePersistedComposerMode(raw.composerMode),
-            workspace: parsePersistedWorkspace(raw.workspace),
-            revision: nonNegativeNumber(raw.revision),
-            draftId: parseNullableId(raw.draftId),
-            hostRevision: nonNegativeNumber(raw.hostRevision),
-            lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
-            generation: nonNegativeNumber(raw.generation),
-            syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
-            epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
-            ownerHostId: parseNullableId(raw.ownerHostId),
-          };
-          const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
-          const withSandbox =
-            returnedSandbox === null ? patch : { ...patch, returnedSandbox };
-          draftPatchesByEpicId[epicId] =
-            raw.accountFollowsDefault === true
-              ? { ...withSandbox, accountFollowsDefault: true }
-              : withSandbox;
+            draftPatchesByEpicId[epicId] = patch;
         }
         return { ...currentState, draftPatchesByEpicId };
       },
     },
   ),
 );
+
+function parseStoredTaskBox(
+  raw: unknown,
+): NewConversationModalDraftPatch | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.content !== null && !isJsonContent(raw.content, 0)) return undefined;
+  const browserAnnotations = parseBrowserAnnotationRecords(
+    raw.browserAnnotations,
+  );
+  const patch: NewConversationModalDraftPatch = {
+    content: raw.content,
+    browserAnnotations,
+    selection: parseNewChatSelection(raw.selection),
+    settings: parseChatRunSettings(raw.settings),
+    composerMode: parsePersistedComposerMode(raw.composerMode),
+    workspace: parsePersistedWorkspace(raw.workspace),
+    revision: nonNegativeNumber(raw.revision),
+    draftId: parseNullableId(raw.draftId),
+    hostRevision: nonNegativeNumber(raw.hostRevision),
+    lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
+    generation: nonNegativeNumber(raw.generation),
+    syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
+    epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
+    ownerHostId: parseNullableId(raw.ownerHostId),
+  };
+  const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
+  const withSandbox =
+    returnedSandbox === null ? patch : { ...patch, returnedSandbox };
+  return raw.accountFollowsDefault === true
+    ? { ...withSandbox, accountFollowsDefault: true }
+    : withSandbox;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -682,16 +686,18 @@ export function installReturnedTaskBox(
     const state = isRecord(raw) ? raw.state : undefined;
     const saved =
       isRecord(state) && isRecord(state.draftPatchesByEpicId)
-        ? state.draftPatchesByEpicId[epicId]
+        ? parseStoredTaskBox(state.draftPatchesByEpicId[epicId])
         : undefined;
-    if (isRecord(saved) && saved.draftId === patch.draftId) return "applied";
+    if (saved !== undefined && saved.draftId === patch.draftId)
+      return "applied";
     if (!admitsBox) return "occupied";
     if (
-      isRecord(saved) &&
-      typeof saved.draftId === "string" &&
+      saved !== undefined &&
+      saved.draftId !== null &&
       returnStillPending(saved.draftId)
     )
       return "storage-failed";
+    if (isNewConversationDraftOccupied(saved)) return "occupied";
   } catch {
     return "storage-failed";
   }
@@ -779,6 +785,13 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // Read before the updater so it is this decision, not a later one.
   const contentLands =
     held === undefined || held.generation <= held.syncedGeneration;
+  if (
+    !contentLands &&
+    held.browserAnnotations?.length &&
+    held.draftId !== document.draftId &&
+    (held.draftId === null || held.draftId !== document.supersedes)
+  )
+    return false;
   useNewConversationModalStore.setState((state) => {
     const current = state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
     if (current.generation > current.syncedGeneration) {
@@ -799,7 +812,7 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
         ...state.draftPatchesByEpicId,
         [epicId]: {
           ...keptAccountProvenance(
-            dropReturnedSandboxOnNewLine(current, document.draftId),
+            dropLocalFieldsOnNewLine(current, document),
             document,
           ),
           content: document.portable.content,
@@ -860,14 +873,20 @@ function keptAccountProvenance(
   return rest;
 }
 
-/** Another draft line's text does not inherit this line's destination. */
-function dropReturnedSandboxOnNewLine(
+/** Another draft line's text does not inherit this line's destination or cards. */
+function dropLocalFieldsOnNewLine(
   current: NewConversationModalDraftPatch,
-  draftId: string,
+  document: DraftDocument,
 ): NewConversationModalDraftPatch {
-  if (current.draftId === draftId) return current;
-  const { returnedSandbox: _dropped, ...rest } = current;
-  return rest;
+  if (current.draftId === document.draftId) return current;
+  const {
+    returnedSandbox: _destination,
+    browserAnnotations,
+    ...rest
+  } = current;
+  return current.draftId !== null && current.draftId === document.supersedes
+    ? { ...rest, browserAnnotations }
+    : rest;
 }
 
 export function applyNewChatHostDelete(draftId: string): void {

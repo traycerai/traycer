@@ -108,7 +108,7 @@ import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/brow
 import {
   wholeLandingDraft,
   wholeDraftSourceWitness,
-  retireSentWholeDraft,
+  settleAcceptedWholeDraftHandoff,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
@@ -1045,18 +1045,13 @@ export function useLandingComposerActions(
           // re-send. (Re-sends are harmless - the host dedupes on
           // `messageId` - but skipping the round-trip is cheaper.)
           if (response.initialTurnStarted === true) {
-            const started = useInitialChatHandoffStore
-              .getState()
-              .markInitialTurnStarted(
-                { hostId: activeHostId, userId, epicId },
-                chatId,
-              );
-            if (started)
-              retireSentWholeDraft(
-                sourceWholeDraftId,
-                sourceWholeDraftWitness,
-                userId,
-              );
+            const scope = { hostId: activeHostId, userId, epicId };
+            if (
+              useInitialChatHandoffStore
+                .getState()
+                .markInitialTurnStarted(scope, chatId)
+            )
+              settleAcceptedWholeDraftHandoff(scope, chatId);
           }
           placeLandedEpic(settlement);
           draftRuntimeRegistry.complete(attempt);

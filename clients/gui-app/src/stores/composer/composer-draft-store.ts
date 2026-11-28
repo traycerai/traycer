@@ -679,51 +679,67 @@ function parsePersistedComposerDrafts(
 ): Partial<Record<string, DraftState>> {
   const drafts: Partial<Record<string, DraftState>> = {};
   for (const [taskId, value] of Object.entries(savedDrafts)) {
-    if (!isRecord(value)) continue;
-    if (!isJsonContent(value.content, 0)) continue;
-    if (value.selection !== null && !isDraftSelection(value.selection)) {
-      continue;
-    }
-    drafts[taskId] = {
-      content: value.content,
-      selection: value.selection,
-      browserAnnotations: parseBrowserAnnotationRecords(
-        value.browserAnnotations,
-      ).filter((record) => mobile || record.source.kind === "browser"),
-      ...(typeof value.returnedSendId === "string"
-        ? { returnedSendId: value.returnedSendId }
-        : {}),
-      resetEpoch: normalizedLegacyResetEpoch(value) + 1,
-      revision: normalizedLegacyRevision(value),
-      // Deterministic, not minted: this merged state is not persisted
-      // back by the hydration itself, so a second window hydrating the
-      // same legacy draft must arrive at the same id or both would
-      // publish. Only an ABSENT field is legacy - an explicit null is
-      // `detachSubmittedDraft`'s "mint fresh on the next edit", and
-      // re-deriving the old id here would publish new content under a
-      // row being tombstoned. An explicit id in the retired prefixed
-      // form IS persisted (the next edit or ACK writes the whole row),
-      // so it is mapped forward here to the id the host re-keyed its
-      // row to; left as is, the row would reject that document as
-      // foreign and re-send the long id.
-      draftId:
-        "draftId" in value
-          ? migratedNullableId(normalizedDraftId(value))
-          : legacyComposerDraftId(taskId),
-      hostRevision: normalizedNonNegative(value.hostRevision),
-      targetEpicId: normalizedNullableId(value.targetEpicId),
-      lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
-      generation: 1,
-      syncedGeneration: 0,
-      ownerHostId: normalizedNullableId(value.ownerHostId),
-      origin: normalizedOrigin(value.origin),
-      supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
-      publication: null,
-      chatTitle: normalizedTitle(value.chatTitle),
-      epicTitle: normalizedTitle(value.epicTitle),
-    };
+    const draft = parsePersistedComposerDraft(taskId, value, mobile);
+    if (draft !== undefined) drafts[taskId] = draft;
   }
   return drafts;
+}
+
+function parsePersistedComposerDraft(
+  taskId: string,
+  value: unknown,
+  mobile: boolean,
+): DraftState | undefined {
+  if (!isRecord(value)) return undefined;
+  if (!isJsonContent(value.content, 0)) return undefined;
+  if (value.selection !== null && !isDraftSelection(value.selection)) {
+    return undefined;
+  }
+  return {
+    content: value.content,
+    selection: value.selection,
+    browserAnnotations: parseBrowserAnnotationRecords(
+      value.browserAnnotations,
+    ).filter((record) => mobile || record.source.kind === "browser"),
+    ...(typeof value.returnedSendId === "string"
+      ? { returnedSendId: value.returnedSendId }
+      : {}),
+    resetEpoch: normalizedLegacyResetEpoch(value) + 1,
+    revision: normalizedLegacyRevision(value),
+    // Deterministic, not minted: this merged state is not persisted
+    // back by the hydration itself, so a second window hydrating the
+    // same legacy draft must arrive at the same id or both would
+    // publish. Only an ABSENT field is legacy - an explicit null is
+    // `detachSubmittedDraft`'s "mint fresh on the next edit", and
+    // re-deriving the old id here would publish new content under a
+    // row being tombstoned. An explicit id in the retired prefixed
+    // form IS persisted (the next edit or ACK writes the whole row),
+    // so it is mapped forward here to the id the host re-keyed its
+    // row to; left as is, the row would reject that document as
+    // foreign and re-send the long id.
+    draftId:
+      "draftId" in value
+        ? migratedNullableId(normalizedDraftId(value))
+        : legacyComposerDraftId(taskId),
+    hostRevision: normalizedNonNegative(value.hostRevision),
+    targetEpicId: normalizedNullableId(value.targetEpicId),
+    lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
+    generation: 1,
+    syncedGeneration: 0,
+    ownerHostId: normalizedNullableId(value.ownerHostId),
+    origin: normalizedOrigin(value.origin),
+    supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
+    publication: null,
+    chatTitle: normalizedTitle(value.chatTitle),
+    epicTitle: normalizedTitle(value.epicTitle),
+  };
+}
+
+function composerBoxOccupied(draft: DraftState | undefined): boolean {
+  return (
+    draft !== undefined &&
+    (contentIsSubmittable(draft.content) || draft.browserAnnotations.length > 0)
+  );
 }
 
 function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {
@@ -760,13 +776,13 @@ export function readComposerDraftSnapshot(
   return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
 }
 
-function readPersistedComposerBox(chatId: string): unknown {
+function readPersistedComposerBox(chatId: string): DraftState | undefined {
   const raw: unknown = JSON.parse(
     localStorage.getItem(persistKey(STORE_KEYS.composerDraft)) ?? "null",
   );
   const saved =
     isRecord(raw) && hasDraftMap(raw.state)
-      ? raw.state.drafts[chatId]
+      ? parsePersistedComposerDraft(chatId, raw.state.drafts[chatId], true)
       : undefined;
   return saved;
 }
@@ -789,23 +805,19 @@ export function installReturnedComposerDraft(
   const current = ensureDraft(drafts, chatId);
   try {
     const saved = readPersistedComposerBox(chatId);
-    if (isRecord(saved) && saved.returnedSendId === returned.id)
-      return { kind: "applied", revision: normalizedLegacyRevision(saved) };
+    if (saved?.returnedSendId === returned.id)
+      return { kind: "applied", revision: saved.revision };
     if (returned.admitsBox === false) return { kind: "occupied" };
     if (
-      isRecord(saved) &&
-      typeof saved.returnedSendId === "string" &&
+      saved?.returnedSendId !== undefined &&
       returnStillPending(saved.returnedSendId)
     )
       return { kind: "storage-failed" };
+    if (composerBoxOccupied(saved)) return { kind: "occupied" };
   } catch {
     return { kind: "storage-failed" };
   }
-  if (
-    contentIsSubmittable(current.content) ||
-    current.browserAnnotations.length > 0
-  )
-    return { kind: "occupied" };
+  if (composerBoxOccupied(current)) return { kind: "occupied" };
   let draftId: string;
   try {
     draftId = touchLocalComposerDraft(chatId, {
