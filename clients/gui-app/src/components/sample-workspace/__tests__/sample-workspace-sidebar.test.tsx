@@ -278,39 +278,13 @@ describe("the sample sidebar's body", () => {
     expect(screen.getByLabelText("Comments")).not.toBeNull();
   });
 
-  it("shows the agents for the default selection", () => {
+  it("shows the bots for the default selection", () => {
     render(<SampleWorkspaceSidebar />);
 
     const body = within(sidebarBody());
     for (const agent of SAMPLE_SIDEBAR_AGENTS) {
       expect(body.getByText(agent.title)).not.toBeNull();
     }
-  });
-
-  it("shows a resource usage chip on each agent row when agent rows readings are on", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("resourceMonitor", { agentRows: true });
-    render(<SampleWorkspaceSidebar />);
-
-    const chips = sidebarBody().querySelectorAll(
-      '[data-slot="resource-usage-chip"]',
-    );
-    expect(chips).toHaveLength(SAMPLE_SIDEBAR_AGENTS.length);
-    // The sample machine has one processor, so a sample agent's per-core
-    // figure reads as itself rather than as a dash.
-    expect(chips[0]?.querySelector('[data-metric="cpu"]')?.textContent).toBe(
-      "7.0%",
-    );
-  });
-
-  it("shows no resource usage chip when agent rows readings are off (the default)", () => {
-    render(<SampleWorkspaceSidebar />);
-
-    const chips = sidebarBody().querySelectorAll(
-      '[data-slot="resource-usage-chip"]',
-    );
-    expect(chips).toHaveLength(0);
   });
 
   it("switches the displayed body to the selected rail region, showing the sample PR rows", () => {

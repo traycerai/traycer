@@ -9,11 +9,8 @@ import {
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/canvas-attributes";
-import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
 import { PrPanelBodyContent } from "@/components/epic-canvas/pr/pr-panel-body";
-import { ResourceUsageChip } from "@/components/resources/resource-usage-chip";
-import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
   Sidebar,
@@ -21,20 +18,18 @@ import {
   SidebarGroupContent,
   SidebarProvider,
 } from "@/components/ui/sidebar";
-import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { ArtifactRowView } from "@/components/epic-canvas/sidebar/artifact-row-view";
-import { ChatRowView } from "@/components/epic-canvas/sidebar/chat-row-view";
-import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import {
   LeftPanelBody,
   type LeftPanelDefinition,
 } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { RailButton } from "@/components/epic-canvas/sidebar/epic-sidebar-rail";
-import {
-  artifactRowClassName,
-  chatRowClassName,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { artifactRowClassName } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
+import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import type { TaskChatRow } from "@/components/task-bots/task-panel/task-bots-model";
+import { botStateLine } from "@/components/task-bots/task-panel/task-thread-state";
 import { RailContextMenuContent } from "@/components/epic-canvas/sidebar/rail-context-menu-content";
 import { LeftPanelRailDivider } from "@/components/epic-canvas/sidebar/left-panel-rail-divider";
 import { LeftPanelRailStack } from "@/components/epic-canvas/sidebar/left-panel-rail-stack";
@@ -94,7 +89,7 @@ const MINUTE_MS = 60_000;
 /**
  * The sample scene's sidebar, expanded, drawn from the real sidebar's own
  * components: the rail's tiles, stacks and dividers, the task header, the
- * sidebar body with its sections and split, and the agent and artifact rows.
+ * sidebar body with its sections and split, and the bot and artifact rows.
  * What is the sample's own is only the data: the sample task's rows, and a
  * `Body` per panel that feeds them in.
  *
@@ -334,12 +329,12 @@ function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
 }
 
 /**
- * Each panel's sample Body. The sample task has agents, artifacts, pull
+ * Each panel's sample Body. The sample task has bots, artifacts, pull
  * requests and comments; every other panel draws the sidebar's own empty
  * state for it.
  */
 const SAMPLE_PANEL_BODIES: Readonly<Record<LeftPanelId, () => ReactNode>> = {
-  chats: SampleAgentsBody,
+  chats: SampleBotsBody,
   threads: sampleEmptyBody("threads"),
   artifacts: SampleArtifactsBody,
   skills: sampleEmptyBody("skills"),
@@ -353,63 +348,66 @@ const SAMPLE_PANEL_BODIES: Readonly<Record<LeftPanelId, () => ReactNode>> = {
   comments: SampleCommentsBody,
 };
 
-function SampleAgentsBody(): ReactNode {
+/** The Bots panel as its live rows draw a bot: mascot, name and state line. */
+function SampleBotsBody(): ReactNode {
   const [now] = useState(() => Date.now());
-  // The real rows' own selector, so "Readings on agent rows" and the Resource
-  // monitor's Metrics drive these exactly as they drive the user's.
-  const resourceMetrics = useNavigatorResourceMetrics();
   return (
-    <SamplePanelList label="Sample agents">
-      {SAMPLE_SIDEBAR_AGENTS.map((agent) => (
-        <SampleTreeItem key={agent.id} nodeId={agent.id} panelId="chats">
+    <div className="flex flex-col px-1.5 pb-2">
+      {SAMPLE_SIDEBAR_AGENTS.map((agent) => {
+        const working = agent.idleMinutes === 0;
+        const line = botStateLine(
+          working ? { kind: "working", agents: 0 } : { kind: "idle" },
+          sampleBotRow(
+            agent.id,
+            agent.title,
+            now - agent.idleMinutes * MINUTE_MS,
+          ),
+          { byChatId: {} },
+          now,
+        );
+        return (
           <div
-            className={chatRowClassName({
-              isDragging: false,
-              showRowControls: false,
-              reserveArchiveSlot: false,
-              selectionMode: false,
-              isArchived: false,
-              isActive: false,
-              revealRowControls: false,
-            })}
+            key={agent.id}
+            className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
           >
-            <ChatRowView
-              chevron={<TreeChevronSpacer />}
-              selection={null}
-              leadingIcon={
-                <ChatProgressIcon
-                  epicId={SAMPLE_EPIC_ID}
-                  chatId={agent.id}
-                  hostId={SAMPLE_HOST_ID}
-                  className={undefined}
-                  mutedClassName="text-muted-foreground/70"
-                  testId="sample-sidebar-agent-icon"
-                  defaultIcon={undefined}
-                />
-              }
-              nodeName={agent.title}
-              isArchived={false}
-              badges={
-                <>
-                  <ResourceUsageChip
-                    app={{ hostCpuCount: 1 }}
-                    {...agent.resources}
-                    pssBytes={null}
-                    metrics={resourceMetrics}
-                    label="Resource usage"
-                    className={undefined}
-                  />
-                  <ChatRowIdleTime
-                    updatedAt={now - agent.idleMinutes * MINUTE_MS}
-                  />
-                </>
-              }
-            />
+            <BotMascot chatId={agent.id} appearance={null} size="sm" />
+            <div className="flex min-w-0 flex-1 flex-col gap-px">
+              <span className="truncate text-ui-sm text-foreground">
+                {agent.title}
+              </span>
+              <span className="flex min-w-0 items-center gap-1.5 truncate text-ui-xs text-muted-foreground">
+                {working ? <WorkingDots /> : null}
+                <span className="truncate">{line}</span>
+              </span>
+            </div>
           </div>
-        </SampleTreeItem>
-      ))}
-    </SamplePanelList>
+        );
+      })}
+    </div>
   );
+}
+
+/** A sample bot as the Bots panel's rows read one. */
+function sampleBotRow(
+  id: string,
+  title: string,
+  updatedAt: number,
+): TaskChatRow {
+  return {
+    id,
+    title,
+    parentId: null,
+    threadOf: null,
+    creatorIsAgent: null,
+    creatorOrigin: null,
+    appearance: undefined,
+    createdAt: updatedAt,
+    updatedAt,
+    archivedAt: null,
+    ownedByViewer: true,
+    hostId: SAMPLE_HOST_ID,
+    userId: null,
+  };
 }
 
 function SampleArtifactsBody(): ReactNode {
@@ -517,7 +515,7 @@ function SamplePanelList(props: {
 
 function SampleTreeItem(props: {
   readonly nodeId: string;
-  readonly panelId: "chats" | "artifacts";
+  readonly panelId: "artifacts";
   readonly children: ReactNode;
 }): ReactNode {
   return (
