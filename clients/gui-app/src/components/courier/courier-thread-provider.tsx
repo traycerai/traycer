@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import {
+  CourierChatIdContext,
   CourierPullRequestCardsContext,
   CourierThreadContext,
   type CourierPullRequestCards,
@@ -84,7 +85,9 @@ export function CourierThreadProvider(props: {
   return (
     <CourierThreadContext value={marks}>
       <CourierPullRequestCardsContext value={cards}>
-        {props.children}
+        <CourierChatIdContext value={chatId}>
+          {props.children}
+        </CourierChatIdContext>
       </CourierPullRequestCardsContext>
     </CourierThreadContext>
   );

@@ -1,8 +1,6 @@
-/**
- * Starts a new factory.
- *
- * The chat that factory opens is not built yet, so the control that calls
- * this does nothing. The factories category stays unmounted until a row
- * actually says it is a factory, which is what keeps the control off screen.
- */
-export function openNewFactory(): void {}
+import { startNewFactory } from "@/components/task-bots/new-conversation-actions";
+
+/** Starts a new factory: a draft whose bot asks what the factory should keep doing. */
+export function openNewFactory(): void {
+  startNewFactory();
+}

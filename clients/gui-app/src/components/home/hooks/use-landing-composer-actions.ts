@@ -150,6 +150,10 @@ import {
   type LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import {
+  introDraftPinsOwner,
+  landIntroDraft,
+} from "@/components/task-bots/intro-drafts";
 import type {
   PermissionMode,
   HarnessModelSelection,
@@ -872,6 +876,12 @@ export function useLandingComposerActions(
       // which is the kind of divergence nothing would notice until someone
       // lost a tab.
       const placeLandedEpic = (settlement: DraftSubmissionSettlement): void => {
+        landIntroDraft({
+          draftId: attempt.draftId,
+          epicId,
+          chatId,
+          hostId: activeHostId,
+        });
         if (settlement.kind === "current") {
           placeCreatedDraftEpic({
             draftId: attempt.draftId,
@@ -938,7 +948,9 @@ export function useLandingComposerActions(
           seedRecovery.run = recover;
         },
         owner: args.owner,
-        ownerState: "resolve",
+        ownerState: introDraftPinsOwner(attempt.draftId)
+          ? "settled"
+          : "resolve",
         chat: {
           chatId,
           parentId: null,

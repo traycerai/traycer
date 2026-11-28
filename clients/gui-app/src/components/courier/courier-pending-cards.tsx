@@ -314,7 +314,8 @@ function asChips(options: ReadonlyArray<InterviewQuestionOption>): boolean {
   );
 }
 
-function OptionKey(props: { readonly index: number }) {
+/** A choice's letter, A for the first. */
+export function OptionKey(props: { readonly index: number }) {
   return (
     <span
       aria-hidden

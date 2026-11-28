@@ -64,6 +64,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
+import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
@@ -1170,6 +1171,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
   }, [handleSubmitDraft]);
+  useIntroChoiceSubmit({
+    key: taskId,
+    editorRef,
+    canSubmit,
+    submit: handleSubmitFromButton,
+  });
 
   return (
     <>

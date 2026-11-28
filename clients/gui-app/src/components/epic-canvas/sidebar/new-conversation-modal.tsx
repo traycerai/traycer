@@ -1,6 +1,8 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
+import { NewBotConversationIntro } from "@/components/task-bots/intro-conversation";
+import { useNewBotConversationChoices } from "@/components/task-bots/new-bot-conversation";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   transitionPendingSend,
@@ -1545,7 +1547,12 @@ export function NewConversationModalBody(props: {
       }}
     />
   );
-  const header = <NewConversationModalHeader switcher={switcher} />;
+  const header = (
+    <>
+      <NewConversationModalHeader switcher={switcher} />
+      <NewBotConversationIntro />
+    </>
+  );
   // §54 refusal copy, as on the landing composer. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
   // reset staged intent.
@@ -2473,6 +2480,7 @@ export function NewConversationModalBody(props: {
     submitReentryQueued.current = false;
     handleSubmit();
   }, [submitReentryTick, handleSubmit]);
+  useNewBotConversationChoices({ editorRef, canSubmit, submit: handleSubmit });
   // Whether the create was sent: false on a refusal, which says why inline.
   const dispatchStartTerminal = useCallback(
     (launch: TerminalAgentLaunch): boolean => {
