@@ -154,6 +154,7 @@ import {
   introDraftPinsOwner,
   landIntroDraft,
   landIntroDraftWithoutChat,
+  moveIntroDraft,
 } from "@/components/task-bots/intro-drafts";
 import type {
   PermissionMode,
@@ -1793,6 +1794,7 @@ export function useLandingComposerActions(
         const returned = handed.giveBack();
         if (returned === null) return null;
         const { draftId } = returned;
+        moveIntroDraft(args.draftId, draftId);
         if (returned.kind === "opened") {
           openLandingDraft(navigate, draftId);
           return returned;
@@ -1850,7 +1852,6 @@ export function useLandingComposerActions(
             return;
           }
           markEpicCreatedThisSession(epicId, hostId);
-          landIntroDraftWithoutChat({ draftId: args.draftId, epicId, hostId });
           if (!handed.isCurrent()) return;
           // The task stays on its placement, with its chosen owner. Its team
           // sandbox may serve it only after this personal-host attachment.
@@ -1875,7 +1876,11 @@ export function useLandingComposerActions(
               }
             }
           }
-          if (sameAccount() && handed.isCurrent()) handed.confirm();
+          if (!sameAccount() || !handed.isCurrent()) return;
+          // Only now: until here the message can still be given back, and
+          // the draft that takes it keeps the greeting's kind and owner.
+          landIntroDraftWithoutChat({ draftId: args.draftId, epicId, hostId });
+          handed.confirm();
         }, refused)
         .catch(() => undefined);
       return null;

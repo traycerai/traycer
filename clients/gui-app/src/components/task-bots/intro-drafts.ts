@@ -19,6 +19,7 @@ import {
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
+  markLandingDraftWindowOnly,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { landFactory } from "./factory-landing";
@@ -55,7 +56,8 @@ interface IntroDraftState {
 /**
  * Start Page drafts opened from the list's New task or New factory, which
  * open with the bot's greeting instead of the Start Page. Held for this
- * window's life only: a draft that outlives a reload is an ordinary draft.
+ * window's life only, and the drafts they mark are this window's own: a
+ * reload discards them, and no other window shows them.
  */
 const useIntroDraftStore = create<IntroDraftState>()(() => ({
   byDraftId: {},
@@ -223,6 +225,21 @@ export function landIntroDraftWithoutChat(input: {
   });
 }
 
+/**
+ * The text of marked draft `from` is now held by draft `to` (a message given
+ * back after its send could not go ahead): `to` takes the marker, so it keeps
+ * its kind and owner.
+ */
+export function moveIntroDraft(from: string | null, to: string): void {
+  if (from === null || from === to) return;
+  const intro = takeIntroDraft(from);
+  if (intro === null) return;
+  useIntroDraftStore.setState((state) => ({
+    byDraftId: { ...state.byDraftId, [to]: { ...intro, draftId: to } },
+  }));
+  markLandingDraftWindowOnly(to);
+}
+
 /** Remove `draftId`'s marker and return what it marked. */
 function takeIntroDraft(draftId: string): IntroDraft | null {
   const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
@@ -262,6 +279,7 @@ function claimOpenedDraft(
         [draftId]: { ...spec, draftId, openedAt: Date.now() },
       },
     }));
+    markLandingDraftWindowOnly(draftId);
     watchClosedIntroDrafts();
     return true;
   };
@@ -283,15 +301,21 @@ let watchingClosedDrafts = false;
 /**
  * A new task or factory is nothing until its first message, so closing its
  * tab discards it, where the Start Page would keep a closed draft that has
- * text in it.
+ * text in it. A message given back into Drafts arrives closed, and stays
+ * until it has been opened and closed again.
  */
 function watchClosedIntroDrafts(): void {
   if (watchingClosedDrafts) return;
   watchingClosedDrafts = true;
+  const seenOpen = new Set<string>();
   useLandingDraftStore.subscribe((state) => {
     const byDraftId = useIntroDraftStore.getState().byDraftId;
-    const closed = state.drafts.filter(
-      (draft) => draft.closed && introDraftIn(byDraftId, draft.id) !== null,
+    const marked = state.drafts.filter(
+      (draft) => introDraftIn(byDraftId, draft.id) !== null,
+    );
+    for (const draft of marked) if (!draft.closed) seenOpen.add(draft.id);
+    const closed = marked.filter(
+      (draft) => draft.closed && seenOpen.has(draft.id),
     );
     if (closed.length === 0) return;
     const closedIds = new Set(closed.map((draft) => draft.id));

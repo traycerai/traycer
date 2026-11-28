@@ -365,6 +365,32 @@ let hasAppliedDesktopProjection = false;
  */
 const imageAdoptionAttemptedDraftIds = new Set<string>();
 
+/**
+ * Drafts that belong to this window alone. They are never persisted, never
+ * projected to the desktop's window store and never adopted by the mirror, so
+ * a reload discards them and no other window or device shows them. A row the
+ * mirror never adopted is never foreign, so it is never forked either.
+ */
+const windowOnlyDraftIds = new Set<string>();
+
+export function markLandingDraftWindowOnly(id: string): void {
+  if (windowOnlyDraftIds.has(id)) return;
+  windowOnlyDraftIds.add(id);
+  // Rewrites what outlives this window, now without the draft.
+  useLandingDraftStore.setState((state) => ({ drafts: state.drafts }));
+}
+
+function outlivesWindow(draft: { readonly id: string }): boolean {
+  return !windowOnlyDraftIds.has(draft.id);
+}
+
+/** The active draft as what outlives this window names it. */
+function activeDraftOutsideWindow(activeDraftId: string | null): string | null {
+  return activeDraftId !== null && windowOnlyDraftIds.has(activeDraftId)
+    ? null
+    : activeDraftId;
+}
+
 const landingDraftStorage: StateStorage = {
   getItem: (name) => window.localStorage.getItem(name),
   setItem: (name, value) => {
@@ -391,9 +417,19 @@ export function setLandingDraftDesktopProjectionBridge(
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
-  const drafts = uniqueLandingDrafts(readProjectedDrafts(snapshot));
-  const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
+  const projected = uniqueLandingDrafts(readProjectedDrafts(snapshot));
   const currentState = useLandingDraftStore.getState();
+  // This window's own drafts are never projected, so no snapshot carries them.
+  const drafts = uniqueLandingDrafts([
+    ...projected,
+    ...currentState.drafts.filter((draft) => !outlivesWindow(draft)),
+  ]);
+  const activeDraftId =
+    snapshot.activeLandingDraftId === null &&
+    currentState.activeDraftId !== null &&
+    !outlivesWindow({ id: currentState.activeDraftId })
+      ? currentState.activeDraftId
+      : readProjectedActiveDraftId(snapshot, drafts);
   // [B1] Empty-inbound clobber guard. The FIRST desktop projection is always
   // authoritative, even when empty: pre-hydration in-memory drafts may be stale
   // localStorage state from an earlier web-mode run. After that hydrate, landing
@@ -406,8 +442,8 @@ export function applyLandingDraftDesktopProjection(
   // roots are wrong).
   if (
     hasAppliedDesktopProjection &&
-    drafts.length === 0 &&
-    currentState.drafts.length > 0
+    projected.length === 0 &&
+    currentState.drafts.some(outlivesWindow)
   ) {
     projectLandingDraftsToDesktop(currentState);
     return;
@@ -804,6 +840,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       forkDraft: (sourceId, nextId) => {
+        // A copy would not carry what this window holds for the draft.
+        if (!outlivesWindow({ id: sourceId })) return false;
         if (landingDraftIsRetired(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
@@ -1189,7 +1227,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map((draft) => ({
+        drafts: state.drafts.filter(outlivesWindow).map((draft) => ({
           ...draft,
           settings:
             draft.settings === null
@@ -1197,7 +1235,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
           ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
         })),
-        activeDraftId: state.activeDraftId,
+        activeDraftId: activeDraftOutsideWindow(state.activeDraftId),
         resumeDraftId: state.resumeDraftId,
       }),
       // Sanitize the localStorage payload on rehydration the same way
@@ -1377,8 +1415,10 @@ function uniqueLandingDrafts(
 function projectLandingDraftsToDesktop(state: LandingDraftStoreState): void {
   if (desktopProjectionBridge === null) return;
   void desktopProjectionBridge.update({
-    landingDrafts: state.drafts.map(projectLandingDraftForDesktop),
-    activeLandingDraftId: state.activeDraftId,
+    landingDrafts: state.drafts
+      .filter(outlivesWindow)
+      .map(projectLandingDraftForDesktop),
+    activeLandingDraftId: activeDraftOutsideWindow(state.activeDraftId),
   });
 }
 
@@ -2325,6 +2365,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .drafts.filter((draft) => {
       if (draft.generation <= draft.syncedGeneration) return false;
       if (draft.adoption.state === "unadopted") return false;
+      if (!outlivesWindow(draft)) return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
       if (draft.origin === "replica") return false;
@@ -2340,6 +2381,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
+      outlivesWindow(draft) &&
       draft.generation > draft.syncedGeneration,
   );
 }
