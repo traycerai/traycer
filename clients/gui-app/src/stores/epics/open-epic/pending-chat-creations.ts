@@ -127,6 +127,9 @@ export function chatProjectionFromPendingCreation(
     docResident: false,
     settings: null,
     archivedAt: null,
+    // What the host records for every `epic.createChat`, so a person's copy
+    // of a chat reads as theirs before its record lands.
+    creatorOrigin: "person",
     ...pendingThreadFacts(retained.pending.thread),
   };
 }

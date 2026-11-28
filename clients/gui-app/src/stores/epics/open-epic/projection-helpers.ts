@@ -576,7 +576,8 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.threadOf === b.threadOf &&
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
-    a.creatorIsAgent === b.creatorIsAgent
+    a.creatorIsAgent === b.creatorIsAgent &&
+    a.creatorOrigin === b.creatorOrigin
   );
 }
 
@@ -887,6 +888,7 @@ export function chatProjectionFromRecord(
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,
     creatorIsAgent: record.creatorIsAgent,
+    creatorOrigin: record.creatorOrigin,
   };
 }
 

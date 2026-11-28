@@ -31,6 +31,7 @@ import type {
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
+  ChatCreatorOrigin,
   ChatRecordSummary,
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -114,6 +115,7 @@ export interface ChatProjection {
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
   readonly creatorIsAgent?: boolean | undefined;
+  readonly creatorOrigin?: ChatCreatorOrigin | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -201,6 +203,7 @@ export interface HeldChatRecordRow
       | "anchorMessageId"
       | "anchorAt"
       | "creatorIsAgent"
+      | "creatorOrigin"
     > {
   readonly docResident: boolean | null;
 }

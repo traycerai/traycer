@@ -4,6 +4,8 @@ export {
   classifiableChat,
   classifiableTerminalAgent,
   classifyTaskChat,
+  isSettledBot,
+  settledBotsForPane,
   taskArtifactIds,
   type ClassifiableTaskChat,
   type TaskChatCensus,

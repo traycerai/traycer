@@ -22,6 +22,12 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
+  censusOf,
+  classifiableChat,
+  isSettledBot,
+  taskArtifactIds,
+} from "./classify-task-chat";
+import {
   openCreatedThread,
   openInSidePane,
   openThread,
@@ -109,8 +115,9 @@ function creationKey(
  *
  * Not a hook: it runs from a click on a bubble or a bot's row, and reads the
  * app-wide binding and query client the providers hand the rest of the app.
- * Does nothing when the task has no live session, the bot is not in it, or
- * its host cannot make threads.
+ * Does nothing when the task has no live session, the chat is not in it or
+ * is not a settled bot of it (`isSettledBot`), or its host cannot make
+ * threads.
  */
 export function createBotThread(
   taskId: string,
@@ -119,7 +126,8 @@ export function createBotThread(
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const chats = handle.store.getState().chats.byId;
+  const state = handle.store.getState();
+  const chats = state.chats.byId;
   if (!Object.hasOwn(chats, botChatId)) return;
   const anchorMessageId = anchor === null ? null : anchor.messageId;
   if (anchorMessageId !== null) {
@@ -129,6 +137,12 @@ export function createBotThread(
       return;
     }
   }
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    terminalAgentIds: state.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(state),
+  });
+  if (!isSettledBot(classifiableChat(chats[botChatId]), census)) return;
   const key = creationKey(taskId, botChatId, anchorMessageId);
   if (creating.has(key)) return;
   const hostId = chats[botChatId].hostId ?? handle.hostId;

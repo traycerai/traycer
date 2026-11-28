@@ -663,6 +663,20 @@ export type ListChatRecordsResponseV16 = z.infer<
 >;
 
 /**
+ * Who started a chat:
+ *
+ * - `person`: a person, a person's copy of another chat included.
+ * - `agent`: an agent of the same task; the chat is that agent's child.
+ * - `agent-other-task`: an agent of another task (a task an agent created, or
+ *   an agent created or forked into this task from another one).
+ * - `unknown`: nobody recorded it (a chat adopted from the task document).
+ */
+export const chatCreatorOriginSchema = lazySchema(() =>
+  z.enum(["person", "agent", "agent-other-task", "unknown"]),
+);
+export type ChatCreatorOrigin = z.infer<typeof chatCreatorOriginSchema>;
+
+/**
  * What a chat says about itself as a bot, on both row forks from
  * `epic.listChatRecords@1.7` and `host.chatRecords.subscribe@1.6`. Every key is
  * optional and absent on a chat that never set it, on a row from an older host
@@ -674,6 +688,9 @@ export type ListChatRecordsResponseV16 = z.infer<
  *   chat is created and never changed.
  * - `creatorIsAgent`: whether an agent created the chat, which tells a bot
  *   from a child agent.
+ * - `creatorOrigin`: who started the chat, set when it is created and never
+ *   changed ({@link chatCreatorOriginSchema}). Where present it decides bot
+ *   from child agent; `creatorIsAgent` is the reading for a chat without it.
  */
 const chatRecordBotFactsShape = {
   appearance: lazySchema(() => chatAppearanceSchema.optional()),
@@ -681,6 +698,7 @@ const chatRecordBotFactsShape = {
   anchorMessageId: lazySchema(() => z.string().min(1).optional()),
   anchorAt: lazySchema(() => z.number().int().nonnegative().optional()),
   creatorIsAgent: lazySchema(() => z.boolean().optional()),
+  creatorOrigin: lazySchema(() => chatCreatorOriginSchema.optional()),
 } as const;
 
 /** The `@1.7` row: the `@1.5` row plus the bot facts. */

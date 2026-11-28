@@ -2,9 +2,9 @@ import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import {
-  botsForPane,
   censusOf,
   classifiableChat,
+  settledBotsForPane,
   type ClassifiableTaskChat,
 } from "./classify-task-chat";
 import { taskChatTileRef } from "./open-task-pane";
@@ -14,7 +14,8 @@ import { taskChatTileRef } from "./open-task-pane";
  * {@link taskChatTileRef} opens it.
  *
  * Most recently updated first, so the caller can make that tab active and
- * leftmost. Archived chats and every other role stay out.
+ * leftmost. Archived chats, every other role and a bot whose role rests on a
+ * parent the task has not shown yet stay out.
  */
 export function landingBotTiles(args: {
   readonly taskId: string;
@@ -34,7 +35,7 @@ export function landingBotTiles(args: {
     records.push(classifiableChat(args.chats.byId[id]));
   }
   const tiles: EpicCanvasTileRef[] = [];
-  for (const bot of botsForPane(records, census)) {
+  for (const bot of settledBotsForPane(records, census)) {
     if (!Object.hasOwn(args.chats.byId, bot.id)) continue;
     const chat = args.chats.byId[bot.id];
     tiles.push(
