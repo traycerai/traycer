@@ -1,6 +1,20 @@
 import { useMemo, type ReactNode } from "react";
-import { MessageSquare } from "lucide-react";
+import { CheckCheck, MessageSquare, MoreHorizontal } from "lucide-react";
+import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
+import { DeletedArtifactsOpenMenuItem } from "@/components/epic-canvas/deleted-artifacts/deleted-artifacts-open-menu-item";
 import { ArtifactNodeIcon } from "@/components/epic-canvas/sidebar/artifact-row-view";
+import { TreePanelActions } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   EPIC_NODE_ICONS,
@@ -41,23 +55,88 @@ export function TaskPanelArtifactsTab(props: {
     [artifacts, chats, comments, props.bots],
   );
   const region = usePanelNodeReveal<HTMLDivElement>(entries);
-  if (entries.length === 0) {
-    return <PanelEmpty text="No artifacts in this task yet." />;
-  }
   return (
     <div
       ref={region}
-      className="flex flex-col pt-1.5"
+      className="flex flex-col"
       data-testid="task-panel-artifacts"
     >
-      {entries.map((entry) => (
-        <TaskArtifactRow
-          key={entry.artifact.id}
-          epicId={props.epicId}
-          sessionHostId={props.sessionHostId}
-          entry={entry}
+      <TaskArtifactsActions epicId={props.epicId} />
+      {entries.length === 0 ? (
+        <PanelEmpty text="No artifacts in this task yet." />
+      ) : (
+        entries.map((entry) => (
+          <TaskArtifactRow
+            key={entry.artifact.id}
+            epicId={props.epicId}
+            sessionHostId={props.sessionHostId}
+            entry={entry}
+          />
+        ))
+      )}
+    </div>
+  );
+}
+
+/** Adding an artifact, the deleted ones, and clearing what is unread. */
+function TaskArtifactsActions(props: { readonly epicId: string }): ReactNode {
+  const { epicId } = props;
+  const tabId = useEpicViewTabId();
+  const unread = useUnreadArtifactReadTargets(epicId);
+  const markRead = useArtifactReadStateStore((state) => state.markRead);
+  const placement = useColumnOverlayPlacement("row");
+  return (
+    <div className="flex items-center justify-end gap-0.5 px-2 pt-1.5">
+      {tabId === null ? null : (
+        <TreePanelActions
+          epicId={epicId}
+          tabId={tabId}
+          panelId="artifacts"
+          addLabel="Add artifact"
+          menuTestId="task-panel-add-artifact-menu"
+          triggerTestId="task-panel-add-artifact"
+          itemTestId={(type) => `task-panel-add-artifact-${type}`}
+          excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
         />
-      ))}
+      )}
+      <DropdownMenu>
+        <TooltipWrapper
+          label="More artifact actions"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="More artifact actions"
+              data-testid="task-panel-artifacts-more"
+            >
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipWrapper>
+        <DropdownMenuContent
+          side={placement?.side ?? "bottom"}
+          align={placement?.align ?? "end"}
+          sideOffset={8}
+        >
+          <DeletedArtifactsOpenMenuItem epicId={epicId} />
+          <DropdownMenuItem
+            disabled={unread.length === 0}
+            onSelect={() => {
+              for (const artifact of unread) {
+                markRead(epicId, artifact.id, artifact.updatedAt);
+              }
+            }}
+          >
+            <CheckCheck className="size-4" />
+            Mark all as read
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
