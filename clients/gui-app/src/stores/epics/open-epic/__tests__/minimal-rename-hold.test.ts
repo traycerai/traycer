@@ -2614,6 +2614,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
         PromiseSettledResult<{ readonly deleted: boolean }>[]
       >;
       act(() => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         settledPromise = Promise.allSettled([
           result.current.mutateAsync({
             epicId: EPIC_ID,
@@ -2644,7 +2645,6 @@ describe("artifact write echo holds through the real records lane and queue", ()
       );
       wire.releaseAnswer();
       await unknownDispatch.completion;
-      await drain(rig.handle);
       await unknownState;
       expect(recordFor(rig.handle, unknownDispatch.commandId)).toMatchObject({
         state: "pending",
@@ -2652,9 +2652,8 @@ describe("artifact write echo holds through the real records lane and queue", ()
         attempts: 1,
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 30_000));
-      await drain(rig.handle);
       const refusedDispatchPromise = rig.nextDispatch();
+      await vi.advanceTimersByTimeAsync(30_000);
       const refusedDispatch = await refusedDispatchPromise;
       expect(wire.messenger.calls).toHaveLength(2);
       expect(wire.messenger.calls[1]).toMatchObject({
@@ -2668,13 +2667,14 @@ describe("artifact write echo holds through the real records lane and queue", ()
           .artifactId,
       ).toBe(secondArtifactId);
       await refusedDispatch.completion;
-      await drain(rig.handle);
+      await waitForRecord(
+        rig.handle,
+        refusedDispatch.commandId,
+        (record) => record.state === "rejected",
+      );
       expect(recordFor(rig.handle, refusedDispatch.commandId)).toMatchObject({
         state: "rejected",
-        resolution: {
-          kind: "rejected",
-          code: "E_WRITE_NOT_STARTED",
-        },
+        resolution: { kind: "rejected", code: "E_WRITE_NOT_STARTED" },
       });
       expect(wire.messenger.calls).toHaveLength(2);
 
@@ -2732,6 +2732,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
         expect.anything(),
       );
     } finally {
+      vi.useRealTimers();
       wire.dispose();
       rig.handle.dispose();
     }

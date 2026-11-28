@@ -81,6 +81,7 @@ import {
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { EpicRoute } from "@/routes/epic-tab-route-components";
+import { toast } from "sonner";
 
 const EPIC_ID = "epic-real-controller-route";
 const TAB_ID = "tab-real-controller-route";
@@ -497,6 +498,7 @@ describe("EpicRoute with the real session controller", () => {
     const removeQueries = vi.spyOn(queryClient, "removeQueries");
     invalidateQueries.mockClear();
     removeQueries.mockClear();
+    const noticesBefore = toast.getToasts().length;
 
     const unknown = HostRpcError.fromWireEnvelope(
       {
@@ -529,12 +531,14 @@ describe("EpicRoute with the real session controller", () => {
     ).toEqual([page]);
     expect(invalidateQueries).not.toHaveBeenCalled();
     expect(removeQueries).not.toHaveBeenCalled();
+    expect(toast.getToasts().slice(noticesBefore)).toHaveLength(0);
 
     cleanup();
     controller.__resetForTests();
     await Promise.resolve();
     expect(harness.messenger.calls).toHaveLength(1);
     expect(harness.messenger.calls[0]?.method).toBe("epic.recordViewed");
+    expect(toast.getToasts().slice(noticesBefore)).toHaveLength(0);
     queryClient.clear();
   });
 
