@@ -27,7 +27,10 @@ import {
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
 import { agentModeSchema } from "@traycer/protocol/common/schemas";
-import { chatRecordHeadStampSchema } from "@traycer/protocol/host/epic/chat-records";
+import {
+  chatCreatorOriginSchema,
+  chatRecordHeadStampSchema,
+} from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
 import { browserSessionReferenceSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { roleClaimSchema } from "@traycer/protocol/persistence/epic/role-claims";
@@ -746,6 +749,9 @@ export const hostAgentCreatedRecordSchema = lazySchema(() =>
     metadataUpdatedAt: z.number().int().nonnegative(),
     roleClaims: z.array(roleClaimSchema),
     head: chatRecordHeadStampSchema.nullable(),
+    /** Who created the agent, as the cloud row says; absent when it says nothing. */
+    creatorIsAgent: z.boolean().optional(),
+    creatorOrigin: chatCreatorOriginSchema.optional(),
   }),
 );
 export type HostAgentCreatedRecord = z.infer<
