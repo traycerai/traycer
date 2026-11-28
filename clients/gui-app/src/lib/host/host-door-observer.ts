@@ -35,16 +35,37 @@ function hostAdmittedNow(hostId: string): boolean {
   );
 }
 
+const admittedClearListeners = new Set<(hostId: string) => void>();
+
+/**
+ * Calls `listener` with a host id after an admitted open of that host removed
+ * its door state. A sign-out's clear, and a state the open leaves standing,
+ * never call it.
+ */
+export function subscribeDoorStateClearedByAdmission(
+  listener: (hostId: string) => void,
+): () => void {
+  admittedClearListeners.add(listener);
+  return () => {
+    admittedClearListeners.delete(listener);
+  };
+}
+
 function admit(instance: HostInstance): DoorAdmissionRelease {
   admittedNow.set(instance, (admittedNow.get(instance) ?? 0) + 1);
   const hostId = instance.hostId;
   // An open on the held token says nothing about authn: a state only a renewal clears stays.
   const state = hostDoorStateFor(hostId);
   if (
-    state === null ||
+    state !== null &&
     HOST_DOOR_STATE_POLICY[state.kind].clears !== "renewal-succeeded"
-  )
+  ) {
     clearHostDoorState(hostId);
+    // After the transport's admission returns: a listener may send on this host.
+    queueMicrotask(() => {
+      for (const listener of admittedClearListeners) listener(hostId);
+    });
+  }
   let released = false;
   return () => {
     if (released) return;

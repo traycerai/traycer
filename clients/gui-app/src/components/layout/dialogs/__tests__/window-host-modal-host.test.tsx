@@ -51,7 +51,10 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -113,6 +116,7 @@ import { useHostReadRefusal } from "@/components/settings/host-scope/use-host-re
 import { RemoteSession } from "@traycer/protocol/host-transport/remote/session";
 import type { HostDoorStateKind } from "@traycer-clients/shared/host-transport/host-door-state";
 import { appLogger } from "@/lib/logger";
+import { queryKeys } from "@/lib/query-keys";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { installAuthValidationFetch } from "../../../../../__tests__/test-browser-apis";
@@ -165,13 +169,14 @@ vi.mock("sonner", async (load) => {
 
 vi.mock("@/lib/host/runtime", async (load) => {
   const actual = await load<typeof import("@/lib/host/runtime")>();
+  // One object, as production builds its auth service once per binding: a new
+  // one per call would re-create every revalidator built from it each render.
+  const harnessAuthService = { signOut: signOutRound2Harness.signOut };
   return {
     ...actual,
     useHostBinding: () =>
-      actual.useHostBinding() ?? {
-        auth: { signOut: signOutRound2Harness.signOut },
-      },
-    useAuthService: () => ({ signOut: signOutRound2Harness.signOut }),
+      actual.useHostBinding() ?? { auth: harnessAuthService },
+    useAuthService: () => harnessAuthService,
   };
 });
 
@@ -1018,6 +1023,26 @@ describe("<WindowHostModalHost />", () => {
       "Traycer can't reach any of this account's hosts right now. It will connect again on its own as soon as one comes back.",
   } as const satisfies RemoteDoorCase;
 
+  const MEMBERSHIP_REMOVED_CASE = {
+    doorReason: "membership_removed",
+    code: "TEAM_MEMBERSHIP_REQUIRED",
+    retryable: false,
+    state: "membership-removed",
+    coverTitle: "You no longer have access to this team's computer",
+    coverLine: "Work you started continues for the team.",
+  } as const satisfies RemoteDoorCase;
+
+  /** The directory lists `entries` from its next read, which this awaits. */
+  async function showRows(
+    fixture: ModalHostRuntimeFixture,
+    entries: readonly RemoteHostDirectoryEntry[],
+  ): Promise<void> {
+    fixture.rows.current = entries;
+    await act(async () => {
+      await fixture.directory.refresh();
+    });
+  }
+
   function remoteDoorRefusal(doorCase: RemoteDoorCase): FatalErrorDetails {
     return {
       code: doorCase.code,
@@ -1336,7 +1361,7 @@ describe("<WindowHostModalHost />", () => {
     hostId: string,
   ) {
     const queryClient = new QueryClient();
-    return renderHook(() => useHostReadRefusal(hostId), {
+    const hook = renderHook(() => useHostReadRefusal(hostId), {
       wrapper: ({ children }: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={fixture.runnerHost}>
@@ -1347,19 +1372,17 @@ describe("<WindowHostModalHost />", () => {
         </QueryClientProvider>
       ),
     });
+    /** Where the status read Try again started stands in that cache. */
+    const statusFetch = (): string | undefined =>
+      queryClient.getQueryState(
+        queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+          hostId,
+          "environment.status",
+          {},
+        ),
+      )?.fetchStatus;
+    return { hook, statusFetch };
   }
-
-  /** The turns an operation needs to reach the wire, with the clock still. */
-  const settle = async (): Promise<void> => {
-    for (let turn = 0; turn < 25; turn += 1) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-      });
-    }
-  };
 
   function inRuntime(fixture: ModalHostRuntimeFixture, children: ReactNode) {
     return (
@@ -1451,7 +1474,11 @@ describe("<WindowHostModalHost />", () => {
     expect(sessions.closed).not.toHaveBeenCalled();
   });
 
-  it.each(["the surface unmounts", "the state clears"] as const)(
+  it.each([
+    "the surface unmounts",
+    "the state clears",
+    "the state is replaced by membership-removed",
+  ] as const)(
     "lets go of the held session when %s, and the session closes after its linger",
     async (release) => {
       const { hostId, peer, fixture, lost, admitted, reached } =
@@ -1466,11 +1493,18 @@ describe("<WindowHostModalHost />", () => {
 
       if (release === "the surface unmounts") {
         held.unmount();
-      } else {
+      } else if (release === "the state clears") {
         peer.refuseEveryOpen = null;
         await advance(1_000);
         await reached(admitted.nth(1));
         expect(hostDoorStateFor(hostId)).toBeNull();
+      } else {
+        act(() => {
+          appHostDoorObserver(hostId).refused(
+            remoteDoorRefusal(MEMBERSHIP_REMOVED_CASE),
+          );
+        });
+        expect(hostDoorStateFor(hostId)?.kind).toBe("membership-removed");
       }
       await advance(REMOTE_SESSION_LINGER_MS - 1);
       expect(sessions.closed).not.toHaveBeenCalled();
@@ -1480,7 +1514,177 @@ describe("<WindowHostModalHost />", () => {
     },
   );
 
-  it("holds the session the window's own stream already dials, and builds no second one", async () => {
+  it("moves the hold to the new transport when the held row's relay address changes, and the old address's session closes at once", async () => {
+    const { hostId, peer, entry, fixture, dialed, lost, reached, until } =
+      await startRemoteHost();
+    const refusal = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
+    peer.refuseEveryOpen = refusal;
+    const sessions = watchSessions();
+    appHostDoorObserver(hostId).refused(refusal);
+    render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
+    await reached(lost.nth(1));
+    const dialsBefore = dialed.count();
+
+    // The session on the new address supersedes the old one, which the
+    // session cache closes when the new one is taken, without a linger.
+    await showRows(fixture, [
+      { ...entry, websocketUrl: "wss://relay.test/attach-moved" },
+    ]);
+
+    expect(sessions.startedCount()).toBe(2);
+    expect(sessions.closed).toHaveBeenCalledTimes(1);
+    await until(() => dialed.count() > dialsBefore);
+    expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
+  });
+
+  it("lets a held session go when its row turns confirmed offline, dials nothing after it closes, and holds it again when the row is dialable", async () => {
+    const { hostId, peer, entry, fixture, dialed, lost, reached, until } =
+      await startRemoteHost();
+    const refusal = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
+    peer.refuseEveryOpen = refusal;
+    const sessions = watchSessions();
+    const mints = vi.mocked(fetch);
+    appHostDoorObserver(hostId).refused(refusal);
+    render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
+    await reached(lost.nth(1));
+    expect(sessions.startedCount()).toBe(1);
+
+    // Offline past the relay fuse's grace, and no open was ever admitted.
+    await showRows(fixture, [
+      {
+        ...entry,
+        transportDialability: "not-dialable",
+        relayFuseGrace: false,
+        remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
+      },
+    ]);
+    await advance(REMOTE_SESSION_LINGER_MS - 1);
+    expect(sessions.closed).not.toHaveBeenCalled();
+    await advance(1);
+    expect(sessions.closed).toHaveBeenCalledTimes(1);
+
+    const dialsAtClose = dialed.count();
+    const mintsAtClose = mints.mock.calls.length;
+    await advance(4 * 30_000);
+    expect(dialed.count()).toBe(dialsAtClose);
+    expect(mints.mock.calls.length).toBe(mintsAtClose);
+
+    await showRows(fixture, [entry]);
+    await until(() => dialed.count() > dialsAtClose);
+
+    expect(sessions.startedCount()).toBe(2);
+    expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
+  });
+
+  it("holds no session for a sandbox nobody is signed in on", async () => {
+    const { hostId, peer, entry, fixture, dialed } = await startRemoteHost();
+    const refusal = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
+    peer.refuseEveryOpen = refusal;
+    await showRows(fixture, [{ ...entry, sandbox: sandboxFacts(null) }]);
+    const sessions = watchSessions();
+    appHostDoorObserver(hostId).refused(refusal);
+
+    // The hold builds its client inside the render's effects, and a session
+    // it built would have started there.
+    render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
+
+    expect(sessions.startedCount()).toBe(0);
+    expect(dialed.count()).toBe(0);
+  });
+
+  /** The window drawing A's nobody-signed-in cover, with A refusing every open. */
+  async function startDrawnCover() {
+    const rig = await startRemoteHost();
+    const refusal = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
+    rig.peer.refuseEveryOpen = refusal;
+    const sessions = watchSessions();
+    applySnapshot({ targetHostId: rig.hostId });
+    act(() => {
+      appHostDoorObserver(rig.hostId).refused(refusal);
+    });
+    // The fixture renders the modal with no other holder because the modal's
+    // hold is the unit under test.
+    renderHostWithRuntime(
+      rig.fixture,
+      { ...EMPTY_PRESENTATION, targetKind: "remote", canManageHost: true },
+      false,
+      GATE_OPEN,
+    );
+    const coverTitle = (): string | null =>
+      screen.queryByTestId("window-host-modal-title")?.textContent ?? null;
+    expect(coverTitle()).toBe(NOBODY_SIGNED_IN_CASE.coverTitle);
+    // The hold builds its client inside the render's effects, and starts its
+    // session there.
+    expect(sessions.startedCount()).toBe(1);
+    await rig.reached(rig.lost.nth(1));
+    return { ...rig, sessions, coverTitle };
+  }
+
+  it("the window's cover holds its computer's session while it is drawn", async () => {
+    const { peer, dialed, lost, admitted, reached, sessions, coverTitle } =
+      await startDrawnCover();
+
+    // Each rung dials once inside its jitter window, past the linger, from
+    // the one session.
+    let loss = 1;
+    for (
+      let waitedMs = 0;
+      waitedMs < REMOTE_SESSION_LINGER_MS + 30_000;
+      loss += 1
+    ) {
+      await reached(lost.nth(loss));
+      const rungMs = Math.min(1_000 * 2 ** (loss - 1), 30_000);
+      expect(dialed.count()).toBe(loss);
+      await advance(rungMs / 2 - 1);
+      expect(dialed.count()).toBe(loss);
+      await advance(rungMs / 2 + 1);
+      expect(sessions.closed).not.toHaveBeenCalled();
+      await reached(dialed.nth(loss + 1));
+      expect(coverTitle()).toBe(NOBODY_SIGNED_IN_CASE.coverTitle);
+      waitedMs += rungMs;
+    }
+
+    await reached(lost.nth(loss));
+    peer.refuseEveryOpen = null;
+    await advance(Math.min(1_000 * 2 ** (loss - 1), 30_000));
+    await reached(admitted.nth(1));
+
+    expect(screen.queryByText(NOBODY_SIGNED_IN_CASE.coverTitle)).toBeNull();
+    expect(sessions.startedCount()).toBe(1);
+    expect(sessions.closed).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "the sign-out question opens over it",
+    "the modal unmounts",
+  ] as const)(
+    "the window's cover lets its computer's session go when %s, and the session closes after its linger with no dial after",
+    async (release) => {
+      const { hostId, dialed, sessions } = await startDrawnCover();
+
+      if (release === "the sign-out question opens over it") {
+        act(() => {
+          useSignOutConfirmStore.getState().setOpen(true);
+        });
+        expect(screen.queryByText(NOBODY_SIGNED_IN_CASE.coverTitle)).toBeNull();
+        expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
+      } else {
+        cleanup();
+      }
+      await advance(REMOTE_SESSION_LINGER_MS - 1);
+      expect(sessions.closed).not.toHaveBeenCalled();
+      await advance(1);
+      expect(sessions.closed).toHaveBeenCalledTimes(1);
+
+      const dialsAtClose = dialed.count();
+      await advance(4 * 30_000);
+      expect(dialed.count()).toBe(dialsAtClose);
+    },
+  );
+
+  // A negative control: the window's own stream keeps this session whether
+  // or not the hold is there; what it pins is that the hold adds no second.
+  it("control: a hold mounted over the session the window's own stream already dials builds no second session", async () => {
     const sessions = watchSessions();
     const { hostId, fixture, dialed, lost, reached } =
       await startRemoteTileStream([remoteDoorRefusal(NOBODY_SIGNED_IN_CASE)]);
@@ -1488,20 +1692,19 @@ describe("<WindowHostModalHost />", () => {
     expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
     expect(sessions.startedCount()).toBe(1);
 
+    // The hold builds its client inside the render's effects, and a session
+    // it built would have started there.
     render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-    });
 
     expect(sessions.startedCount()).toBe(1);
     expect(dialed.count()).toBe(1);
   });
 
-  it.each(["never built", "closed after its linger"] as const)(
-    "makes one attempt on a computer refused for good when Try again is pressed, with its session %s",
+  it.each([
+    "never built",
+    "closed for good, inside its kept refusal's time",
+  ] as const)(
+    "a press makes sure an attempt is under way now: it starts one unless one is already in flight; on a computer refused for good with its session %s, it puts one OPEN on the wire",
     async (history) => {
       const { hostId, peer, fixture, dialed, until } = await startRemoteHost();
       const refusal = remoteDoorRefusal(HOST_CLAIMED_CASE);
@@ -1513,23 +1716,33 @@ describe("<WindowHostModalHost />", () => {
           ([method]) => method === "environment.status",
         ).length;
       const binding = bindingOver(fixture, messenger);
-      const hook = renderReadRefusal(fixture, binding, hostId);
+      const { hook, statusFetch } = renderReadRefusal(fixture, binding, hostId);
 
       if (history === "never built") {
         act(() => {
           appHostDoorObserver(hostId).refused(refusal);
         });
       } else {
-        void binding.hostClient
+        // The first read's refusal ends the session for good and leaves the
+        // messenger keeping it; the press below comes well inside that time.
+        const first = binding.hostClient
           .createRequesterForHostId(hostId)
           .requestWithSignal(
             "environment.status",
             {},
             new AbortController().signal,
           )
-          .catch(() => undefined);
-        await until(() => hostDoorStateFor(hostId)?.kind === "host-claimed");
-        await advance(REMOTE_SESSION_LINGER_MS + 1);
+          .then(
+            () => "answered",
+            () => "refused",
+          );
+        const settled: { value: string | null } = { value: null };
+        void first.then((value) => {
+          settled.value = value;
+        });
+        await until(() => settled.value !== null);
+        expect(settled.value).toBe("refused");
+        expect(hostDoorStateFor(hostId)?.kind).toBe("host-claimed");
       }
       expect(hook.result.current.refused).toBe(true);
       const dialsBefore = dialed.count();
@@ -1539,7 +1752,8 @@ describe("<WindowHostModalHost />", () => {
       act(() => {
         hook.result.current.retryStatus();
       });
-      await settle();
+      expect(statusFetch()).toBe("fetching");
+      await until(() => statusFetch() !== "fetching");
 
       expect(dialed.count() - dialsBefore).toBe(1);
       expect(peer.openCount - opensBefore).toBe(1);
@@ -1547,7 +1761,7 @@ describe("<WindowHostModalHost />", () => {
     },
   );
 
-  it("redials the session its tile holds, once and at the press, when Try again is pressed after the window's reads moved on and the linger passed", async () => {
+  it("a press makes sure an attempt is under way now: it starts one unless one is already in flight; it redials the session its tile holds at the press, after the window's reads moved on and the linger passed", async () => {
     const { hostId, peer, entry, fixture, dialed, dialedAt, lost, until } =
       await startRemoteHost();
     peer.refuseEveryOpen = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
@@ -1593,27 +1807,34 @@ describe("<WindowHostModalHost />", () => {
     }
     await until(() => lost.count() >= loss || closedSession());
 
-    const statusRead = vi.fn(() => new Promise<never>(() => undefined));
-    const binding = bindingOver(
+    // The read goes through a runtime messenger as the app builds it, so a
+    // second session, or a refusal before any OPEN, would show.
+    const messenger = windowMessenger(fixture);
+    const requested = vi.spyOn(messenger, "request");
+    const statusReads = (): number =>
+      requested.mock.calls.filter(([method]) => method === "environment.status")
+        .length;
+    const { hook } = renderReadRefusal(
       fixture,
-      new MockHostMessenger<HostRpcRegistry>({
-        registry: hostRpcRegistry,
-        requestId: () => "try-again",
-        handlers: { "environment.status": statusRead },
-      }),
+      bindingOver(fixture, messenger),
+      hostId,
     );
-    const hook = renderReadRefusal(fixture, binding, hostId);
     const dialsBefore = dialed.count();
+    const opensBefore = peer.openCount;
+    const lostBefore = lost.count();
     const pressedAt = Date.now();
     act(() => {
       hook.result.current.retryStatus();
     });
-    await settle();
+    // Only a woken session dials before its rung; without a wake nothing
+    // would dial on this instant, so the wait below is entered only after one.
+    expect(redialIfWaiting).toHaveBeenCalledTimes(1);
+    await until(() => lost.count() > lostBefore);
 
     expect(dialed.count() - dialsBefore).toBe(1);
     expect(dialedAt[dialsBefore]).toBe(pressedAt);
-    expect(redialIfWaiting).toHaveBeenCalledTimes(1);
-    expect(statusRead).toHaveBeenCalledTimes(1);
+    expect(peer.openCount - opensBefore).toBe(1);
+    expect(statusReads()).toBe(1);
     expect(sessions.startedCount()).toBe(1);
     expect(sessions.closed).not.toHaveBeenCalled();
   });
@@ -1634,17 +1855,7 @@ describe("<WindowHostModalHost />", () => {
    * ends the connection it admitted at its recheck, refuses the next three
    * opens, then admits one. Nobody presses anything.
    */
-  it.each([
-    HOST_CLAIMED_CASE,
-    {
-      doorReason: "membership_removed",
-      code: "TEAM_MEMBERSHIP_REQUIRED",
-      retryable: false,
-      state: "membership-removed",
-      coverTitle: "You no longer have access to this team's computer",
-      coverLine: "Work you started continues for the team.",
-    },
-  ] as const)(
+  it.each([HOST_CLAIMED_CASE, MEMBERSHIP_REMOVED_CASE] as const)(
     "rebuilds a remote stream ended by $doorReason at once, then after 1s, 2s and 4s, and drops the state when an open is admitted",
     async (testCase) => {
       const refusal = remoteDoorRefusal(testCase);
