@@ -1401,6 +1401,43 @@ describe("the defaults that changed for a new install only", () => {
     expect(storedLayoutVersion()).toBe(10);
   });
 
+  it("keeps the Agents and Artifacts stack a version-9 record moved below Terminals, as Bots on Artifacts", async () => {
+    const rest = EARLIER_RAIL.filter(
+      (entry) =>
+        entry.kind === "panel" &&
+        entry.id !== "railAgents" &&
+        entry.id !== "railArtifacts" &&
+        entry.id !== "railTerminals",
+    );
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: v8Arrangement({
+          rail: [
+            { kind: "panel", id: "railTerminals" },
+            { kind: "panel", id: "railAgents" },
+            { kind: "stack", id: AGENTS_ARTIFACTS_STACK_ID },
+            { kind: "panel", id: "railArtifacts" },
+            ...rest,
+          ],
+        }),
+      },
+      9,
+    );
+
+    const { state } = await relaunchStore();
+
+    expect(railStacks(state().arrangement.rail)).toEqual([
+      { kind: "stack", id: AGENTS_ARTIFACTS_STACK_ID },
+    ]);
+    expect(everyRailPanelId(state().arrangement.rail).slice(0, 3)).toEqual([
+      "terminals",
+      "chats",
+      "artifacts",
+    ]);
+  });
+
   it.each([7, 8])(
     "keeps File Tree hidden when a version-%i record's overrides hid it",
     async (version) => {
