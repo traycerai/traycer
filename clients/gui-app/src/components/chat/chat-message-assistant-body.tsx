@@ -641,13 +641,17 @@ function CourierTextItem({
     );
   return (
     <>
-      <ChatBlockNavigationAnchor blockId={id}>
-        {mine ? (
-          <CourierPersonLine>{text}</CourierPersonLine>
-        ) : (
+      {mine ? (
+        <CourierPersonLine>
+          <ChatBlockNavigationAnchor blockId={id}>
+            {text}
+          </ChatBlockNavigationAnchor>
+        </CourierPersonLine>
+      ) : (
+        <ChatBlockNavigationAnchor blockId={id}>
           <CourierBotBubble actions={actions}>{text}</CourierBotBubble>
-        )}
-      </ChatBlockNavigationAnchor>
+        </ChatBlockNavigationAnchor>
+      )}
       {mine || scope === null ? null : (
         <CourierThreadChip
           scope={scope}
