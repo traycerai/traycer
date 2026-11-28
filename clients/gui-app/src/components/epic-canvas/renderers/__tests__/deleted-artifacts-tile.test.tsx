@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -22,6 +22,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
+import { createAppQueryClient } from "@/lib/query-client";
 
 const state = vi.hoisted(() => ({
   entries: [] as DeletedArtifactEntry[],
@@ -35,11 +36,16 @@ const state = vi.hoisted(() => ({
   reads: new Map<string, DeletedArtifactsReadResponse>(),
   reach: new Map<string, EpicReadArtifactObjectResponse>(),
   failingMethod: null as string | null,
+  /** Sends `epic.deletedArtifacts.read` through the real hook and its cache. */
+  cachedReads: false,
+  /** Every read the real hook sent the host. */
+  sentReads: [] as unknown[],
   queryCalls: [] as Array<{
     readonly method: string;
     readonly params: Record<string, unknown>;
     readonly cacheKeyIdentity: ReadonlyArray<string> | undefined;
     readonly enabled: boolean;
+    readonly poll: boolean | undefined;
   }>,
   refetchCalls: [] as string[],
   /** Every revive the host was sent, each answered only when a test says so. */
@@ -52,6 +58,14 @@ const state = vi.hoisted(() => ({
 
 const hostClient = vi.hoisted(() => ({
   getActiveHostId: () => "host-a",
+  getRequestContextUserId: () => "user-a",
+  requestWithSignal: (
+    _method: string,
+    params: { readonly artifactId: string },
+  ) => {
+    state.sentReads.push(params);
+    return Promise.resolve(state.reads.get(params.artifactId));
+  },
   request: (method: string, params: unknown) =>
     new Promise<never>((_resolve, reject) => {
       state.revives.push({ method, params, reject });
@@ -107,13 +121,18 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => state.permissionRole,
 }));
 
-vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
-  useHostQuery: (args: {
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  const cachedHostQuery = actual.useHostQuery;
+  const fakeHostQuery = (args: {
     readonly method: string;
     readonly params: Record<string, unknown>;
     readonly cacheKeyIdentity: ReadonlyArray<string> | undefined;
-    readonly options: { readonly enabled?: boolean } | null;
+    readonly options: {
+      readonly enabled?: boolean;
+      readonly poll?: boolean;
+    } | null;
   }) => {
     const enabled = args.options?.enabled ?? true;
     state.queryCalls.push({
@@ -121,6 +140,7 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
       params: args.params,
       cacheKeyIdentity: args.cacheKeyIdentity,
       enabled,
+      poll: args.options?.poll,
     });
     if (
       args.method === "epic.deletedArtifacts.read" ||
@@ -157,8 +177,22 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
       isError: enabled && state.previewError,
       refetch: () => state.refetchCalls.push(args.method),
     };
-  },
-}));
+  };
+  return {
+    ...actual,
+    useHostQuery: (
+      args: Parameters<typeof actual.useHostQuery>[0] &
+        Parameters<typeof fakeHostQuery>[0],
+    ) => {
+      // A call site names one method and a test never flips `cachedReads`
+      // once rendered, so each site runs the same hooks on every render.
+      const fake = fakeHostQuery(args);
+      return state.cachedReads && args.method === "epic.deletedArtifacts.read"
+        ? cachedHostQuery(args)
+        : fake;
+    },
+  };
+});
 
 import { DeletedArtifactsTile } from "../deleted-artifacts-tile";
 import { installHostUpdateGestureDirectory } from "@/hooks/host/__tests__/host-update-gesture-directory";
@@ -181,6 +215,11 @@ const HTML_MANIFEST = {
     "pages/report.html": {
       sha256: PAGE_SHA,
       byteLength: 64,
+      mediaType: "text/html",
+    },
+    "pages/summary.html": {
+      sha256: "f".repeat(64),
+      byteLength: 32,
       mediaType: "text/html",
     },
   },
@@ -229,6 +268,12 @@ function reviveFailure(message: string): HostRpcError {
   });
 }
 
+/** The HTML frame's props when it opens `entryPath`. */
+function framePage(entryPath: string): unknown {
+  const source: unknown = expect.objectContaining({ entryPath });
+  return expect.objectContaining({ source });
+}
+
 function negotiateKindAwareHost(): void {
   recordNegotiatedHostManifest("host-a", {
     "epic.deletedArtifacts.list": { major: 1, minor: 1 },
@@ -264,14 +309,14 @@ function restoreButton(title: string): HTMLElement {
   });
 }
 
-let queryClient = new QueryClient();
+let queryClient = createAppQueryClient();
 
-function renderTile(): {
+function renderTile(epicId: string): {
   readonly unmount: () => void;
   /** Renders again, picking up the list the host now answers with. */
   readonly refresh: () => void;
 } {
-  const node = makeDeletedArtifactsTileRef(EPIC_ID, "host-a");
+  const node = makeDeletedArtifactsTileRef(epicId, "host-a");
   const tree = () => (
     <QueryClientProvider client={queryClient}>
       <DeletedArtifactsTile node={node} />
@@ -323,7 +368,9 @@ describe("<DeletedArtifactsTile />", () => {
     state.reach = new Map();
     state.failingMethod = null;
     state.revives = [];
-    queryClient = new QueryClient();
+    queryClient = createAppQueryClient();
+    state.cachedReads = false;
+    state.sentReads = [];
     state.entries = [];
     state.blobs = new Map();
     state.loading = false;
@@ -351,7 +398,7 @@ describe("<DeletedArtifactsTile />", () => {
     );
 
     try {
-      renderTile();
+      renderTile(EPIC_ID);
       const retry = screen.getByRole("button", { name: "Retry" });
 
       await liveDirectory.refreshVersions("1.5.4", "9.9.9");
@@ -372,20 +419,16 @@ describe("<DeletedArtifactsTile />", () => {
   });
 
   it("renders an epic-scoped empty state", () => {
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(screen.getByText("No deleted artifacts")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Restore artifacts retained in this epic's version history.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("Restore deleted artifacts.")).toBeTruthy();
   });
 
   it("does not call unsupported recovery methods for a persisted tile", () => {
     state.available = false;
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(
       screen.getByText("Deleted artifacts aren't available on this host."),
@@ -405,7 +448,7 @@ describe("<DeletedArtifactsTile />", () => {
         unrestorable: null,
       },
     ];
-    renderTile();
+    renderTile(EPIC_ID);
 
     await pressRestore("Recovered plan");
 
@@ -430,7 +473,7 @@ describe("<DeletedArtifactsTile />", () => {
       },
     ];
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     const restore = screen.getByRole("button", { name: "Restore artifact" });
     expect(restore.hasAttribute("disabled")).toBe(true);
@@ -459,7 +502,7 @@ describe("<DeletedArtifactsTile />", () => {
         unrestorable: "missing_blob",
       },
     ];
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(
       screen.getByText(
@@ -502,7 +545,7 @@ describe("<DeletedArtifactsTile />", () => {
       ["observation-b", "# Second saved body"],
     ]);
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(
       screen.getByRole("heading", { name: "First saved body" }),
@@ -535,7 +578,7 @@ describe("<DeletedArtifactsTile />", () => {
       objectEntry("artifact-canvas", "Board", "canvas"),
     ];
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     for (const title of ["Page", "Upload", "Board"]) {
       expect(
@@ -566,7 +609,7 @@ describe("<DeletedArtifactsTile />", () => {
       [PAGE_SHA, { kind: "downloading", receivedBytes: 0, totalBytes: 64 }],
     ]);
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(artifactIdsRead()).toEqual(["artifact-html"]);
     expect(callsTo("epic.deletedArtifacts.read")[0]?.params).toEqual({
@@ -582,6 +625,7 @@ describe("<DeletedArtifactsTile />", () => {
       },
       cacheKeyIdentity: ["deleted-artifact-preview"],
       enabled: true,
+      poll: false,
     });
     expect(screen.getByTestId("html-viewer")).toBeTruthy();
     expect(viewers.html).toHaveBeenLastCalledWith({
@@ -621,13 +665,14 @@ describe("<DeletedArtifactsTile />", () => {
       ],
     ]);
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(callsTo("epic.readArtifactObject")[0]).toEqual({
       method: "epic.readArtifactObject",
       params: { epicId: EPIC_ID, sha256: FILE_SHA, want: { kind: "url" } },
       cacheKeyIdentity: ["deleted-artifact-preview"],
       enabled: true,
+      poll: false,
     });
     expect(screen.getByTestId("file-viewer")).toBeTruthy();
     expect(viewers.file).toHaveBeenLastCalledWith({
@@ -691,7 +736,7 @@ describe("<DeletedArtifactsTile />", () => {
       ]);
     }
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(screen.getByText(NO_SAVED_COPY)).toBeTruthy();
     expect(viewers.html).not.toHaveBeenCalled();
@@ -704,7 +749,7 @@ describe("<DeletedArtifactsTile />", () => {
     });
     state.entries = [objectEntry("artifact-file", "Upload", "file")];
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(screen.getByText(NO_SAVED_COPY)).toBeTruthy();
     expect(callsTo("epic.deletedArtifacts.read")).toEqual([]);
@@ -738,7 +783,7 @@ describe("<DeletedArtifactsTile />", () => {
       state.reach = new Map([[FILE_SHA, scenario.answer]]);
     }
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(screen.getByText("Couldn't load this preview.")).toBeTruthy();
     expect(screen.queryByText(NO_SAVED_COPY)).toBeNull();
@@ -751,7 +796,7 @@ describe("<DeletedArtifactsTile />", () => {
     negotiateKindAwareHost();
     state.entries = [objectEntry("artifact-canvas", "Board", "canvas")];
 
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(screen.getByText("Canvases can't be previewed.")).toBeTruthy();
     expect(screen.queryByText("Latest saved version")).toBeNull();
@@ -761,34 +806,59 @@ describe("<DeletedArtifactsTile />", () => {
 
   it.each([
     {
-      message: "Artifact restore precondition failed: missing-blob",
-      copy: "Cannot restore: the saved artifact body is missing.",
-      retryable: false,
-    },
-    {
       message: "Artifact restore precondition failed: missing-scalars",
       copy: "Cannot restore: the artifact's title, kind, or tree position is missing.",
-      retryable: false,
+      final: true,
+    },
+    {
+      message: "Artifact restore precondition failed: kind-mismatch",
+      copy: "Cannot restore this artifact.",
+      final: true,
     },
     {
       message: "Artifact restore precondition failed: artifact-already-live",
       copy: "This artifact has already been restored.",
-      retryable: false,
+      final: true,
     },
     {
       message: "Artifact restore precondition failed: artifact-not-deleted",
       copy: "This artifact has already been restored.",
-      retryable: false,
+      final: true,
+    },
+    {
+      message: "Artifact restore precondition failed: missing-blob",
+      copy: "Cannot restore: the saved artifact body is missing.",
+      final: false,
     },
     {
       message: "Artifact restore precondition failed: something-newer",
-      copy: "Cannot restore this artifact.",
-      retryable: false,
+      copy: "Couldn't restore this artifact.",
+      final: false,
     },
     {
-      message: "Artifact revive could not complete now: missing-blob",
+      message: "Artifact restore precondition failed: target-not-found",
+      copy: "Couldn't restore this artifact.",
+      final: false,
+    },
+    {
+      message: "Artifact restore precondition failed: artifact-not-live",
+      copy: "Couldn't restore this artifact.",
+      final: false,
+    },
+    {
+      message: "Artifact restore precondition failed: body-unavailable",
+      copy: "Couldn't restore this artifact.",
+      final: false,
+    },
+    {
+      message: "Artifact restore precondition failed: missing-images",
+      copy: "Couldn't restore this artifact.",
+      final: false,
+    },
+    {
+      message: "Artifact revive could not complete now: no-credential",
       copy: "Couldn't restore this artifact right now. Try again.",
-      retryable: true,
+      final: false,
     },
   ])("words the refusal '$message' beside its entry", async (refusal) => {
     negotiateKindAwareHost();
@@ -796,13 +866,13 @@ describe("<DeletedArtifactsTile />", () => {
       objectEntry("artifact-html", "Page", "html"),
       objectEntry("artifact-file", "Upload", "file"),
     ];
-    renderTile();
+    renderTile(EPIC_ID);
 
     await failRevive(await pressRestore("Page"), refusal.message);
 
     await waitFor(() => expect(rowStatus("Page")).toBe(refusal.copy));
     expect(rowStatus("Upload")).toBeNull();
-    expect(isDisabled("Page")).toBe(!refusal.retryable);
+    expect(isDisabled("Page")).toBe(refusal.final);
     expect(isDisabled("Upload")).toBe(false);
     expect(screen.queryByText(refusal.message)).toBeNull();
     expect(toast).not.toHaveBeenCalled();
@@ -815,10 +885,10 @@ describe("<DeletedArtifactsTile />", () => {
       objectEntry("artifact-html", "Page", "html"),
       objectEntry("artifact-file", "Upload", "file"),
     ];
-    renderTile();
+    renderTile(EPIC_ID);
     await failRevive(
       await pressRestore("Page"),
-      "Artifact restore precondition failed: missing-blob",
+      "Artifact restore precondition failed: missing-scalars",
     );
     await waitFor(() => expect(rowStatus("Page")).not.toBeNull());
 
@@ -834,7 +904,7 @@ describe("<DeletedArtifactsTile />", () => {
     );
     expect(isDisabled("Upload")).toBe(false);
     expect(rowStatus("Page")).toBe(
-      "Cannot restore: the saved artifact body is missing.",
+      "Cannot restore: the artifact's title, kind, or tree position is missing.",
     );
     expect(isDisabled("Page")).toBe(true);
 
@@ -848,7 +918,7 @@ describe("<DeletedArtifactsTile />", () => {
     negotiateKindAwareHost();
     const refused = objectEntry("artifact-file", "Upload", "file");
     state.entries = [refused];
-    const tile = renderTile();
+    const tile = renderTile(EPIC_ID);
     await failRevive(
       await pressRestore("Upload"),
       "Artifact restore precondition failed: artifact-already-live",
@@ -877,7 +947,7 @@ describe("<DeletedArtifactsTile />", () => {
       objectEntry("artifact-html", "Page", "html"),
       objectEntry("artifact-file", "Upload", "file"),
     ];
-    renderTile();
+    renderTile(EPIC_ID);
     await pressRestore("Page");
     await waitFor(() => expect(isDisabled("Page")).toBe(true));
 
@@ -892,34 +962,106 @@ describe("<DeletedArtifactsTile />", () => {
   });
 
   it.each([
-    { message: "the disk is full", toasts: [RESTORE_FAILED_COPY] },
     {
+      name: "words a refusal as its row would once the tile closed",
+      stillOpen: null,
+      message: "Artifact restore precondition failed: missing-blob",
+      toasts: ["Cannot restore: the saved artifact body is missing."],
+    },
+    {
+      name: "words a refusal while only another task's tile is open",
+      stillOpen: "epic-b",
+      message: "Artifact restore precondition failed: missing-blob",
+      toasts: ["Cannot restore: the saved artifact body is missing."],
+    },
+    {
+      name: "leaves a refusal to a second tile of the task still open",
+      stillOpen: EPIC_ID,
       message: "Artifact restore precondition failed: missing-blob",
       toasts: [],
     },
-  ])(
-    "toasts only a non-refusal when '$message' arrives after the tile closed",
-    async (failure) => {
-      negotiateKindAwareHost();
-      state.entries = [objectEntry("artifact-file", "Upload", "file")];
-      const tile = renderTile();
-      const sent = await pressRestore("Upload");
-      tile.unmount();
-
-      await failRevive(sent, failure.message);
-
-      expect(toast.error.mock.calls.map((call): unknown => call[0])).toEqual(
-        failure.toasts,
-      );
+    {
+      name: "reports any other failure once the tile closed",
+      stillOpen: null,
+      message: "the disk is full",
+      toasts: [RESTORE_FAILED_COPY],
     },
-  );
+    {
+      name: "reports any other failure with a tile open",
+      stillOpen: EPIC_ID,
+      message: "the disk is full",
+      toasts: [RESTORE_FAILED_COPY],
+    },
+  ])("$name", async (scenario) => {
+    negotiateKindAwareHost();
+    state.entries = [objectEntry("artifact-file", "Upload", "file")];
+    const pressed = renderTile(EPIC_ID);
+    const sent = await pressRestore("Upload");
+    if (scenario.stillOpen !== null) renderTile(scenario.stillOpen);
+    pressed.unmount();
+
+    await failRevive(sent, scenario.message);
+
+    expect(toast.error.mock.calls.map((call): unknown => call[0])).toEqual(
+      scenario.toasts,
+    );
+  });
+
+  it("previews a later deletion of the same artifact from a new read", async () => {
+    negotiateKindAwareHost();
+    state.cachedReads = true;
+    const first = objectEntry("artifact-html", "Page", "html");
+    state.entries = [first];
+    state.reads = new Map([["artifact-html", HTML_READ]]);
+    const bytes: EpicReadArtifactObjectResponse = {
+      kind: "downloading",
+      receivedBytes: 0,
+      totalBytes: 64,
+    };
+    state.reach = new Map([
+      [PAGE_SHA, bytes],
+      [HTML_MANIFEST.files["pages/summary.html"].sha256, bytes],
+    ]);
+    const tile = renderTile(EPIC_ID);
+    await waitFor(() =>
+      expect(viewers.html).toHaveBeenLastCalledWith(
+        framePage("pages/report.html"),
+      ),
+    );
+
+    // Restored, changed and deleted again, inside the read's stale time.
+    state.reads = new Map([
+      [
+        "artifact-html",
+        {
+          kind: "html",
+          version: {
+            manifest: HTML_MANIFEST,
+            entryPath: "pages/summary.html",
+          },
+        },
+      ],
+    ]);
+    state.entries = [{ ...first, deletedAt: first.deletedAt + 1 }];
+    tile.refresh();
+
+    await waitFor(() =>
+      expect(viewers.html).toHaveBeenLastCalledWith(
+        framePage("pages/summary.html"),
+      ),
+    );
+    expect(state.sentReads).toHaveLength(2);
+    expect(
+      callsTo("epic.deletedArtifacts.read").at(-1)?.cacheKeyIdentity,
+    ).toEqual([first.deletedAt + 1]);
+  });
 
   it("keeps a 1.0 host's object-backed rows on the version-backed behaviour", async () => {
     recordNegotiatedHostManifest("host-a", {
       "epic.deletedArtifacts.list": { major: 1, minor: 0 },
     });
     state.entries = [objectEntry("artifact-old", "Old row", undefined)];
-    renderTile();
+    renderTile(EPIC_ID);
 
     expect(within(entryRow("Old row")).getByText(/0 versions/)).toBeTruthy();
     expect(
@@ -944,7 +1086,7 @@ describe("<DeletedArtifactsTile />", () => {
       objectEntry("artifact-canvas", "Board", "canvas"),
     ];
     state.reads = new Map([["artifact-html", HTML_READ]]);
-    renderTile();
+    renderTile(EPIC_ID);
     expect(artifactIdsRead()).toEqual(["artifact-html"]);
 
     state.queryCalls = [];
@@ -977,7 +1119,7 @@ describe("<DeletedArtifactsTile />", () => {
         },
       ];
       state.blobs = new Map([["observation-a", "# Saved plan"]]);
-      renderTile();
+      renderTile(EPIC_ID);
 
       expect(within(entryRow("Plan")).getByText(/3 versions/)).toBeTruthy();
       expect(screen.getByRole("heading", { name: "Saved plan" })).toBeTruthy();
