@@ -12,10 +12,9 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
-import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
+import { retryHostStatusRead } from "@/components/host/retry-host-status-read";
 import { useHostBinding } from "@/lib/host";
 
 export interface HostReadRefusal {
@@ -70,15 +69,7 @@ export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
   const binding = useHostBinding();
   const retryStatus = useCallback(() => {
     if (hostId === null) return;
-    redialHostForRetry(hostId);
-    // Started here, not refetched: a demoted row's own read is disabled, and a
-    // refetch skips a disabled query, so the press would reach nothing.
-    void queryClient
-      .fetchQuery({
-        ...environmentStatusQueryOptions(binding, hostId, true),
-        staleTime: 0,
-      })
-      .catch(() => undefined);
+    retryHostStatusRead(queryClient, binding, hostId);
   }, [queryClient, hostId, binding]);
   return {
     refused: doorRefused || statusFailed,

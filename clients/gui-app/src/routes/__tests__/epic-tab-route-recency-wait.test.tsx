@@ -167,10 +167,6 @@ vi.mock("@/providers/claimed-computer-notifier", () => ({
 vi.mock("@/components/layout/dialogs/window-host-modal-host", () => ({
   WindowHostModalHost: () => null,
 }));
-// This harness has no QueryClientProvider, so the door-clear status read is stubbed.
-vi.mock("@/components/host/door-clear-status-read", () => ({
-  DoorClearStatusRead: () => null,
-}));
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({ tasks: [] }),

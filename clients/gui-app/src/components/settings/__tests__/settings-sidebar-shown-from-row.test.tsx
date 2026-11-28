@@ -1131,7 +1131,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(fetches()).toBe(1);
   });
 
-  it("starts no status read when Settings' host page and a second scope surface open over X's stored error with no clear, across the page's remounts", async () => {
+  it("starts no status read when Settings' host page and a second scope surface open over X's stored error with no clear, across an unmount and a remount of the page", async () => {
     publishXLease(hostLeaseFixture("host-x", null));
     const queryClient = newQueryClient();
     makeClientsWithSentinel();
@@ -1139,13 +1139,18 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     mountDoorClearStatusRead(queryClient);
     const fetches = recordStatusFetches(queryClient, X.hostId);
     act(() => carryViewedHostIntoSettingsScope(X.hostId));
+    harness.showPanel = true;
 
-    renderShownPanel(queryClient);
+    const page = renderPage(queryClient);
     render(
       <QueryClientProvider client={queryClient}>
         <SecondScopeSurface />
       </QueryClientProvider>,
     );
+    expect(fetches()).toBe(0);
+    expect(shownFromRow()).toBe("row");
+    page.unmount();
+    renderPage(queryClient);
     await sentinelClearRead(queryClient);
 
     expect(fetches()).toBe(0);
@@ -1196,6 +1201,123 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       appHostDoorObserver(X.hostId).refused(MEMBERSHIP_REMOVED_REFUSAL);
     });
     expect(hostDoorStateFor(X.hostId)?.kind).toBe("membership-removed");
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+  });
+
+  it("reads X's status again after an admission that lands while a status read sent before it is in flight, and leaves the row view on the new read's answer", async () => {
+    const queryClient = newQueryClient();
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    mountDoorClearStatusRead(queryClient);
+    await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
+    const before = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = before;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    expect(shownFromRow()).toBe("row");
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = answer;
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    // The read that decides the page is one sent after the admission.
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(3));
+    act(() => {
+      before.reject(lostConnection());
+    });
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    act(() => {
+      answer.resolve(environmentStatusFixture({}));
+    });
+
+    await waitFor(() =>
+      expect(xStatusState(queryClient)?.status).toBe("success"),
+    );
+    expect(shownFromRow()).toBe("placed");
+    expect(harness.statusCalls["host-x"]).toBe(3);
+  });
+
+  it("reads X's status again after an admission that lands while X's first status read is still pending, and leaves the row view on the new read's answer", async () => {
+    const queryClient = newQueryClient();
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.observeStatus = false;
+    mountDoorClearStatusRead(queryClient);
+    act(() => {
+      carryViewedHostIntoSettingsScope(X.hostId);
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const first = await pressTryAgainOnDemotedX(queryClient);
+    expect(xStatusState(queryClient)?.status).toBe("pending");
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = answer;
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    // The read that decides the page is one sent after the admission.
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
+    act(() => {
+      first.reject(lostConnection());
+    });
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    act(() => {
+      answer.resolve(environmentStatusFixture({}));
+    });
+
+    await waitFor(() =>
+      expect(xStatusState(queryClient)?.status).toBe("success"),
+    );
+    expect(shownFromRow()).toBe("placed");
+    expect(harness.statusCalls["host-x"]).toBe(2);
+  });
+
+  it("starts no status read when X is refused again after an admission and before the admission's notice runs", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    await seedStatusError(queryClient);
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      const release = appHostDoorObserver(X.hostId).admitted();
+      release();
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    expect(hostDoorStateFor(X.hostId)?.kind).toBe("nobody-signed-in");
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+  });
+
+  it("starts no status read when an admission clears X's keys-unavailable state over its stored status error", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    await seedStatusError(queryClient);
+    act(() => {
+      appHostDoorObserver(X.hostId).refused({
+        ...HOST_CLAIMED_REFUSAL,
+        doorReason: "keys_unavailable",
+      });
+    });
+    expect(hostDoorStateFor(X.hostId)?.kind).toBe("keys-unavailable");
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    expect(hostDoorStateFor(X.hostId)).toBeNull();
     await sentinelClearRead(queryClient);
 
     expect(fetches()).toBe(0);

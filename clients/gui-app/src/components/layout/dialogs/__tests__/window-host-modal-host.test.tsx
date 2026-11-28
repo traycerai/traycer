@@ -116,6 +116,8 @@ import { useHostReadRefusal } from "@/components/settings/host-scope/use-host-re
 import { RemoteSession } from "@traycer/protocol/host-transport/remote/session";
 import type { HostDoorStateKind } from "@traycer-clients/shared/host-transport/host-door-state";
 import { appLogger } from "@/lib/logger";
+import { DoorClearStatusRead } from "@/components/host/door-clear-status-read";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { queryKeys } from "@/lib/query-keys";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -1837,6 +1839,53 @@ describe("<WindowHostModalHost />", () => {
     expect(statusReads()).toBe(1);
     expect(sessions.startedCount()).toBe(1);
     expect(sessions.closed).not.toHaveBeenCalled();
+  });
+
+  it("puts a computer's status read back on the wire when an admission clears its host-claimed state inside the messenger's kept refusal", async () => {
+    const { hostId, peer, fixture, until } = await startRemoteHost();
+    peer.refuseEveryOpen = remoteDoorRefusal(HOST_CLAIMED_CASE);
+    const binding = bindingOver(fixture, windowMessenger(fixture));
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={fixture.runnerHost}>
+          <HostRuntimeContext.Provider value={binding}>
+            <DoorClearStatusRead />
+          </HostRuntimeContext.Provider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    const options = environmentStatusQueryOptions(binding, hostId, true);
+    const statusOf = () => queryClient.getQueryState(options.queryKey);
+    // The first read is refused for good: the messenger keeps that refusal,
+    // and the door says host-claimed.
+    void queryClient
+      .fetchQuery({ ...options, retry: false })
+      .catch(() => undefined);
+    await until(() => statusOf()?.status === "error");
+    expect(hostDoorStateFor(hostId)?.kind).toBe("host-claimed");
+    peer.refuseEveryOpen = null;
+    const opensBefore = peer.openCount;
+    const failuresBefore = statusOf()?.errorUpdateCount ?? 0;
+    const fetchesStarted = { count: 0 };
+    onTestFinished(
+      queryClient.getQueryCache().subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "fetch")
+          fetchesStarted.count += 1;
+      }),
+    );
+
+    // Well inside the kept refusal's time: the clock has not moved.
+    act(() => {
+      onTestFinished(appHostDoorObserver(hostId).admitted());
+    });
+    await until(() => fetchesStarted.count >= 1);
+    await until(() => statusOf()?.fetchStatus === "idle");
+
+    // This peer's manifest has no environment.status, so the read ends there,
+    // after its OPEN was admitted; a kept refusal would end it with none.
+    expect(peer.openCount - opensBefore).toBe(1);
+    expect(statusOf()?.errorUpdateCount).toBe(failuresBefore + 1);
   });
 
   it("lists the nobody-signed-in capability on the open a tile's remote stream sends", async () => {

@@ -39,8 +39,10 @@ const admittedClearListeners = new Set<(hostId: string) => void>();
 
 /**
  * Calls `listener` with a host id after an admitted open of that host removed
- * its door state. A sign-out's clear, and a state the open leaves standing,
- * never call it.
+ * a door state that refuses for good (it blocks and offers no Retry), while
+ * the host still has no door state when the call runs. A sign-out's clear, a
+ * renewal's, a backoff state's and a state the open leaves standing never
+ * call it.
  */
 export function subscribeDoorStateClearedByAdmission(
   listener: (hostId: string) => void,
@@ -61,10 +63,16 @@ function admit(instance: HostInstance): DoorAdmissionRelease {
     HOST_DOOR_STATE_POLICY[state.kind].clears !== "renewal-succeeded"
   ) {
     clearHostDoorState(hostId);
-    // After the transport's admission returns: a listener may send on this host.
-    queueMicrotask(() => {
-      for (const listener of admittedClearListeners) listener(hostId);
-    });
+    const policy = HOST_DOOR_STATE_POLICY[state.kind];
+    if (policy.blocks && policy.retry === "none") {
+      // After the transport's admission returns: a listener may send on this
+      // host. A refusal noted since then is the host's state again, and the
+      // admission that clears it next tells the listeners.
+      queueMicrotask(() => {
+        if (hostDoorStateFor(hostId) !== null) return;
+        for (const listener of admittedClearListeners) listener(hostId);
+      });
+    }
   }
   let released = false;
   return () => {
