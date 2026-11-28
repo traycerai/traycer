@@ -39,14 +39,11 @@ describe("useManagedCommandOutputSession", () => {
     );
 
     const view = renderHook(() =>
-      useManagedCommandOutputSession(
-        {
-          target: { kind: "epic", epicId: "epic-1" },
-          commandId: "command-1",
-          hostId: "sbx-host",
-        },
-        null,
-      ),
+      useManagedCommandOutputSession({
+        epicId: "epic-1",
+        commandId: "command-1",
+        hostId: "sbx-host",
+      }),
     );
 
     expect(opened).toHaveBeenCalledTimes(1);
