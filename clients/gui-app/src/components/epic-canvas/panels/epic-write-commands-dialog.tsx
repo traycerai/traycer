@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,8 +12,8 @@ import {
   describeEpicWriteCommandIntent,
   presentEpicWriteCommand,
   type EpicWriteCommandStage,
+  type EpicWriteCommandRow,
 } from "@/lib/epic-write-command-copy";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { cn } from "@/lib/utils";
 
 export interface EpicWriteCommandsDialogProps {
@@ -105,7 +104,7 @@ const STAGE_TONE: Record<EpicWriteCommandStage, string> = {
 };
 
 function WriteCommandRow(props: {
-  readonly command: CommandRecord<EpicWriteCommandIntent>;
+  readonly command: EpicWriteCommandRow;
   readonly onRetry: () => void;
   readonly onDiscard: () => void;
 }): ReactNode {
@@ -131,9 +130,11 @@ function WriteCommandRow(props: {
           {presentation.statusLabel}
         </span>
       </div>
-      <p className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
-        {presentation.detail}
-      </p>
+      {presentation.detail === null ? null : (
+        <p className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
+          {presentation.detail}
+        </p>
+      )}
       {presentation.canRetry || presentation.canDiscard ? (
         <div className="flex justify-end gap-2">
           {presentation.canRetry ? (

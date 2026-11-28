@@ -8,10 +8,12 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import {
-  HOST_UNKNOWN_OUTCOME_NOTICE,
-  toastFromHostError,
-} from "@/lib/host-error-toast";
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
@@ -31,11 +33,10 @@ import { useStore } from "zustand";
 import { useCallback } from "react";
 import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 
-export class ExpiredEpicWriteOutcomeError extends Error {
-  constructor() {
-    super(HOST_UNKNOWN_OUTCOME_NOTICE);
-    this.name = "ExpiredEpicWriteOutcomeError";
-  }
+function writeFailureDescription(error: Error): string | undefined {
+  return error instanceof PoolReplacementAbandonedWriteError
+    ? (poolReplacementWriteFailureDetail() ?? undefined)
+    : error.message;
 }
 
 interface CommandMutationCallbacks<Response, Variables> {
@@ -256,7 +257,7 @@ function useEpicDeleteArtifactCommand(
         error instanceof Error ? error : new Error(String(error));
       if (failurePresentation === "individual") {
         toast.error("Couldn't delete artifact.", {
-          description: normalized.message,
+          description: writeFailureDescription(normalized),
         });
       }
       throw normalized;
@@ -330,7 +331,7 @@ export function useEpicUpdateArtifactStatus(artifactId: string | null) {
       const normalized =
         error instanceof Error ? error : new Error(String(error));
       toast.error("Couldn't update status.", {
-        description: normalized.message,
+        description: writeFailureDescription(normalized),
       });
       throw normalized;
     }
@@ -394,7 +395,7 @@ export function useEpicRenameArtifact(
         const normalized =
           error instanceof Error ? error : new Error(String(error));
         toast.error("Couldn't rename artifact.", {
-          description: normalized.message,
+          description: writeFailureDescription(normalized),
         });
         throw normalized;
       }

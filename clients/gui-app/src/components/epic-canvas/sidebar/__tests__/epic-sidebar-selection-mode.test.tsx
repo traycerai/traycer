@@ -15,7 +15,10 @@ import {
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ExpiredEpicWriteOutcomeError } from "@/hooks/epic/use-epic-node-mutations";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
 import { domMax, LazyMotion } from "motion/react";
 import { forwardRef, type ReactElement, type ReactNode } from "react";
 import { userEvent } from "@testing-library/user-event";
@@ -3522,6 +3525,90 @@ describe("epic sidebar selection mode", () => {
     expect(isDeleted({ id: specA.id }, EPIC_ID)).toBe(true);
     expect(isDeleted({ id: specB.id }, EPIC_ID)).toBe(false);
     expect(isDeleted({ id: specC.id }, EPIC_ID)).toBe(false);
+    toastError.mockRestore();
+    toastMessage.mockRestore();
+  });
+
+  it("counts a locally abandoned selected subtree once and keeps unknown rows unconfirmed", async () => {
+    const applied = treeNode(
+      "spec-applied-replacement",
+      null,
+      "Applied",
+      "spec",
+    );
+    const abandoned = treeNode(
+      "spec-abandoned-replacement",
+      null,
+      "Abandoned",
+      "spec",
+    );
+    const abandonedChild = treeNode(
+      "ticket-abandoned-child-replacement",
+      abandoned.id,
+      "Covered child",
+      "ticket",
+    );
+    const unknown = treeNode(
+      "spec-unknown-replacement",
+      null,
+      "Unknown",
+      "spec",
+    );
+    testState.expandedIds = new Set([abandoned.id]);
+    testState.tree = {
+      rootIds: [applied.id, abandoned.id, unknown.id],
+      childrenByParent: { [abandoned.id]: [abandonedChild.id] },
+      nodeById: {
+        [applied.id]: applied,
+        [abandoned.id]: abandoned,
+        [abandonedChild.id]: abandonedChild,
+        [unknown.id]: unknown,
+      },
+    };
+    testState.records = [applied, abandoned, abandonedChild, unknown].map(
+      recordFromNode,
+    );
+    testState.activePanelId = "artifacts";
+    const toastError = vi.spyOn(toast, "error");
+    const toastMessage = vi.spyOn(toast, "message");
+    testState.deleteArtifactMutateAsync.mockImplementation(
+      (input: { readonly artifactId: string }) => {
+        if (input.artifactId === applied.id) return Promise.resolve({});
+        if (input.artifactId === unknown.id) {
+          return Promise.reject(new ExpiredEpicWriteOutcomeError());
+        }
+        return Promise.reject(new PoolReplacementAbandonedWriteError());
+      },
+    );
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(
+      screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+    );
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledTimes(3);
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't confirm all 4 selected artifacts were deleted. Check them and delete any that weren't.",
+        expect.objectContaining({
+          description: undefined,
+        }),
+      );
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastMessage).not.toHaveBeenCalled();
+    expect(testState.pruneRecoveryTiles).toHaveBeenCalledTimes(1);
+    const isDeleted = testState.pruneRecoveryTiles.mock.calls[0]?.[0] as (
+      tile: { readonly id?: string },
+      epicId: string,
+    ) => boolean;
+    expect(isDeleted({ id: applied.id }, EPIC_ID)).toBe(true);
+    expect(isDeleted({ id: abandoned.id }, EPIC_ID)).toBe(false);
+    expect(isDeleted({ id: abandonedChild.id }, EPIC_ID)).toBe(false);
+    expect(isDeleted({ id: unknown.id }, EPIC_ID)).toBe(false);
     toastError.mockRestore();
     toastMessage.mockRestore();
   });

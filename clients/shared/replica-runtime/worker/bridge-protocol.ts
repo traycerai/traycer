@@ -68,6 +68,9 @@ import type {
  * a worker that connects and then quietly ignores half its traffic. The
  * handshake turns that into one loud error at startup.
  *
+ * **16** adds the prepare, activate and cancel calls for a pool-replacement
+ * write prefix. A v15 worker cannot take custody of those original IDs.
+ *
  * **15** adds `expire-pending-chat-creation-for-cloud-row`. A v14 worker
  * throws on the unknown command after its handshake passed, which is fatal
  * for the runtime.
@@ -151,7 +154,7 @@ import type {
  * that does not move with its contract is not a check; it is a comment that
  * looks like one.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 15;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 16;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -891,6 +894,11 @@ export function isStreamProxyEvent(
  * drift: `call("attachment/read", ...)` is typed by construction, and adding a
  * member without its response arm does not compile.
  */
+export type RuntimeWriteAdoptionRequest =
+  | { readonly phase: "prepare"; readonly commands: readonly unknown[] }
+  | { readonly phase: "activate" }
+  | { readonly phase: "cancel" };
+
 export interface RuntimeWorkerCallMap {
   /**
    * Attachment bytes, WAITING for a hash that has not replicated yet.
@@ -989,6 +997,11 @@ export interface RuntimeWorkerCallMap {
     response:
       | { readonly outcome: "enqueued"; readonly commandId: string }
       | { readonly outcome: "refused" };
+  };
+
+  "command/adopt-replacement": {
+    request: RuntimeWriteAdoptionRequest;
+    response: { readonly accepted: boolean };
   };
 
   /**
@@ -1515,6 +1528,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/update": true,
   "mutation/apply": true,
   "command/enqueue": true,
+  "command/adopt-replacement": true,
   "root/encode": true,
   "root/apply": true,
   "attachment/await": true,
@@ -1585,6 +1599,10 @@ const CALL_BUILDERS: {
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
+  "command/adopt-replacement": (request) => ({
+    kind: "command/adopt-replacement",
+    request,
+  }),
   "root/encode": (request) => ({ kind: "root/encode", request }),
   "root/apply": (request) => ({ kind: "root/apply", request }),
   "attachment/await": (request) => ({ kind: "attachment/await", request }),
@@ -1739,6 +1757,12 @@ export const CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     return typeof value.applied === "boolean"
       ? { applied: value.applied }
+      : null;
+  },
+  "command/adopt-replacement": (value) => {
+    if (!isRecord(value)) return null;
+    return typeof value.accepted === "boolean"
+      ? { accepted: value.accepted }
       : null;
   },
   "command/enqueue": (value) => {

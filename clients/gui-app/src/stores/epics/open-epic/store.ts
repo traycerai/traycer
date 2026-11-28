@@ -75,7 +75,10 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type {
+  AdoptedCommand,
+  CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import type {
   AgentRolesSlice,
@@ -141,6 +144,12 @@ import {
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
 } from "./runtime/epic-write-command";
+import {
+  epicSessionEndedWriteMessage,
+  PoolReplacementAbandonedWriteError,
+  type PoolReplacementReparentFailure,
+} from "@/lib/local-epic-write-outcome";
+import type { EpicWriteAdoptionCandidate } from "./runtime/epic-write-adoption-prefix";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   EMPTY_OCCUPIED_WRITE_FIELDS,
@@ -266,7 +275,7 @@ export class EpicSessionEndedError extends Error {
   readonly reason: string;
 
   constructor(reason: string) {
-    super(`The epic session ended before the write was answered (${reason})`);
+    super(epicSessionEndedWriteMessage(reason));
     this.name = "EpicSessionEndedError";
     this.reason = reason;
   }
@@ -449,6 +458,8 @@ export interface OpenEpicState {
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
+  readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
+  readonly poolReplacementReparentFailures: readonly PoolReplacementReparentFailure[];
   /**
    * Every attachment hash the root replica holds, projected.
    *
@@ -733,6 +744,15 @@ export interface OpenEpicState {
   waitForWriteCommand: (
     commandId: string,
   ) => Promise<CommandRecord<EpicWriteCommandIntent>>;
+  preparePoolReplacementWrites: (
+    prefix: readonly EpicWriteAdoptionCandidate[],
+    ownsSuccessor: () => boolean,
+  ) => PoolReplacementWriteSettlements;
+  pendingPoolReplacementAdoptions: () => readonly Readonly<PendingPoolReplacementAdoption>[];
+  /** Follows outcomes claimed at the winning pool replacement. */
+  followReplacementWrites: (
+    settlements: PoolReplacementWriteSettlements,
+  ) => void;
   retryWriteCommand: (commandId: string) => void;
   discardWriteCommand: (commandId: string) => void;
   /**
@@ -1177,6 +1197,17 @@ export interface OpenEpicState {
   readArtifactTitle: (artifactId: string) => string | null;
 }
 
+interface PendingPoolReplacementAdoption {
+  readonly command: AdoptedCommand<EpicWriteCommandIntent>;
+  readonly fieldKey: string | null;
+  activationPosted: boolean;
+}
+
+export type PoolReplacementWriteSettlements = ReadonlyMap<
+  string,
+  Promise<CommandRecord<EpicWriteCommandIntent>>
+>;
+
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
   readonly userId: string | null;
@@ -1516,24 +1547,40 @@ export function createOpenEpicStore(
    * of registering into a set nothing will drain again.
    */
   let sessionEndedReason: string | null = null;
+  const replacementWriteSettlements = new Map<
+    string,
+    Promise<CommandRecord<EpicWriteCommandIntent>>
+  >();
   let projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
   const writeReservations = new Map<
     string,
     { commandId: string | null; readonly observedCommandIds: Set<string> }
   >();
 
+  const pendingReplacementAdoptions = new Map<
+    string,
+    PendingPoolReplacementAdoption
+  >();
+
   function occupiedWriteFields(): OccupiedWriteFields {
-    if (writeReservations.size === 0) return projectedWriteFields;
+    if (writeReservations.size === 0 && pendingReplacementAdoptions.size === 0)
+      return projectedWriteFields;
     const occupied = { ...projectedWriteFields };
     for (const key of writeReservations.keys()) occupied[key] = true;
+    for (const { fieldKey } of pendingReplacementAdoptions.values()) {
+      if (fieldKey !== null) occupied[fieldKey] = true;
+    }
     return occupied;
   }
 
   function acknowledgeProjectedCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void {
-    if (writeReservations.size === 0) return;
+    if (writeReservations.size === 0 && pendingReplacementAdoptions.size === 0)
+      return;
     for (const command of commands) {
+      if (command.state !== "pending")
+        pendingReplacementAdoptions.delete(command.commandId);
       const key = writeFieldKeyForIntent(command.intent);
       if (key === null) continue;
       const reservation = writeReservations.get(key);
@@ -1550,6 +1597,7 @@ export function createOpenEpicStore(
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
     writeReservations.clear();
+    pendingReplacementAdoptions.clear();
     if (disposed) projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
     // Copied before draining: each settler removes itself from the live set.
     const settlers = [...sessionEndedSettlers];
@@ -1892,10 +1940,8 @@ export function createOpenEpicStore(
         ? projected
         : { ...projected, bindingVersion: bindingEpoch },
     );
-    // Zustand notifies synchronously. A clean-state publication can make a
-    // warm registry entry byte-eligible, and its subscriber may dispose this
-    // store before `setState` returns. Its port has then released every holder.
-    if (isDisposed()) return;
+    // The outcome belongs to this projection even if a subscriber disposed
+    // the handle while it was being published.
     if (projected.writeCommands !== undefined) {
       const previouslyExpired = new Set(
         current.writeCommands
@@ -1912,6 +1958,9 @@ export function createOpenEpicStore(
         toastIndeterminateHostWrite();
       }
     }
+    // Zustand notifies synchronously and a subscriber may dispose this store
+    // before setState returns. Its port has then released every holder.
+    if (isDisposed()) return;
     const projectionSize = mainProjectionAccount.recordPatch(projected);
     if (projectionSize !== null) {
       options.accounting.settleMainProjectionBytes(
@@ -2185,6 +2234,8 @@ export function createOpenEpicStore(
           // yet", which is what every reader already treats it as.
           installedArm: null,
           poolTaskStatus: null,
+          poolReplacementWriteEvidence: null,
+          poolReplacementReparentFailures: [],
           poolCommentWrites: new Set(),
           beginPoolCommentWrite: () => {
             if (sessionEndedReason !== null) return null;
@@ -2312,13 +2363,123 @@ export function createOpenEpicStore(
                 },
               );
           },
-          waitForWriteCommand: (commandId) => {
-            const current = get().writeCommands.find(
-              (command) => command.commandId === commandId,
-            );
-            if (current !== undefined && current.state !== "pending") {
-              return Promise.resolve(current);
+          preparePoolReplacementWrites: (prefix, ownsSuccessor) => {
+            if (sessionEndedReason !== null || !ownsSuccessor()) {
+              return new Map(
+                prefix.map(({ command }) => [
+                  command.commandId,
+                  get().waitForWriteCommand(command.commandId),
+                ]),
+              );
             }
+            const entries = prefix.map(({ command }) => {
+              const entry: PendingPoolReplacementAdoption = {
+                command,
+                fieldKey: writeFieldKeyForIntent(command.intent),
+                activationPosted: false,
+              };
+              pendingReplacementAdoptions.set(command.commandId, entry);
+              return entry;
+            });
+            function rejectPreparation(): never {
+              const reparentFailures = [
+                ...get().poolReplacementReparentFailures,
+              ];
+              for (const { command } of entries) {
+                pendingReplacementAdoptions.delete(command.commandId);
+                if (command.intent.kind === "reparent-artifact") {
+                  reparentFailures.push({
+                    state: "abandoned",
+                    commandId: command.commandId,
+                    intent: command.intent,
+                  });
+                }
+              }
+              set({
+                occupiedWriteFields: occupiedWriteFields(),
+                poolReplacementReparentFailures: reparentFailures,
+              });
+              throw new PoolReplacementAbandonedWriteError();
+            }
+            // Post the prefix before publishing the busy keys to subscribers,
+            // so a gesture that follows the swap cannot enter the queue first.
+            const preparing = callOrNullOnTeardown(() =>
+              runtime.port.call(
+                "command/adopt-replacement",
+                { phase: "prepare", commands: prefix },
+                NO_TRANSFER,
+              ),
+            ).then((prepared) => {
+              const state = get();
+              const canActivate =
+                ownsSuccessor() && state.poolTaskStatus !== "replace";
+              if (canActivate && prepared !== null && !prepared.accepted) {
+                return rejectPreparation();
+              }
+              // Observe terminal projections before activation can produce one.
+              // A disposed store's waiter follows the ID into the next owner.
+              const waiters = entries.map(({ command }) =>
+                state.waitForWriteCommand(command.commandId),
+              );
+              if (canActivate && prepared?.accepted === true) {
+                const phase =
+                  state.accessLost || state.epicDeleted !== null
+                    ? "cancel"
+                    : "activate";
+                if (phase === "activate") {
+                  for (const entry of entries) entry.activationPosted = true;
+                }
+                void callOrNullOnTeardown(() =>
+                  runtime.port.call(
+                    "command/adopt-replacement",
+                    { phase },
+                    NO_TRANSFER,
+                  ),
+                ).catch((error: unknown) => {
+                  appLogger.error(
+                    "[open-epic] replacement write activation failed",
+                    {},
+                    error,
+                  );
+                });
+              }
+              return waiters;
+            });
+            set({ occupiedWriteFields: occupiedWriteFields() });
+            return new Map(
+              entries.map(({ command }, index) => [
+                command.commandId,
+                preparing.then((waiters) => waiters[index]),
+              ]),
+            );
+          },
+          pendingPoolReplacementAdoptions: () => [
+            ...pendingReplacementAdoptions.values(),
+          ],
+          followReplacementWrites: (settlements) => {
+            if (sessionEndedReason !== null) return;
+            for (const [commandId, settlement] of settlements) {
+              // A waiter can reach this store after the worker's enqueue
+              // reply. Observe rejection even if no waiter has arrived yet.
+              void settlement.catch(() => undefined);
+              replacementWriteSettlements.set(commandId, settlement);
+            }
+          },
+          waitForWriteCommand: (commandId) => {
+            const terminalCommand = (state: OpenEpicState) =>
+              state.writeCommands.find(
+                (command) =>
+                  command.commandId === commandId &&
+                  command.state !== "pending",
+              );
+            const finish = (record: CommandRecord<EpicWriteCommandIntent>) =>
+              record.state === "abandoned"
+                ? Promise.reject<CommandRecord<EpicWriteCommandIntent>>(
+                    new PoolReplacementAbandonedWriteError(),
+                  )
+                : Promise.resolve(record);
+            const current = terminalCommand(get());
+            if (current !== undefined) return finish(current);
             // TOTAL, which it was not: this used to be a `resolve`-only
             // promise, so every teardown route leaked it forever - the
             // re-point's `replaceMounted`, the `isDirty`-only sibling gate,
@@ -2327,8 +2488,9 @@ export function createOpenEpicStore(
             // whose `.finally` clears `deletePending`, so ONE unanswerable
             // command disabled bulk delete for the life of the tab.
             if (sessionEndedReason !== null) {
-              return Promise.reject(
-                new EpicSessionEndedError(sessionEndedReason),
+              return (
+                replacementWriteSettlements.get(commandId) ??
+                Promise.reject(new EpicSessionEndedError(sessionEndedReason))
               );
             }
             return new Promise((resolve, reject) => {
@@ -2340,19 +2502,27 @@ export function createOpenEpicStore(
               // never publish again - so nothing else can wake this waiter.
               const abandon = (reason: string): void => {
                 unsubscribe?.();
-                reject(new EpicSessionEndedError(reason));
+                // Another listener may replace the handle before this
+                // waiter sees the terminal projection from the same update.
+                const terminal = terminalCommand(get());
+                if (terminal !== undefined) {
+                  resolve(finish(terminal));
+                  return;
+                }
+                const replacement = replacementWriteSettlements.get(commandId);
+                if (replacement !== undefined) {
+                  resolve(replacement);
+                } else {
+                  reject(new EpicSessionEndedError(reason));
+                }
               };
               sessionEndedSettlers.add(abandon);
               unsubscribe = api.subscribe((state) => {
-                const command = state.writeCommands.find(
-                  (candidate) => candidate.commandId === commandId,
-                );
-                if (command === undefined || command.state === "pending") {
-                  return;
-                }
+                const command = terminalCommand(state);
+                if (command === undefined) return;
                 unsubscribe?.();
                 sessionEndedSettlers.delete(abandon);
-                resolve(command);
+                resolve(finish(command));
               });
             });
           },
@@ -2363,6 +2533,14 @@ export function createOpenEpicStore(
             });
           },
           discardWriteCommand: (commandId) => {
+            const failures = get().poolReplacementReparentFailures;
+            const remaining = failures.filter(
+              (failure) => failure.commandId !== commandId,
+            );
+            if (remaining.length !== failures.length) {
+              set({ poolReplacementReparentFailures: remaining });
+              return;
+            }
             runtime.command({
               kind: "discard-write-command",
               payload: { commandId },

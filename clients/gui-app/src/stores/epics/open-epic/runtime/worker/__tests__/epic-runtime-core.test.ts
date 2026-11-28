@@ -55,6 +55,7 @@ function createPorts(): EpicRuntimeCorePorts & {
     commands: {
       apply: () => {},
       enqueueWrite: () => ({ outcome: "refused" as const }),
+      adoptReplacement: () => false,
     },
     root: {
       encode: () => Promise.resolve(new Uint8Array()),

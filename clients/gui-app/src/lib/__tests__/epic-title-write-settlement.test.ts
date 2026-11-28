@@ -6,6 +6,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
+import { PoolReplacementAbandonedWriteError } from "@/lib/local-epic-write-outcome";
 import {
   settleDetachedEpicTitleCommit,
   settleEpicTitleWrite,
@@ -127,6 +128,27 @@ describe("settleEpicTitleWrite", () => {
       "Couldn't rename epic.",
       undefined,
       expect.objectContaining({ message: "title taken", source: "Epic tabs" }),
+    );
+  });
+
+  it("reports a local pool-replacement abandonment once and skips committed effects", async () => {
+    const onCommitted = vi.fn();
+    settleEpicTitleWrite(
+      Promise.reject(new PoolReplacementAbandonedWriteError()),
+      { onCommitted, source: "Epic tabs" },
+    );
+    await drainRejections();
+
+    expect(onCommitted).not.toHaveBeenCalled();
+    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+    expect(reportableErrorToast).toHaveBeenCalledWith(
+      "Couldn't rename epic.",
+      undefined,
+      expect.objectContaining({
+        title: "Could not rename Epic",
+        message: null,
+        source: "Epic tabs",
+      }),
     );
   });
 

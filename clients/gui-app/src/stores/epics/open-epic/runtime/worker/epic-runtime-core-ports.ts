@@ -34,7 +34,10 @@ import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
 } from "../../pending-chat-creations";
-import type { RuntimeCommand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  RuntimeCommand,
+  RuntimeWriteAdoptionRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicWriteCommandIntent } from "../epic-write-command";
 import type { EpicRuntimeCorePorts } from "./epic-runtime-core";
 
@@ -139,6 +142,7 @@ export interface EpicRuntimeCorePortSource {
    * id and recorded nothing - and is not an error.
    */
   enqueueWriteCommand(intent: EpicWriteCommandIntent): string | null;
+  adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   /**
    * Narrow the wire form of an intent, or `null` if it is not one.
    *
@@ -687,6 +691,7 @@ export function buildEpicRuntimeCorePorts(
       },
     },
     commands: {
+      adoptReplacement: (request) => source.adoptReplacementWrites(request),
       enqueueWrite: (intent) => {
         const narrowed = source.readWriteCommandIntent(intent);
         if (narrowed === null) return { outcome: "refused" };

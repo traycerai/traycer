@@ -34,6 +34,9 @@ import {
   type EpicShareRefusal,
   type EpicSharePromotionPendingReason,
 } from "@traycer/protocol/host/epic/share-refusal";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
+export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
+export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 
 /**
@@ -58,9 +61,6 @@ const TRANSPORT_NOTICE_TOAST_ID = "host-transport-notice";
  * the deduplication rather than by the wording. At most two lines per flap.
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
-
-export const HOST_UNKNOWN_OUTCOME_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
 
 const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
   "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.";
@@ -573,14 +573,6 @@ export function toastFromHostRefusalsInBatch(
       source: "Host",
     }),
   );
-}
-
-/**
- * Says a write's answer never came back, so it may or may not have applied,
- * under the caller's `toastId`: the same sentence a lost answer gets.
- */
-export function toastHostUnknownOutcome(toastId: string): void {
-  toast(HOST_UNKNOWN_OUTCOME_NOTICE, { id: toastId });
 }
 
 /** Whether `toastFromHostError` would narrate this as a transport failure. */
