@@ -1,21 +1,12 @@
 import { useMemo } from "react";
 import { create } from "zustand";
-import { toast } from "sonner";
 import type { UseNavigateResult } from "@tanstack/react-router";
-import { queryClient } from "@/lib/query-client";
-import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type {
   TaskListBadgeColor,
   TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { invalidateTaskListsAfterKindChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
-import { botsForPane, censusOf, classifiableChat } from "@/lib/bots-in-tasks";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { isSilentHostError } from "@/lib/host-error-toast";
 import { isMobileApp } from "@/lib/mobile-app";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
@@ -25,15 +16,12 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type {
-  OpenEpicState,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { landFactory } from "./factory-landing";
 
 export type IntroDraftKind = "task" | "factory";
 
@@ -72,9 +60,6 @@ interface IntroDraftState {
 const useIntroDraftStore = create<IntroDraftState>()(() => ({
   byDraftId: {},
 }));
-
-const FACTORY_KIND_FAILED =
-  "Your task was created, but it couldn't be made a factory.";
 
 /** How long a new draft may take to appear before it is not marked. */
 const DRAFT_CLAIM_WAIT_MS = 5_000;
@@ -209,7 +194,7 @@ export function landIntroDraft(input: {
 }): void {
   const intro = takeIntroDraft(input.draftId);
   if (intro === null || intro.kind !== "factory") return;
-  void sendFactoryKind({
+  landFactory({
     hostId: input.hostId,
     epicId: input.epicId,
     badgeColor: intro.badgeColor,
@@ -219,10 +204,8 @@ export function landIntroDraft(input: {
 
 /**
  * The task a marked draft was sent as now exists with no chat yet: its first
- * agent starts later, on a sandbox or as a terminal agent. A factory draft
- * makes it a factory at once, so it is one even if it is closed before the
- * agent arrives, then names the first bot that appears in it as the contact,
- * while the task stays open here.
+ * agent starts later, on a sandbox. A factory draft makes it a factory at
+ * once, so it is one even if it is closed before the agent arrives.
  */
 export function landIntroDraftWithoutChat(input: {
   readonly draftId: string | null;
@@ -232,18 +215,11 @@ export function landIntroDraftWithoutChat(input: {
   if (input.draftId === null) return;
   const intro = takeIntroDraft(input.draftId);
   if (intro === null || intro.kind !== "factory") return;
-  const write = {
+  landFactory({
     hostId: input.hostId,
     epicId: input.epicId,
     badgeColor: intro.badgeColor,
-  };
-  // The contact is written only after the kind has landed, so a kind write
-  // that arrives late cannot clear it.
-  void sendFactoryKind({ ...write, contactChatId: null }).then((written) => {
-    if (!written) return;
-    whenFirstBot(input.epicId, (chatId) => {
-      void sendFactoryKind({ ...write, contactChatId: chatId });
-    });
+    contactChatId: null,
   });
 }
 
@@ -257,105 +233,6 @@ function takeIntroDraft(draftId: string): IntroDraft | null {
     ),
   }));
   return intro;
-}
-
-/**
- * Run `then` with the first bot that appears in `epicId`'s session here.
- * Stops when the session closes: the factory then keeps no contact, and
- * nothing is left watching.
- */
-function whenFirstBot(epicId: string, then: (chatId: string) => void): void {
-  const registry = getOpenEpicRegistry();
-  let watched: OpenEpicStoreHandle | null = null;
-  let unsubscribeStore: () => void = () => undefined;
-  let unsubscribeRegistry: () => void = () => undefined;
-  let done = false;
-  const finish = (): void => {
-    done = true;
-    unsubscribeStore();
-    unsubscribeRegistry();
-  };
-  const check = (): void => {
-    if (done) return;
-    const handle = registry.peek(epicId);
-    if (handle === null) {
-      finish();
-      return;
-    }
-    if (handle !== watched) {
-      unsubscribeStore();
-      watched = handle;
-      unsubscribeStore = handle.store.subscribe(check);
-    }
-    const chatId = firstBotChatId(handle.store.getState());
-    if (chatId === null) return;
-    finish();
-    then(chatId);
-  };
-  unsubscribeRegistry = registry.subscribe(check);
-  check();
-}
-
-function firstBotChatId(state: OpenEpicState): string | null {
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    terminalAgentIds: state.tuiAgents.allIds,
-  });
-  const records = state.chats.allIds
-    .filter((id) => Object.hasOwn(state.chats.byId, id))
-    .map((id) => classifiableChat(state.chats.byId[id]));
-  return botsForPane(records, census).at(0)?.id ?? null;
-}
-
-interface FactoryKindWrite {
-  readonly hostId: string;
-  readonly epicId: string;
-  readonly badgeColor: TaskListBadgeColor | null;
-  /** `null` while the factory has no bot yet. */
-  readonly contactChatId: string | null;
-}
-
-/**
- * Sent from outside any component: the task lands after the draft that sent
- * it has gone, so nothing mounted is left to own a mutation. The task and its
- * kind are two outcomes: a failed kind keeps the task, and Try again writes
- * the kind on that same task, creating and sending nothing again. Resolves
- * whether the kind was written.
- */
-async function sendFactoryKind(input: FactoryKindWrite): Promise<boolean> {
-  const client = resolveNamedHostClient(getHostBindingSnapshot(), input.hostId);
-  if (client === null) {
-    offerFactoryKindRetry(input);
-    return false;
-  }
-  try {
-    await client.request("epic.setTaskKind", {
-      epicId: input.epicId,
-      kind: "factory",
-      badgeColor: input.badgeColor,
-      contactChatId: input.contactChatId,
-    });
-    invalidateTaskListsAfterKindChange(queryClient);
-    return true;
-  } catch (caught) {
-    if (isSilentHostError(toHostRpcError(caught, "epic.setTaskKind"))) {
-      return false;
-    }
-    offerFactoryKindRetry(input);
-    return false;
-  }
-}
-
-function offerFactoryKindRetry(input: FactoryKindWrite): void {
-  toast.error(FACTORY_KIND_FAILED, {
-    id: `factory-kind:${input.epicId}`,
-    action: {
-      label: "Try again",
-      onClick: () => {
-        void sendFactoryKind(input);
-      },
-    },
-  });
 }
 
 function openIntroDraftId(kind: IntroDraftKind): string | null {
