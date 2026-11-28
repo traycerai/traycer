@@ -38,7 +38,6 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 
 const PERSIST_KEY = "traycer-gui-app:left-panel";
 const LAYOUT_PERSIST_KEY = "traycer-gui-app:layout";
@@ -578,6 +577,8 @@ describe("useLeftPanelStore", () => {
     expect(railPanelIds(currentRail())).toEqual([
       "artifacts",
       "chats",
+      "threads",
+      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -620,7 +621,9 @@ describe("useLeftPanelStore", () => {
     // one already in the store - but a persisted blob from an older build can.
     expect(railPanelIds(currentRail())).toEqual([
       "chats",
+      "threads",
       "artifacts",
+      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -764,10 +767,10 @@ describe("useLeftPanelStore", () => {
     expect(readPersistedLayoutOverrides()).toEqual({});
   });
 
-  it("keeps a panel the user explicitly hid out of the switcher but opens the task panel on it", () => {
-    // `collab-tile-body` / `start-comment-draft` switch to Comments on the
-    // user's behalf. The phone's switcher has no Comments chip while it is
-    // switched off; the task panel always offers it.
+  it("refuses to activate a panel the user explicitly hid", () => {
+    // `collab-tile-body` / `start-comment-draft` switch the sidebar to Comments
+    // on the user's behalf. If Comments is switched off, that must be a no-op
+    // rather than pointing the sidebar at a panel with no rail icon.
     setRailVisibilityOverride("comments", false);
     useLeftPanelStore.getState().setMainCollapsed("tab-a", true);
 
@@ -776,8 +779,7 @@ describe("useLeftPanelStore", () => {
     expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
       "chats",
     );
-    expect(useLeftPanelStore.getState().isMainCollapsed("tab-a")).toBe(false);
-    expect(useTaskPanelStore.getState().viewByTabId["tab-a"]).toBe("comments");
+    expect(useLeftPanelStore.getState().isMainCollapsed("tab-a")).toBe(true);
   });
 
   it("still activates a panel that is merely absent, not disabled", () => {

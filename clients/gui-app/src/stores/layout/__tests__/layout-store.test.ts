@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import {
-  BROWSERS_SIMULATORS_STACK_ID,
-  GIT_DIFF_PULL_REQUESTS_STACK_ID,
+  AGENTS_ARTIFACTS_STACK_ID,
   visibleRailPanelIds,
   type RailEntry,
 } from "@/lib/layout/rail";
@@ -26,7 +25,7 @@ const LAYOUT_KEY = persistKey(STORE_KEYS.layout);
 const SETTINGS_KEY = persistKey(STORE_KEYS.settings);
 const LEFT_PANEL_KEY = persistKey(STORE_KEYS.leftPanel);
 /** The version this build writes (`LAYOUT_PERSIST_VERSION` in `layout-store.ts`). */
-const LAYOUT_VERSION = 9;
+const LAYOUT_VERSION = 10;
 
 /**
  * What an install from before File Tree went off by default carries: the panel
@@ -571,8 +570,10 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       expect(everyRailPanelId(state.arrangement.rail), order).toEqual([
         "comments",
         "chats",
+        "threads",
         "artifacts",
         "terminals",
+        "skills",
         "browsers",
         "simulators",
         "git-diff",
@@ -618,6 +619,8 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       "chats",
       "artifacts",
       "terminals",
+      "skills",
+      "threads",
       "browsers",
       "simulators",
       "git-diff",
@@ -876,8 +879,10 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       "terminals",
       "simulators",
       "chats",
+      "threads",
       "artifacts",
       "git-diff",
+      "skills",
       "pull-requests",
     ]);
     expect(railStacks(state.arrangement.rail)).toEqual([
@@ -889,12 +894,12 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     ]);
   }
 
-  it("carries every preservable v1 field into the version-9 snapshot, one-shot", async () => {
+  it("carries every preservable v1 field into the version-10 snapshot, one-shot", async () => {
     seedFullV1Records();
 
     const first = await relaunchStore();
     expectFullyCarried(first.state());
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
 
     // Simulate the settings store's own module load rewriting its record
     // through today's `partialize`, which no longer carries these fields
@@ -902,11 +907,11 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     writeSettingsRecord({});
 
     const second = await relaunchStore();
-    // Version 9 now equals the current version, so zustand's `persist` skips
+    // Version 10 now equals the current version, so zustand's `persist` skips
     // `migrate` entirely and the legacy records are never consulted again -
     // proving the carry is one-shot and its result is what persists.
     expect(second.state()).toEqual(first.state());
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
   });
 
   it("takes both Shown switches from the strip's own slice when the readings lived in the strip", async () => {
@@ -1139,12 +1144,12 @@ describe("migrating an unrecognized version resets to the defaults", () => {
       },
     },
   ])(
-    "resets a version-$version record to the defaults without throwing, and rewrites it at version 9",
+    "resets a version-$version record to the defaults without throwing, and rewrites it at version 10",
     async ({ version, state }) => {
       await rehydrateFromVersion(state, version);
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
-      expect(storedLayoutVersion()).toBe(9);
+      expect(storedLayoutVersion()).toBe(10);
     },
   );
 });
@@ -1162,12 +1167,18 @@ describe("the defaults that changed for a new install only", () => {
   beforeEach(reset);
   afterEach(reset);
 
-  const ONE_STACK_RAIL: ReadonlyArray<RailEntry> =
-    DEFAULT_ARRANGEMENT.rail.filter(
+  /** The rail an earlier build shipped: ten panels, Agents stacked on Artifacts. */
+  const EARLIER_RAIL: ReadonlyArray<RailEntry> = [
+    { kind: "panel", id: "railAgents" },
+    { kind: "stack", id: AGENTS_ARTIFACTS_STACK_ID },
+    ...DEFAULT_ARRANGEMENT.rail.filter(
       (entry) =>
-        entry.id !== BROWSERS_SIMULATORS_STACK_ID &&
-        entry.id !== GIT_DIFF_PULL_REQUESTS_STACK_ID,
-    );
+        entry.kind === "panel" &&
+        entry.id !== "railAgents" &&
+        entry.id !== "railThreads" &&
+        entry.id !== "railSkills",
+    ),
+  ];
 
   /** The arrangement fields a pre-change install holds, whatever else its record says. */
   const EARLIER_INSTALL_FIELDS: Partial<LayoutSnapshot["arrangement"]> = {
@@ -1180,9 +1191,7 @@ describe("the defaults that changed for a new install only", () => {
 
   function expectEarlierInstall(state: LayoutSnapshot): void {
     expect(state.arrangement).toMatchObject(EARLIER_INSTALL_FIELDS);
-    expect(railStacks(state.arrangement.rail)).toEqual([
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
-    ]);
+    expect(railStacks(state.arrangement.rail)).toEqual([]);
     expect(fileTreeShown(state)).toBe("shown");
   }
 
@@ -1198,7 +1207,7 @@ describe("the defaults that changed for a new install only", () => {
     const arrangement: Record<string, unknown> = {
       ...DEFAULT_ARRANGEMENT,
       ...EARLIER_INSTALL_FIELDS,
-      rail: ONE_STACK_RAIL,
+      rail: EARLIER_RAIL,
       ...patch,
     };
     delete arrangement.sidebarStartCollapsed;
@@ -1228,12 +1237,11 @@ describe("the defaults that changed for a new install only", () => {
       sideStripView: "activity",
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
       { kind: "stack", id: "stack:railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
     expect(fileTreeShown(state())).toBe("hidden");
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
   });
 
   it.each([
@@ -1256,14 +1264,14 @@ describe("the defaults that changed for a new install only", () => {
       },
     },
   ])(
-    "keeps $name on top tabs, the left sidebar, the right minimap, one stack and File Tree shown",
+    "keeps $name on top tabs, the left sidebar, the right minimap, no stack and File Tree shown",
     async ({ seed }) => {
       seed();
 
       const { state } = await relaunchStore();
 
       expectEarlierInstall(state());
-      expect(storedLayoutVersion()).toBe(9);
+      expect(storedLayoutVersion()).toBe(10);
     },
   );
 
@@ -1343,7 +1351,7 @@ describe("the defaults that changed for a new install only", () => {
       ...EARLIER_INSTALL_FIELDS,
       minimapSide: "left",
     });
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
   });
 
   it("keeps a version-8 record's own arrangement and gives it File Tree shown", async () => {
@@ -1366,11 +1374,68 @@ describe("the defaults that changed for a new install only", () => {
       sidebarStartCollapsed: true,
       sideStripView: "activity",
     });
-    expect(railStacks(state().arrangement.rail)).toEqual([
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
-    ]);
+    expect(railStacks(state().arrangement.rail)).toEqual([]);
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
+  });
+
+  it("loads a version-9 record at version 10 without its Agents and Artifacts stack, Threads and Skills placed beside their neighbours", async () => {
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: v8Arrangement({}),
+      },
+      9,
+    );
+
+    const { state } = await relaunchStore();
+
+    expect(railStacks(state().arrangement.rail)).toEqual([]);
+    expect(everyRailPanelId(state().arrangement.rail).slice(0, 4)).toEqual([
+      "chats",
+      "threads",
+      "artifacts",
+      "skills",
+    ]);
+    expect(storedLayoutVersion()).toBe(10);
+  });
+
+  it("keeps the Agents and Artifacts stack a version-9 record moved below Terminals, as Bots on Artifacts", async () => {
+    const rest = EARLIER_RAIL.filter(
+      (entry) =>
+        entry.kind === "panel" &&
+        entry.id !== "railAgents" &&
+        entry.id !== "railArtifacts" &&
+        entry.id !== "railTerminals",
+    );
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: v8Arrangement({
+          rail: [
+            { kind: "panel", id: "railTerminals" },
+            { kind: "panel", id: "railAgents" },
+            { kind: "stack", id: AGENTS_ARTIFACTS_STACK_ID },
+            { kind: "panel", id: "railArtifacts" },
+            ...rest,
+          ],
+        }),
+      },
+      9,
+    );
+
+    const { state } = await relaunchStore();
+
+    expect(railStacks(state().arrangement.rail)).toEqual([
+      { kind: "stack", id: AGENTS_ARTIFACTS_STACK_ID },
+    ]);
+    expect(everyRailPanelId(state().arrangement.rail).slice(0, 3)).toEqual([
+      "terminals",
+      "chats",
+      "artifacts",
+    ]);
   });
 
   it.each([7, 8])(
@@ -1392,14 +1457,14 @@ describe("the defaults that changed for a new install only", () => {
     },
   );
 
-  it("leaves File Tree hidden on a version-9 record that has no override for it: the guard does not run on a current record", async () => {
+  it("leaves File Tree hidden on a version-10 record that has no override for it: the guard does not run on a current record", async () => {
     writeLayoutRecordAtVersion(
       {
         basePreset: "default",
         overrides: {},
         arrangement: DEFAULT_ARRANGEMENT,
       },
-      9,
+      10,
     );
 
     const { state } = await relaunchStore();

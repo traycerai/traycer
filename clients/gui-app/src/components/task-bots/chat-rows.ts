@@ -1,4 +1,4 @@
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
@@ -45,9 +45,9 @@ export function useSettingsBotChatId(chatId: string): string | null {
 }
 
 /**
- * The task panel list that has a row for a chat: Bots for a bot, Threads for
- * a thread. Any other chat (a bot's agent, an artifact's chat, an archived
- * bot or thread) has no row in the panel.
+ * The sidebar list that has a row for a chat: Bots for a bot, Threads for a
+ * thread. Any other chat (a bot's agent, an artifact's chat, an archived bot
+ * or thread) has no row in the sidebar.
  */
 export type TaskPanelChatList = "bots" | "threads" | null;
 
@@ -79,25 +79,6 @@ export function taskPanelChatList(
     case "artifact-chat":
       return null;
   }
-}
-
-/** A chat or terminal agent the task panel may have a row for. */
-export interface PanelRowRef {
-  readonly kind: "chat" | "terminal-agent";
-  readonly id: string;
-}
-
-/**
- * Whether the open task's panel has a row for a chat or terminal agent: a
- * bot or thread for a chat, a live terminal agent in Open for an agent.
- * Outside a task's session there is no panel, so no row.
- */
-export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  return useMaybeEpicStore((state) => {
-    if (row.kind === "chat") return taskPanelChatList(state, row.id) !== null;
-    const agents = state.tuiAgents.byId;
-    return Object.hasOwn(agents, row.id) && agents[row.id].archivedAt === null;
-  }, false);
 }
 
 /**

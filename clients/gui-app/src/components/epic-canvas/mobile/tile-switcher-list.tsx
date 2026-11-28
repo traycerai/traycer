@@ -10,7 +10,10 @@ import {
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
-import { switcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
+import {
+  shownSwitcherCategory,
+  switcherCategories,
+} from "@/components/epic-canvas/mobile/switcher-categories";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -107,9 +110,7 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  */
 export function TileSwitcherList(props: TileSwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  // Every panel is reachable (a chip or under More), so the rail-shared
-  // selection is always one the list can show.
-  const activeCategory = useActiveLeftPanelId(tabId);
+  const selectedPanelId = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
@@ -117,6 +118,7 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
     () => switcherCategories(rail, visibilityOverrides),
     [rail, visibilityOverrides],
   );
+  const activeCategory = shownSwitcherCategory(categories, selectedPanelId);
 
   const handleCategoryChange = useCallback(
     (value: string) => {

@@ -1,4 +1,5 @@
 import {
+  Bot,
   Files,
   FolderTree,
   GitBranch,
@@ -7,6 +8,7 @@ import {
   MessageSquareText,
   MessagesSquare,
   Smartphone,
+  Sparkles,
   Terminal,
   UserPlus,
   type LucideIcon,
@@ -76,14 +78,22 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
   [
     {
       // `id` is an internal panel identifier on the compatibility boundary
-      // (persisted layout, selection state, command ids) - only the product
-      // copy moves to the Agent model.
+      // (persisted layout, selection state, reveals) - the panel lists the
+      // task's bots, which is what a task's top-level agents are.
       id: "chats",
-      title: "Agents",
+      title: "Bots",
+      icon: Bot,
+      isAutoVisible: () => true,
+      forcedOnHint: null,
+      supportsHeaderSearch: false,
+    },
+    {
+      id: "threads",
+      title: "Threads",
       icon: MessagesSquare,
       isAutoVisible: () => true,
       forcedOnHint: null,
-      supportsHeaderSearch: true,
+      supportsHeaderSearch: false,
     },
     {
       id: "terminals",
@@ -119,6 +129,14 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       isAutoVisible: () => true,
       forcedOnHint: null,
       supportsHeaderSearch: true,
+    },
+    {
+      id: "skills",
+      title: "Skills",
+      icon: Sparkles,
+      isAutoVisible: () => true,
+      forcedOnHint: null,
+      supportsHeaderSearch: false,
     },
     {
       id: "git-diff",

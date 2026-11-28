@@ -1,10 +1,13 @@
 import type { ReactNode } from "react";
-import { Plus, Settings } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { MoreHorizontal, Plus, Settings } from "lucide-react";
 import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
@@ -13,12 +16,34 @@ import {
   addBotAction,
   botStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
+import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
+import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useChatArchiveVisibility,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
 import type {
+  ArchivedTaskBot,
   TaskBotSummary,
   TaskChatRow,
   TaskThreadSummary,
@@ -36,51 +61,245 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import {
+  useArchivedTaskBots,
+  useFrontBotChatId,
+  useOpenTaskBots,
+} from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
-/** Each bot with the threads the person follows nested under it. */
-export function TaskPanelBotsTab(props: {
+/**
+ * The Bots panel: each bot with the threads the person follows nested under
+ * it, and the removed bots when the task's archive view asks for them.
+ */
+export function BotsPanelBody(props: LeftPanelSlotProps): ReactNode {
+  const { epicId } = props;
+  const sessionHostId = useOpenEpicHandle().hostId;
+  const bots = useOpenTaskBots(epicId);
+  const frontBotId = useFrontBotChatId(props.tabId);
+  const region = usePanelNodeReveal<HTMLDivElement>(bots);
+  const contactChatId = useFactoryContactChatId(epicId);
+  const archiveVisibility = useChatArchiveVisibility(epicId);
+  const showActive = archiveVisibility !== CHAT_ARCHIVE_VISIBILITY.Archived;
+  const showArchived = archiveVisibility !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  return (
+    <div
+      ref={region}
+      className="flex flex-col px-1.5 pb-2"
+      data-testid="task-panel-bots"
+    >
+      {showActive && bots.length === 0 ? (
+        <PanelEmpty text="No bots in this task yet." />
+      ) : null}
+      {showActive
+        ? bots.map((bot) => (
+            <TaskBotBlock
+              key={bot.chat.id}
+              epicId={epicId}
+              sessionHostId={sessionHostId}
+              bot={bot}
+              front={bot.chat.id === frontBotId}
+              contact={bot.chat.id === contactChatId}
+            />
+          ))
+        : null}
+      {showArchived ? (
+        <ArchivedBots epicId={epicId} sessionHostId={sessionHostId} />
+      ) : null}
+    </div>
+  );
+}
+
+/** The Bots panel's header actions: the archive view and a new bot. */
+export function BotsPanelActions(props: LeftPanelSlotProps): ReactNode {
+  const addBot = addBotAction;
+  return (
+    <div className="flex items-center gap-0.5">
+      <BotsMoreMenu epicId={props.epicId} />
+      {addBot === null ? null : (
+        <PanelIconButton
+          label="Add a bot"
+          onClick={() => {
+            addBot(props.epicId);
+          }}
+        >
+          <Plus />
+        </PanelIconButton>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The header's More menu, drawn while there is an archived bot to show or the
+ * archive view is on. It shares the task's archive view with the agent tree.
+ */
+function BotsMoreMenu(props: { readonly epicId: string }): ReactNode {
+  const { epicId } = props;
+  const archiveVisibility = useChatArchiveVisibility(epicId);
+  const archivedCount = useArchivedTaskBots().length;
+  const placement = useColumnOverlayPlacement("row");
+  const showing = archiveVisibility !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  if (!showing && archivedCount === 0) return null;
+  return (
+    <DropdownMenu>
+      <TooltipWrapper
+        label="More bot actions"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-sm"
+            aria-label="More bot actions"
+            data-testid="task-panel-bots-more"
+          >
+            <MoreHorizontal className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent
+        side={placement?.side ?? "bottom"}
+        align={placement?.align ?? "end"}
+        sideOffset={8}
+      >
+        <DropdownMenuCheckboxItem
+          checked={showing}
+          onCheckedChange={(checked) => {
+            useLeftPanelStore
+              .getState()
+              .setChatArchiveVisibility(
+                epicId,
+                
+                checked
+                  ? CHAT_ARCHIVE_VISIBILITY.Archived
+                  : CHAT_ARCHIVE_VISIBILITY.Unarchived,
+              );
+          }}
+        >
+          Show archived bots
+        </DropdownMenuCheckboxItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ArchivedBots(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
 }): ReactNode {
-  const { epicId } = props;
-  const addBot = addBotAction;
-  const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
-  const contactChatId = useFactoryContactChatId(epicId);
+  const archived = useArchivedTaskBots();
   return (
-    <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
+    <>
       <PanelGroupHeading
-        label="Bots"
-        count={props.bots.length}
-        action={
-          addBot === null ? null : (
-            <PanelIconButton
-              label="Add a bot"
-              onClick={() => {
-                addBot(epicId);
-              }}
-            >
-              <Plus />
-            </PanelIconButton>
-          )
-        }
+        label="Archived"
+        count={archived.length}
+        action={null}
       />
-      {props.bots.length === 0 ? (
-        <PanelEmpty text="No bots in this task yet." />
+      {archived.length === 0 ? (
+        <PanelEmpty text="No archived bots." />
       ) : (
-        props.bots.map((bot) => (
-          <TaskBotBlock
+        archived.map((bot) => (
+          <ArchivedBotRow
             key={bot.chat.id}
-            epicId={epicId}
+            epicId={props.epicId}
             sessionHostId={props.sessionHostId}
             bot={bot}
-            front={bot.chat.id === props.frontBotId}
-            contact={bot.chat.id === contactChatId}
           />
         ))
       )}
+    </>
+  );
+}
+
+/**
+ * A removed bot, with Restore: the bot first, then its archived threads, the
+ * reverse of Remove bot's order, so a thread never comes back without its bot.
+ */
+function ArchivedBotRow(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bot: ArchivedTaskBot;
+}): ReactNode {
+  const { epicId, sessionHostId, bot } = props;
+  const hostId = bot.chat.hostId ?? sessionHostId;
+  const servingHostId = useRecordWriteServingHostId(
+    hostId,
+    "epic.setChatArchived",
+  );
+  const supported = useHostSupportsMethod(
+    servingHostId,
+    SET_CHAT_ARCHIVED_METHOD,
+  );
+  const canEdit = isEditableRole(useEpicPermissionRole());
+  const archiveChats = useEpicArchiveChats();
+  const restore = useMutation<void>({
+    mutationKey: epicMutationKeys.restoreBot(),
+    mutationFn: async () => {
+      const target = (chatId: string) => ({
+        chatId,
+        hostId,
+        selectedRows: 1,
+        coveredRows: () => 1,
+      });
+      const [restored] = await archiveChats.mutateAsync({
+        epicId,
+        archived: false,
+        chats: [target(bot.chat.id)],
+      });
+      if (restored.status !== "fulfilled" || bot.threadIds.length === 0) {
+        return;
+      }
+      await archiveChats.mutateAsync({
+        epicId,
+        archived: false,
+        chats: bot.threadIds.map(target),
+      });
+    },
+  });
+  const threads = bot.threadIds.length;
+  return (
+    <div
+      data-testid="task-panel-archived-bot-row"
+      data-chat-id={bot.chat.id}
+      className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
+    >
+      <BotMascot
+        chatId={bot.chat.id}
+        appearance={bot.chat.appearance ?? null}
+        size="sm"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-px">
+        <span className="truncate text-ui-sm text-muted-foreground">
+          {bot.chat.title.length > 0 ? bot.chat.title : "Untitled bot"}
+        </span>
+        <span className="truncate text-ui-xs text-muted-foreground">
+          {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+        </span>
+      </div>
+      {canEdit && supported ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={restore.isPending}
+          onClick={() => {
+            restore.mutate();
+          }}
+        >
+          Restore
+          {restore.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      ) : null}
     </div>
   );
 }
