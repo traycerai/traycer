@@ -28,6 +28,7 @@
  * primitive exists for, and the app-wide host-selection layer is being
  * re-architected separately.
  */
+import type { CreateChatThread } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatProjection, ChatsSlice } from "./types";
 import { isChatVisibleToUser } from "./projection-helpers";
 
@@ -61,6 +62,8 @@ export interface PendingChatCreation {
    * caller had no signed-in user, and the registration is dropped.
    */
   readonly ownerUserId: string | null;
+  /** The bot thread the create opened, absent for every other chat. */
+  readonly thread?: CreateChatThread | undefined;
 }
 
 /**
@@ -124,6 +127,19 @@ export function chatProjectionFromPendingCreation(
     docResident: false,
     settings: null,
     archivedAt: null,
+    ...pendingThreadFacts(retained.pending.thread),
+  };
+}
+
+/** The record's thread fields for a pending thread, so it is a thread from the start. */
+function pendingThreadFacts(
+  thread: CreateChatThread | undefined,
+): Pick<ChatProjection, "threadOf" | "anchorMessageId" | "anchorAt"> {
+  if (thread === undefined) return {};
+  return {
+    threadOf: thread.botChatId,
+    anchorMessageId: thread.anchorMessageId ?? undefined,
+    anchorAt: thread.anchorAt ?? undefined,
   };
 }
 

@@ -71,7 +71,13 @@ import {
   useCourierThreadMarks,
 } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
-import { isCourierPersonSegment } from "@/components/courier/courier-transcript-projection";
+import {
+  courierSegmentTime,
+  isCourierPersonSegment,
+} from "@/components/courier/courier-transcript-projection";
+import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierThreadChips } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -504,6 +510,7 @@ export function AssistantMessageBody({
                 messageId={messageId}
                 segment={item.segment}
                 nextStepActions={nextStepActions}
+                sentAt={completedAt ?? elapsedStartedAt}
               />
             );
           }
@@ -598,13 +605,17 @@ function CourierTextItem({
   messageId,
   segment,
   nextStepActions,
+  sentAt,
 }: {
   readonly id: string;
   readonly messageId: string;
   readonly segment: Extract<MessageSegment, { kind: "text" }>;
   readonly nextStepActions: NextStepActionHandler | null;
+  /** The turn's time, for a bubble whose own send time is not recorded. */
+  readonly sentAt: number;
 }) {
   const marks = useCourierThreadMarks();
+  const scope = useCourierChatScope();
   const stamp =
     marks?.segmentEnd.get(courierSegmentKey(messageId, segment.id)) ?? null;
   const text = (
@@ -617,15 +628,29 @@ function CourierTextItem({
     />
   );
   const mine = isCourierPersonSegment(segment);
+  const actions =
+    scope === null || segment.isStreaming ? null : (
+      <CourierBubbleActions
+        scope={scope}
+        anchor={{
+          messageId: segment.id,
+          at: courierSegmentTime(segment) ?? sentAt,
+          text: segment.markdown,
+        }}
+      />
+    );
   return (
     <>
       <ChatBlockNavigationAnchor blockId={id}>
         {mine ? (
           <CourierPersonLine>{text}</CourierPersonLine>
         ) : (
-          <CourierBotBubble>{text}</CourierBotBubble>
+          <CourierBotBubble actions={actions}>{text}</CourierBotBubble>
         )}
       </ChatBlockNavigationAnchor>
+      {mine || scope === null ? null : (
+        <CourierThreadChips scope={scope} anchorId={segment.id} />
+      )}
       {stamp === null || stamp.time === null ? null : (
         <span className={cn(courierGroupStampClassName(stamp.mine), "pb-2.5")}>
           {stamp.time}

@@ -215,7 +215,7 @@ export function CourierQuestionCard(props: {
         className="flex flex-col items-start gap-2"
         data-testid="courier-question-chips"
       >
-        <CourierBotBubble>
+        <CourierBotBubble actions={null}>
           <p className="m-0 text-ui leading-7 text-foreground">
             {question.question}
           </p>
