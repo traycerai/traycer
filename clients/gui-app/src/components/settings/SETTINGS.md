@@ -7853,20 +7853,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
     wrong one. Its confirmation is written against what the route actually does:
     `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt` and clears the
     presence lease, does NOT revoke, and keeps the `hostId` - so nothing is
-    uninstalled and no data is deleted. What it does NOT do was got wrong here
-    once, in the reassuring direction: a running host does NOT re-enrol itself.
-    Its next heartbeat 404s and it reads that as `not-registered`, but
-    `reconcile()` then finds the on-box device credential still present and
-    still matching, takes `adoptActiveCredential()` and RETURNS - before either
-    enrollment source, and `registerHost()` is the only caller that clears
-    `deregisteredAt`. So it loops instead of recovering, and signing in again on
-    that machine does not help either, because the interactive login path sits
-    below that same early return. The dialog states both negatives explicitly,
-    and the test pins the refuted claim as ABSENT - a dialog that quietly
-    promises self-recovery is worse than one that says nothing, since it is the
-    reason someone would leave a host removed and expect it back. The
-    deregistered-host re-enrollment gap itself is a recorded product follow-up,
-    not a client-side fix. A successful removal returns Settings to the active
+    uninstalled and no data is deleted. The computer then stays out of the
+    account, even while it runs and holds its sign-in, until someone signs in
+    on that computer after the removal; that sign-in brings back the same id
+    with its name and settings. The sign-in service decides this, not the
+    client. The dialog says it won't rejoin on its own and that signing in
+    again on that computer adds it back, and the test pins self-recovery as
+    ABSENT - a dialog that promises self-recovery is the reason someone would
+    leave a host removed and expect it back. A successful removal returns Settings to the active
     host (`scope.returnToActive`): left pinned to the removed id, the page fell
     to the `vanished` notice ("<uuid> is no longer registered") as soon as the
     lists refreshed. `vanished` stays the answer for a host that disappears
