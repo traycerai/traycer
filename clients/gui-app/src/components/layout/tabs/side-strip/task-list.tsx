@@ -93,6 +93,7 @@ export function TaskList(): ReactNode {
     (state) => state.factoriesFolded,
   );
   const tasksFolded = useSideTabStripStore((state) => state.tasksFolded);
+  const activeEpicId = useActiveEpicId();
   const directory = environmentsQuery.data?.environments ?? EMPTY_DIRECTORY;
   const environments = useMemo(
     () => taskListEnvironments(directory),
@@ -152,8 +153,9 @@ export function TaskList(): ReactNode {
         environments,
         viewerId: tasksQuery.currentUserId,
         tickedIds,
+        openTaskId: activeEpicId,
       }),
-    [environments, rows, tasksQuery.currentUserId, tickedIds],
+    [activeEpicId, environments, rows, tasksQuery.currentUserId, tickedIds],
   );
   const historyById = useMemo(() => {
     const map = new Map<string, HistoryItem>();
@@ -181,7 +183,6 @@ export function TaskList(): ReactNode {
   }, [rowIds, workingCounts]);
   const headerTabs = useHeaderTabs();
   const closeFlow = useCloseTabFlow();
-  const activeEpicId = useActiveEpicId();
   const activeTabId = useActiveTabId();
   const recentTabIdByEpic = useEpicCanvasStore(
     (state) => state.mostRecentTabIdByEpicId,
