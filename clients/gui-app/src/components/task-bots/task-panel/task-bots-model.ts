@@ -93,8 +93,9 @@ export function needsYouByChat(
  * The task's bots, most recently active first, each with its state and the
  * threads branched from it.
  *
- * A bot's agents are the chats and terminal agents under it, not counting its
- * threads: a thread's agents are that thread's, and show on the thread's row.
+ * A bot's agents are the agent chats and terminal agents under it. A thread's
+ * agents are that thread's, and show on the thread's row; a chat a person
+ * started under another chat is a bot of its own, not one of its agents.
  */
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -110,14 +111,20 @@ export function summarizeTaskBots(input: {
     artifactIds: input.artifactIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
+  const roles = new Map(
+    input.chats.map((chat) => [chat.id, roleOf(chat, census)]),
+  );
   const threadIds = new Set(
     input.chats
-      .filter((chat) => roleOf(chat, census) === "thread")
+      .filter((chat) => roles.get(chat.id) === "thread")
       .map((chat) => chat.id),
   );
-  const children = childrenByParent(input.chats, input.terminalAgents);
+  const children = childrenByParent(
+    input.chats.filter((chat) => roles.get(chat.id) === "agent"),
+    input.terminalAgents,
+  );
   const subtreeOf = (rootId: string): ReadonlyArray<string> =>
-    agentSubtree(rootId, children, threadIds);
+    agentSubtree(rootId, children);
   const bots = botsForPane(
     input.chats.map((chat) => classifiableChat(chat)),
     census,
@@ -208,14 +215,13 @@ function childrenByParent(
 function agentSubtree(
   rootId: string,
   children: ReadonlyMap<string, ReadonlyArray<string>>,
-  threadIds: ReadonlySet<string>,
 ): ReadonlyArray<string> {
   const found: string[] = [];
   const seen = new Set<string>([rootId]);
   const queue = [...(children.get(rootId) ?? [])];
   while (queue.length > 0) {
     const id = queue.shift();
-    if (id === undefined || seen.has(id) || threadIds.has(id)) continue;
+    if (id === undefined || seen.has(id)) continue;
     seen.add(id);
     found.push(id);
     queue.push(...(children.get(id) ?? []));
