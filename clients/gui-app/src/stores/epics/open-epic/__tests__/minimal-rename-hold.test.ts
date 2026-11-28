@@ -65,8 +65,8 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
 import {
-  ExpiredEpicWriteOutcomeError,
   useEpicDeleteArtifact,
   useEpicDeleteArtifactInBatch,
   useEpicRenameArtifact,
