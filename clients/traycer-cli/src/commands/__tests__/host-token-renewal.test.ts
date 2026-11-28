@@ -41,7 +41,6 @@ import {
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import { CliError } from "../../runner/errors";
 import { createCliCredentialsStore } from "../../store/credentials-store";
-import { buildBotPostCommand } from "../bot-post";
 import { BOT_ID_A } from "./bot-test-support";
 import {
   ANSWERS_AT_ONCE,
@@ -61,7 +60,7 @@ import {
   type Reading,
   type World,
 } from "./expired-host-token-harness";
-import { BOT_CHECKINS, BOT_POST_LISTENER } from "./expired-host-token-members";
+import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
 import { liveUnary, loggedLines, seams } from "./expired-host-token-seams";
 import { UnaryDoor } from "./expired-host-token-unary-door";
 
@@ -102,10 +101,6 @@ import { UnaryDoor } from "./expired-host-token-unary-door";
  *     -> "asks once before the request, and the request presents the new token"
  *     -> "sends on the held token when authn answers $answer, and nothing ends
  *        the call"
- * 15  `bot post --wait` counts a renewal before the dial against the person's
- *     wait.
- *     -> "ends at the person's wait, with no dial, while the renewal before it
- *        is out"
  * 17  A renewed token that still ends within the lead: one sign-in refresh, one
  *     more mint, no loop.
  *     -> "before a unary call: refreshes the sign-in once, mints once more,
@@ -160,12 +155,10 @@ const UNTIL_THE_LEAD_MS = 14_000;
 /**
  * Well past a retry of a renewal, and no longer: a case's renewal comes
  * {@link UNTIL_THE_LEAD_MS} after the clock is taken, and this long after that
- * a `bot checkins` read is 6 s short of its own 35 s deadline. That deadline
- * ends the read long before the token's end.
+ * a `worktree delete` is 31 s short of its own 60 s deadline. That deadline
+ * ends the delete long before the token's end.
  */
 const PAST_A_RETRY_MS = 15_000;
-/** The stream client's wait before its first reconnect. */
-const RECONNECT_BACKOFF_MS = 500;
 const TIMEOUT = 20_000;
 const REFRESHED_SIGN_IN = "refreshed-sign-in";
 
@@ -533,14 +526,14 @@ interface RunningRead {
   readonly serve: () => void;
 }
 
-/** `bot checkins`, admitted on the held token, its snapshot not yet served. */
+/** `worktree delete`, admitted on the held token, its result not yet served. */
 async function admittedRead(world: World): Promise<RunningRead> {
-  prepareHostFor(BOT_CHECKINS, world);
+  prepareHostFor(WORKTREE_DELETE_BATCH, world);
   const serving = deferred();
   world.host.hold = serving.promise;
   let settled = false;
   try {
-    const outcome = settle(BOT_CHECKINS.start(world)).finally(() => {
+    const outcome = settle(WORKTREE_DELETE_BATCH.start(world)).finally(() => {
       settled = true;
     });
     await untilWhileRunning(
@@ -654,7 +647,7 @@ describe("a stream still open as its held token nears its end", () => {
         world.host.watchReaches(0, held.expiresAtMs);
         expect(world.host.connections[0]?.cut).toBe(false);
         read.serve();
-        BOT_CHECKINS.expectNormalResult(
+        WORKTREE_DELETE_BATCH.expectNormalResult(
           await whenDone("the command's end", read.outcome),
         );
         expect(world.host.opens).toHaveLength(1);
@@ -704,7 +697,7 @@ describe("a stream still open as its held token nears its end", () => {
         expect(world.host.updates).toEqual([]);
         expect(read.settled()).toBe(false);
         read.serve();
-        BOT_CHECKINS.expectNormalResult(
+        WORKTREE_DELETE_BATCH.expectNormalResult(
           await whenDone("the command's end", read.outcome),
         );
         expect(world.host.opens.map((open) => open.token)).toEqual([
@@ -807,7 +800,7 @@ describe("a stream still open as its held token nears its end", () => {
         expect(armed).toHaveLength(1);
 
         read.serve();
-        BOT_CHECKINS.expectNormalResult(
+        WORKTREE_DELETE_BATCH.expectNormalResult(
           await whenDone("the command's end", read.outcome),
         );
         expect(clear.mock.calls.map(([timer]) => timer)).toContain(armed[0]);
@@ -925,7 +918,7 @@ describe("a stream still open as its held token nears its end", () => {
         ]);
 
         read.serve();
-        BOT_CHECKINS.expectNormalResult(
+        WORKTREE_DELETE_BATCH.expectNormalResult(
           await whenDone("the command's end", read.outcome),
         );
       } finally {
@@ -1058,7 +1051,7 @@ describe("a stream still open as its held token nears its end", () => {
           { index: 0, token: second, installed: true },
         ]);
         read.serve();
-        BOT_CHECKINS.expectNormalResult(
+        WORKTREE_DELETE_BATCH.expectNormalResult(
           await whenDone("the command's end", read.outcome),
         );
       } finally {
@@ -1141,7 +1134,7 @@ describe("a stream admitted on a token the call before its dial already waited o
     async () => {
       const held = heldEndingIn(WITHIN_LEAD_MS);
       const world = await useWorld(held);
-      prepareHostFor(BOT_CHECKINS, world);
+      prepareHostFor(WORKTREE_DELETE_BATCH, world);
       const serving = deferred();
       world.host.hold = serving.promise;
       const admission = deferred();
@@ -1151,7 +1144,7 @@ describe("a stream admitted on a token the call before its dial already waited o
       takeTheClockWithLeft(held, WITHIN_LEAD_MS);
       let run: Promise<Outcome> | null = null;
       try {
-        run = settle(BOT_CHECKINS.start(world));
+        run = settle(WORKTREE_DELETE_BATCH.start(world));
         await untilWhileRunning(
           "the read's open",
           run,
@@ -1180,7 +1173,7 @@ describe("a stream admitted on a token the call before its dial already waited o
           { index: 0, token: FRESH_HOST_TOKEN, installed: true },
         ]);
         serving.settle();
-        BOT_CHECKINS.expectNormalResult(
+        WORKTREE_DELETE_BATCH.expectNormalResult(
           await whenDone("the command's end", run),
         );
       } finally {
@@ -1537,59 +1530,6 @@ describe("a unary call whose held token ends within the lead", () => {
   );
 });
 
-describe("bot post --wait with a held token within the lead", () => {
-  it(
-    "ends at the person's wait, with no dial, while the renewal before it is out",
-    async () => {
-      const world = await useWorld(heldEndingIn(WITHIN_LEAD_MS));
-      prepareHostFor(BOT_POST_LISTENER, world);
-      world.host.serve = () => [];
-      // authn answers nothing until the case says.
-      world.mint.hold();
-      takeTheClock();
-      let run: Promise<Outcome> | null = null;
-      try {
-        let ended = false;
-        run = settle(
-          buildBotPostCommand({ bot: BOT_ID_A, text: "ship it", wait: "1s" })(
-            world.ctx,
-          ),
-        ).finally(() => {
-          ended = true;
-        });
-        // The clock has not moved since it was taken, so the wait's second is
-        // counted from the time it still reads.
-        await untilWhileRunning(
-          "the renewal's mint",
-          run,
-          () => world.mint.requests.length > 0,
-        );
-
-        await vi.advanceTimersByTimeAsync(999);
-        await oneTurn();
-        expect(ended).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        await turnsUntil("the command's end at one second", () => ended);
-
-        const outcome = await run;
-        if (outcome.kind !== "completed") expect.fail(outcome.message);
-        expect(outcome.result.data).toMatchObject({
-          outcome: { kind: "timed-out" },
-        });
-        expect(world.host.opens).toEqual([]);
-        expect(world.mint.requests).toHaveLength(1);
-      } finally {
-        // A wait still running ends at its own limit, so a failure shows.
-        vi.advanceTimersByTime(PAST_EVERY_LIMIT_MS);
-        vi.useRealTimers();
-        world.mint.respond("unavailable");
-        await run?.catch(() => undefined);
-      }
-    },
-    TIMEOUT,
-  );
-});
-
 /** The made-up credentials file of `world`, under its temporary home. */
 function madeUpCredentialsPath(): string {
   const path = cliCredentialsPath(config.environment);
@@ -1782,16 +1722,6 @@ async function answeredAfter(
   }
 }
 
-/** The kind of every refusal any open session is told of from now on. */
-function reportsHeardBySessions(): readonly string[] {
-  const heard: string[] = [];
-  for (const session of observed.sessions)
-    session.tokens.onRefusalEndingCommand((evidence) => {
-      heard.push(evidence.failure.kind);
-    });
-  return heard;
-}
-
 /** Why each stream client a command built was closed, in order. */
 function clientCloseReasons(world: World): readonly string[] {
   return world.output.lines.flatMap((line) => {
@@ -1803,7 +1733,7 @@ function clientCloseReasons(world: World): readonly string[] {
 }
 
 /**
- * How a `bot checkins` read ends when the host holds its first open while
+ * How a `worktree delete` ends when the host holds its first open while
  * another call in this process drops a save, then refuses that open with
  * `answer`. Only the other call finds the person gone: the read's own session
  * is told nothing before the refusal.
@@ -1814,14 +1744,14 @@ async function readRefusedOnceThePersonIsGone(
   logOut: () => Promise<void>,
 ): Promise<unknown> {
   const other = await liveSession(world);
-  prepareHostFor(BOT_CHECKINS, world);
+  prepareHostFor(WORKTREE_DELETE_BATCH, world);
   const refusing = deferred();
   world.host.openAt.set(0, { answer, after: refusing.promise });
   takeTheClock();
   let ending: unknown = null;
   let run: Promise<unknown> | null = null;
   try {
-    run = endingOf(BOT_CHECKINS.start(world)).then((value) => {
+    run = endingOf(WORKTREE_DELETE_BATCH.start(world)).then((value) => {
       ending = value;
       return value;
     });
@@ -1899,9 +1829,9 @@ describe("a command still running when the credentials file no longer holds its 
         // The read ends on the host's cut, with no sign-in ending.
         expect(outcome).toEqual({
           kind: "failed",
-          code: "E_HOST_UNREACHABLE",
+          code: "E_UNEXPECTED",
           message:
-            "traycer: could not read the bot from this host - door refused: token-expired. Try again.",
+            "traycer: worktree delete stream dropped before the host reported a result - the worktree may or may not have been removed. Run `traycer worktree list` to check, then retry if needed.",
         });
         expect(world.host.opens.map((open) => open.token)).toEqual([
           world.expiredHeld,
@@ -2105,153 +2035,6 @@ describe("a command still running when the credentials file no longer holds its 
 });
 
 describe("a waiting command after another program's logout", () => {
-  it(
-    "admitted, its renewal's save dropped, then its connection dropped with authn set to answer 503: bot post --wait ends signed-out on its own no-sign-in report, before the token's end",
-    async () => {
-      const held = heldEndingIn(OPEN_BEYOND_LEAD_MS);
-      const world = await useWorld(held);
-      prepareHostFor(BOT_POST_LISTENER, world);
-      const serving = deferred();
-      world.host.hold = serving.promise;
-      takeTheClockBefore(held);
-      let run: Promise<unknown> | null = null;
-      try {
-        let ending: unknown = null;
-        let endedAtMs = Number.POSITIVE_INFINITY;
-        run = endingOf(BOT_POST_LISTENER.start(world)).then((value) => {
-          endedAtMs = Date.now();
-          ending = value;
-          return value;
-        });
-        await untilWhileRunning(
-          "the wait's subscribe",
-          run,
-          () => world.host.subscribes.length > 0,
-        );
-        const reports = reportsHeardBySessions();
-        await whenDone("the logout", logOutElsewhere(world));
-        world.mint.respond("ok");
-        await fireRenewalTimer(held.expiresAtMs, 1);
-        expect(await timerRenewal(0)).toBeNull();
-        // The renewal's own save was dropped, and a renewal reports to nobody:
-        // the wait goes on, on the connection it has.
-        expect({ reports, ending }).toEqual({ reports: [], ending: null });
-
-        // The client's own reconnect, with the 503 ready for whatever it asks.
-        world.mint.respond("unavailable");
-        world.host.drop(0);
-        await vi.advanceTimersByTimeAsync(RECONNECT_BACKOFF_MS);
-        await turnsUntil(
-          "the command's end, or the sign-in at the host",
-          () => ending !== null || signInFrames(world, null) > 0,
-        );
-
-        expect(hostSaw(world, null)).toEqual(ONLY_THE_HELD_TOKEN);
-        expect(askedAuthn).toEqual(ONLY_THE_DROPPED_SAVES_MINT);
-        // The post went out first, so the ending also names what was sent.
-        expect(ending).toEqual({
-          ...SIGNED_OUT_ENDING,
-          details: expect.objectContaining({ messageId: "msg-sent" }),
-        });
-        expect(endedAtMs).toBeLessThan(held.expiresAtMs);
-        // The wait ended it: told of no sign-in, it closed its own client.
-        expect(reports).toEqual(["no-sign-in"]);
-        expect(clientCloseReasons(world)).toEqual(["host-token-refused"]);
-        expect(await whenDone("the row", world.heldToken())).toBeNull();
-      } finally {
-        // A wait still running ends at its own limit, so a failure shows.
-        vi.advanceTimersByTime(PAST_EVERY_LIMIT_MS);
-        vi.useRealTimers();
-        world.mint.respond("unavailable");
-        serving.settle();
-        await run;
-      }
-    },
-    TIMEOUT,
-  );
-
-  it(
-    "a command that asks for no mint goes on after the logout, succeeds on its held token, and leaves the person not marked: signed in again, their next call mints",
-    async () => {
-      const held = heldEndingIn(BEYOND_THE_CASE_MS);
-      const world = await useWorld(held);
-      const signedIn = await readCredentialsFile(madeUpCredentialsPath());
-      if (signedIn === null) throw new Error("the case is not signed in");
-      prepareHostFor(BOT_POST_LISTENER, world);
-      const serving = deferred();
-      world.host.hold = serving.promise;
-      takeTheClockWithLeft(held, BEYOND_THE_CASE_MS);
-      let run: Promise<unknown> | null = null;
-      let commandEnding: unknown = null;
-      try {
-        run = endingOf(BOT_POST_LISTENER.start(world)).then((value) => {
-          commandEnding = value;
-          return value;
-        });
-        await untilWhileRunning(
-          "the wait's subscribe",
-          run,
-          () => world.host.subscribes.length > 0,
-        );
-        expect(world.host.subscribes).toHaveLength(1);
-        await logOutElsewhere(world);
-        // Still running: it loses its connection, redials and reads again.
-        world.host.drop(0);
-        await vi.advanceTimersByTimeAsync(RECONNECT_BACKOFF_MS);
-        await untilWhileRunning(
-          "the redial's subscribe",
-          run,
-          () => world.host.subscribes.length >= 2,
-        );
-        expect(world.host.subscribes).toHaveLength(2);
-        serving.settle();
-        const ending = await whenDone("the command's end", run);
-
-        // The channel's follow, its redial, then the reply thread's follow.
-        expect(hostSaw(world, null)).toEqual({
-          framesWithTheStoredSignIn: 0,
-          opens: ["held token", "held token", "held token"],
-        });
-        expect(askedAuthn).toEqual([]);
-        expect(ending).toMatchObject({
-          answered: {
-            data: { outcome: { kind: "replied", text: "All shipped." } },
-            exitCode: 0,
-          },
-        });
-        expect(await world.heldToken()).toBeNull();
-      } finally {
-        serving.settle();
-        // A wait still running ends at its own limit, so a failure shows.
-        if (commandEnding === null) vi.advanceTimersByTime(PAST_EVERY_LIMIT_MS);
-        await run;
-      }
-
-      // Nothing was saved, so nothing found the person gone from the file. Had
-      // the process marked them, this call would end signed-out, asking nothing.
-      await writeJsonFileAtomic(madeUpCredentialsPath(), signedIn, 0o600);
-      const unary = invitingDoor(world);
-      world.mint.respond("ok");
-      const next = await whenDone(
-        "the next call's end",
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint)),
-      );
-
-      // The command's three, then the next call's one.
-      expect(presented(world, unary)).toEqual([
-        "held token",
-        "held token",
-        "held token",
-        "minted token",
-      ]);
-      expect(signInFrames(world, unary)).toBe(0);
-      expect(askedAuthn).toEqual(["session-grant"]);
-      expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
-      expect(await world.heldToken()).toBe(FRESH_HOST_TOKEN);
-    },
-    TIMEOUT,
-  );
-
   it.each<{
     readonly row: string;
     readonly logOut: (world: World) => Promise<void>;
@@ -2264,17 +2047,17 @@ describe("a waiting command after another program's logout", () => {
       logOut: logOutElsewhere,
       opens: ["held token"],
       // The redial's client closes on its own report, before any open.
-      closes: ["bot-checkins-settled", "host-token-refused"],
+      closes: ["worktree-delete-settled", "host-token-refused"],
       ends: SIGNED_OUT_ENDING,
     },
     {
       row: "not yet removed, so the token is still held: that token",
       logOut: () => rm(madeUpCredentialsPath()),
       opens: ["held token", "held token"],
-      closes: ["bot-checkins-settled", "bot-checkins-settled"],
+      closes: ["worktree-delete-settled", "worktree-delete-settled"],
       ends: {
         answered: expect.objectContaining({
-          data: expect.objectContaining({ botId: BOT_ID_A }),
+          data: expect.objectContaining({ deleted: true }),
           exitCode: 0,
         }),
       },
@@ -2322,7 +2105,7 @@ describe("a waiting command after another program's logout", () => {
         exitCode: 1,
       });
       // One client: the read did not dial again.
-      expect(clientCloseReasons(world)).toEqual(["bot-checkins-settled"]);
+      expect(clientCloseReasons(world)).toEqual(["worktree-delete-settled"]);
     },
     TIMEOUT,
   );

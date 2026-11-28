@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
-import { BOT_ID_A } from "./bot-test-support";
 import {
   FRESH_HOST_TOKEN,
   STORED_SIGN_IN,
-  WAIT,
   deferred,
   flush,
   openWorld,
@@ -17,25 +15,18 @@ import {
   type World,
 } from "./expired-host-token-harness";
 import {
-  BOT_CHECKINS,
-  BOT_LIST,
-  BOT_POST_LISTENER,
   WORKTREE_DELETE_BATCH,
   WORKTREE_DELETE_LEGACY,
 } from "./expired-host-token-members";
-import { rpcCalls } from "./expired-host-token-seams";
-import { buildBotPostCommand } from "../bot-post";
 
 /**
  * The caller's own limit starts at the FIRST DIAL, after the mint: a mint that
  * is slow (the real one is bounded at 10 s) is outside `worktree delete`'s
- * 15 s and the bot reads' bound; for `bot post --wait` the wait is the
- * person's total, so the mint counts against it.
+ * 15 s.
  *
- * The real limits are shortened to 2 s so a real clock can run them: the two
- * constants are replaced where the commands import them, `--wait` is asked
- * for as `2s`, and the mint is answered after 3 s (the 10 s of the brief, at
- * the same scale: longer than the limit).
+ * The real limit is shortened to 2 s so a real clock can run it: the constant
+ * is replaced where the command imports it, and the mint is answered after 3 s
+ * (the 10 s of the brief, at the same scale: longer than the limit).
  */
 const LIMIT_MS = vi.hoisted(() => 2_000);
 const home = vi.hoisted((): HomeRef => ({ path: null }));
@@ -52,10 +43,6 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => ({
     await importOriginal<typeof import("../../internal/host-rpc")>(),
   ),
   FRAME_TIMEOUT_MS: LIMIT_MS,
-}));
-vi.mock("../../internal/bot-host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../internal/bot-host")>()),
-  BOT_SNAPSHOT_DEADLINE_MS: LIMIT_MS,
 }));
 vi.mock("../../internal/sign-in-environments", async (importOriginal) =>
   (await import("./expired-host-token-seams")).signInEnvironmentsModule(
@@ -97,16 +84,6 @@ afterEach(async () => {
   await world.close();
 });
 
-/** `bot post --wait 2s`: the person's wait is the limit. */
-const BOT_POST_WAITING: Member = {
-  ...BOT_POST_LISTENER,
-  title: "bot post --wait",
-  start: (caseWorld) =>
-    buildBotPostCommand({ bot: BOT_ID_A, text: "ship it", wait: "2s" })(
-      caseWorld.ctx,
-    ),
-};
-
 function timed(member: Member): {
   readonly startedAt: number;
   readonly run: Promise<Outcome>;
@@ -124,41 +101,16 @@ function timed(member: Member): {
   };
 }
 
-/** What each command ends with when its limit passes before it was answered. */
-function expectEndedAtItsLimit(member: Member, outcome: Outcome): void {
-  if (member === WORKTREE_DELETE_BATCH) {
-    expect(outcome).toMatchObject({ kind: "failed" });
-    expect(whatThePersonRead(world, outcome)).toContain(
-      "worktree delete stream dropped before the host reported a result",
-    );
-  } else if (member === BOT_CHECKINS) {
-    expect(outcome).toMatchObject({
-      kind: "failed",
-      code: "E_HOST_UNREACHABLE",
-    });
-    expect(whatThePersonRead(world, outcome)).toContain("no answer in time");
-  } else if (member === BOT_LIST) {
-    if (outcome.kind !== "completed")
-      expect.fail(`the command threw: ${outcome.message}`);
-    expect(outcome.result.exitCode).toBe(1);
-    expect(outcome.result.data).toMatchObject({
-      environments: [{ bots: [{ botId: BOT_ID_A, readFailed: true }] }],
-    });
-  } else {
-    if (outcome.kind !== "completed")
-      expect.fail(`the command failed: ${outcome.message}`);
-    expect(outcome.result.data).toMatchObject({
-      outcome: { kind: "timed-out" },
-    });
-  }
+/** What the command ends with when its limit passes before it was answered. */
+function expectEndedAtItsLimit(outcome: Outcome): void {
+  expect(outcome).toMatchObject({ kind: "failed" });
+  expect(whatThePersonRead(world, outcome)).toContain(
+    "worktree delete stream dropped before the host reported a result",
+  );
   expect(whatThePersonRead(world, outcome)).not.toContain("traycer login");
 }
 
-const STREAM_READS: readonly Member[] = [
-  WORKTREE_DELETE_BATCH,
-  BOT_CHECKINS,
-  BOT_LIST,
-];
+const STREAM_READS: readonly Member[] = [WORKTREE_DELETE_BATCH];
 
 describe.each(STREAM_READS)("$title: a black-holed mint", (member) => {
   it("is outside the limit: the limit starts at the first dial, and the command completes", async () => {
@@ -177,56 +129,7 @@ describe.each(STREAM_READS)("$title: a black-holed mint", (member) => {
   }, 20_000);
 });
 
-describe("bot post --wait: a black-holed mint", () => {
-  it("races the person's wait: timed out at the wait, no open sent, and the message line stays", async () => {
-    prepareHostFor(BOT_POST_WAITING, world);
-    world.mint.respondAfter(MINT_SLOW_MS, "ok");
-    const run = timed(BOT_POST_WAITING);
-    const outcome = await run.run;
-    const elapsed = await run.elapsed();
-    expectEndedAtItsLimit(BOT_POST_WAITING, outcome);
-    // The wait is the person's total: the command ended at it, not when the
-    // mint finally answered.
-    expect(elapsed).toBeGreaterThanOrEqual(LIMIT_MS - 150);
-    expect(elapsed).toBeLessThan(MINT_SLOW_MS - 300);
-    if (outcome.kind !== "completed") expect.fail("the post failed");
-    expect(outcome.result.human).toContain("Posted to");
-    // The mint's `ok` comes only now, after the command returned. Let it, and
-    // give whatever might be waiting on it time to act: nothing dials.
-    expect(world.mint.isOut()).toBe(true);
-    await vi.waitFor(() => expect(world.mint.isOut()).toBe(false), WAIT);
-    await flush(500);
-    expect(world.host.opens).toHaveLength(0);
-    expect(world.host.subscribes).toHaveLength(0);
-    expect(
-      rpcCalls.filter((method) => method === "bot.conversation.send"),
-    ).toHaveLength(1);
-  }, 20_000);
-
-  it("--wait 1s with a mint that never answers returns within its wait", async () => {
-    const waitOneSecond: Member = {
-      ...BOT_POST_LISTENER,
-      title: "bot post --wait 1s",
-      start: (caseWorld) =>
-        buildBotPostCommand({ bot: BOT_ID_A, text: "ship it", wait: "1s" })(
-          caseWorld.ctx,
-        ),
-    };
-    prepareHostFor(waitOneSecond, world);
-    const run = timed(waitOneSecond);
-    const outcome = await run.run;
-    const elapsed = await run.elapsed();
-    if (outcome.kind !== "completed") expect.fail("the post failed");
-    expect(outcome.result.data).toMatchObject({
-      outcome: { kind: "timed-out" },
-    });
-    expect(elapsed).toBeGreaterThanOrEqual(850);
-    expect(elapsed).toBeLessThan(1_800);
-    expect(world.host.opens).toHaveLength(0);
-  }, 20_000);
-});
-
-describe.each([...STREAM_READS, BOT_POST_WAITING])(
+describe.each(STREAM_READS)(
   "$title: the dial after a refused held token",
   (member) => {
     it("ends at the original limit, not a fresh allowance", async () => {
@@ -245,7 +148,7 @@ describe.each([...STREAM_READS, BOT_POST_WAITING])(
       const run = timed(member);
       const outcome = await run.run;
       const elapsed = await run.elapsed();
-      expectEndedAtItsLimit(member, outcome);
+      expectEndedAtItsLimit(outcome);
       // Ended near the limit counted from the first dial; a fresh allowance
       // for the second dial would end no sooner than the refusal's delay
       // past it.

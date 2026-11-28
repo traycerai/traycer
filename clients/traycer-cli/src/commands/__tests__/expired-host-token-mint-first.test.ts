@@ -21,9 +21,6 @@ import {
 } from "./expired-host-token-harness";
 import { hostTokenFailureCliError } from "../../internal/host-door-words";
 import {
-  BOT_CHECKINS,
-  BOT_LIST,
-  BOT_POST_LISTENER,
   WORKTREE_DELETE_BATCH,
   WORKTREE_DELETE_LEGACY,
 } from "./expired-host-token-members";
@@ -79,13 +76,7 @@ vi.mock(
     (await import("./expired-host-token-seams")).streamFactoryModule(),
 );
 
-const ALL: readonly Member[] = [
-  WORKTREE_DELETE_BATCH,
-  WORKTREE_DELETE_LEGACY,
-  BOT_LIST,
-  BOT_CHECKINS,
-  BOT_POST_LISTENER,
-];
+const ALL: readonly Member[] = [WORKTREE_DELETE_BATCH, WORKTREE_DELETE_LEGACY];
 
 let world: World;
 
@@ -116,15 +107,11 @@ const TIMEOUT = 20_000;
 
 /**
  * The opens each command makes when no open is refused: the legacy delete asks
- * for the batch method the host lacks, then for its own; `bot post --wait`
- * follows the channel, then the thread.
+ * for the batch method the host lacks, then for its own.
  */
 const OPENS_WHEN_ADMITTED: ReadonlyMap<Member, number> = new Map([
   [WORKTREE_DELETE_BATCH, 1],
   [WORKTREE_DELETE_LEGACY, 2],
-  [BOT_LIST, 1],
-  [BOT_CHECKINS, 1],
-  [BOT_POST_LISTENER, 2],
 ]);
 
 describe.each(ALL)("$title: the mint answers ok", (member) => {
@@ -207,7 +194,7 @@ describe.each(ALL)("$title: the mint is unavailable", (member) => {
   );
 });
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: the mint answers ok and the host's first answer is a retryable refusal",
   (member) => {
     useWorld(null);
@@ -233,7 +220,7 @@ describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
   },
 );
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_LIST])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: the mint is refused for the sign-in",
   (member) => {
     useWorld(null);
@@ -259,17 +246,8 @@ describe.each([WORKTREE_DELETE_BATCH, BOT_LIST])(
         );
         if (world.host.opens.length > 0)
           expect(world.host.opens[0]?.token).toBe(NO_HOST_TOKEN_PROBE);
-        if (member === WORKTREE_DELETE_BATCH) {
-          expect(outcome).toMatchObject({ kind: "failed" });
-          expect(whatThePersonRead(world, outcome)).toContain("traycer login");
-        } else {
-          if (outcome.kind !== "completed")
-            expect.fail(`the command threw: ${outcome.message}`);
-          expect(outcome.result.exitCode).toBe(1);
-          expect(whatThePersonRead(world, outcome)).not.toContain(
-            "traycer login",
-          );
-        }
+        expect(outcome).toMatchObject({ kind: "failed" });
+        expect(whatThePersonRead(world, outcome)).toContain("traycer login");
       },
       TIMEOUT,
     );
@@ -278,7 +256,7 @@ describe.each([WORKTREE_DELETE_BATCH, BOT_LIST])(
 
 // ---- T7: the replay fence ------------------------------------------------- //
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: the host admits the open and closes before the command sees it open",
   (member) => {
     useWorld(null);
@@ -359,7 +337,7 @@ describe.each(DELETE_CASES)(
 
 // ---- T4, the rest of C/D/E: the host's own answers ------------------------- //
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_LIST, BOT_CHECKINS])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: an outage of the mint (D)",
   (member) => {
     useWorld(null);
@@ -409,7 +387,7 @@ describe("worktree delete, batch flow: a released host (E)", () => {
 // A token the host refused as expired is not presented again, whatever this
 // process thinks of it: the redial presents none, probes, and signs in as the
 // host names. A token that landed since changes nothing about that.
-describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: a typed token_expired before admission",
   (member) => {
     useWorld(null);
@@ -445,7 +423,6 @@ describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
 
 const GATED: readonly { readonly member: Member; readonly ends: RegExp }[] = [
   { member: WORKTREE_DELETE_BATCH, ends: /./ },
-  { member: BOT_CHECKINS, ends: /./ },
 ];
 
 describe.each(GATED)(
@@ -493,7 +470,7 @@ describe.each(GATED)(
 
 // ---- no token held: the first mint comes from the command's own wait ------- //
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: no host-only token held",
   (member) => {
     useWorld("none");
@@ -597,7 +574,7 @@ describe.each(ALL)(
 
 // ---- a fresh grant published while the redial's probe is out ---------------- //
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS])(
+describe.each([WORKTREE_DELETE_BATCH])(
   "$title: a fresh grant published in the process after the probe was sent",
   (member) => {
     useWorld(null);

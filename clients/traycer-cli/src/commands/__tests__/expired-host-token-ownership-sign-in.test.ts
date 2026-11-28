@@ -2,20 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   STORED_SIGN_IN,
   openWorld,
-  prepareHostFor,
   settle,
   whatThePersonRead,
   type HomeRef,
   type World,
 } from "./expired-host-token-harness";
-import { BOT_LIST } from "./expired-host-token-members";
+import { buildHostClaimCommand } from "../host-claim";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { readSignInEnvironments } from "../../internal/sign-in-environments";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 
 /**
- * `bot list` reads this computer's ownership at authn with the stored sign-in.
+ * `host claim` reads this computer's ownership at authn with the stored sign-in.
  * A sign-in authn refuses is refreshed once; sign-in advice comes only from
  * authn refusing the stored sign-in after that refresh. A refusal of the
  * directory read alone (a 403 reads the same as a 401) is not the sign-in's.
@@ -138,6 +137,8 @@ vi.mock(
 
 let world: World;
 
+const claim = () => buildHostClaimCommand({ yes: true })(world.ctx);
+
 beforeEach(async () => {
   authn.storedTaken = true;
   authn.rotatedTaken = true;
@@ -149,7 +150,6 @@ beforeEach(async () => {
   authn.identityReads = [];
   authn.directoryReads = [];
   world = await openWorld(home, null);
-  prepareHostFor(BOT_LIST, world);
   world.mint.respond("ok");
 });
 
@@ -157,22 +157,10 @@ afterEach(async () => {
   await world.close();
 });
 
-describe("bot list: the sign-in as the host directory reads it", () => {
-  it("(a) the stored access token is past its end and the refresh succeeds: the list prints, with no login line", async () => {
-    authn.storedTaken = false;
-    authn.directory = (signIn) =>
-      signIn === STORED_SIGN_IN ? "unauthorized" : "not-found";
-    const outcome = await settle(BOT_LIST.start(world));
-    BOT_LIST.expectNormalResult(outcome);
-    expect(authn.refreshes).toBe(1);
-    // The host directory is read with the refreshed sign-in, and no other.
-    expect(authn.directoryReads).toEqual([ROTATED]);
-    expect(whatThePersonRead(world, outcome)).not.toContain("traycer login");
-  }, 20_000);
-
+describe("host claim: the sign-in as the host directory reads it", () => {
   it("(b) the directory answers 403: the ownership could not be confirmed, not the login line", async () => {
     authn.directory = () => "unauthorized";
-    const outcome = await settle(BOT_LIST.start(world));
+    const outcome = await settle(claim());
     expect(outcome).toMatchObject({ kind: "failed" });
     const read = whatThePersonRead(world, outcome);
     expect(read).toContain("ownership could not be confirmed");
@@ -184,7 +172,7 @@ describe("bot list: the sign-in as the host directory reads it", () => {
     authn.storedTaken = false;
     authn.rotatedTaken = false;
     authn.directory = () => "unauthorized";
-    const outcome = await settle(BOT_LIST.start(world));
+    const outcome = await settle(claim());
     expect(outcome).toMatchObject({ kind: "failed" });
     expect(whatThePersonRead(world, outcome)).toContain("traycer login");
     expect(authn.refreshes).toBe(1);
@@ -226,14 +214,6 @@ describe("bot list: the sign-in as the host directory reads it", () => {
   ];
   const sentSibling = (): boolean =>
     sentToAuthn().some((sent) => sent.includes(SIBLING_SIGN_IN));
-  /** Identity asks and directory reads only: what `sendAs` fences. */
-  const readsWithSibling = (): boolean =>
-    [...authn.identityReads, ...authn.directoryReads].includes(SIBLING_SIGN_IN);
-  /** Host-only token mints that carried B's sign-in. */
-  const mintsWithSibling = (): string[] =>
-    world.mint.requests
-      .map((request) => request.authorization)
-      .filter((sent) => sent.includes(SIBLING_SIGN_IN));
 
   const NOT_CONFIRMED = "ownership could not be confirmed";
 
@@ -241,8 +221,8 @@ describe("bot list: the sign-in as the host directory reads it", () => {
     authn.storedTaken = false;
     authn.rotatedTaken = false;
     authn.duringIdentityAsk = saveSiblingSignIn;
-    authn.directory = () => "not-found";
-    const outcome = await settle(BOT_LIST.start(world));
+    authn.directory = () => "unauthorized";
+    const outcome = await settle(claim());
     expect(authn.duringIdentityAsk).toBeNull();
     expect(outcome).toMatchObject({ kind: "failed" });
     const read = whatThePersonRead(world, outcome);
@@ -276,38 +256,12 @@ describe("bot list: the sign-in as the host directory reads it", () => {
     expect(sentSibling()).toBe(false);
   }, 20_000);
 
-  it("(f) authn takes A, then another person's B is saved before the directory read: B is never on the wire, the list ends with the ownership line", async () => {
-    authn.afterStoredTaken = saveSiblingSignIn;
-    authn.directory = () => "not-found";
-    const outcome = await settle(BOT_LIST.start(world));
-    expect(authn.afterStoredTaken).toBeNull();
-    expect(outcome).toMatchObject({ kind: "failed" });
-    const read = whatThePersonRead(world, outcome);
-    expect(read).toContain(NOT_CONFIRMED);
-    expect(read).toContain("Try again");
-    expect(read).not.toContain("traycer login");
-    expect(outcome).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
-    expect(readsWithSibling()).toBe(false);
-  }, 20_000);
-
-  it("(f2) the same save: no host-only token mint is sent with B's sign-in either", async () => {
-    authn.afterStoredTaken = saveSiblingSignIn;
-    authn.directory = () => "not-found";
-    await settle(BOT_LIST.start(world));
-    expect(authn.afterStoredTaken).toBeNull();
-    expect(mintsWithSibling()).toEqual([]);
-    // No dial presents B's sign-in either.
-    expect(world.host.opens.map((open) => String(open.token))).not.toContain(
-      SIBLING_SIGN_IN,
-    );
-  }, 20_000);
-
   it("(g) A is refused, its refresh B too, and the person's own sign-in is saved again after each refusal: judged once more at most, then the ownership line, not the login line", async () => {
     authn.storedTaken = false;
     authn.rotatedTaken = false;
     authn.directory = () => "unauthorized";
     authn.afterRotatedRefused = [restoreStoredSignIn, restoreStoredSignIn];
-    const outcome = await settle(BOT_LIST.start(world));
+    const outcome = await settle(claim());
     expect(authn.afterRotatedRefused).toHaveLength(0);
     expect(outcome).toMatchObject({ kind: "failed" });
     const read = whatThePersonRead(world, outcome);

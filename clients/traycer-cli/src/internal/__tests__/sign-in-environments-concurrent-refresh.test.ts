@@ -14,17 +14,18 @@ import type { HostRequestOptions } from "../../../../shared/host-transport/host-
 import type { WsRpcClientOptions } from "../../../../shared/host-transport/ws-rpc-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
-import { listBots } from "../bot-host";
+import { makeCtx } from "../../commands/__tests__/command-test-support";
+import { buildTerminalListCommand } from "../../commands/terminal-list";
 import { cliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { readSignInEnvironments } from "../sign-in-environments";
 import { completeCredentialsReserve } from "./credentials-reserve-test-support";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import { nextCasePerson } from "./case-person-test-support";
 
-// `traycer bot list` runs `readSignInEnvironments()` and `listBots()` at once
-// (commands/bot-list.ts). Both start from one stored sign-in that authn
-// refuses, over a real credentials file. The person's sign-in is refreshed once,
-// and both calls answer on the sign-in that refresh produced.
+// `readSignInEnvironments()` and a unary host call (`traycer terminal list`) run
+// at once. Both start from one stored sign-in that authn refuses, over a real
+// credentials file. The person's sign-in is refreshed once, and both calls
+// answer on the sign-in that refresh produced.
 
 const authn = vi.hoisted(() => ({
   /** Each refresh authn was asked for: the refresh token it was sent. */
@@ -176,7 +177,7 @@ vi.mock(
         ) => {
           await resolveStubbedCallBearer(this.clientOptions, method, options);
           rpc.requests.push(method);
-          return { bots: [], mainBotIds: null };
+          return { sessions: [], homeCwd: null };
         };
         requestWithResponseTimeout = async (
           method: string,
@@ -230,9 +231,9 @@ afterEach(async () => {
   if (dir !== null) await rm(dir, { recursive: true, force: true });
 });
 
-describe("the concurrent pair of `traycer bot list`", () => {
+describe("the concurrent pair of a sign-in read and a unary host call", () => {
   it("asks authn for one refresh of the refused sign-in, and both calls answer on the sign-in it produced", async () => {
-    const [environments, bots] = await Promise.allSettled([
+    const [environments, listed] = await Promise.allSettled([
       readSignInEnvironments(() =>
         cliError({
           code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
@@ -241,11 +242,11 @@ describe("the concurrent pair of `traycer bot list`", () => {
           exitCode: 1,
         }),
       ).then((read) => read.environments),
-      listBots(),
+      buildTerminalListCommand({ epicId: "epic-1" })(makeCtx()),
     ]);
 
     expect(environments.status).toBe("fulfilled");
-    expect(bots.status).toBe("fulfilled");
+    expect(listed.status).toBe("fulfilled");
     expect(authn.refreshes).toEqual([`rt-${STALE_SIGN_IN}`]);
     // Nothing is sent on a sign-in other than the stale one and the one the refresh produced.
     const rotated = `${ROTATED_PREFIX}1`;
@@ -258,7 +259,7 @@ describe("the concurrent pair of `traycer bot list`", () => {
   it("asks authn for one refresh when it refuses that refresh too", async () => {
     authn.refreshAnswer = "refused";
 
-    const [environments, bots] = await Promise.allSettled([
+    const [environments, listed] = await Promise.allSettled([
       readSignInEnvironments(() =>
         cliError({
           code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
@@ -267,7 +268,7 @@ describe("the concurrent pair of `traycer bot list`", () => {
           exitCode: 1,
         }),
       ).then((read) => read.environments),
-      listBots(),
+      buildTerminalListCommand({ epicId: "epic-1" })(makeCtx()),
     ]);
 
     // Both calls end on the stored-credential refusal, not on any other failure.
@@ -280,7 +281,7 @@ describe("the concurrent pair of `traycer bot list`", () => {
       status: "rejected",
       reason: refused,
     });
-    expect(bots).toMatchObject({ status: "rejected", reason: refused });
+    expect(listed).toMatchObject({ status: "rejected", reason: refused });
     expect(authn.refreshes).toEqual([`rt-${STALE_SIGN_IN}`]);
   });
 });
