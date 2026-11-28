@@ -188,17 +188,46 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     }
     return list;
   }, [records.data, viewerId]);
+  // A chat's terminal-agent parent keeps it a child here as on the open card.
+  // A computer that cannot list them leaves the card on its chats alone.
+  const terminalRecords = useHostQuery({
+    cacheKeyIdentity: [viewerId, "task-hover-card"],
+    client,
+    method: "epic.listTuiAgents",
+    params: {
+      epicId: props.task.id,
+      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      knownRevision: null,
+    },
+    options: {
+      enabled: viewerId.length > 0,
+      staleTime: 10_000,
+      retry: (failureCount, error) =>
+        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+    },
+  });
+  const links = useMemo(() => {
+    const data = terminalRecords.data;
+    if (data === undefined || data.kind !== "snapshot") return NO_AGENTS;
+    return data.tuiAgents.map((agent): TaskAgentLink => ({
+      id: agent.tuiAgentId,
+      parentId: agent.parentId,
+    }));
+  }, [terminalRecords.data]);
   // A query that cannot run (no viewer yet, no computer to ask) has nothing
   // on the way, so it reads as unavailable rather than loading.
   const data = records.data;
   const fetching = records.fetchStatus === "fetching";
+  const terminalsArriving =
+    terminalRecords.data === undefined &&
+    terminalRecords.fetchStatus === "fetching";
   return (
     <TaskCardView
       task={props.task}
       chats={rows}
-      terminalAgents={NO_AGENTS}
+      terminalAgents={links}
       artifactIds={null}
-      loading={data === undefined && fetching}
+      loading={(data === undefined && fetching) || terminalsArriving}
       unavailable={
         client === null ||
         records.isError ||
