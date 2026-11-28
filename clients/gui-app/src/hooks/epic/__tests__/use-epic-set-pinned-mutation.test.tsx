@@ -11,6 +11,8 @@ import type {
   ListTaskLight,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksQueryKey,
@@ -21,9 +23,12 @@ import {
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
-vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
-}));
+vi.mock("sonner", () => {
+  const base = vi.fn();
+  return {
+    toast: Object.assign(base, { error: vi.fn(), success: vi.fn() }),
+  };
+});
 
 const testState = vi.hoisted(() => {
   const state: { activeHostId: string | null; userId: string | null } = {
@@ -46,6 +51,24 @@ function pinnedRpcError(message: string): HostRpcError {
     method: "epic.setPinned",
     fatalDetails: null,
   });
+}
+
+function poolPinWireAnswer(
+  code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN" | "E_WRITE_NOT_STARTED",
+): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    {
+      code,
+      message:
+        code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
+          ? "The pin outcome could not be confirmed."
+          : "The pin write did not start.",
+    },
+    "pool-pin-wire-answer",
+    "epic.setPinned",
+  );
+  markTargetAnswer(error);
+  return error;
 }
 
 // `useHostBinding` is mocked alongside `useHostClient` because the hook resolves
@@ -336,6 +359,48 @@ describe("useEpicSetPinned", () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith("Couldn't update pinned task.");
   });
+
+  it.each([true, false])(
+    "restores the prior pin after exact pool E_WRITE_NOT_STARTED for %s",
+    async (pinned) => {
+      testState.activeHostId = POOL_HOST_ID;
+      const queryClient = new QueryClient();
+      const scopedQueryKey = cloudEpicTasksQueryKey(
+        POOL_HOST_ID,
+        "user-1",
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      queryClient.setQueryData(
+        scopedQueryKey,
+        pageWith([epicTask("epic-1", !pinned)]),
+      );
+      const scopedIdentity = `${POOL_HOST_ID}|user-1|recent`;
+      useCloudEpicTasksPagesStore
+        .getState()
+        .appendPage(
+          scopedIdentity,
+          cloudEpicTasksPageGeneration(scopedIdentity),
+          pageWith([epicTask("epic-1", !pinned)]),
+        );
+      renderHook(() => useEpicSetPinned(), {
+        wrapper: makeWrapper(queryClient),
+      });
+
+      const variables = followingVars("epic-1", pinned);
+      const context = await capturedOptions.onMutate?.(variables);
+      capturedOptions.onError?.(
+        poolPinWireAnswer("E_WRITE_NOT_STARTED"),
+        variables,
+        context,
+      );
+
+      expect(pinnedById(queryClient.getQueryData(scopedQueryKey))).toEqual({
+        "epic-1": !pinned,
+      });
+      expect(toast.error).toHaveBeenCalledWith("Couldn't update pinned task.");
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
 
   it("flips a Current-tasks pin-tail row on mutate and restores it when the RPC fails", async () => {
     // The tail is a THIRD copy of the row (beside the first page and the
