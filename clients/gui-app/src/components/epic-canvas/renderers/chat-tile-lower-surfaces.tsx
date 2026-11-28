@@ -963,6 +963,7 @@ function CourierWorkingSlot(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <CourierWorkingLine
         epicId={props.epicId}
+        chatId={props.selfAgent.id}
         agents={props.agents}
         onOpenAgentChat={openListedAgentInTile}
       />

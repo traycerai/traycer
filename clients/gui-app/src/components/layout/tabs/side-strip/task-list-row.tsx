@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -7,6 +7,8 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { HoverCard } from "@/components/ui/hover-card";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
@@ -25,6 +27,8 @@ export function TaskListRow(props: {
   readonly onOpen: () => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (() => void) | null;
+  /** What the row's hover card shows; mounted only while the card is open. */
+  readonly card: ReactNode;
 }): ReactNode {
   const mark = rowMark(props.needsYouCount, props.workingCount);
   const body = (
@@ -69,14 +73,42 @@ export function TaskListRow(props: {
       ) : null}
     </div>
   );
-  if (props.onClose === null) return body;
+  if (props.onClose === null) {
+    return <TaskRowHoverCard trigger={body} card={props.card} />;
+  }
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{body}</ContextMenuTrigger>
+      <TaskRowHoverCard
+        trigger={<ContextMenuTrigger asChild>{body}</ContextMenuTrigger>}
+        card={props.card}
+      />
       <ContextMenuContent>
         <ContextMenuItem onSelect={props.onClose}>Close</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+function TaskRowHoverCard(props: {
+  readonly trigger: ReactElement;
+  readonly card: ReactNode;
+}): ReactNode {
+  const placement = useColumnOverlayPlacement("row");
+  return (
+    <HoverCard
+      trigger={props.trigger}
+      content={props.card}
+      appearance="preview"
+      semantics={{ role: "dialog", label: "Task summary" }}
+      side={placement?.side ?? "right"}
+      align={placement?.align ?? "start"}
+      sideOffset={8}
+      enabled
+      open={null}
+      onOpenChange={null}
+      testId="task-row-hover-card"
+      className="w-[min(90vw,21rem)] p-0"
+    />
   );
 }
 
@@ -125,7 +157,9 @@ function SummaryMark(props: {
   }
   if (props.mark.kind === "needs-you") {
     const sentence =
-      props.mark.count === 1 ? "Needs you" : `${String(props.mark.count)} need you`;
+      props.mark.count === 1
+        ? "Needs you"
+        : `${String(props.mark.count)} need you`;
     return (
       <>
         <NeedsYouDot />
@@ -149,16 +183,13 @@ function SummaryMark(props: {
   );
 }
 
-function NeedsYouDot(): ReactNode {
+export function NeedsYouDot(): ReactNode {
   return (
-    <span
-      aria-hidden
-      className="size-1.5 shrink-0 rounded-full bg-warning"
-    />
+    <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
   );
 }
 
-function WorkingDots(): ReactNode {
+export function WorkingDots(): ReactNode {
   return (
     <AgentSpinningDots
       className={undefined}

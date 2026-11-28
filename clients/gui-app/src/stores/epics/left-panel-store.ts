@@ -16,6 +16,7 @@ import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 // this module's body, which an import is and a bootstrap call is not.
 import "@/lib/layout/legacy-layout-records";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { showTaskPanelViewForLeftPanel } from "@/stores/task-bots/task-panel-store";
 import {
   currentMaxRailNaturalWidthPx,
   useMaxRailNaturalWidthPx,
@@ -614,6 +615,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         get().activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
 
       setActivePanelId: (tabId, panelId) => {
+        showTaskPanelViewForLeftPanel(tabId, panelId);
         set((state) => {
           const current =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
@@ -628,6 +630,9 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       setActivePanelIdAndExpand: (tabId, panelId) => {
+        if (currentPanelVisibilityOverrides()[panelId] !== false) {
+          showTaskPanelViewForLeftPanel(tabId, panelId);
+        }
         set((state) => {
           // A panel the user explicitly switched off never becomes the active
           // one. Several call sites switch panels FOR the user - activating a

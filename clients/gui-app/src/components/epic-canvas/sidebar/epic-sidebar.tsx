@@ -648,6 +648,16 @@ function getLeftPanelDefinition(
   return definition;
 }
 
+/** Hands a panel's live title, body and header slots to a surface that lays them out without the rail. */
+export function EpicLeftPanelSlots(props: {
+  readonly panelId: LeftPanelId;
+  readonly children: (panel: LeftPanelDefinition) => ReactNode;
+}): ReactNode {
+  return props.children(
+    getLeftPanelDefinition(EPIC_LEFT_PANEL_DEFINITIONS_BY_ID, props.panelId),
+  );
+}
+
 /**
  * What the sidebar body draws: the active panel, and the panels drawn with it.
  *
