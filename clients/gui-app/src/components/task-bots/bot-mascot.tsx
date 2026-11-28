@@ -59,9 +59,7 @@ function threadParentId(chat: ChatProjection | null): string | null {
   return threadOf;
 }
 
-function appearanceOf(
-  chat: ChatProjection | null,
-): ChatAppearance | undefined {
+function appearanceOf(chat: ChatProjection | null): ChatAppearance | undefined {
   return chat?.appearance;
 }
 
