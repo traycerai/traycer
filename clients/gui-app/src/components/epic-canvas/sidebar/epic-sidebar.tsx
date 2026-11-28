@@ -2127,11 +2127,14 @@ class ProjectedOpenCancelRegistry {
     this.cancels.delete(cancel);
   }
 
-  cancelAll(): void {
+  /** Whether any wait was still running. */
+  cancelAll(): boolean {
+    const pending = this.cancels.size > 0;
     for (const cancel of this.cancels) {
       cancel();
     }
     this.cancels.clear();
+    return pending;
   }
 }
 
@@ -2186,11 +2189,20 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     () => new ProjectedOpenCancelRegistry(),
     [],
   );
+  // A cancelled wait never reaches `onOpened` or `onUnavailable`, so the
+  // acknowledged create it was holding is released here.
   useEffect(() => {
     return () => {
-      projectedOpenCancels.cancelAll();
+      if (projectedOpenCancels.cancelAll()) {
+        clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
+      }
     };
-  }, [projectedOpenCancels]);
+  }, [
+    clearAcknowledgedRootCreatePending,
+    projectedOpenCancels,
+    props.epicId,
+    props.panelId,
+  ]);
   const openRootWhenProjected = useCallback(
     (nodeId: string, onBeforeOpen: ((node: EpicNodeRef) => void) | null) => {
       const cancel = openProjectedSidebarNodeInTabWhenAvailable({
@@ -2260,15 +2272,18 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       }
       const pendingName = DEFAULT_EPIC_NODE_NAMES[type];
       setLocalRootCreatePending(props.epicId, props.panelId, pendingName);
-      createArtifact.mutate(
-        {
+      // Settled on the returned promise rather than per-call callbacks, which
+      // stop firing once this control unmounts (a task panel tab switch) and
+      // would leave the pending flag holding Add disabled.
+      void createArtifact
+        .mutateAsync({
           epicId: props.epicId,
           parentId: null,
           artifactType: type,
           title: DEFAULT_EPIC_NODE_NAMES[type],
-        },
-        {
-          onSuccess: (result) => {
+        })
+        .then(
+          (result) => {
             clearLocalRootCreatePending(props.epicId, props.panelId);
             setAcknowledgedRootCreatePending(
               props.epicId,
@@ -2282,11 +2297,10 @@ export function TreePanelActions(props: TreePanelActionsProps) {
                 requestArtifactEditorFocus(node.id, node.instanceId);
             });
           },
-          onError: () => {
+          () => {
             clearLocalRootCreatePending(props.epicId, props.panelId);
           },
-        },
-      );
+        );
     },
     [
       canMutate,
