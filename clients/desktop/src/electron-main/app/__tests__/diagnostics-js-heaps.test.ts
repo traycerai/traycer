@@ -141,6 +141,7 @@ function buildFakeDebugger(options: {
    * session that goes away only after the reads it enabled already landed.
    */
   readonly autoAttachFalseRejects: boolean;
+  readonly cleanupHangs: boolean;
 }): FakeDebugger {
   let attached = options.isAttachedInitially;
   let messageListener: MessageListener | null = null;
@@ -221,10 +222,14 @@ function buildFakeDebugger(options: {
         if (sessionId === "session-detach-fails") {
           return Promise.reject(new Error("detach failed"));
         }
+        if (options.cleanupHangs) return new Promise<unknown>(() => undefined);
         return Promise.resolve({});
       }
       if (method === "Target.setAutoAttach") {
         const autoAttach = commandParams?.["autoAttach"];
+        if (autoAttach === false && options.cleanupHangs) {
+          return new Promise<unknown>(() => undefined);
+        }
         if (autoAttach === false && options.autoAttachFalseRejects) {
           return Promise.reject(new Error("auto-attach cleanup failed"));
         }
@@ -351,6 +356,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event, sender } = buildFakeEvent({
       isDestroyed: false,
@@ -452,6 +458,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -495,6 +502,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: true,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -522,6 +530,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: true,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -548,6 +557,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -576,6 +586,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: true,
@@ -612,6 +623,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -681,6 +693,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event: freshEvent } = buildFakeEvent({
       isDestroyed: false,
@@ -718,6 +731,77 @@ describe("handleMeasureJsHeaps", () => {
     expect(freshAutoAttachFalseCalls).toHaveLength(1);
   });
 
+  it("resolves a timed-out measurement when its cleanup commands never answer, then measures again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const workerSessionId = "session-cleanup-hangs";
+    const debuggerApi = buildFakeDebugger({
+      pageHeapUsage: { usedSize: 1_000_000, totalSize: 2_000_000 },
+      workers: [
+        {
+          sessionId: workerSessionId,
+          type: "worker",
+          url: "app://renderer/assets/worker-DMI2JaPh.js",
+          heapUsage: "pending",
+        },
+      ],
+      isAttachedInitially: false,
+      attachThrows: false,
+      autoAttachFalseRejects: false,
+      cleanupHangs: true,
+    });
+    const { event } = buildFakeEvent({
+      isDestroyed: false,
+      pageUrl: "app://renderer/index.html",
+      pid: 1,
+      debuggerApi,
+    });
+
+    const resultPromise = handleMeasureJsHeaps(event);
+    const reachedPendingRead = (): boolean =>
+      debuggerApi.sendCommand.mock.calls.some(
+        ([method, , sessionId]) =>
+          method === "Runtime.getHeapUsage" && sessionId === workerSessionId,
+      );
+    for (let tick = 0; tick < 10 && !reachedPendingRead(); tick += 1) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    expect(reachedPendingRead()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(10_001);
+
+    await expect(resultPromise).resolves.toBeNull();
+    expect(debuggerApi.detach).toHaveBeenCalledTimes(1);
+    const cleanup = debuggerApi.sendCommand.mock.calls.filter(
+      ([method, params]) =>
+        method === "Target.detachFromTarget" ||
+        (method === "Target.setAutoAttach" && params?.["autoAttach"] === false),
+    );
+    expect(cleanup.map(([method]) => method)).toEqual([
+      "Target.detachFromTarget",
+      "Target.setAutoAttach",
+    ]);
+
+    vi.useRealTimers();
+
+    const again = handleMeasureJsHeaps(event);
+    debuggerApi.resolvePendingHeapUsage(workerSessionId, {
+      usedSize: 3_000_000,
+      totalSize: 4_000_000,
+    });
+    await expect(again).resolves.toMatchObject({
+      isolates: [
+        { kind: "page", usedBytes: 1_000_000, totalBytes: 2_000_000 },
+        { kind: "worker", usedBytes: 3_000_000, totalBytes: 4_000_000 },
+      ],
+    });
+    expect(log.warn).not.toHaveBeenCalledWith(
+      "[diagnostics] js heap measurement skipped: one is already running in this window",
+    );
+  });
+
   it("still returns the full breakdown, and still detaches, when the cleanup autoAttach:false command rejects", async () => {
     // CodeRabbit Minor: a `finally` block that throws replaces whatever the
     // `try` returned. This command can reject for reasons that say nothing
@@ -738,6 +822,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: true,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -793,6 +878,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -869,6 +955,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,

@@ -75,6 +75,25 @@ function focusEvent(
   return { event, stopCalls: () => stopCalls };
 }
 
+function whenBracketOpens(
+  bridge: FakeBrowserViewBridge,
+  bracketId: string,
+): Promise<void> {
+  const reportAgentFocus = bridge.reportAgentFocus.bind(bridge);
+  return new Promise((resolve) => {
+    const spy = vi
+      .spyOn(bridge, "reportAgentFocus")
+      .mockImplementation((report) => {
+        const result = reportAgentFocus(report);
+        if (report.kind === "bracketOpened" && report.bracketId === bracketId) {
+          spy.mockRestore();
+          resolve();
+        }
+        return result;
+      });
+  });
+}
+
 function passToAppWhenNotStopped(
   guardHandler: EventListener,
   event: TrustedFocusEvent,
@@ -167,29 +186,34 @@ describe("startAgentFocusGuard", () => {
     return { ...fixture, guardHandlers };
   }
 
-  it("hides trusted focus events inside a bracket and restores through end → settle", async () => {
+  it("hides trusted focus events inside a bracket and restores through end → settle", () => {
     const { input, webview, originalFocus, bridge } = setup();
     const observed: Array<{ type: string; trusted: boolean }> = [];
+    const observe = (event: Event): void => {
+      observed.push({ type: event.type, trusted: event.isTrusted });
+    };
     for (const type of ["blur", "focus", "focusin", "focusout"] as const) {
-      window.addEventListener(type, (event) =>
-        observed.push({ type, trusted: event.isTrusted }),
-      );
+      window.addEventListener(type, observe, true);
     }
-    bridge.emitAgentFocusSignal(beginSignal("b1"));
-    await vi.waitFor(() =>
+    try {
+      bridge.emitAgentFocusSignal(beginSignal("b1"));
       expect(bridge.agentFocusReports).toEqual([
         { kind: "guardStarted" },
         { kind: "bracketOpened", bracketId: "b1" },
-      ]),
-    );
-    Reflect.apply(originalFocus, webview, []);
-    expect(observed.filter((event) => event.trusted)).toEqual([]);
-    bridge.emitAgentFocusSignal({
-      kind: "end",
-      bracketId: "b1",
-    });
-    expect(document.activeElement).toBe(input);
-    expect(observed.filter((event) => !event.trusted)).toEqual([]);
+      ]);
+      Reflect.apply(originalFocus, webview, []);
+      expect(observed.filter((event) => event.trusted)).toEqual([]);
+      bridge.emitAgentFocusSignal({
+        kind: "end",
+        bracketId: "b1",
+      });
+      expect(document.activeElement).toBe(input);
+      expect(observed.filter((event) => !event.trusted)).toEqual([]);
+    } finally {
+      for (const type of ["blur", "focus", "focusin", "focusout"] as const) {
+        window.removeEventListener(type, observe, true);
+      }
+    }
   });
 
   // jsdom does not model Chromium's remote-frame focus changes or window blur.
@@ -204,16 +228,78 @@ describe("startAgentFocusGuard", () => {
       { kind: "guardStarted" },
       { kind: "bracketHeld", bracketId: "b3" },
     ]);
+    const opened = whenBracketOpens(bridge, "b3");
     document.dispatchEvent(
       new CompositionEvent("compositionend", { bubbles: true }),
     );
-    await vi.waitFor(() =>
-      expect(bridge.agentFocusReports).toEqual([
-        { kind: "guardStarted" },
-        { kind: "bracketHeld", bracketId: "b3" },
-        { kind: "bracketOpened", bracketId: "b3" },
-      ]),
+    await opened;
+    expect(bridge.agentFocusReports).toEqual([
+      { kind: "guardStarted" },
+      { kind: "bracketHeld", bracketId: "b3" },
+      { kind: "bracketOpened", bracketId: "b3" },
+    ]);
+  });
+
+  it("does not open a held bracket after the guard stops", async () => {
+    const { bridge } = setup();
+    document.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
     );
+    bridge.emitAgentFocusSignal(beginSignal("b-stop"));
+    expect(bridge.agentFocusReports).toEqual([
+      { kind: "guardStarted" },
+      { kind: "bracketHeld", bracketId: "b-stop" },
+    ]);
+    dispose?.();
+    dispose = null;
+    document.dispatchEvent(
+      new CompositionEvent("compositionend", { bubbles: true }),
+    );
+    await Promise.resolve();
+    expect(
+      bridge.agentFocusReports.some(
+        (report) => report.kind === "bracketOpened",
+      ),
+    ).toBe(false);
+    expect(bridge.agentFocusReports.at(-1)).toEqual({ kind: "guardStopped" });
+  });
+
+  it("reports the agent's move back into a tile the person already left", async () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const { input, webview, bridge, guardHandlers } =
+        setupWithGuardHandlers();
+      setActiveElement(webview);
+      const focus = vi.spyOn(input, "focus").mockImplementation(() => {
+        setActiveElement(input);
+      });
+      bridge.emitAgentFocusSignal({ kind: "personPress", registrationId });
+      bridge.emitAgentFocusSignal(beginSignal("b-left"));
+      expect(bridge.agentFocusReports).toContainEqual({
+        kind: "bracketOpened",
+        bracketId: "b-left",
+      });
+      expect(
+        bridge.agentFocusReports.some(
+          (report) => report.kind === "tileTookFocus",
+        ),
+      ).toBe(false);
+      const focusin = guardHandlers.get("focusin");
+      if (focusin === undefined)
+        throw new Error("missing guard focusin listener");
+      focusin(trustedPersonFocusEvent("focusin", input).event);
+      const blur = guardHandlers.get("blur");
+      if (blur === undefined) throw new Error("missing guard blur listener");
+      blur(trustedFocusEvent("blur", window).event);
+      expect(bridge.agentFocusReports).toContainEqual({
+        kind: "tileTookFocus",
+        registrationId,
+      });
+      await Promise.resolve();
+      expect(focus).toHaveBeenCalledTimes(1);
+    } finally {
+      hasFocus.mockRestore();
+    }
   });
 
   it("does not leave a bracket open when end arrives before a composition-held begin", async () => {
@@ -246,6 +332,12 @@ describe("startAgentFocusGuard", () => {
       });
       Reflect.apply(originalFocus, webview, []);
       expect(focusReachedApp).toBe(true);
+      bridge.emitAgentFocusSignal(beginSignal("b5"));
+      expect(bridge.agentFocusReports).toEqual([
+        { kind: "guardStarted" },
+        { kind: "bracketHeld", bracketId: "b4" },
+        { kind: "bracketOpened", bracketId: "b5" },
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -548,15 +640,13 @@ describe("startAgentFocusGuard", () => {
     expect(relatedTarget).toBeNull();
   });
 
-  it("refocuses intent before acknowledging reclaim inside a bracket", async () => {
+  it("refocuses intent before acknowledging reclaim inside a bracket", () => {
     const { input, webview, bridge } = setup();
     bridge.emitAgentFocusSignal(beginSignal("reclaim-bracket"));
-    await vi.waitFor(() =>
-      expect(bridge.agentFocusReports.at(-1)).toEqual({
-        kind: "bracketOpened",
-        bracketId: "reclaim-bracket",
-      }),
-    );
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "bracketOpened",
+      bracketId: "reclaim-bracket",
+    });
     setActiveElement(webview);
     const focusElement = vi.spyOn(input, "focus").mockImplementation(() => {
       Object.defineProperty(document, "activeElement", {
@@ -586,18 +676,16 @@ describe("startAgentFocusGuard", () => {
     focusElement.mockRestore();
   });
 
-  it("blurs the registered tile when reclaim has no intent element", async () => {
+  it("blurs the registered tile when reclaim has no intent element", () => {
     const { webview, bridge } = setup();
     dispose?.();
     setActiveElement(null);
     dispose = startAgentFocusGuard(bridge);
     bridge.emitAgentFocusSignal(beginSignal("no-intent"));
-    await vi.waitFor(() =>
-      expect(bridge.agentFocusReports.at(-1)).toEqual({
-        kind: "bracketOpened",
-        bracketId: "no-intent",
-      }),
-    );
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "bracketOpened",
+      bracketId: "no-intent",
+    });
     bridge.emitAgentFocusSignal({ kind: "end", bracketId: "no-intent" });
     setActiveElement(webview);
     vi.spyOn(webview, "blur").mockImplementation(() => {
@@ -730,15 +818,13 @@ describe("startAgentFocusGuard", () => {
     }
   });
 
-  it("blurs the agent tile when intent cannot take focus during reclaim", async () => {
+  it("blurs the agent tile when intent cannot take focus during reclaim", () => {
     const { input, webview, bridge } = setup();
     bridge.emitAgentFocusSignal(beginSignal("reclaim-refocus-fails"));
-    await vi.waitFor(() =>
-      expect(bridge.agentFocusReports.at(-1)).toEqual({
-        kind: "bracketOpened",
-        bracketId: "reclaim-refocus-fails",
-      }),
-    );
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "bracketOpened",
+      bracketId: "reclaim-refocus-fails",
+    });
     setActiveElement(webview);
     vi.spyOn(input, "focus").mockImplementation(() => {
       setActiveElement(webview);
@@ -1033,7 +1119,7 @@ describe("startAgentFocusGuard", () => {
     ]);
   });
 
-  it("leaves a non-agent tile alone when reclaim has no intent", async () => {
+  it("leaves a non-agent tile alone when reclaim has no intent", () => {
     const { webview, bridge } = setup();
     dispose?.();
     setActiveElement(null);
@@ -1044,12 +1130,10 @@ describe("startAgentFocusGuard", () => {
       registrationId,
       agentRegistrationIds: [],
     });
-    await vi.waitFor(() =>
-      expect(bridge.agentFocusReports.at(-1)).toEqual({
-        kind: "bracketOpened",
-        bracketId: "non-agent-tile",
-      }),
-    );
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "bracketOpened",
+      bracketId: "non-agent-tile",
+    });
     setActiveElement(webview);
     vi.spyOn(webview, "blur").mockImplementation(() => {
       setActiveElement(document.body);

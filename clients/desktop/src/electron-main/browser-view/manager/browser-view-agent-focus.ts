@@ -5,6 +5,7 @@ import type {
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import type {
   BrowserViewAgentFocusReport,
   BrowserViewAgentFocusSignal,
@@ -132,6 +133,11 @@ interface Reclaim {
    */
   takingBack: boolean;
   /**
+   * The page answered it without moving focus, and main's own press is
+   * moving it instead (`reclaimAnswered`).
+   */
+  answered: boolean;
+  /**
    * The hand-backs waiting on it, while focus still has to be taken back:
    * none once focus has reached the owner some other way.
    */
@@ -213,11 +219,11 @@ interface WindowFocus {
    */
   appHandedBack: Promise<void>;
   /**
-   * Resolved once the app page is replaced or its renderer is gone, and left
-   * resolved until the next page commits: Chromium answers no input sent to a
+   * Aborted once the app page is replaced or its renderer is gone, and left
+   * aborted until the next page commits: Chromium answers no input sent to a
    * page whose renderer is gone, so a hand-back to it is not waited on.
    */
-  pageEnded: PromiseWithResolvers<void>;
+  pageEnded: AbortController;
   appEmulated: boolean;
   readonly pendingBegins: Map<string, PendingBegin>;
   /**
@@ -493,8 +499,10 @@ export class BrowserViewAgentFocus {
     const window = this.windows.get(windowId);
     switch (report.kind) {
       case "guardStarted":
-        this.guards.set(windowId, "running");
-        this.followAppNavigation(windowId);
+        // Forgotten when its window closes, which ends the following.
+        if (this.followAppNavigation(windowId)) {
+          this.guards.set(windowId, "running");
+        }
         return;
       case "guardStopped":
         this.guards.delete(windowId);
@@ -523,7 +531,7 @@ export class BrowserViewAgentFocus {
         return;
       case "reclaimed":
         if (window !== undefined) {
-          this.answerReclaim(window, report.reclaimId, report.appFocused);
+          this.reclaimAnswered(window, report.reclaimId, report.appFocused);
         }
         return;
       case "appFocused":
@@ -906,7 +914,8 @@ export class BrowserViewAgentFocus {
       if (movedIn) return then();
       // Delivered in the call and moving nothing: the page takes no input now.
       if (deliveredInCall) throw new Error(NOT_SENT_MESSAGE);
-      await answered;
+      // Refused rather than held by a lookup: so would the next one be.
+      if (!(await answered)) throw new Error(NOT_SENT_MESSAGE);
     }
   }
 
@@ -1126,10 +1135,7 @@ export class BrowserViewAgentFocus {
         // Onward through the app page, a tile's reclaim included: brackets
         // close once the app page has applied it.
         if (lands !== null) {
-          window.appHandedBack = Promise.race([
-            lands.app,
-            window.pageEnded.promise,
-          ]);
+          window.appHandedBack = untilPageEnds(lands.app, window);
         }
         finish(lands);
         return false;
@@ -1157,12 +1163,9 @@ export class BrowserViewAgentFocus {
       window.handBacksQueued -= 1;
       return this.cannotHandBack(window, target);
     }
-    window.handedBack = Promise.race([all.promise, window.pageEnded.promise]);
+    window.handedBack = untilPageEnds(all.promise, window);
     if (target === "app") {
-      window.appHandedBack = Promise.race([
-        app.promise,
-        window.pageEnded.promise,
-      ]);
+      window.appHandedBack = untilPageEnds(app.promise, window);
     }
     return { app: app.promise, all: all.promise };
   }
@@ -1336,14 +1339,14 @@ export class BrowserViewAgentFocus {
   /**
    * Follows the navigations of a window's own page, from when the guard
    * first knows the window: its page saying it runs the guard, or an agent's
-   * first input there.
+   * first input there. False for a window already gone.
    */
-  private followAppNavigation(windowId: string): void {
-    if (this.appNavigation.has(windowId)) return;
+  private followAppNavigation(windowId: string): boolean {
+    if (this.appNavigation.has(windowId)) return true;
     const window = this.getWindow(windowId);
-    if (window === null || window.isDestroyed()) return;
+    if (window === null || window.isDestroyed()) return false;
     const app = window.webContents;
-    if (app.isDestroyed()) return;
+    if (app.isDestroyed()) return false;
     const onReadyToCommit = (
       _details: unknown,
       _url: string,
@@ -1357,37 +1360,62 @@ export class BrowserViewAgentFocus {
       }
     };
     // `did-frame-navigate`, and `did-fail-provisional-load`, which Electron
-    // reports only for an error page that committed: both name the frame
-    // after five other arguments.
+    // reports only for an error page that committed: both say whether it is
+    // the main frame, then name the frame, after three other arguments.
     const onCommit = (
       _event: unknown,
       _first: unknown,
       _second: unknown,
       _third: unknown,
-      _isMainFrame: boolean,
+      isMainFrame: boolean,
       processId: number,
       routingId: number,
     ): void => {
       this.noteCommit(windowId, "app", app, { processId, routingId });
+      if (isMainFrame) this.pageReplaced(windowId, true);
     };
     const onStopLoading = (): void => {
       this.committing.delete(app);
     };
+    const onGone = (): void => {
+      this.pageReplaced(windowId, false);
+    };
     const remove = (): void => {
       this.appNavigation.delete(windowId);
+      // Its page said it runs the guard, whether or not an agent acted here.
+      this.guards.delete(windowId);
       window.off("closed", remove);
       if (app.isDestroyed()) return;
       app.off(READY_TO_COMMIT_EVENT, onReadyToCommit);
       app.off("did-frame-navigate", onCommit);
       app.off("did-fail-provisional-load", onCommit);
       app.off("did-stop-loading", onStopLoading);
+      app.off("render-process-gone", onGone);
     };
     app.on(READY_TO_COMMIT_EVENT, onReadyToCommit);
     app.on("did-frame-navigate", onCommit);
     app.on("did-fail-provisional-load", onCommit);
     app.on("did-stop-loading", onStopLoading);
+    app.on("render-process-gone", onGone);
     window.on("closed", remove);
     this.appNavigation.set(windowId, remove);
+    return true;
+  }
+
+  /**
+   * The window's page was replaced, by a new document `committed` in its main
+   * frame, an error page included, or its renderer is gone: the page that ran
+   * the guard is gone with it. At commit, not at the start: until then the
+   * old page still runs, and can answer, and a navigation that does not
+   * commit leaves it running. Whatever the old page sent is read by commit;
+   * the new page's comes after.
+   */
+  private pageReplaced(windowId: string, committed: boolean): void {
+    if (this.guards.has(windowId)) this.guards.set(windowId, "replaced");
+    const window = this.windows.get(windowId);
+    if (window === undefined) return;
+    this.replacePage(window);
+    if (committed) window.pageEnded = new AbortController();
   }
 
   /** `from`, when focus is in it and is not the person's there. */
@@ -1447,8 +1475,53 @@ export class BrowserViewAgentFocus {
     const reclaimId = randomUUID();
     if (!this.signal(window, { kind: "reclaim", reclaimId })) return null;
     const need = reclaimNeed(from);
-    window.reclaim = { reclaimId, takingBack: false, need };
+    window.reclaim = { reclaimId, takingBack: false, answered: false, need };
     return need.handBack;
+  }
+
+  /**
+   * The app page answered its take-back. Its move can come to nothing: the
+   * page's `window.focus()` moves nothing while it has yet to hear that focus
+   * left it, which Chromium tells it on another channel than this take-back's.
+   * Focus still in a tab that is not the owner's goes to the app page by a
+   * press then, as the take-back would have moved it: Chromium reads a
+   * focused frame there now. Decided again where Chromium delivers it: by
+   * then the person may have moved focus, or main moved it back, or the
+   * take-back ended. It goes on from where the press lands.
+   */
+  private reclaimAnswered(
+    window: WindowFocus,
+    reclaimId: string,
+    appFocused: boolean,
+  ): void {
+    const { reclaim } = window;
+    if (reclaim === null || reclaim.reclaimId !== reclaimId) return;
+    const strayHeld = (): boolean => {
+      if (window.reclaim !== reclaim || !this.isActive(window)) return false;
+      const holder = this.focusedTile(window);
+      return (
+        holder !== null &&
+        holder !== window.owner &&
+        this.isStray(window, holder)
+      );
+    };
+    if (appFocused || !strayHeld()) {
+      this.answerReclaim(window, reclaimId, appFocused);
+      return;
+    }
+    reclaim.answered = true;
+    // A second answer, for a take-back already answered, does nothing.
+    const answer = (): void => {
+      this.answerReclaim(window, reclaimId, false);
+    };
+    const press = this.ensureHost(window)
+      ? this.sendOwnPress(window, "app", {
+          delivered: strayHeld,
+          moved: answer,
+          settled: answer,
+        })
+      : null;
+    if (press === null) answer();
   }
 
   /**
@@ -1499,8 +1572,20 @@ export class BrowserViewAgentFocus {
       window.heldKeys.length = 0;
       return this.parkAway(window, from);
     }
+    // Still no focused frame to read: the take-back moved nothing, and
+    // asking again now would meet the same. Focus stays taken to be in the
+    // tab it was parked in, with the keys held for the owner, until the
+    // person's next key, press or return to the window hands it back again.
+    if (this.readsNoFocus(window)) return SETTLED;
     if (window.owner === "app") {
-      this.landed(window, "app");
+      // Landed only where Chromium reads it. Read in a tab the guard left it
+      // in, a press that moved nothing leaves it parked there with the keys;
+      // in a tile app code focused, it is the app's choice, and stays.
+      if (this.readsFocusAt(window, "app")) {
+        this.landed(window, "app");
+      } else if (this.resolveOwner(window) === "app") {
+        window.parkedIn = this.focusedTile(window) ?? window.parkedIn;
+      }
       return SETTLED;
     }
     return this.handOn(window, from);
@@ -1545,8 +1630,18 @@ export class BrowserViewAgentFocus {
     window: WindowFocus,
     reclaimId: string | null,
   ): void {
-    // A take-back still unanswered says so itself.
-    if (window.reclaim !== null || !this.readsFocusAt(window, "app")) return;
+    const { reclaim } = window;
+    if (reclaim !== null) {
+      // A take-back still unanswered says so itself. One answered while
+      // main's press moves its focus: the page reports in order, so this
+      // move came after the answer, whatever take-back the page names (a
+      // blur since clears it), and is the app's; the press is not needed.
+      if (reclaim.answered && this.readsFocusAt(window, "app")) {
+        this.answerReclaim(window, reclaim.reclaimId, true);
+      }
+      return;
+    }
+    if (!this.readsFocusAt(window, "app")) return;
     // Focus a take-back left here is the guard's on its way to the owner:
     // only a move made after it is the app's.
     if (window.takenBack !== null && reclaimId !== window.takenBack) return;
@@ -1607,7 +1702,9 @@ export class BrowserViewAgentFocus {
       moved: noop,
       settled: noop,
     });
-    return back === null ? SETTLED : { app: back, all: back };
+    if (back === null) return SETTLED;
+    const answered = back.then(noop);
+    return { app: answered, all: answered };
   }
 
   /** Answers the take-back the app page will not, so it falls through to its press. */
@@ -1635,13 +1732,14 @@ export class BrowserViewAgentFocus {
    * Sends one of the guard's own presses to `target`'s page: buttonless, so
    * Blink drops it and no page sees it. Chromium moves focus into that page
    * where it delivers it, unless `delivered` drops it there. Answered once
-   * that page has handled it; null when it could not be sent.
+   * that page has handled it, with whether Chromium took it rather than
+   * refusing it; null when it could not be sent.
    */
   private sendOwnPress(
     window: WindowFocus,
     target: FocusOwner,
     handlers: OwnPressHandlers,
-  ): Promise<void> | null {
+  ): Promise<boolean> | null {
     const press: OwnPress = {
       target,
       contents: target === "app" ? window.app : target.webContents,
@@ -1654,8 +1752,9 @@ export class BrowserViewAgentFocus {
       this.dropQueued(window, press);
       return null;
     }
-    return answered.then(() => {
+    return answered.then((taken) => {
       this.settleOwnPress(window, press);
+      return taken;
     });
   }
 
@@ -1759,13 +1858,14 @@ export class BrowserViewAgentFocus {
 
   /**
    * Sends buttonless mouse events to `target`'s page, which Blink drops;
-   * answered once that page has handled them. Null when they could not be sent.
+   * answered once that page has handled them, with whether Chromium took
+   * every one. Null when they could not be sent.
    */
   private sendWithoutButton(
     window: WindowFocus,
     target: FocusOwner,
     types: readonly ButtonlessMouseEvent[],
-  ): Promise<void> | null {
+  ): Promise<boolean> | null {
     const browserDebugger = this.debuggerFor(window, target);
     if (browserDebugger === null) return null;
     try {
@@ -1777,11 +1877,11 @@ export class BrowserViewAgentFocus {
             undefined,
           )
           .then(
-            () => undefined,
-            () => undefined,
+            () => true,
+            () => false,
           ),
       );
-      return Promise.all(answers).then(() => undefined);
+      return Promise.all(answers).then((taken) => taken.every((took) => took));
     } catch (error) {
       log.warn("[browser-view] focus hand-back failed", {
         error: describeLogError(error),
@@ -1904,24 +2004,12 @@ export class BrowserViewAgentFocus {
     const onHostDetach = (): void => {
       state.appEmulated = false;
     };
-    // At commit, not at the start: until then the old page still runs, and
-    // can answer, and a navigation that does not commit leaves it running.
-    // Whatever the old page sent is read by commit; the new page's comes after.
-    const onAppCommit = (): void => {
-      this.replacePage(state);
-      state.pageEnded = Promise.withResolvers<void>();
-    };
-    const onAppGone = (): void => {
-      this.replacePage(state);
-    };
     window.on("focus", onFocus);
     window.on("blur", onBlur);
     window.on("closed", onClosed);
     app.on("before-mouse-event", onAppMouse);
     app.on("input-event", onAppInput);
     app.on("before-input-event", onAppKey);
-    app.on("did-navigate", onAppCommit);
-    app.on("render-process-gone", onAppGone);
     app.debugger.on("detach", onHostDetach);
     const state: WindowFocus = {
       windowId,
@@ -1935,7 +2023,7 @@ export class BrowserViewAgentFocus {
       inputs: 0,
       handedBack: Promise.resolve(),
       appHandedBack: Promise.resolve(),
-      pageEnded: Promise.withResolvers<void>(),
+      pageEnded: new AbortController(),
       appEmulated: false,
       pendingBegins: new Map(),
       reclaim: null,
@@ -1955,8 +2043,6 @@ export class BrowserViewAgentFocus {
         app.off("before-mouse-event", onAppMouse);
         app.off("input-event", onAppInput);
         app.off("before-input-event", onAppKey);
-        app.off("did-navigate", onAppCommit);
-        app.off("render-process-gone", onAppGone);
         app.debugger.off("detach", onHostDetach);
       },
     };
@@ -2082,10 +2168,7 @@ export class BrowserViewAgentFocus {
    * guard no input is sent into this window.
    */
   private replacePage(window: WindowFocus): void {
-    if (this.guards.has(window.windowId)) {
-      this.guards.set(window.windowId, "replaced");
-    }
-    window.pageEnded.resolve();
+    window.pageEnded.abort();
     // Typed for the page that went.
     window.heldKeys.length = 0;
     this.answerReclaims(window);
@@ -2097,7 +2180,7 @@ export class BrowserViewAgentFocus {
     this.windows.delete(window.windowId);
     window.removeListeners();
     this.guards.delete(window.windowId);
-    window.pageEnded.resolve();
+    window.pageEnded.abort();
     this.answerReclaims(window);
     abandonBegins(window);
     this.settleOwnPresses(window, null);
@@ -2199,6 +2282,17 @@ function abandonBegins(window: WindowFocus): void {
 
 function isTakingBack(window: WindowFocus): boolean {
   return window.reclaim !== null && window.reclaim.takingBack;
+}
+
+/**
+ * Settled once `applied` is, or once the window's page ends first. The page
+ * outlives many hand-backs, and keeps nothing for one once it settles.
+ */
+function untilPageEnds(
+  applied: Promise<void>,
+  window: WindowFocus,
+): Promise<void> {
+  return untilAborted(applied, window.pageEnded.signal).catch(noop);
 }
 
 function frameKey(frame: BrowserViewFrame): string {

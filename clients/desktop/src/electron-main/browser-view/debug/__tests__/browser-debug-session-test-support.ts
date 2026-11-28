@@ -134,6 +134,10 @@ export class FakeDebugger implements BrowserViewDebugger {
     this.attached = false;
     this.events.emit("detach", {}, reason);
   }
+
+  listenerCount(event: string): number {
+    return this.events.listenerCount(event);
+  }
 }
 
 class FakeCapturedImage implements BrowserViewCapturedImage {
