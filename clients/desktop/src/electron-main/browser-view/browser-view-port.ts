@@ -187,12 +187,27 @@ export interface BrowserViewPopupWindow {
   off(event: "closed", listener: () => void): void;
 }
 
+/**
+ * A frame as Chromium names the document host it has now: the ids its
+ * navigation events report.
+ */
+export interface BrowserViewFrame {
+  readonly processId: number;
+  readonly routingId: number;
+}
+
+/** The frame holding focus, as Electron's `WebFrameMain` reads it. */
+export interface BrowserViewFocusedFrame extends BrowserViewFrame {
+  /** True once its renderer is gone; its ids then throw. */
+  isDestroyed(): boolean;
+}
+
 export interface BrowserViewWebContents {
   readonly id: number;
   readonly session: BrowserStorageSession;
   readonly debugger: BrowserViewDebugger;
-  /** Set only while this guest holds its window's keyboard focus; only its presence is read. */
-  readonly focusedFrame: object | null;
+  /** Set only while this guest holds its window's keyboard focus. */
+  readonly focusedFrame: BrowserViewFocusedFrame | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;

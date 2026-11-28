@@ -128,8 +128,21 @@ const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
       .strict(),
     z
       .object({
+        kind: z.literal("reclaimStarting"),
+        reclaimId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
         kind: z.literal("reclaimed"),
         reclaimId: nonEmptyStringSchema,
+        appFocused: z.boolean(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("appFocused"),
+        reclaimId: nonEmptyStringSchema.nullable(),
       })
       .strict(),
   ]);

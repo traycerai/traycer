@@ -187,14 +187,30 @@ describe("browserViewIpcPayload.agentFocusReport", () => {
     ).toBe(false);
   });
 
-  it("accepts reclaimed reports and rejects malformed reclaim ids", () => {
-    const report = { kind: "reclaimed", reclaimId: "reclaim-1" };
-    expect(browserViewIpcPayload.agentFocusReport.parse(report)).toEqual(
-      report,
+  it("requires appFocused on a reclaimed report and accepts app focus", () => {
+    const reclaimed = {
+      kind: "reclaimed",
+      reclaimId: "reclaim-1",
+      appFocused: true,
+    };
+    expect(browserViewIpcPayload.agentFocusReport.parse(reclaimed)).toEqual(
+      reclaimed,
     );
     expect(
+      browserViewIpcPayload.agentFocusReport.parse({
+        ...reclaimed,
+        appFocused: false,
+      }),
+    ).toEqual({ ...reclaimed, appFocused: false });
+    expect(
       browserViewIpcPayload.agentFocusReport.safeParse({
-        ...report,
+        kind: "reclaimed",
+        reclaimId: "reclaim-1",
+      }).success,
+    ).toBe(false);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        ...reclaimed,
         extra: true,
       }).success,
     ).toBe(false);
@@ -202,6 +218,36 @@ describe("browserViewIpcPayload.agentFocusReport", () => {
       browserViewIpcPayload.agentFocusReport.safeParse({
         kind: "reclaimed",
         reclaimId: "",
+        appFocused: false,
+      }).success,
+    ).toBe(false);
+    const appFocused = { kind: "appFocused", reclaimId: null };
+    expect(browserViewIpcPayload.agentFocusReport.parse(appFocused)).toEqual(
+      appFocused,
+    );
+    expect(
+      browserViewIpcPayload.agentFocusReport.parse({
+        ...appFocused,
+        reclaimId: "reclaim-1",
+      }),
+    ).toEqual({ kind: "appFocused", reclaimId: "reclaim-1" });
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({ kind: "appFocused" })
+        .success,
+    ).toBe(false);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        ...appFocused,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    const reclaimStarting = { kind: "reclaimStarting", reclaimId: "reclaim-1" };
+    expect(
+      browserViewIpcPayload.agentFocusReport.parse(reclaimStarting),
+    ).toEqual(reclaimStarting);
+    expect(
+      browserViewIpcPayload.agentFocusReport.safeParse({
+        kind: "reclaimStarting",
       }).success,
     ).toBe(false);
   });

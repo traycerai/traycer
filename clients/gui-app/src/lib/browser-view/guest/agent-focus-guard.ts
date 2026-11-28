@@ -15,9 +15,11 @@ const FOCUS_EVENT_TYPES = ["blur", "focus", "focusin", "focusout"] as const;
  * Main opens a bracket (`begin`) before each agent input in a browser tile and
  * closes it (`end`) once the focus it moved is handed back, over the same
  * frame channel Chromium uses to move this page's focus into a tile, so a move
- * an agent causes always lands inside one. Inside a bracket no trusted focus event reaches app code; when the last
- * one closes, focus an agent took goes back to where the person had it, and
- * app code hears only the net change, as synthetic events.
+ * an agent causes always lands inside one. Inside a bracket, a focus event the
+ * person's input or app code caused reaches app code as it happens; the rest,
+ * the agent's move and its hand-back among them, is held back. When the last
+ * bracket closes, focus an agent took goes back to where the person had it,
+ * and app code hears only the net change of what was held, as synthetic events.
  *
  * Intent - the element focus belongs on - moves only for the person and for
  * app code: a focus event with `sourceCapabilities` came from the person's
@@ -34,8 +36,8 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   let scriptDepth = 0;
   let composing = false;
   let agentTiles = new Set<string>();
-  /** Open brackets: bracket id to the tile its input is aimed at. */
-  const brackets = new Map<string, string>();
+  /** Open brackets: bracket id to the tile its input is aimed at, or null for a take-back. */
+  const brackets = new Map<string, string | null>();
   /** Brackets held until an input-method composition ends. */
   const held = new Set<string>();
   /** Held brackets main closed before the page could open them. */
@@ -57,6 +59,62 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       : null;
   /** The element whose repeated focus was just held back: its focusin goes too. */
   let heldFocusOf: Element | null = null;
+  /** Counts elements' focus events as they reach the guard: a handler's move shows as a change. */
+  let focusMoves = 0;
+  /**
+   * The element the guard last put back, until Chromium announces it: one put
+   * back while this frame does not read as focused is announced again when
+   * focus returns here. Cleared when it loses focus first, removal included,
+   * which fires no blur and is caught on its ancestors.
+   */
+  let putBack: Element | null = null;
+  let putBackRemoval: MutationObserver | null = null;
+  const clearPutBack = (): void => {
+    putBack = null;
+    putBackRemoval?.disconnect();
+    putBackRemoval = null;
+  };
+  const expectAnnouncement = (element: Element): void => {
+    clearPutBack();
+    putBack = element;
+    putBackRemoval = new MutationObserver(() => {
+      if (document.activeElement !== putBack) clearPutBack();
+    });
+    for (let node = element.parentNode; node !== null; node = node.parentNode) {
+      putBackRemoval.observe(node, { childList: true });
+    }
+  };
+  /** A focus event the person's mouse or keyboard caused, or app code's own call. */
+  const byPersonOrApp = (event: Event): boolean => {
+    // Chromium-only, and absent from the DOM typings.
+    const capabilities: unknown = Reflect.get(event, "sourceCapabilities");
+    return (
+      (capabilities !== null && capabilities !== undefined) || scriptDepth > 0
+    );
+  };
+  /**
+   * Whether `event` is Chromium announcing the element the guard put back,
+   * which it focuses again only as focus returns to this frame. Anything else
+   * that moves focus first ends the wait for it.
+   */
+  const announcesPutBack = (event: Event): boolean => {
+    if (putBack === null || event.target === window) return false;
+    if (
+      event.type === "focus" &&
+      event.target === putBack &&
+      !byPersonOrApp(event)
+    ) {
+      clearPutBack();
+      return true;
+    }
+    if (
+      (event.type === "blur" && event.target === putBack) ||
+      (event.type === "focus" && event.target !== putBack)
+    ) {
+      clearPutBack();
+    }
+    return false;
+  };
   const bracketOpenFor = (registrationId: string): boolean => {
     for (const tile of brackets.values()) {
       if (tile === registrationId) return true;
@@ -64,11 +122,36 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     return false;
   };
 
+  /**
+   * The person or app code has put focus on an element here since this page
+   * last lost the window's focus, which takes the window's focus back: a
+   * take-back leaves that focus alone, and says so.
+   */
+  let appFocusedSinceLoss = false;
+  /** The take-back this page last took focus for, until it next loses the window's focus. */
+  let tookBackFor: string | null = null;
+  // Inside a bracket main may have a hand-back on its way that would land
+  // after this, so it is told.
+  const ownFocus = (element: Element): void => {
+    // A tile's element holds focus for that tile's page, not this one.
+    if (
+      document.activeElement !== element ||
+      element === document.body ||
+      browserGuestRegistrationOf(element) !== null
+    ) {
+      return;
+    }
+    appFocusedSinceLoss = true;
+    if (brackets.size > 0) {
+      tell({ kind: "appFocused", reclaimId: tookBackFor });
+    }
+  };
   const restoreFocusMethods = wrapFocusMethods(
     () => restoring,
     (delta) => {
       scriptDepth += delta;
     },
+    ownFocus,
   );
 
   /** A focus move of the guard's own: not classified as anyone's intent. */
@@ -84,6 +167,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     quietly(() => {
       element.focus({ preventScroll: true });
     });
+    if (document.activeElement === element) expectAnnouncement(element);
   };
   const setIntent = (element: Focusable | null): void => {
     intent = element;
@@ -152,8 +236,19 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   // report, sent ahead of the answer on the same channel, whatever the tile
   // holding it has. Blurring the agent's tile does it when no element should
   // get it, or the element can't take it now. A tile the person pressed into
-  // is theirs, and is left alone.
+  // is theirs, and is left alone, as is focus app code put here meanwhile.
+  // Held like a bracket until main ends it, once focus has gone on from here:
+  // app code hears only the net change.
   const reclaim = (reclaimId: string): void => {
+    brackets.set(reclaimId, null);
+    const appFocused = appFocusedSinceLoss;
+    if (appFocused) {
+      tell({ kind: "reclaimed", reclaimId, appFocused });
+      return;
+    }
+    // Ahead of the move, on its channel: focus here from now on is the
+    // take-back's, and keys that reach it are the owner's.
+    tell({ kind: "reclaimStarting", reclaimId });
     if (intent !== null && intent.isConnected) {
       // This frame first, so it reports focus whatever element it holds: one
       // put back inside Chromium's move into a tile reads as active while the
@@ -170,8 +265,8 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       });
     }
     pendingRestore = null;
-    tell({ kind: "reclaimed", reclaimId });
-    if (brackets.size === 0) report();
+    tookBackFor = reclaimId;
+    tell({ kind: "reclaimed", reclaimId, appFocused });
   };
   // Answered at once: main sends nothing into a held bracket, however long
   // the composition lasts.
@@ -199,8 +294,10 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       return;
     }
     brackets.delete(bracketId);
-    if (bracketOpenFor(registrationId)) return;
-    personPressed.delete(registrationId);
+    if (registrationId !== null) {
+      if (bracketOpenFor(registrationId)) return;
+      personPressed.delete(registrationId);
+    }
     settle();
     if (brackets.size === 0) report();
   };
@@ -227,6 +324,8 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     const target = event.target;
     if (event.type === "focusin" && target instanceof Element) {
       if (!lostFocus(target) && isFocusable(target)) setIntent(target);
+      // App code's own call was seen where it was made.
+      if (scriptDepth === 0 && byPersonOrApp(event)) ownFocus(target);
       return;
     }
     if (event.type !== "blur") return;
@@ -234,42 +333,60 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       classifyWindowBlur();
       return;
     }
-    // Chromium-only, and absent from the DOM typings.
-    const capabilities: unknown = Reflect.get(event, "sourceCapabilities");
-    const byPerson =
-      (capabilities !== null && capabilities !== undefined) || scriptDepth > 0;
     const related =
       event instanceof FocusEvent && event.relatedTarget instanceof Element
         ? event.relatedTarget
         : null;
-    if (byPerson && (related === null || lostFocus(related))) setIntent(null);
+    if (byPersonOrApp(event) && (related === null || lostFocus(related))) {
+      setIntent(null);
+    }
   };
 
-  const repeatsHeardFocus = (event: Event): boolean => {
+  const repeatsHeardFocus = (event: Event, announced: boolean): boolean => {
     if (event.type === "focusin") return event.target === heldFocusOf;
     if (event.type !== "focus") return false;
     if (event.target === window) return heardWindow;
-    // Inside app code's own focus(), the element did not have focus: a node
-    // it moved lost focus without a blur, and it is focusing it again.
-    return event.target === heardElement && scriptDepth === 0;
+    return announced && event.target === heardElement;
   };
-  /** Outside a bracket: app code hears the event, unless it repeats what it has heard. */
-  const hearOutsideBracket = (event: Event): void => {
-    // Chromium focuses only what lacks focus, so a focus of what app code
-    // heard gain it, and not lose it, repeats what it has heard: the element
-    // the guard put back, and the window's focus with it.
-    const repeat = repeatsHeardFocus(event);
-    heldFocusOf =
-      repeat && event.type === "focus" && event.target instanceof Element
-        ? event.target
-        : null;
+  /**
+   * Inside a bracket the agent's move may have held back the blur of what
+   * app code heard last: it hears that blur before `target`'s focus. As
+   * Chromium does, a blur handler that moved focus, even away and back to
+   * `target`, empties focusout's related target, and one that did, or a
+   * focusout handler, drops that focus: where focus went was heard as it
+   * moved. True when it is dropped.
+   */
+  const heldBlurMovedFocus = (target: Element): boolean => {
+    const was = heardElement;
+    if (brackets.size === 0 || was === null || was === target) return false;
+    const before = focusMoves;
+    // The element itself: an agent's tile the person focused counts.
+    const moved = (): boolean =>
+      focusMoves !== before || document.activeElement !== target;
+    heardElement = null;
+    dispatchFocusEvent(was, "blur", target);
+    dispatchFocusEvent(was, "focusout", moved() ? null : target);
+    return moved();
+  };
+  /** App code hears the event, unless it repeats what it has heard. */
+  const hear = (event: Event, announced: boolean): void => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.type === "focus" && target !== null) focusMoves += 1;
+    // Chromium announces again the element the guard put back, and the
+    // window's focus with it, once focus returns to this frame.
+    const repeat = repeatsHeardFocus(event, announced);
+    heldFocusOf = repeat && event.type === "focus" ? target : null;
     if (repeat) {
       event.stopImmediatePropagation();
       return;
     }
     if (event.target === window) heardWindow = event.type === "focus";
-    else if (event.type === "focus" && event.target instanceof Element) {
-      heardElement = event.target;
+    else if (event.type === "focus" && target !== null) {
+      if (heldBlurMovedFocus(target)) {
+        event.stopImmediatePropagation();
+        return;
+      }
+      heardElement = target;
     } else if (event.type === "blur" && heardElement === event.target) {
       heardElement = null;
     }
@@ -278,6 +395,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   const onFocusEvent = (event: Event): void => {
     // Chromium fires the window's own focus and blur as plain events.
     if (!event.isTrusted) return;
+    if (event.type === "blur" && event.target === window) {
+      appFocusedSinceLoss = false;
+      tookBackFor = null;
+    }
+    const announced = announcesPutBack(event);
     if (!restoring) classify(event);
     // Put back as page focus returns, and reported. Chromium announces the
     // element put back again when the page itself regained focus; that
@@ -292,8 +414,9 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       repair();
       return;
     }
-    if (!restoring && brackets.size === 0) {
-      hearOutsideBracket(event);
+    // The person's and app code's own moves are theirs, bracket or not.
+    if (!restoring && (brackets.size === 0 || byPersonOrApp(event))) {
+      hear(event, announced);
       return;
     }
     event.stopImmediatePropagation();
@@ -338,6 +461,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     document.removeEventListener("compositionstart", onCompositionStart, true);
     document.removeEventListener("compositionend", onCompositionEnd, true);
     restoreFocusMethods();
+    clearPutBack();
   };
 }
 
@@ -381,6 +505,7 @@ function dispatchFocusEvent(
 function wrapFocusMethods(
   isRestoring: () => boolean,
   adjustDepth: (delta: 1 | -1) => void,
+  appFocused: (element: Focusable) => void,
 ): () => void {
   const restores: Array<() => void> = [];
   for (const prototype of [HTMLElement.prototype, SVGElement.prototype]) {
@@ -398,6 +523,12 @@ function wrapFocusMethods(
           adjustDepth(1);
           try {
             const result: unknown = Reflect.apply(original, this, args);
+            if (
+              name === "focus" &&
+              (this instanceof HTMLElement || this instanceof SVGElement)
+            ) {
+              appFocused(this);
+            }
             return result;
           } finally {
             adjustDepth(-1);
