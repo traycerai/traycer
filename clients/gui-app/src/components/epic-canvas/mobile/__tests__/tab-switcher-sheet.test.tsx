@@ -137,9 +137,7 @@ describe("<TabSwitcherSheet />", () => {
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
       "mobile-switcher-tab-chats",
-      "mobile-switcher-tab-threads",
       "mobile-switcher-tab-artifacts",
-      "mobile-switcher-tab-skills",
       "mobile-switcher-tab-terminals",
       "mobile-switcher-tab-browsers",
       "mobile-switcher-tab-simulators",
@@ -164,7 +162,9 @@ describe("<TabSwitcherSheet />", () => {
     });
     renderSheet(true, () => {});
     expect(tabIds()).toEqual(
-      reversed.map((panelId) => `mobile-switcher-tab-${panelId}`),
+      reversed
+        .filter((panelId) => panelId !== "threads" && panelId !== "skills")
+        .map((panelId) => `mobile-switcher-tab-${panelId}`),
     );
   });
 
