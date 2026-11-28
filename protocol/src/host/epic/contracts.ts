@@ -222,6 +222,7 @@ import {
   listChatRecordsResponseV14Schema,
   listChatRecordsResponseV15Schema,
   listChatRecordsResponseV16Schema,
+  listChatRecordsResponseV17Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -232,6 +233,10 @@ import {
   getChatRunSettingsBatchResponseSchema,
   getChatRunSettingsBatchResponseSchemaV10,
 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  setChatAppearanceRequestSchema,
+  setChatAppearanceResponseSchema,
+} from "@traycer/protocol/host/epic/chat-appearance";
 import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
@@ -2191,6 +2196,37 @@ export const epicListChatRecordsUpgradeV15ToV16 = defineUpgradePath<
     ...response,
     publicationRedirectRevision: null,
   }),
+});
+
+// `@1.7` says on each row what the chat is as a bot: its appearance, the bot
+// it is a thread of, and whether an agent created it. Request unchanged from
+// `@1.3`; every added row key is optional, which an older peer's schema strips.
+export const epicListChatRecordsV17 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV17Schema,
+});
+
+/** A `@1.6` host's rows carry no bot facts, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicListChatRecordsV16,
+  typeof epicListChatRecordsV17
+>({
+  from: epicListChatRecordsV16.schemaVersion,
+  to: epicListChatRecordsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Sets one chat's appearance (`chat-appearance.ts`). Optional and off the
+// released floor: a host that predates it answers `E_HOST_UNSUPPORTED` and
+// the caller keeps the appearance it derives from the chat's id.
+export const epicSetChatAppearanceV10 = defineRpcContract({
+  method: "epic.setChatAppearance",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: setChatAppearanceRequestSchema,
+  responseSchema: setChatAppearanceResponseSchema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is

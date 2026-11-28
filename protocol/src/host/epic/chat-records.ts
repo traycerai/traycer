@@ -28,6 +28,7 @@ import {
   permissionModeSchemaPreAuto,
 } from "@traycer/protocol/persistence/epic/foundation";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
 const textFrameFields = {
   hasBinaryPayload: lazySchema(() => z.literal(false)),
@@ -662,6 +663,54 @@ export type ListChatRecordsResponseV16 = z.infer<
 >;
 
 /**
+ * What a chat says about itself as a bot, on both row forks from
+ * `epic.listChatRecords@1.7` and `host.chatRecords.subscribe@1.6`. Every key is
+ * optional and absent on a chat that never set it, on a row from an older host
+ * and on a foreign replica the cloud has not told about it.
+ *
+ * - `appearance`: the chat's mascot. Mutable.
+ * - `threadOf`: the chat id of the bot this chat is a thread of, with the bot
+ *   message it was branched from (`anchorMessageId`, `anchorAt`). Set when the
+ *   chat is created and never changed.
+ * - `creatorIsAgent`: whether an agent created the chat, which tells a bot
+ *   from a child agent.
+ */
+const chatRecordBotFactsShape = {
+  appearance: lazySchema(() => chatAppearanceSchema.optional()),
+  threadOf: lazySchema(() => z.string().min(1).optional()),
+  anchorMessageId: lazySchema(() => z.string().min(1).optional()),
+  anchorAt: lazySchema(() => z.number().int().nonnegative().optional()),
+  creatorIsAgent: lazySchema(() => z.boolean().optional()),
+} as const;
+
+/** The `@1.7` row: the `@1.5` row plus the bot facts. */
+export const chatRecordSummaryV17Schema = lazySchema(() =>
+  chatRecordSummaryV15Schema.extend(chatRecordBotFactsShape),
+);
+export type ChatRecordSummaryV17 = z.infer<typeof chatRecordSummaryV17Schema>;
+
+/** The `@1.6` response with `@1.7` rows on the `snapshot` arm. */
+export const listChatRecordsResponseV17Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV17Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV17 = z.infer<
+  typeof listChatRecordsResponseV17Schema
+>;
+
+/**
  * The `host.chatRecords.subscribe@1.3` chat row: the FROZEN base row plus the
  * publication head - and deliberately NOT {@link chatRecordSummaryV12Schema}.
  *
@@ -703,6 +752,14 @@ export const chatRecordSummaryStreamV15Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV15 = z.infer<
   typeof chatRecordSummaryStreamV15Schema
+>;
+
+/** The `@1.5` stream row plus the bot facts, as on the `@1.7` list row. */
+export const chatRecordSummaryStreamV16Schema = lazySchema(() =>
+  chatRecordSummaryStreamV15Schema.extend(chatRecordBotFactsShape),
+);
+export type ChatRecordSummaryStreamV16 = z.infer<
+  typeof chatRecordSummaryStreamV16Schema
 >;
 
 /**
@@ -1519,6 +1576,57 @@ export type HostChatRecordsSubscribeServerFrameV15 = z.infer<
   typeof hostChatRecordsSubscribeServerFrameSchemaV15
 >;
 
+// `host.chatRecords.subscribe@1.6`: the chat row gains the bot facts; every
+// arm restated beside `@1.5`, for `@1.4`'s reason.
+export const hostChatRecordsSubscribeServerFrameSchemaV16 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV16Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({
+        kind: z.literal("pong"),
+        ...textFrameFields,
+      }),
+      z.object({
+        kind: z.literal("tuiUpsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        tuiAgentId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: tuiAgentRecordSummaryV13Schema,
+      }),
+      z.object({
+        kind: z.literal("tuiRemove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        tuiAgentId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+    ])
+    .superRefine(refineChatUpsertEnvelope)
+    .superRefine(refineTuiUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV16 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV16
+>;
+
 export const hostChatRecordsSubscribeClientFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -1581,6 +1689,14 @@ export const hostChatRecordsSubscribeV15 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 5 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV15,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+export const hostChatRecordsSubscribeV16 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV16,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 
