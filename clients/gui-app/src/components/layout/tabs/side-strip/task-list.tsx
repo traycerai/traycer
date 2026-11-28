@@ -214,7 +214,7 @@ export function TaskList(): ReactNode {
           <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
         )}
         <LoadMoreSentinel
-          enabled={tasksQuery.hasNextPage ? !tasksQuery.isFetchingNextPage : null}
+          enabled={tasksQuery.hasNextPage && !tasksQuery.isFetchingNextPage}
           onLoadMore={tasksQuery.fetchNextPage}
         />
       </div>
@@ -393,7 +393,7 @@ function Row(props: {
       selected={props.selected}
       needsYouCount={needsYouCount(props.needsYouByEpic, props.row.id)}
       workingCount={props.workingById.get(props.row.id) ?? 0}
-      panelExpanded={props.selected ? props.panelExpanded : null}
+      panelExpanded={props.selected && props.panelExpanded}
       onOpen={() => {
         props.onOpen(props.row);
       }}
