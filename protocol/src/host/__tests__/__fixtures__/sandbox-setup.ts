@@ -1,14 +1,12 @@
 import type {
-  SandboxSetupPanel,
+  SandboxSetupRecordTaskStartedRequest,
+  SandboxSetupSubscribeOpenRequest,
   SandboxSetupSubscribeServerFrame,
   SandboxSetupTaskCard,
   SandboxSetupToolSwitch,
-  SandboxSetupStartRequest,
-  SandboxSetupStartResponse,
-  SandboxSetupVersionActionRequest,
 } from "../../sandbox-setup";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
-import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
+import type { SandboxSetupTaskStartedEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import { z } from "zod";
 
 /** Catalog slice copied from Desktop 1.5.4 at the immutable release commit. */
@@ -24,109 +22,43 @@ export const desktop154SandboxSetupCatalog = {
   readonly stream: ConnectionManifest;
 };
 
-export const sandboxSetupChat = { epicId: "epic-1", chatId: "setup-chat-1" };
+export const sandboxSetupEpicId = "epic-1";
+export const sandboxSetupChatId = "task-chat-1";
+export const sandboxSetupSetupEpicId = "setup-epic-1";
 export const sandboxSetupRepository = { owner: "traycerai", repo: "traycer" };
 export const sandboxSetupVersionId = "11111111-1111-4111-8111-111111111111";
-export const sandboxSetupBaseVersionId = "22222222-2222-4222-8222-222222222222";
-export const sandboxSetupId = "33333333-3333-4333-8333-333333333333";
-export const sandboxSetupOperationIds = {
-  offer: "44444444-4444-4444-8444-444444444444",
-  settings: "55555555-5555-4555-8555-555555555555",
-  fix: "66666666-6666-4666-8666-666666666666",
-  update: "77777777-7777-4777-8777-777777777777",
-  continue: "88888888-8888-4888-8888-888888888888",
-  handoverTraycer: "99999999-9999-4999-8999-999999999999",
-  handoverWebsite: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-  handoverDocs: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-};
-export const sandboxSetupPickerSettings = {
-  harnessId: "claude",
-  model: "claude-opus",
-  permissionMode: "supervised",
-  reasoningEffort: "high",
-  serviceTier: "fast",
-  agentMode: "regular",
-  profileId: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
-  profileBinding: {
-    kind: "key",
-    key: {
-      providerId: "claude",
-      accountId: "claude-account-1",
-      organizationId: null,
-    },
-  },
-  ultracode: true,
-} satisfies NonNullable<SandboxSetupStartRequest["agent"]>;
+export const sandboxSetupEnvironmentId = "environment-1";
 
-const ordinaryQuestion = {
-  blockId: "question-ordinary",
-  question: {
-    questionId: "question-1",
-    question: "Which package should be installed?",
-    header: "Package",
-    options: [
-      { label: "stable", description: null, preview: null },
-      { label: "Other", description: "Enter a package", preview: null },
-    ],
-    multiSelect: false,
-    allowsCustomAnswer: true,
-  },
-  action: { kind: "answer" as const },
-};
+export const sandboxSetupTaskSubscribeOpen = {
+  kind: "task",
+  epicId: sandboxSetupEpicId,
+} satisfies SandboxSetupSubscribeOpenRequest;
 
-export const sandboxSetupQuestions = {
-  ordinary: ordinaryQuestion,
-  secret: {
-    ...ordinaryQuestion,
-    blockId: "question-secret",
-    action: { kind: "secret" as const, name: "NPM_TOKEN" },
+export const sandboxSetupOfferCards = {
+  unlinked: {
+    kind: "offer",
+    repository: sandboxSetupRepository,
   },
-  toolVersion: {
-    ...ordinaryQuestion,
-    blockId: "question-tool-version",
-    action: { kind: "tool-version" as const, tool: "node" },
+  linked: {
+    kind: "offer",
+    repository: sandboxSetupRepository,
+    originChatId: sandboxSetupChatId,
   },
-};
+} satisfies Record<"unlinked" | "linked", SandboxSetupTaskCard>;
 
-export const sandboxSetupRunningCard = {
-  kind: "running",
+export const sandboxSetupReviewCard = {
+  kind: "review",
   repository: sandboxSetupRepository,
-  setupChat: sandboxSetupChat,
-  progress: {
-    phase: "install",
-    tool: { tool: "node", version: "22.0.0" },
-    question: sandboxSetupQuestions.ordinary,
-  },
+  versionId: sandboxSetupVersionId,
 } satisfies SandboxSetupTaskCard;
 
-export const sandboxSetupTaskCards = {
-  offer: { kind: "offer", repository: sandboxSetupRepository },
-  running: sandboxSetupRunningCard,
-  ready: {
-    kind: "ready",
-    repository: sandboxSetupRepository,
-    setupChat: sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-  },
-  waiting: {
-    kind: "waiting",
-    repository: sandboxSetupRepository,
-    setupChat: sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-  },
-  outOfDate: {
-    kind: "out-of-date",
-    repository: sandboxSetupRepository,
-    setupChat: sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-  },
-  approved: {
-    kind: "approved",
-    repository: sandboxSetupRepository,
-    setupChat: sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-  },
-} satisfies Record<string, SandboxSetupTaskCard>;
+export const sandboxSetupReviewCardWithUnknownAuthorFields = {
+  ...sandboxSetupReviewCard,
+  authorId: "author-only-user-id",
+  authorChatId: "author-only-chat-id",
+  chatId: sandboxSetupChatId,
+  setupChat: { epicId: sandboxSetupEpicId, chatId: "author-only-chat-id" },
+};
 
 export const sandboxSetupToolSwitch: SandboxSetupToolSwitch = {
   switchId: "switch-1",
@@ -135,239 +67,91 @@ export const sandboxSetupToolSwitch: SandboxSetupToolSwitch = {
 };
 
 export const sandboxSetupTaskFrames = {
-  offerWithoutSetupChat: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: {
-      setupChat: null,
-      cards: [sandboxSetupTaskCards.offer],
-      toolSwitches: [],
-    },
-  },
-  offerWithSetupChat: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: {
-      setupChat: sandboxSetupChat,
-      cards: [sandboxSetupTaskCards.offer],
-      toolSwitches: [],
-    },
-  },
-  runningWithQuestion: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: {
-      setupChat: sandboxSetupChat,
-      cards: [sandboxSetupRunningCard],
-      toolSwitches: [sandboxSetupToolSwitch],
-    },
-  },
   unavailable: {
     kind: "task",
     hasBinaryPayload: false,
     state: null,
   },
+  offer: {
+    kind: "task",
+    hasBinaryPayload: false,
+    state: { cards: [sandboxSetupOfferCards.unlinked], toolSwitches: [] },
+  },
+  linkedOffer: {
+    kind: "task",
+    hasBinaryPayload: false,
+    state: { cards: [sandboxSetupOfferCards.linked], toolSwitches: [] },
+  },
+  reviewInput: {
+    kind: "task",
+    hasBinaryPayload: false,
+    state: {
+      cards: [sandboxSetupReviewCardWithUnknownAuthorFields],
+      toolSwitches: [],
+    },
+  },
+  review: {
+    kind: "task",
+    hasBinaryPayload: false,
+    state: { cards: [sandboxSetupReviewCard], toolSwitches: [] },
+  },
+  toolSwitch: {
+    kind: "task",
+    hasBinaryPayload: false,
+    state: { cards: [], toolSwitches: [sandboxSetupToolSwitch] },
+  },
 } satisfies Record<string, SandboxSetupSubscribeServerFrame>;
 
-export const sandboxSetupReviewViews = {
-  authorWaitingApproval: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: {
-      setupChat: sandboxSetupChat,
-      cards: [sandboxSetupTaskCards.waiting],
-      toolSwitches: [],
-    },
-  } satisfies SandboxSetupSubscribeServerFrame,
-  editorReviewInput: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: {
-      setupChat: null,
-      cards: [
-        {
-          kind: "review",
-          repository: sandboxSetupRepository,
-          versionId: sandboxSetupVersionId,
-          authorId: "author-only-user-id",
-          authorChatId: "author-only-chat-id",
-          chatId: sandboxSetupChat.chatId,
-          setupChat: sandboxSetupChat,
-        },
-      ],
-      toolSwitches: [],
-    },
+export const sandboxSetupRecordTaskStartedRequest = {
+  epicId: sandboxSetupEpicId,
+  chatId: sandboxSetupChatId,
+  setupEpicId: sandboxSetupSetupEpicId,
+  repository: sandboxSetupRepository,
+} satisfies SandboxSetupRecordTaskStartedRequest;
+
+export const sandboxSetupTaskStartedEvent = {
+  eventId: "event-task-started-1",
+  type: "sandboxSetup.taskStarted",
+  timestamp: 1_700_000_000_000,
+  clientActionId: null,
+  actor: null,
+  message: null,
+  turnId: null,
+  messageId: null,
+  queueItemId: null,
+  approvalId: null,
+  blockId: null,
+  severity: "info",
+  metadata: {
+    setupEpicId: sandboxSetupSetupEpicId,
+    repository: sandboxSetupRepository,
   },
-  editorReview: {
-    kind: "task",
-    hasBinaryPayload: false,
-    state: {
-      setupChat: null,
-      cards: [
-        {
-          kind: "review",
-          repository: sandboxSetupRepository,
-          versionId: sandboxSetupVersionId,
-        },
-      ],
-      toolSwitches: [],
-    },
-  } satisfies SandboxSetupSubscribeServerFrame,
-};
+} satisfies SandboxSetupTaskStartedEvent;
 
-export const sandboxSetupOutOfDateVersionFrames = [
-  sandboxSetupTaskCards.ready,
-  sandboxSetupTaskCards.waiting,
-  sandboxSetupTaskCards.outOfDate,
-].map((card) => ({
-  kind: "task" as const,
-  hasBinaryPayload: false as const,
-  state: {
-    setupChat: sandboxSetupChat,
-    cards: [card],
-    toolSwitches: [],
-  },
-})) satisfies SandboxSetupSubscribeServerFrame[];
-
-export const sandboxSetupPanel: SandboxSetupPanel = {
-  card: sandboxSetupRunningCard,
-  tools: [
-    {
-      tool: "node",
-      version: "22.0.0",
-      source: { kind: "repository", repository: sandboxSetupRepository, file: ".nvmrc" },
-    },
-  ],
-  repositoryVersions: [{ tool: "node", version: "22.0.0", repository: sandboxSetupRepository }],
-  repositoryScript: "npm ci && npm test",
-  secrets: [{ name: "NPM_TOKEN", set: false }, { name: "DEPLOY_TOKEN", set: true }],
-  checks: [
-    { command: "npm ci", result: "running" },
-    { command: "npm test", result: "passed" },
-    { command: "npm run lint", result: "failed" },
-    { command: "npm run build", result: "skipped" },
-  ],
-  workingFile: "/work/traycer/.sandbox/setup.sh",
-};
-
-export const sandboxSetupHiddenPanel: SandboxSetupPanel = {
-  ...sandboxSetupPanel,
-  card: null,
-};
-
-export const sandboxSetupScriptChangePanels = {
-  exactVersion: {
-    ...sandboxSetupPanel,
-    card: sandboxSetupTaskCards.ready,
-    scriptChange: {
-      versionId: sandboxSetupVersionId,
-      patch: [
-        "--- a/.sandbox/setup.sh",
-        "+++ b/.sandbox/setup.sh",
-        "@@ -1 +1 @@",
-        "-npm ci",
-        "+npm ci && npm test",
-      ].join("\n"),
-    },
-  } satisfies SandboxSetupPanel,
-  firstSetupAdditions: {
-    ...sandboxSetupPanel,
-    card: sandboxSetupTaskCards.ready,
-    scriptChange: {
-      versionId: sandboxSetupVersionId,
-      patch: [
-        "--- /dev/null",
-        "+++ b/.sandbox/setup.sh",
-        "@@ -0,0 +1,2 @@",
-        "+#!/bin/sh",
-        "+npm ci",
-      ].join("\n"),
-    },
-  } satisfies SandboxSetupPanel,
-  withoutScriptChange: {
-    ...sandboxSetupPanel,
-    card: sandboxSetupTaskCards.ready,
-  } satisfies SandboxSetupPanel,
-};
-
-const settingsStartRequest = (
-  repo: string,
-  operationId: string,
-): SandboxSetupStartRequest => ({
-  epicId: "epic-1",
-  repository: { owner: "traycerai", repo },
-  setupId: sandboxSetupId,
-  operationId,
-  turnOnCount: 3,
-  agent: sandboxSetupPickerSettings,
-  source: { kind: "settings" },
-});
-
-export const sandboxSetupContinuePersonRead = {
+export const sandboxSetupProposalStamp = {
   versionId: sandboxSetupVersionId,
-  baseVersionId: sandboxSetupBaseVersionId,
-  script: "#!/bin/sh\nnode --version\n",
+  environmentId: sandboxSetupEnvironmentId,
 };
 
-export const sandboxSetupStartRequests: Record<string, SandboxSetupStartRequest> = {
-  offer: {
-    ...settingsStartRequest("traycer", sandboxSetupOperationIds.offer),
-    source: { kind: "offer" },
+/** Existing Propose presentation data remains separate from the new stamp. */
+export const sandboxSetupProposeToolCall = {
+  type: "tool_call",
+  blockId: "tool-call-propose-1",
+  status: "completed",
+  timestamp: 1_700_000_000_000,
+  toolName: "Propose",
+  inputSummary: "Propose sandbox setup for traycerai/traycer",
+  inputDetail: {
+    kind: "fields",
+    entries: [
+      { key: "repository", label: "Repository", value: "traycerai/traycer" },
+      { key: "script", label: "Setup script", value: "npm ci && npm test" },
+    ],
   },
-  settings: settingsStartRequest("traycer", sandboxSetupOperationIds.settings),
-  fix: {
-    ...settingsStartRequest("traycer", sandboxSetupOperationIds.fix),
-    source: {
-      kind: "fix",
-      versionId: sandboxSetupVersionId,
-      script: "#!/bin/sh\nexit 1\n",
-      buildLog: "check failed",
-    },
-  },
-  update: {
-    ...settingsStartRequest("traycer", sandboxSetupOperationIds.update),
-    source: { kind: "update", versionId: sandboxSetupVersionId },
-  },
-  continue: {
-    ...settingsStartRequest("traycer", sandboxSetupOperationIds.continue),
-    source: { kind: "continue", ...sandboxSetupContinuePersonRead },
-  },
+  error: null,
 };
 
-export const sandboxSetupOriginChatFixtures = {
-  linkedOffer: {
-    kind: "offer" as const,
-    repository: sandboxSetupRepository,
-    originChatId: "task-chat-that-offered-setup",
-  },
-  linkedStartRequest: {
-    ...sandboxSetupStartRequests.offer,
-    originChatId: "task-chat-that-offered-setup",
-  },
-  unlinkedOffer: {
-    kind: "offer" as const,
-    repository: sandboxSetupRepository,
-  },
-  unlinkedSettingsStartRequest: sandboxSetupStartRequests.settings,
-} satisfies {
-  readonly linkedOffer: SandboxSetupTaskCard;
-  readonly linkedStartRequest: SandboxSetupStartRequest;
-  readonly unlinkedOffer: SandboxSetupTaskCard;
-  readonly unlinkedSettingsStartRequest: SandboxSetupStartRequest;
-};
-
-/** Snapshot of the start contract at 77d0e003a, before originChatId existed. */
-export const sandboxSetupOfferStartRequestSchemaPreOriginChat = z.object({
-  epicId: z.string().min(1),
-  repository: z.object({ owner: z.string().min(1), repo: z.string().min(1) }),
-  setupId: z.uuid(),
-  operationId: z.uuid(),
-  turnOnCount: z.number().int().nonnegative(),
-  agent: chatRunSettingsSchema.nullable(),
-  source: z.object({ kind: z.literal("offer") }),
-});
-
-/** Offer-card slice of the integration schema at 77d0e003a. */
+/** Offer-card slice of the peer contract before originChatId existed. */
 export const sandboxSetupOfferCardSchemaPreOriginChat = z.object({
   kind: z.literal("offer"),
   repository: z.object({
@@ -375,63 +159,3 @@ export const sandboxSetupOfferCardSchemaPreOriginChat = z.object({
     repo: z.string().min(1),
   }),
 });
-
-export const sandboxSetupSettingsHandover = {
-  setupId: sandboxSetupId,
-  requests: [
-    settingsStartRequest("traycer", sandboxSetupOperationIds.handoverTraycer),
-    settingsStartRequest("website", sandboxSetupOperationIds.handoverWebsite),
-    settingsStartRequest("docs", sandboxSetupOperationIds.handoverDocs),
-  ],
-};
-
-export const sandboxSetupStartResults: Record<string, SandboxSetupStartResponse> = {
-  accepted: { kind: "accepted", setupChat: sandboxSetupChat },
-  setupDisabled: { kind: "refused", code: "setup_disabled" },
-  staleTurnOnCount: { kind: "refused", code: "setup_stale_turn_on_count" },
-  sandboxUnavailable: { kind: "refused", code: "setup_sandbox_unavailable" },
-  unavailable: { kind: "refused", code: "setup_unavailable" },
-  waiting: { kind: "refused", code: "setup_waiting" },
-  alreadyRunning: { kind: "refused", code: "setup_already_running" },
-  scriptTooLarge: { kind: "refused", code: "setup_script_too_large" },
-};
-
-export const sandboxSetupContinueOffer = {
-  frame: sandboxSetupTaskFrames.offerWithoutSetupChat,
-  personRead: sandboxSetupContinuePersonRead,
-  hostAction: sandboxSetupStartRequests.continue,
-};
-
-export const sandboxSetupOtherPersonBusyOffer = {
-  frame: sandboxSetupTaskFrames.offerWithoutSetupChat,
-  hostAction: sandboxSetupStartRequests.offer,
-  hostResult: sandboxSetupStartResults.alreadyRunning,
-};
-
-export const sandboxSetupVersionActions: Record<string, SandboxSetupVersionActionRequest> = {
-  approved: {
-    ...sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-    outcome: { kind: "approved" },
-  },
-  sent: {
-    ...sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-    outcome: { kind: "sent" },
-  },
-  discarded: {
-    ...sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-    outcome: { kind: "discarded" },
-  },
-  waitingRefusal: {
-    ...sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-    outcome: { kind: "refused", code: "setup_waiting" },
-  },
-  outOfDateRefusal: {
-    ...sandboxSetupChat,
-    versionId: sandboxSetupVersionId,
-    outcome: { kind: "refused", code: "setup_out_of_date" },
-  },
-};

@@ -1116,9 +1116,23 @@ export type ToolCallFeedbackDraftOrigin = z.infer<
   typeof toolCallFeedbackDraftOriginSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/** Tool calls before the sandbox setup proposal stamp. */
+export const toolCallBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   toolCallBlockSchemaPreFeedbackOrigin.extend({
     feedbackDraftOrigin: toolCallFeedbackDraftOriginSchema.optional(),
+  }),
+);
+
+export const toolCallSandboxSetupProposalStampSchema = lazySchema(() =>
+  z.strictObject({ versionId: z.uuid(), environmentId: z.string().min(1) }),
+);
+export type ToolCallSandboxSetupProposalStamp = z.infer<
+  typeof toolCallSandboxSetupProposalStampSchema
+>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreSandboxSetupProposal.extend({
+    sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
   }),
 );
 

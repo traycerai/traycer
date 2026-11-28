@@ -19,7 +19,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // The literal list is the enum's source (and `KNOWN_CHAT_EVENT_TYPES`'s), not
 // read back from it: reading `.options` at module scope builds the schema at
 // import.
-export const CHAT_EVENT_TYPES = [
+const CHAT_EVENT_TYPES_BEFORE_SETUP_TASK = [
   "send.accepted",
   "send.failed",
   "queue.added",
@@ -60,6 +60,11 @@ export const CHAT_EVENT_TYPES = [
   "worktree.missing",
 ] as const;
 
+export const CHAT_EVENT_TYPES = [
+  ...CHAT_EVENT_TYPES_BEFORE_SETUP_TASK,
+  "sandboxSetup.taskStarted",
+] as const;
+
 export const chatEventTypeSchema = lazySchema(() => z.enum(CHAT_EVENT_TYPES));
 export type ChatEventType = z.infer<typeof chatEventTypeSchema>;
 
@@ -68,10 +73,11 @@ export const chatEventSeveritySchema = lazySchema(() =>
 );
 export type ChatEventSeverity = z.infer<typeof chatEventSeveritySchema>;
 
-export const chatEventSchema = lazySchema(() =>
+/** Event carrier before it could contain a sandbox setup task link. */
+export const chatEventSchemaPreSandboxSetupTask = lazySchema(() =>
   z.object({
     eventId: z.string(),
-    type: chatEventTypeSchema,
+    type: z.enum(CHAT_EVENT_TYPES_BEFORE_SETUP_TASK),
     timestamp: z.number(),
     clientActionId: z.string().nullable(),
     actor: userMessageSenderSchema.nullable(),
@@ -96,7 +102,32 @@ export const chatEventSchema = lazySchema(() =>
       .optional(),
   }),
 );
+
+export const chatEventSchema = lazySchema(() =>
+  chatEventSchemaPreSandboxSetupTask.extend({ type: chatEventTypeSchema }),
+);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
+
+export const sandboxSetupRepositorySchema = lazySchema(() =>
+  z.strictObject({ owner: z.string().min(1), repo: z.string().min(1) }),
+);
+
+export const sandboxSetupTaskStartedMetadataSchema = lazySchema(() =>
+  z.strictObject({
+    setupEpicId: z.string().min(1),
+    repository: sandboxSetupRepositorySchema,
+  }),
+);
+
+export const sandboxSetupTaskStartedEventSchema = lazySchema(() =>
+  chatEventSchema.extend({
+    type: z.literal("sandboxSetup.taskStarted"),
+    metadata: sandboxSetupTaskStartedMetadataSchema,
+  }),
+);
+export type SandboxSetupTaskStartedEvent = z.infer<
+  typeof sandboxSetupTaskStartedEventSchema
+>;
 
 /** The event shape served before chat.subscribe@1.44; persistence stays live. */
 export const chatEventSchemaPreProviderSelection = lazySchema(() =>

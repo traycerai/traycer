@@ -1066,13 +1066,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "sandboxSetup.currentChat": { ...LATEST_SCHEDULING, poll: null },
-  "sandboxSetup.start": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "sandboxSetup.versionAction": {
+  "sandboxSetup.recordTaskStarted": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

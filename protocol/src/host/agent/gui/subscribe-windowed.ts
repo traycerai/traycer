@@ -8,8 +8,10 @@ import {
 } from "@traycer/protocol/persistence/epic/chat-events";
 import {
   openChatEventSchema,
+  openChatEventSchemaPreSandboxSetupTask,
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
+  openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -871,13 +873,20 @@ export const openChatTranscriptWindowSchemaPreFeedbackDraft = lazySchema(() =>
 export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
   openChatTranscriptWindowSchemaPreProviderSelection.extend({
     messages: z.array(openMessageSchemaPreFeedbackOrigin),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreSandboxSetupTask),
   }),
 );
 /** The live tail: `chat.subscribe@1.45` adds the feedback draft leaves. */
+export const openChatTranscriptWindowSchemaPreSandboxSetupTask = lazySchema(
+  () =>
+    openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+      messages: z.array(openMessageSchemaPreSandboxSetupProposal),
+    }),
+);
 export const openChatTranscriptWindowSchema = lazySchema(() =>
-  openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+  openChatTranscriptWindowSchemaPreSandboxSetupTask.extend({
     messages: z.array(openMessageSchema),
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatTranscriptWindow = z.infer<
@@ -1303,13 +1312,19 @@ export const openChatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
 export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
   openChatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(openMessageSchemaPreFeedbackOrigin),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreSandboxSetupTask),
   }),
 );
 /** The live range response: `chat.subscribe@1.45` adds the feedback draft leaves. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+export const openChatRangeResponseSchemaPreSandboxSetupTask = lazySchema(() =>
   openChatRangeResponseSchemaPreFeedbackOrigin.extend({
+    messages: z.array(openMessageSchemaPreSandboxSetupProposal),
+  }),
+);
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreSandboxSetupTask.extend({
     messages: z.array(openMessageSchema),
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

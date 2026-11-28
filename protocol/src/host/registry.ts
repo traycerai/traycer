@@ -33,6 +33,7 @@ import {
   chatSubscribeV145,
   chatSubscribeV146,
   chatSubscribeV147,
+  chatSubscribeV148,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1424,10 +1425,8 @@ import {
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
-  sandboxSetupCurrentChatV10,
-  sandboxSetupStartV10,
+  sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
-  sandboxSetupVersionActionV10,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
@@ -7042,36 +7041,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "sandboxSetup.currentChat": {
+  "sandboxSetup.recordTaskStarted": {
     degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: sandboxSetupCurrentChatV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "sandboxSetup.start": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: sandboxSetupStartV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "sandboxSetup.versionAction": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: sandboxSetupVersionActionV10,
+          contract: sandboxSetupRecordTaskStartedV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17249,7 +17225,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 47,
+      latestMinor: 48,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17477,6 +17453,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.47: a queued prompt's own `worktreeIntent`, on its row and on
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
+        48: { contract: chatSubscribeV148 },
       },
     },
   },

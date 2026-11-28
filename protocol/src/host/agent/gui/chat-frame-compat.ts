@@ -2123,7 +2123,10 @@ export function projectChatServerFrameForVersion(
       projectFeedbackDraftFrame(
         projectAccountWaitFrame(
           projectProviderSelectionFrame(
-            projectQueuedWorktreeIntentFrame(frame, negotiated),
+            projectQueuedWorktreeIntentFrame(
+              projectSandboxSetupTaskFrame(frame, negotiated),
+              negotiated,
+            ),
             negotiated,
           ),
           negotiated,
@@ -2156,4 +2159,89 @@ export function projectChatServerFrameForVersion(
     }
   }
   return result;
+}
+
+export const CHAT_SUBSCRIBE_SANDBOX_SETUP_TASK_MINOR = 48;
+
+function isSandboxSetupTaskStartedEvent(event: unknown): boolean {
+  return isRecord(event) && event.type === "sandboxSetup.taskStarted";
+}
+
+function stripSandboxSetupProposalRow(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
+    return row;
+  const original = row.blocks;
+  const blocks = original.map((block) => {
+    if (!isRecord(block) || !("sandboxSetupProposal" in block)) return block;
+    const { sandboxSetupProposal: _stamp, ...rest } = block;
+    return rest;
+  });
+  return blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function stripSandboxSetupTaskContainer(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  let projected = value;
+  if (
+    Array.isArray(value.events) &&
+    value.events.some(isSandboxSetupTaskStartedEvent)
+  ) {
+    projected = {
+      ...projected,
+      events: value.events.filter(
+        (event) => !isSandboxSetupTaskStartedEvent(event),
+      ),
+    };
+  }
+  if (Array.isArray(value.messages)) {
+    const original = value.messages;
+    const messages = original.map(stripSandboxSetupProposalRow);
+    if (messages.some((row, index) => row !== original[index]))
+      projected = { ...projected, messages };
+  }
+  return projected;
+}
+
+/** The offer link is supplemental. Older clients keep the ordinary offer. */
+function projectSandboxSetupTaskFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_SETUP_TASK_MINOR
+  )
+    return frame;
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "sandboxSetupProposal" in frame.event
+  ) {
+    const { sandboxSetupProposal: _stamp, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  if (
+    frame.kind === "eventAppended" &&
+    isSandboxSetupTaskStartedEvent(frame.event)
+  ) {
+    throw new Error(
+      "sandboxSetup.taskStarted requires chat.subscribe@1.48 or newer",
+    );
+  }
+  if (frame.kind === "range") {
+    const range = stripSandboxSetupTaskContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = stripSandboxSetupTaskContainer(original.chat);
+  const tail = stripSandboxSetupTaskContainer(original.tail);
+  if (chat === original.chat && tail === original.tail) return frame;
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  return { ...frame, snapshot };
 }
