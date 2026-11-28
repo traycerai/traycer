@@ -9,7 +9,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
+import * as Y from "yjs";
+import { DndContext } from "@dnd-kit/core";
 import {
   onlineManager,
   QueryClient,
@@ -65,6 +68,7 @@ import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { cloudEpicTasksPageIdentity } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { useEpicCreateArtifact } from "@/hooks/epic/use-epic-node-mutations";
+import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
@@ -85,8 +89,11 @@ import {
 } from "@/lib/cloud-epic-tasks-query/client-registry";
 import { queryClient as appQueryClient } from "@/lib/query-client";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
-import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
 import type {
@@ -143,6 +150,12 @@ import {
 import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import { OWNER_HOST_UNREACHABLE_NOTICE } from "@/lib/owner-host-write-error-toast";
+import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
   useWorktreeDeleteStreamTransportFactory: () => () => {
@@ -706,6 +719,64 @@ function targetedPinWriteError(
   );
   markTargetAnswer(error);
   return error;
+}
+
+function artifactTreeSnapshotMeta(epicId: string): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: epicId,
+      title: "Artifact projection fixture",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "user",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: "AA==",
+  };
+}
+
+function artifactTreeEntry(
+  id: string,
+  kind: string,
+  title: string,
+  parentId: string | null,
+): Y.Map<unknown> {
+  const entry = new Y.Map<unknown>();
+  entry.set("id", id);
+  entry.set("kind", kind);
+  entry.set("title", title);
+  entry.set("parentId", parentId);
+  entry.set("createdAt", 1);
+  entry.set("updatedAt", 1);
+  entry.set("folderName", id);
+  entry.set("createdManually", true);
+  if (kind === "canvas") {
+    entry.set("head", {
+      files: {
+        "index.html": {
+          sha256: "a".repeat(64),
+          byteLength: 1,
+          mediaType: "text/html",
+          status: "published",
+        },
+      },
+      capturedAt: 1,
+    });
+  }
+  return entry;
 }
 
 function mixedHistoryMessenger(
@@ -2151,13 +2222,11 @@ describe("History routes its loader, hook, and retained pages through one answer
   });
 
   it.each([
-    ["spec", "E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
-    ["spec", "E_WRITE_NOT_STARTED", false],
-    ["canvas", "E_IDEMPOTENCY_OUTCOME_UNKNOWN", true],
-    ["canvas", "E_WRITE_NOT_STARTED", false],
+    ["spec", "E_WRITE_NOT_STARTED"],
+    ["canvas", "E_WRITE_NOT_STARTED"],
   ] as const)(
     "keeps pool %s artifact create on its exact %s answer path",
-    async (artifactType, code, unknown) => {
+    async (artifactType, code) => {
       const requestId = `pool-artifact-create-${code}`;
       const messenger = new MockHostMessenger({
         registry: hostRpcRegistry,
@@ -2168,9 +2237,7 @@ describe("History routes its loader, hook, and retained pages through one answer
               {
                 code,
                 message:
-                  code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN"
-                    ? "The pool could not confirm whether the artifact was created."
-                    : "The pool refused artifact creation before starting it.",
+                  "The pool refused artifact creation before starting it.",
               },
               requestId,
               "epic.createArtifact",
@@ -2245,14 +2312,226 @@ describe("History routes its loader, hook, and retained pages through one answer
             (notice) =>
               "title" in notice && notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
           ),
-      ).toHaveLength(unknown ? 1 : 0);
-      expect(error).toHaveBeenCalledTimes(unknown ? 0 : 1);
-      if (!unknown)
-        expect(error).toHaveBeenCalledWith("Couldn't create artifact.");
+      ).toHaveLength(0);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith("Couldn't create artifact.");
       expect(track).not.toHaveBeenCalledWith(
         AnalyticsEvent.ArtifactCreated,
         expect.objectContaining({ kind: artifactType }),
       );
+    },
+  );
+
+  it.each(["spec", "canvas"] as const)(
+    "projects a pool %s create from a later authoritative tree after exact unknown without opening or replaying it",
+    async (artifactType) => {
+      const epicId = `pool-create-projection-${artifactType}`;
+      const parentId = "pool-parent-artifact";
+      const authoritativeArtifactId = `authoritative-${artifactType}`;
+      const requestId = `pool-create-unknown-${artifactType}`;
+      const messenger = new MockHostMessenger({
+        registry: hostRpcRegistry,
+        requestId: () => requestId,
+        handlers: {
+          "epic.createArtifact": () => {
+            const error = HostRpcError.fromWireEnvelope(
+              {
+                code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+                message:
+                  "The pool could not confirm whether the artifact was created.",
+              },
+              requestId,
+              "epic.createArtifact",
+            );
+            markTargetAnswer(error);
+            throw error;
+          },
+        },
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+      const binding = await makeBinding(
+        queryClient,
+        messenger,
+        null,
+        undefined,
+      );
+      recordNegotiatedHostManifest(POOL_HOST_ID, {
+        "epic.createArtifact": { major: 1, minor: 1 },
+      });
+      await mountServingPeer({ kind: "pool" }, [], null);
+
+      const authorityDoc = new Y.Doc();
+      const epic = authorityDoc.getMap<unknown>("epic");
+      const artifacts = new Y.Map<unknown>();
+      artifacts.set(
+        parentId,
+        artifactTreeEntry(parentId, "ticket", "Parent artifact", null),
+      );
+      epic.set("artifacts", artifacts);
+      epic.set("chats", new Y.Map<unknown>());
+      epic.set("tuiAgents", new Y.Map<unknown>());
+
+      const callbacksRef: { current: EpicStreamCallbacks | null } = {
+        current: null,
+      };
+      const streamClientFactory: EpicStreamClientFactory = (
+        _streamEpicId,
+        callbacks,
+      ) => {
+        callbacksRef.current = callbacks;
+        return {
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        };
+      };
+      const handle = openStoreForTest({
+        epicId,
+        userId: null,
+        factories: { streamClientFactory, laneSelection: null },
+        writeCommand: null,
+      });
+      const callbacks = callbacksRef.current;
+      if (callbacks === null) throw new Error("stream factory not invoked");
+      callbacks.onConnectionStatus("open", null, false, null);
+      callbacks.onSnapshot(
+        artifactTreeSnapshotMeta(epicId),
+        Y.encodeStateAsUpdate(authorityDoc),
+      );
+      await handle.flush();
+
+      const noticesBefore = toast.getToasts().length;
+      const track = vi.spyOn(Analytics.getInstance(), "track");
+      const user = userEvent.setup();
+      const hostClient =
+        binding.hostClient.createRequesterForHostId(POOL_HOST_ID);
+      render(
+        <HostRuntimeContext.Provider value={binding}>
+          <QueryClientProvider client={queryClient}>
+            <EpicSessionHostClientContext.Provider value={hostClient}>
+              <EpicSessionContext.Provider value={handle}>
+                <TooltipProvider>
+                  <DndContext>
+                    <ArtifactTreePanelBody
+                      epicId={epicId}
+                      tabId="pool-create-tab"
+                    />
+                  </DndContext>
+                </TooltipProvider>
+              </EpicSessionContext.Provider>
+            </EpicSessionHostClientContext.Provider>
+          </QueryClientProvider>
+        </HostRuntimeContext.Provider>,
+      );
+      const hasCreatedArtifactTile = (): boolean =>
+        Object.values(useEpicCanvasStore.getState().canvasByTabId).some(
+          (canvas) =>
+            Object.values(canvas?.tilesByInstanceId ?? {}).some(
+              (tile) => tile?.id === authoritativeArtifactId,
+            ),
+        );
+
+      await user.click(screen.getByTestId(`epic-sidebar-add-${parentId}`));
+      await user.click(
+        await screen.findByTestId(
+          `epic-sidebar-add-${artifactType}-${parentId}`,
+        ),
+      );
+      await waitFor(() => {
+        expect(
+          messenger.calls.filter(
+            (call) => call.method === "epic.createArtifact",
+          ),
+        ).toHaveLength(1);
+        expect(
+          toast
+            .getToasts()
+            .slice(noticesBefore)
+            .some(
+              (notice) =>
+                "title" in notice &&
+                notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
+            ),
+        ).toBe(true);
+      });
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "epic.createArtifact")
+          .map((call) => ({
+            hostId: call.authority.endpoint.hostId,
+            method: call.method,
+            params: call.params,
+          })),
+      ).toEqual([
+        {
+          hostId: POOL_HOST_ID,
+          method: "epic.createArtifact",
+          params: {
+            epicId,
+            parentId,
+            artifactType,
+            title: DEFAULT_EPIC_NODE_NAMES[artifactType],
+          },
+        },
+      ]);
+      expect(
+        screen.queryByTestId(`epic-sidebar-item-${authoritativeArtifactId}`),
+      ).toBeNull();
+      expect(hasCreatedArtifactTile()).toBe(false);
+
+      const beforeAuthoritativeUpdate = Y.encodeStateVector(authorityDoc);
+      authorityDoc.transact(() => {
+        artifacts.set(
+          authoritativeArtifactId,
+          artifactTreeEntry(
+            authoritativeArtifactId,
+            artifactType,
+            `Authoritative ${artifactType}`,
+            parentId,
+          ),
+        );
+      });
+      await act(async () => {
+        callbacks.onUpdate(
+          Y.encodeStateAsUpdate(authorityDoc, beforeAuthoritativeUpdate),
+        );
+        await handle.flush();
+      });
+
+      expect(handle.store.getState().tree.childrenByParent[parentId]).toContain(
+        authoritativeArtifactId,
+      );
+      const parentRow = screen.getByTestId(`epic-sidebar-item-${parentId}`);
+      const parentTreeItem = parentRow.closest('[role="treeitem"]');
+      if (parentTreeItem?.getAttribute("aria-expanded") !== "true") {
+        const chevron = parentRow.querySelector("span[aria-hidden='true']");
+        if (chevron === null) throw new Error("parent row has no tree chevron");
+        fireEvent.click(chevron);
+      }
+
+      const projectedRow = await screen.findByTestId(
+        `epic-sidebar-item-${authoritativeArtifactId}`,
+      );
+      expect(projectedRow.textContent).toContain(
+        `Authoritative ${artifactType}`,
+      );
+      expect(
+        messenger.calls.filter((call) => call.method === "epic.createArtifact"),
+      ).toHaveLength(1);
+      expect(hasCreatedArtifactTile()).toBe(false);
+      expect(track).not.toHaveBeenCalledWith(
+        AnalyticsEvent.ArtifactCreated,
+        expect.objectContaining({ kind: artifactType }),
+      );
+      authorityDoc.destroy();
     },
   );
 
