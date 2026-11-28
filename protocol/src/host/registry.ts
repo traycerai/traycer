@@ -9,6 +9,8 @@ import {
   epicCreateChatUpgradeV13ToV14,
   epicCreateChatV15,
   epicCreateChatUpgradeV14ToV15,
+  epicCreateChatV16,
+  epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
   epicUpdateChatRunSettingsUpgradeV11ToV12,
@@ -9742,7 +9744,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
   "epic.createChat": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -9784,6 +9786,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         5: {
           contract: epicCreateChatV15,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV14ToV15,
+        },
+        // v1.6: `thread`, which opens the chat as a thread of a bot chat in
+        // the same task. A `@1.5` host strips it and creates a plain chat, so a
+        // caller sending one needs `@1.6`.
+        6: {
+          contract: epicCreateChatV16,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
