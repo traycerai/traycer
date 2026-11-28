@@ -3720,6 +3720,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(current).not.toBe(firstSuccessor);
     });
 
+    // Let the old request finish after H2 is installed. The request scheduler
+    // can then run any attempted replay, which the recorder must never see.
+    titleReply.resolve({ updated: true });
     const outcome = await fixture.originalOutcome;
     expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
     expect(outcome.kind).toBe("rejected");
@@ -3737,8 +3740,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         updatedAt: 2000,
       },
     );
-    titleReply.resolve({ updated: true });
-    expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
   });
 
   it.each(["close", "viewer-change"] as const)(
