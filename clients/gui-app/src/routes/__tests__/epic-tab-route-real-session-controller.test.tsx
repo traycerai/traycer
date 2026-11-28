@@ -8,11 +8,13 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
@@ -69,7 +71,17 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { readSessionLocalHome } from "@/lib/registries/epic-session-registry";
+import {
+  LIST_CLOUD_TASKS_REQUEST,
+  cloudEpicTasksQueryKey,
+} from "@/lib/cloud-epic-tasks-query";
+import {
+  cloudEpicTasksPageGeneration,
+  cloudEpicTasksPageIdentity,
+  useCloudEpicTasksPagesStore,
+} from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { EpicRoute } from "@/routes/epic-tab-route-components";
+import { toast } from "sonner";
 
 const EPIC_ID = "epic-real-controller-route";
 const TAB_ID = "tab-real-controller-route";
@@ -275,6 +287,10 @@ describe("EpicRoute with the real session controller", () => {
     resetFakeDurableStreamTransports();
     resetHostConnectionRegistryForTest();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useCloudEpicTasksPagesStore.setState({
+      pagesByIdentity: {},
+      generationByIdentity: {},
+    });
     useSelectionAuthorityStore.getState().reset();
     seedSignedInAuth();
     previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
@@ -401,6 +417,131 @@ describe("EpicRoute with the real session controller", () => {
         (call) => call.authority.endpoint.hostId === COMPUTER_HOST_ID,
       ),
     ).toHaveLength(0);
+    queryClient.clear();
+  });
+
+  it("keeps a settled literal pool recordViewed unknown silent and does not replay on teardown", async () => {
+    let rejectReply!: (error: HostRpcError) => void;
+    const pendingReply = new Promise<{ readonly viewedAt: number }>(
+      (_resolve, reject) => {
+        rejectReply = reject;
+      },
+    );
+    const harness = createRouteRuntimeHarness(
+      [computerEntry()],
+      () => pendingReply,
+    );
+    harnesses.push(harness);
+    await harness.directory.refresh();
+    installDirectoryRegistry(harness.directory);
+    recordNegotiatedHostMethods(POOL_HOST_ID, ["epic.recordViewed"]);
+    recordNegotiatedHostMethods(COMPUTER_HOST_ID, ["epic.recordViewed"]);
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, staleTime: Infinity },
+        mutations: { retry: false },
+      },
+    });
+    installControllerEnvironment(harness.runtime, queryClient);
+    const controller = getEpicSessionController();
+    const authority = mountTestSelectionAuthority({
+      hosts: [{ hostId: COMPUTER_HOST_ID, kind: "remote", teamOwned: false }],
+      savedPick: COMPUTER_HOST_ID,
+      readyComputers: [COMPUTER_HOST_ID],
+    });
+    authority.connectComputer(COMPUTER_HOST_ID);
+    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    const computerStreams: ControlledTestEpicStream[] = [];
+    installTestLegacyEpicStreamFactory(computerStreams);
+    act(() => {
+      openTestEpicTab(TAB_ID, EPIC_ID, "Fixture tab");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+    });
+    await publishComputerSession(computerStreams, controller);
+    const outgoing = controller.readTabSnapshot(EPIC_ID, TAB_ID);
+    if (outgoing.handle === null) throw new Error("expected computer handle");
+
+    const poolSpy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    authority.goCold(COMPUTER_HOST_ID);
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    await waitFor(() => expect(poolSpy.sessions).toHaveLength(1));
+    await renderRoute(harness.binding, queryClient);
+    const poolSession = poolSpy.sessions[0];
+    assertPoolTaskLanes(poolSession, "expected pool status and state streams");
+    act(() => {
+      poolSession.status.onConnectionStatus("open", null, null, null);
+      poolSession.state.onConnectionStatus("open", null, null, null);
+      poolSession.status.onSnapshot(
+        poolStatusLaneSnapshot("pool-unknown-route-epoch"),
+        true,
+      );
+      poolSession.state.onSnapshot(
+        poolStateLaneSnapshot("pool-unknown-route-epoch", "Fixture title"),
+      );
+    });
+
+    await waitFor(() => expect(harness.messenger.calls).toHaveLength(1));
+    expect(harness.messenger.calls[0]).toMatchObject({
+      method: "epic.recordViewed",
+      params: { epicId: EPIC_ID },
+      authority: { endpoint: { hostId: POOL_HOST_ID } },
+    });
+
+    const request = {
+      ...LIST_CLOUD_TASKS_REQUEST,
+      sort: "last-viewed" as const,
+    };
+    const page = { tasks: [], hasMore: false };
+    const userId = AUTHENTICATED_USER_FIXTURE_ID;
+    const pageKey = cloudEpicTasksQueryKey(POOL_HOST_ID, userId, request);
+    const identity = cloudEpicTasksPageIdentity(POOL_HOST_ID, userId, request);
+    queryClient.setQueryData(pageKey, page);
+    useCloudEpicTasksPagesStore.getState().appendPage(identity, 0, page);
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const removeQueries = vi.spyOn(queryClient, "removeQueries");
+    invalidateQueries.mockClear();
+    removeQueries.mockClear();
+    const noticesBefore = toast.getToasts().length;
+
+    const unknown = HostRpcError.fromWireEnvelope(
+      {
+        code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+        message: "The record-viewed outcome could not be confirmed.",
+      },
+      "pool-record-viewed-unknown",
+      "epic.recordViewed",
+    );
+    markTargetAnswer(unknown);
+    rejectReply(unknown);
+    await waitFor(() => {
+      expect(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .find(
+            (mutation) =>
+              mutation.options.mutationKey?.[0] === "epic.recordViewed",
+          )?.state.status,
+      ).toBe("error");
+    });
+
+    expect(harness.messenger.calls).toHaveLength(1);
+    expect(queryClient.getQueryData(pageKey)).toEqual(page);
+    expect(queryClient.getQueryState(pageKey)?.isInvalidated).toBe(false);
+    expect(cloudEpicTasksPageGeneration(identity)).toBe(0);
+    expect(
+      useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity],
+    ).toEqual([page]);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+    expect(removeQueries).not.toHaveBeenCalled();
+    expect(toast.getToasts().slice(noticesBefore)).toHaveLength(0);
+
+    cleanup();
+    controller.__resetForTests();
+    await Promise.resolve();
+    expect(harness.messenger.calls).toHaveLength(1);
+    expect(harness.messenger.calls[0]?.method).toBe("epic.recordViewed");
+    expect(toast.getToasts().slice(noticesBefore)).toHaveLength(0);
     queryClient.clear();
   });
 
