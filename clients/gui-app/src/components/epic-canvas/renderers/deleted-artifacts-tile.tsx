@@ -14,6 +14,7 @@ import {
 import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -88,8 +89,6 @@ interface RestoreRefusal {
   readonly copy: string;
 }
 
-const RESTORE_LATER_COPY = "Couldn't restore this artifact.";
-
 function restoreRefusalOf(error: HostRpcError): RestoreRefusal | null {
   if (error.code !== "RPC_ERROR") return null;
   if (error.message.startsWith(ARTIFACT_REVIVE_RETRYABLE_PREFIX))
@@ -104,7 +103,7 @@ function restoreRefusalOf(error: HostRpcError): RestoreRefusal | null {
       error.message === `${ARTIFACT_RESTORE_PRECONDITION_PREFIX}${known}`,
   );
   return reason === undefined
-    ? { final: false, copy: RESTORE_LATER_COPY }
+    ? { final: false, copy: RESTORE_FAILED_COPY }
     : preconditionRefusal(reason);
 }
 
@@ -131,26 +130,30 @@ function preconditionRefusal(
     case "artifact-not-live":
     case "body-unavailable":
     case "missing-images":
-      return { final: false, copy: RESTORE_LATER_COPY };
+      return { final: false, copy: RESTORE_FAILED_COPY };
   }
 }
 
 /**
- * Tiles on screen, counted by the key their HTML and file restores run
- * under. A refusal one of them shows beside its entry needs no toast; with
- * none open, the refusal is toasted in the words the row would show.
+ * Tiles whose body is on screen (the front tab of the shown pane), counted by
+ * the key their HTML and file restores run under. A refusal one of them
+ * shows beside its entry needs no toast. With none on screen, a closed tile
+ * or one kept mounted in a hidden tab alike, the refusal is toasted in the
+ * words the row would show.
  */
 const refusalSurfaces = new Map<string, number>();
 
 function useRefusalSurface(surface: string): void {
+  const visible = useTileBodyVisible();
   useEffect(() => {
+    if (!visible) return;
     refusalSurfaces.set(surface, (refusalSurfaces.get(surface) ?? 0) + 1);
     return () => {
       const left = (refusalSurfaces.get(surface) ?? 1) - 1;
       if (left === 0) refusalSurfaces.delete(surface);
       else refusalSurfaces.set(surface, left);
     };
-  }, [surface]);
+  }, [surface, visible]);
 }
 
 interface ObjectRestoreAttempt {
