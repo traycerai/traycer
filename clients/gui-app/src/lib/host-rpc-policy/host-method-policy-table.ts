@@ -1213,7 +1213,11 @@ export const HOST_METHOD_POLL_TABLE = {
   // Pinning changes a task's persisted ordering preference.
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "epic.setTaskStatusLine": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "epic.setTaskStatusLine": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.

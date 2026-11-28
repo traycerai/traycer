@@ -9170,11 +9170,26 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
   "epic.setTaskKind": {
     degrade: { kind: "unsupported" },
-    1: { latestMinor: 0, versions: { 0: { contract: epicSetTaskKindV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicSetTaskKindV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
   },
   "epic.setTaskStatusLine": {
     degrade: { kind: "unsupported" },
-    1: { latestMinor: 0, versions: { 0: { contract: epicSetTaskStatusLineV10, upgradeFromPreviousVersion: null } }, downgradePathsFromLatest: {} },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicSetTaskStatusLineV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
   },
   "epic.setPinned": {
     1: {
