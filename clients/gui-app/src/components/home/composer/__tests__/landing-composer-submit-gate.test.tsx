@@ -521,6 +521,7 @@ vi.mock(
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: testState.resolveOwnerForCreate,
+    admitIntroDraft: () => null,
     submit: testState.submit,
     selectTerminalAgent: testState.selectTerminalAgent,
     startTaskOnStagedSandbox: testState.startTask,

@@ -151,11 +151,17 @@ import {
 } from "@/lib/composer/landing-placement";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
+  introDraftAdmission,
   introDraftPinsOwner,
+  isIntroDraft,
   landIntroDraft,
   landIntroDraftWithoutChat,
   moveIntroDraft,
+  type IntroAdmissionSandbox,
+  type IntroHostOwner,
 } from "@/components/task-bots/intro-drafts";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   PermissionMode,
   HarnessModelSelection,
@@ -273,6 +279,15 @@ export interface LandingComposerActions {
   readonly resolveOwnerForCreate: (
     owner: LandingOwnerTeam | null,
   ) => LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
+  /**
+   * The refusal for a draft opened from the task list whose text is about to
+   * be sent, on the computer the task would be created on and the sandbox
+   * staged for it (`introDraftAdmission`); `null` for any other draft.
+   */
+  readonly admitIntroDraft: (
+    draftId: string | null,
+    sandbox: IntroAdmissionSandbox | null,
+  ) => LandingPlacementRefusal | null | Promise<LandingPlacementRefusal | null>;
   readonly submit: (
     args: LandingComposerSubmitArgs,
   ) => LandingPlacementRefusal | null;
@@ -451,6 +466,29 @@ export function useLandingComposerActions(
         ? owner
         : ownerForCreate(target.resolvedHostId, owner),
     [ownerForCreate, target.resolvedHostId],
+  );
+  // Who owns `hostId`, as a greeting's admission needs it: never guessed, so a
+  // read that has not answered is `unknown` rather than Personal.
+  const readHostOwner = useCallback(
+    (hostId: string): IntroHostOwner | Promise<IntroHostOwner> => {
+      const query = localOwnerQuery(hostId);
+      if (query === undefined) return directoryHostOwner(hostId);
+      const read = (): IntroHostOwner => {
+        const owner = query.state.data?.owner;
+        return query.state.status === "success" && owner !== undefined
+          ? owner
+          : UNKNOWN_HOST_OWNER;
+      };
+      if (
+        query.state.status === "pending" &&
+        query.state.fetchStatus === "fetching" &&
+        query.promise !== undefined
+      ) {
+        return query.promise.then(read, () => UNKNOWN_HOST_OWNER);
+      }
+      return read();
+    },
+    [localOwnerQuery],
   );
   const createEpic = useEpicCreateForClient(target.client);
   const attachClient = useEpicAttachmentClient(target.client);
@@ -1569,9 +1607,7 @@ export function useLandingComposerActions(
         captureSeedRecovery: () => undefined,
         chat: null,
         owner,
-        ownerState: introDraftPinsOwner(workspaceContext.draftId)
-          ? "settled"
-          : "resolve",
+        ownerState: "resolve",
       })
         .then(
           (response) => {
@@ -1594,11 +1630,6 @@ export function useLandingComposerActions(
               unmarkEpicCreatedThisSession(epicId);
               return;
             }
-            landIntroDraftWithoutChat({
-              draftId: workspaceContext.draftId,
-              epicId,
-              hostId,
-            });
             // This staged selection now belongs to a successfully-created
             // epic. Until this point a retry must see the exact same intent.
             clearConsumedLandingWorktreeIntent(workspaceContext);
@@ -1685,6 +1716,34 @@ export function useLandingComposerActions(
     );
   }, [target]);
 
+  const admitIntroDraft = useCallback(
+    (
+      draftId: string | null,
+      sandbox: IntroAdmissionSandbox | null,
+    ):
+      | LandingPlacementRefusal
+      | null
+      | Promise<LandingPlacementRefusal | null> => {
+      if (!isIntroDraft(draftId)) return null;
+      const placement = resolveAdmittedPlacement();
+      const decide = (owner: IntroHostOwner | null) => {
+        const message = introDraftAdmission({
+          draftId,
+          host:
+            owner === null || placement.kind === "refused"
+              ? null
+              : { owner, isThisComputer: placement.hostId === localHostId },
+          sandbox,
+        });
+        return message === null ? null : { message };
+      };
+      if (placement.kind === "refused") return decide(null);
+      const owner = readHostOwner(placement.hostId);
+      return owner instanceof Promise ? owner.then(decide) : decide(owner);
+    },
+    [localHostId, readHostOwner, resolveAdmittedPlacement],
+  );
+
   const submit = useCallback(
     (args: LandingComposerSubmitArgs): LandingPlacementRefusal | null => {
       const placement = resolveAdmittedPlacement();
@@ -1716,6 +1775,8 @@ export function useLandingComposerActions(
     (args: LandingTerminalAgentArgs): LandingPlacementRefusal | null => {
       const { launch, draftId, owner, teamSandboxHarnessBlocked, settled } =
         args;
+      // A new task or factory starts with the answer to its greeting.
+      if (isIntroDraft(draftId)) return { message: INTRO_DRAFT_NEEDS_ANSWER };
       const placement = resolveAdmittedPlacement();
       if (placement.kind === "refused") {
         return { message: placement.message };
@@ -1904,6 +1965,7 @@ export function useLandingComposerActions(
   return useMemo(
     () => ({
       resolveOwnerForCreate,
+      admitIntroDraft,
       submit,
       selectTerminalAgent,
       startTaskOnStagedSandbox,
@@ -1923,6 +1985,7 @@ export function useLandingComposerActions(
       attachmentUpload,
     }),
     [
+      admitIntroDraft,
       attachmentUpload,
       attachEnvironment.isPending,
       createEpic.isPending,
@@ -2536,4 +2599,24 @@ function refuseTeamOwner(
     cloudAuthorized: authorizesCloudCapability(useAuthStore.getState().status),
   });
   return message === null ? null : { message };
+}
+
+const UNKNOWN_HOST_OWNER: IntroHostOwner = { kind: "unknown" };
+
+const INTRO_DRAFT_NEEDS_ANSWER =
+  "Answer the greeting to start. A terminal agent can be added once the task exists.";
+
+/** A remote computer's owner, from the registry's row for it. */
+function directoryHostOwner(hostId: string): IntroHostOwner {
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry === null) return UNKNOWN_HOST_OWNER;
+  if (entry.owner !== undefined && entry.owner !== null) return entry.owner;
+  const sandboxTeamId = isRemoteHostDirectoryEntry(entry)
+    ? (entry.sandbox?.ownerTeamId ?? null)
+    : null;
+  if (sandboxTeamId === null) return UNKNOWN_HOST_OWNER;
+  const team = useAuthStore
+    .getState()
+    .shareableTeams.find((candidate) => candidate.teamId === sandboxTeamId);
+  return { kind: "team", id: sandboxTeamId, name: team?.slug ?? "a team" };
 }

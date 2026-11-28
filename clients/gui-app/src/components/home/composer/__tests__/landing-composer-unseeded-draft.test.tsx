@@ -119,6 +119,7 @@ vi.mock(
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
+    admitIntroDraft: () => null,
     submit: vi.fn(),
     selectTerminalAgent: vi.fn(),
     startTaskOnStagedSandbox: vi.fn(),

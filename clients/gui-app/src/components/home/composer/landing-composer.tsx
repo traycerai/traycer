@@ -109,6 +109,7 @@ import { useResolvedWorkspaceFolders } from "@/hooks/workspace/use-resolved-work
 import { deriveFolderlessAllowedWorkspaceAvailability } from "@/lib/composer/workspace-composer-availability";
 import {
   useLandingComposerActions,
+  type LandingPlacementRefusal,
   type TerminalAgentLaunch,
 } from "@/components/home/hooks/use-landing-composer-actions";
 import {
@@ -162,8 +163,8 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import {
   introDraftPinsOwner,
+  useIntroDraft,
   useIntroDraftOwner,
-  useIntroDraftRefusal,
 } from "@/components/task-bots/intro-drafts";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
@@ -196,6 +197,23 @@ function useLandingDraftComposerMode(
       state.drafts.find((draft) => draft.id === draftId)?.composerMode ?? null
     );
   });
+}
+
+/** A draft opened from the task list is always a chat: it has no terminal. */
+function landingComposerMode(
+  greeting: boolean,
+  draftMode: ComposerMode | null,
+  globalMode: ComposerMode,
+): ComposerMode {
+  if (greeting) return "chat";
+  return draftMode ?? globalMode;
+}
+
+function landingComposerHeader(
+  greeting: boolean,
+  switcher: ReactNode,
+): ReactNode {
+  return greeting ? null : <div className="flex justify-start">{switcher}</div>;
 }
 
 function landingComposerCanSubmit(args: {
@@ -252,7 +270,9 @@ export function LandingComposer(props: LandingComposerProps) {
   // list belongs to the environment it was started under.
   const placementOwner = useLandingOwner(resolvedHostId);
   const owner = useIntroDraftOwner(props.draftId, placementOwner);
-  const introRefusal = useIntroDraftRefusal(props.draftId, placementOwner);
+  // A draft opened from the task list starts with the answer to its greeting,
+  // so it offers no terminal agent.
+  const greeting = useIntroDraft(props.draftId) !== null;
   const hostClient = placementTarget.client;
   // A harness a team sandbox does not offer is refused at submit and at a
   // terminal launch.
@@ -289,7 +309,11 @@ export function LandingComposer(props: LandingComposerProps) {
   const setDraftComposerMode = useLandingDraftStore(
     (state) => state.setDraftComposerMode,
   );
-  const composerMode = draftComposerMode ?? globalComposerMode;
+  const composerMode = landingComposerMode(
+    greeting,
+    draftComposerMode,
+    globalComposerMode,
+  );
   const chatComposerActive = activityEnabled && composerMode === "chat";
   // Phones collapse the composer toolbar into a single options-sheet trigger.
   // Only the toolbar slot swaps, so the editor keeps its position in the tree
@@ -1113,13 +1137,8 @@ export function LandingComposer(props: LandingComposerProps) {
     ],
   );
 
-  /** Whether the submit went ahead. */
-  const handleSubmit = useCallback((): boolean | Promise<boolean> => {
-    if (!canSubmit) return false;
-    if (introRefusal !== null) {
-      raiseHostNotice({ kind: "refused", message: introRefusal, action: null });
-      return false;
-    }
+  /** The send, once any greeting's admission has passed. */
+  const submitAdmitted = useCallback((): boolean | Promise<boolean> => {
     // A staged sandbox takes the send: the task
     // opens at once and the message waits in it, behind the setup line,
     // until the agent the person picked is ready on the sandbox. It runs
@@ -1176,9 +1195,7 @@ export function LandingComposer(props: LandingComposerProps) {
     return refusal === null;
   }, [
     actions,
-    canSubmit,
     draftId,
-    introRefusal,
     owner,
     pickerStore,
     composerSurfaceKey,
@@ -1190,6 +1207,47 @@ export function LandingComposer(props: LandingComposerProps) {
     teamSandboxHarnessBlockedFor,
     toolbarStore,
   ]);
+
+  /** Whether the submit went ahead. */
+  const handleSubmit = useCallback((): boolean | Promise<boolean> => {
+    if (!canSubmit) return false;
+    const staged = readStagedSandbox(composerSurfaceKey);
+    // A draft opened from the task list is checked first, on the computer
+    // and sandbox this send would use, every time its text is sent.
+    const admission = actions.admitIntroDraft(
+      draftId ?? createdUnboundDraftIdRef.current,
+      staged !== null && staged.phase !== "handoff"
+        ? {
+            teamId:
+              staged.target.configuration.kind === "team"
+                ? staged.target.configuration.teamId
+                : null,
+          }
+        : null,
+    );
+    const admitted = (
+      refusal: LandingPlacementRefusal | null,
+    ): boolean | Promise<boolean> => {
+      if (refusal === null) return submitAdmitted();
+      raiseHostNotice({
+        kind: "refused",
+        message: refusal.message,
+        action: null,
+      });
+      return false;
+    };
+    return admission instanceof Promise
+      ? admission.then(admitted)
+      : admitted(admission);
+  }, [
+    actions,
+    canSubmit,
+    composerSurfaceKey,
+    draftId,
+    raiseHostNotice,
+    submitAdmitted,
+  ]);
+
   useIntroChoiceSubmit({
     key: props.draftId,
     editorRef,
@@ -1324,7 +1382,7 @@ export function LandingComposer(props: LandingComposerProps) {
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         stagedAhead={workspaceGate.stagedAhead}
-        header={<div className="flex justify-start">{switcher}</div>}
+        header={landingComposerHeader(greeting, switcher)}
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
         topBanner={

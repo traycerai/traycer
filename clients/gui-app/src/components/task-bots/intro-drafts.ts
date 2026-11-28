@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import type { UseNavigateResult } from "@tanstack/react-router";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type {
   TaskListBadgeColor,
@@ -115,37 +116,104 @@ export function openIntroDraft(
   claimOpenedDraft(before, spec);
 }
 
-/**
- * Why a marked draft cannot be sent from this composer, or `null`. Its owner
- * was fixed when it opened, and is never changed to fit the computer: a
- * computer that would give the task to another owner, a team the person has
- * left, or a factory that could only live on this computer is refused.
- */
-export function useIntroDraftRefusal(
-  draftId: string | null,
-  composerOwner: LandingOwnerTeam | null,
-): string | null {
-  const intro = useIntroDraft(draftId);
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
+/** Who owns a computer, or `unknown` while that has not been read. */
+export type IntroHostOwner = HostOwnerPrincipal | { readonly kind: "unknown" };
+
+/** The computer a marked draft's task would be created on. */
+export interface IntroAdmissionHost {
+  readonly owner: IntroHostOwner;
+  /** Whether it is this device's own computer. */
+  readonly isThisComputer: boolean;
+}
+
+/** A staged sandbox, by the team its configuration belongs to. */
+export interface IntroAdmissionSandbox {
+  /** `null` for a personal sandbox. */
+  readonly teamId: string | null;
+}
+
+const COMPUTER_OWNER_UNKNOWN =
+  "Couldn't check who this computer belongs to. Try again in a moment.";
+
+export function isIntroDraft(draftId: string | null): boolean {
+  return (
+    introDraftIn(useIntroDraftStore.getState().byDraftId, draftId) !== null
   );
-  const teams = useAuthStore((state) => state.shareableTeams);
+}
+
+/**
+ * Why marked draft `draftId` cannot be sent, or `null`. Checked at dispatch,
+ * for every send of its text: the computer the task is created on and any
+ * sandbox it runs on must belong to the draft's environment, and the owner is
+ * never changed to fit them. `host` is `null` while no computer here can take
+ * the task: the sandbox is checked now, the computer when the send comes back
+ * to one.
+ */
+export function introDraftAdmission(input: {
+  readonly draftId: string | null;
+  readonly host: IntroAdmissionHost | null;
+  readonly sandbox: IntroAdmissionSandbox | null;
+}): string | null {
+  const intro = introDraftIn(
+    useIntroDraftStore.getState().byDraftId,
+    input.draftId,
+  );
   if (intro === null) return null;
-  if (intro.kind === "factory" && !cloudAuthorized) {
+  const auth = useAuthStore.getState();
+  if (intro.kind === "factory" && !authorizesCloudCapability(auth.status)) {
     return "Sign in to start a factory. A factory can't be kept only on this computer.";
   }
+  const { host, sandbox } = input;
   const environment = intro.environment;
-  if (environment.bucket === "team") {
-    const team = teams.find(
-      (candidate) => candidate.teamId === environment.ownerId,
-    );
-    if (team === undefined) return "You're no longer in this team.";
-    if (composerOwner !== null && composerOwner.teamId !== team.teamId) {
-      return `This computer belongs to ${composerOwner.slug}. Pick one of ${team.slug}'s computers.`;
-    }
+  if (environment.bucket === "local") return localAdmission(host, sandbox);
+  if (host?.owner.kind === "unknown") return COMPUTER_OWNER_UNKNOWN;
+  if (environment.bucket === "personal") {
+    return personalAdmission(host, sandbox, auth.profile?.userId ?? null);
   }
-  if (environment.bucket === "personal" && composerOwner !== null) {
-    return `This computer belongs to ${composerOwner.slug}. Pick one of your own computers.`;
+  const team = auth.shareableTeams.find(
+    (candidate) => candidate.teamId === environment.ownerId,
+  );
+  if (team === undefined) return "You're no longer in this team.";
+  if (
+    host !== null &&
+    (host.owner.kind !== "team" || host.owner.id !== team.teamId)
+  ) {
+    return `Pick one of ${team.slug}'s computers.`;
+  }
+  if (sandbox !== null && sandbox.teamId !== team.teamId) {
+    return `Pick one of ${team.slug}'s sandboxes.`;
+  }
+  return null;
+}
+
+/** A Local draft's task is kept on this computer, never on a sandbox. */
+function localAdmission(
+  host: IntroAdmissionHost | null,
+  sandbox: IntroAdmissionSandbox | null,
+): string | null {
+  if (sandbox !== null) {
+    return "This task is kept on this computer, so it can't run on a sandbox.";
+  }
+  if (host !== null && !host.isThisComputer) {
+    return "This task is kept on this computer. Pick this computer.";
+  }
+  return null;
+}
+
+/** A Personal draft's task runs on the person's own computers and sandboxes. */
+function personalAdmission(
+  host: IntroAdmissionHost | null,
+  sandbox: IntroAdmissionSandbox | null,
+  userId: string | null,
+): string | null {
+  if (host?.owner.kind === "team") {
+    return `This computer belongs to ${host.owner.name}. Pick one of your own computers.`;
+  }
+  if (host?.owner.kind === "user" && host.owner.id !== userId) {
+    return "This computer isn't yours. Pick one of your own computers.";
+  }
+  if (sandbox !== null && sandbox.teamId !== null) {
+    return "Pick one of your own sandboxes.";
   }
   return null;
 }
