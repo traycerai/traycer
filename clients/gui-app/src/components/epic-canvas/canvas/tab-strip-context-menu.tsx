@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -13,9 +14,12 @@ import {
   Eye,
   LineChart,
   Pencil,
+  Settings,
 } from "lucide-react";
 
 import type { SplitDirection } from "@/stores/epics/canvas/types";
+import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import { useSettingsBotChatId } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
 import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 
@@ -64,6 +68,24 @@ export interface TabStripContextMenuProps {
     readonly chatId: string;
     readonly hostId: string;
   } | null;
+}
+
+/**
+ * "Bot settings" on a bot's or a thread's tab, in any pane: a layout saved
+ * before task panes existed has no More menu to carry it.
+ */
+function BotSettingsContextItem(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+}): ReactNode {
+  const botChatId = useSettingsBotChatId(props.chatId);
+  if (botChatId === null) return null;
+  return (
+    <ContextMenuItem onSelect={() => openBotSettings(props.epicId, botChatId)}>
+      <Settings className="size-4" />
+      Bot settings
+    </ContextMenuItem>
+  );
 }
 
 /**
@@ -162,6 +184,10 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       {chatRouting === null ? null : (
         <>
           <ContextMenuSeparator />
+          <BotSettingsContextItem
+            epicId={chatRouting.epicId}
+            chatId={chatRouting.chatId}
+          />
           <ChatRoutingTabMenu {...chatRouting} />
           <ContinueOnOpencodeTwoTabMenu {...chatRouting} tabId={tabId} />
         </>
