@@ -2049,7 +2049,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   chatId={view.node.id}
                   visible={view.surfaceVisible}
                   live={props.isLiveSession}
-                  isOwner={view.isChatOwner}
+                  isOwner={view.canUseSandboxSetup}
                   worktreeBinding={view.worktreeBinding}
                 >
                   <TranscriptQueuePauseReasonSupportContext
@@ -4817,7 +4817,7 @@ function useChatTileSessionViewModel(
     // The title the tab strip shows. `node.name` is the tile's persisted
     // opening-name snapshot, so a chat opened before its title was generated
     // announced every finished turn as "Untitled agent" for the tile's life.
-    isChatOwner: accessFlags.isOwner,
+    canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct,
     worktreeBinding: state.worktreeBinding,
     taskTitle:
       projectedChatTitle ??

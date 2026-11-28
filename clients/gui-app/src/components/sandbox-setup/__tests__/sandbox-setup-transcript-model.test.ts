@@ -8,6 +8,7 @@ import type {
   SetupCardViewModel,
   SetupCardWorkspace,
 } from "@/components/chat/segments/setup-card-segment";
+import { sandboxSetupToolSwitch } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 
 function setupMessage(workspace: SetupCardWorkspace): ChatMessageModel {
   const card: SetupCardViewModel = {
@@ -134,5 +135,47 @@ describe("setupTranscriptRows failed repository context", () => {
     expect(
       failedRepositories(setupMessage(failedWorkspace(null, "ready")), binding),
     ).toEqual(new Set());
+  });
+});
+
+describe("setup transcript tool switches", () => {
+  it("places switches before the first later row and keeps only the latest duplicate", () => {
+    const message = setupMessage(failedWorkspace(null, "ready"));
+    const replacement = {
+      ...sandboxSetupToolSwitch,
+      createdAt: 10,
+      changes: [{ tool: "node", previous: "20.0.0", current: "22.0.0" }],
+    };
+    const afterRow = {
+      ...sandboxSetupToolSwitch,
+      switchId: "switch-after",
+      createdAt: 11,
+    };
+    const result = setupTranscriptRows(
+      [
+        {
+          kind: "hydrated",
+          key: message.id,
+          ordinal: 0,
+          model: message,
+          part: null,
+        },
+      ],
+      {
+        cards: null,
+        binding: null,
+        atTail: false,
+        toolSwitches: [
+          { ...sandboxSetupToolSwitch, createdAt: 5 },
+          replacement,
+          afterRow,
+        ],
+      },
+    );
+
+    expect([...result.beforeRows.entries()]).toEqual([
+      [message.id, [replacement]],
+    ]);
+    expect(result.footer).toEqual([afterRow]);
   });
 });

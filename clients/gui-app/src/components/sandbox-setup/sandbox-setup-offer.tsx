@@ -19,7 +19,11 @@ import type {
   SandboxSetupTarget,
   SandboxSetupVersion,
 } from "./sandbox-setup-account";
-import { SandboxSetupOfferCard } from "./sandbox-setup-cards";
+import {
+  SandboxSetupError,
+  SandboxSetupOfferCard,
+  SandboxSetupWaitingNotice,
+} from "./sandbox-setup-cards";
 import { SandboxSetupModelPicker } from "./sandbox-setup-model-picker";
 
 type Offer = Extract<SandboxSetupTaskCard, { kind: "offer" }>;
@@ -39,6 +43,7 @@ interface SetupOfferProps {
 
 export function SandboxSetupOffer(props: SetupOfferProps) {
   const { card, target, settings } = props;
+  if (props.review !== null) return props.review;
   const build = props.builds.find(
     (row) =>
       row.os === target.os &&
@@ -65,7 +70,7 @@ function ReadableOffer(props: SetupOfferProps) {
   );
   const sandboxes = useSandboxList();
   const reply = offer.data?.decline;
-  if (offer.isError) return <p role="alert">Could not load setup.</p>;
+  if (offer.isError) return <SandboxSetupError operation="load" />;
   if (
     reply === undefined ||
     !reply.setup.enabled ||
@@ -116,19 +121,28 @@ function VisibleOffer(
   },
 ) {
   const { card, hostId, epicId, settings, target, setupChat } = props;
-  const start = useStartSandboxSetup(hostId, target.environmentId);
+  const turnOnCount = settings.setup.turnOnCount;
+  const start = useStartSandboxSetup(
+    hostId,
+    target.environmentId,
+    card.repository,
+    turnOnCount,
+  );
   const decline = useDeclineSandboxSetup(target.environmentId);
   const openChat = useOpenSandboxSetupChat(hostId);
   const store = useSandboxSetupModelPicker(hostId);
   const refusal = start.data?.kind === "refused" ? start.data.code : null;
   const pending = start.isPending || decline.isPending;
-  const turnOnCount = settings.setup.turnOnCount;
   if (decline.data?.declined === true) return null;
-  if (refusal === "setup_waiting") return props.review;
+  if (refusal === "setup_waiting") {
+    return <SandboxSetupWaitingNotice repository={card.repository} />;
+  }
   const failed =
     start.isError ||
     decline.isError ||
     (refusal !== null && refusal !== "setup_already_running");
+  const showContinue =
+    props.source.kind === "continue" && refusal !== "setup_already_running";
   return (
     <>
       <SandboxSetupOfferCard
@@ -143,7 +157,7 @@ function VisibleOffer(
             />
           ) : null
         }
-        continuing={props.source.kind === "continue"}
+        continuing={showContinue}
         busy={refusal === "setup_already_running"}
         pending={pending}
         onStart={() =>
@@ -159,7 +173,7 @@ function VisibleOffer(
                 setupChat === null
                   ? settingsFromDerived(store.getState())
                   : null,
-              source: props.source,
+              source: showContinue ? props.source : { kind: "offer" },
             },
             {
               onSuccess: (answer) => {
@@ -173,7 +187,7 @@ function VisibleOffer(
           decline.mutate({ repository: card.repository, turnOnCount })
         }
       />
-      {failed ? <p role="alert">Could not set up this sandbox.</p> : null}
+      {failed ? <SandboxSetupError operation="start" /> : null}
     </>
   );
 }

@@ -5,6 +5,7 @@ import {
   sandboxSetupSubscribeServerFrameSchema,
   type SandboxSetupSubscribeOpenRequest,
   type SandboxSetupSubscribeServerFrame,
+  type SandboxSetupTaskCard,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   useSharedStreamSubscription,
@@ -15,7 +16,21 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 
-const subscriptions: SharedStreamSubscriptionRegistry<SandboxSetupSubscribeServerFrame> =
+export interface OriginatingVersionCard {
+  readonly card: Extract<
+    SandboxSetupTaskCard,
+    { setupChat: object; versionId: string }
+  >;
+  readonly patch: string | undefined;
+  readonly wasWaiting: boolean;
+}
+
+interface SetupStreamEvent {
+  readonly frame: SandboxSetupSubscribeServerFrame;
+  readonly originatingVersion: OriginatingVersionCard | null;
+}
+
+const subscriptions: SharedStreamSubscriptionRegistry<SetupStreamEvent> =
   new Map();
 const joined = (): void => undefined;
 
@@ -39,7 +54,7 @@ export function useSandboxSetupSubscription(
     if (client === null) throw new Error("Setup needs a sandbox connection.");
     return openSandboxSetupSubscription(client, request);
   }, [client, request]);
-  return useSharedStreamSubscription({
+  const subscription = useSharedStreamSubscription({
     registry: subscriptions,
     sessionKey:
       client === null
@@ -50,14 +65,19 @@ export function useSandboxSetupSubscription(
     createSession,
     onConsumerJoined: joined,
   });
+  return {
+    ...subscription,
+    lastEvent: subscription.lastEvent?.frame ?? null,
+    originatingVersion: subscription.lastEvent?.originatingVersion ?? null,
+  };
 }
 
 function openSandboxSetupSubscription(
   client: IHostStreamClient<HostStreamRpcRegistry>,
   request: SandboxSetupSubscribeOpenRequest,
-): SharedStreamSubscription<SandboxSetupSubscribeServerFrame> {
+): SharedStreamSubscription<SetupStreamEvent> {
   const session = client.subscribe("sandboxSetup.subscribe", request);
-  const shared: SharedStreamSubscription<SandboxSetupSubscribeServerFrame> = {
+  const shared: SharedStreamSubscription<SetupStreamEvent> = {
     refCount: 0,
     unsubscribeFromStream: () => session.close(),
     sendRefresh: () => {
@@ -73,8 +93,33 @@ function openSandboxSetupSubscription(
   session.onServerFrame((envelope) => {
     const parsed = sandboxSetupSubscribeServerFrameSchema.safeParse(envelope);
     if (!parsed.success || parsed.data.kind !== request.kind) return;
-    shared.lastEvent = parsed.data;
+    const frame = parsed.data;
+    shared.lastEvent = {
+      frame,
+      originatingVersion: originatingSetupVersion(
+        frame,
+        shared.lastEvent?.originatingVersion ?? null,
+      ),
+    };
     for (const consumer of shared.consumers.values()) consumer();
   });
   return shared;
+}
+
+function originatingSetupVersion(
+  frame: SandboxSetupSubscribeServerFrame,
+  previous: OriginatingVersionCard | null,
+): OriginatingVersionCard | null {
+  if (frame.kind !== "setup") return null;
+  const card = frame.state?.card;
+  if (card === undefined || card === null) return previous;
+  if (card.kind === "running") return null;
+
+  const sameVersion =
+    previous?.card.versionId === card.versionId ? previous : null;
+  return {
+    card,
+    patch: frame.state?.scriptChange?.patch ?? sameVersion?.patch,
+    wasWaiting: card.kind === "waiting" || sameVersion?.wasWaiting === true,
+  };
 }

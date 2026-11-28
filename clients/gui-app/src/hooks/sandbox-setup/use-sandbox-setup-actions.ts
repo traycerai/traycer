@@ -1,10 +1,22 @@
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
+import {
+  useQueryClient,
+  type QueryKey,
+  type UseMutateFunction,
+} from "@tanstack/react-query";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import type { z } from "zod";
 import { useNavigate } from "@tanstack/react-router";
-import type {
-  SandboxSetupStartRequest,
-  SandboxSetupStartResponse,
-  SandboxSetupVersionActionRequest,
+import {
+  sandboxSetupStartResponseSchema,
+  sandboxSetupVersionActionRequestSchema,
+  type SandboxSetupStartRequest,
+  type SandboxSetupStartResponse,
+  type SandboxSetupVersionActionRequest,
 } from "@traycer/protocol/host/sandbox-setup";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -14,6 +26,7 @@ import {
   actOnSandboxSetupVersion,
   declineSandboxSetup,
   SandboxSetupAccountError,
+  sandboxSetupRepositoryKey,
   startSandboxSetup,
   type SandboxSetupRepository,
 } from "@/components/sandbox-setup/sandbox-setup-account";
@@ -38,7 +51,12 @@ export function useOpenSandboxSetupChat(hostId: string) {
 
 type StartInput = Omit<SandboxSetupStartRequest, "setupId" | "operationId">;
 
-export function useStartSandboxSetup(hostId: string, environmentId: string) {
+export function useStartSandboxSetup(
+  hostId: string,
+  environmentId: string,
+  repository: SandboxSetupRepository,
+  turnOnCount: number,
+) {
   const { auth, userId } = useSandboxSetupIdentity();
   const queryClient = useQueryClient();
   const client = useHostClientForHostId(hostId);
@@ -54,7 +72,13 @@ export function useStartSandboxSetup(hostId: string, environmentId: string) {
     mapVariables: (input) => input,
   });
 
-  return usePressCapturedMutation(
+  const key = sandboxSetupQueryKeys.targetAction(
+    environmentId,
+    userId,
+    "start",
+    [hostId, sandboxSetupRepositoryKey(repository), turnOnCount],
+  );
+  const mutation = usePressCapturedMutation(
     () => {
       if (auth === null) throw new Error("Sign in to set up a sandbox.");
       return {
@@ -64,7 +88,10 @@ export function useStartSandboxSetup(hostId: string, environmentId: string) {
       };
     },
     {
-      mutationKey: sandboxSetupQueryKeys.action(environmentId, "start"),
+      mutationKey: key,
+      retry: false,
+      // A newly offered setup follows the latest account and task frames.
+      gcTime: 0,
       mutationFn: async (input: StartInput, captured) => {
         const { cloud, operationId, send } = captured;
         const setupId = await requestSetupId(cloud, hostId, input);
@@ -76,7 +103,18 @@ export function useStartSandboxSetup(hostId: string, environmentId: string) {
         }
         if (!cloud.onOriginSignIn())
           throw new Error("The sign-in has changed.");
-        return send({ ...input, setupId, operationId });
+        const request = { ...input, setupId, operationId };
+        try {
+          return await send(request);
+        } catch (error) {
+          if (
+            !(error instanceof HostTransportFailureError) ||
+            error instanceof RetryableTransportError ||
+            !cloud.onOriginSignIn()
+          )
+            throw error;
+          return send(request);
+        }
       },
       onSettled: async () => {
         await queryClient.invalidateQueries({
@@ -84,6 +122,11 @@ export function useStartSandboxSetup(hostId: string, environmentId: string) {
         });
       },
     },
+  );
+  return useSharedSetupAction(
+    key,
+    mutation.mutate,
+    sandboxSetupStartResponseSchema,
   );
 }
 
@@ -158,6 +201,8 @@ interface VersionActionInput {
 export function useSandboxSetupVersionAction(
   hostId: string | null,
   environmentId: string,
+  versionId: string | null,
+  turnOnCount: number,
 ) {
   const { auth, userId } = useSandboxSetupIdentity();
   const queryClient = useQueryClient();
@@ -173,7 +218,13 @@ export function useSandboxSetupVersionAction(
     options: null,
     mapVariables: (input) => input,
   });
-  return usePressCapturedMutation(
+  const key = sandboxSetupQueryKeys.targetAction(
+    environmentId,
+    userId,
+    "version",
+    [versionId, turnOnCount],
+  );
+  const mutation = usePressCapturedMutation(
     () => {
       if (auth === null) throw new Error("Sign in to save setup.");
       return {
@@ -182,7 +233,8 @@ export function useSandboxSetupVersionAction(
       };
     },
     {
-      mutationKey: sandboxSetupQueryKeys.action(environmentId, "version"),
+      mutationKey: key,
+      retry: false,
       mutationFn: async (input: VersionActionInput, captured) => {
         const { cloud, notify } = captured;
         let outcome: SandboxSetupVersionActionRequest["outcome"];
@@ -218,4 +270,41 @@ export function useSandboxSetupVersionAction(
       },
     },
   );
+  return useSharedSetupAction(
+    key,
+    mutation.mutate,
+    sandboxSetupVersionActionRequestSchema.shape.outcome,
+  );
+}
+
+function useSharedSetupAction<TData, TError, TVariables>(
+  mutationKey: QueryKey,
+  dispatch: UseMutateFunction<TData, TError, TVariables>,
+  schema: z.ZodType<TData>,
+) {
+  const cache = useQueryClient().getMutationCache();
+  const filters = { mutationKey, exact: true };
+  const subscribe = useCallback(
+    (changed: () => void) => cache.subscribe(changed),
+    [cache],
+  );
+  const last = useSyncExternalStore(
+    subscribe,
+    () => cache.findAll(filters).at(-1)?.state,
+  );
+  const parsed =
+    last?.status === "success" ? schema.safeParse(last.data) : null;
+  const mutate: UseMutateFunction<TData, TError, TVariables> = (
+    input,
+    options,
+  ) => {
+    if (cache.find({ ...filters, status: "pending" }) !== undefined) return;
+    dispatch(input, options);
+  };
+  return {
+    mutate,
+    isPending: last?.status === "pending",
+    isError: last?.status === "error",
+    data: parsed?.success === true ? parsed.data : undefined,
+  };
 }

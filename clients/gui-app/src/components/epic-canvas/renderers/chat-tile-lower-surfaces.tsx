@@ -1,4 +1,4 @@
-import { SandboxSetupSecretAction } from "@/components/sandbox-setup/sandbox-setup-secret-action";
+import { SandboxSetupQuestion } from "@/components/sandbox-setup/sandbox-setup-question";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { TeamEpicPersonalLine } from "@/components/chat/composer/team-epic-personal-line";
 import {
@@ -907,33 +907,35 @@ function ComposerSurface(props: {
       <>
         {escapeHatch}
         <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
-          <PendingInterviewCard
-            key={`${model.composer.nodeId}:${model.interview.pending.blockId}`}
+          <SandboxSetupQuestion
+            hostId={tabHostId}
+            epicId={model.composer.currentEpicId}
             chatId={model.composer.nodeId}
             blockId={model.interview.pending.blockId}
-            questions={model.interview.pending.questions}
-            isActive={model.composer.isActive}
-            isBusy={model.interview.isBusy}
-            onSubmit={model.access.canAct ? model.interview.onAnswer : null}
-            onSkip={model.access.canAct ? model.interview.onSkip : null}
-            onFork={model.access.canAct ? model.interview.onFork : null}
-            epicId={model.composer.currentEpicId}
-            hostId={tabHostId}
-            extraAction={
-              <SandboxSetupSecretAction
-                hostId={tabHostId}
-                epicId={model.composer.currentEpicId}
-                chatId={model.composer.nodeId}
-                blockId={model.interview.pending.blockId}
-                disabled={model.interview.isBusy}
-              />
-            }
-            navigationHighlighted={
-              model.interview.highlightedBlockId ===
-              model.interview.pending.blockId
-            }
-            highlightGeneration={model.interview.highlightedGeneration}
-          />
+            disabled={model.interview.isBusy}
+            canAct={model.access.canAct}
+            onAnswer={model.interview.onAnswer}
+            onSkip={model.interview.onSkip}
+          >
+            <PendingInterviewCard
+              key={`${model.composer.nodeId}:${model.interview.pending.blockId}`}
+              chatId={model.composer.nodeId}
+              blockId={model.interview.pending.blockId}
+              questions={model.interview.pending.questions}
+              isActive={model.composer.isActive}
+              isBusy={model.interview.isBusy}
+              onSubmit={model.access.canAct ? model.interview.onAnswer : null}
+              onSkip={model.access.canAct ? model.interview.onSkip : null}
+              onFork={model.access.canAct ? model.interview.onFork : null}
+              epicId={model.composer.currentEpicId}
+              hostId={tabHostId}
+              navigationHighlighted={
+                model.interview.highlightedBlockId ===
+                model.interview.pending.blockId
+              }
+              highlightGeneration={model.interview.highlightedGeneration}
+            />
+          </SandboxSetupQuestion>
         </ComposerSlotShell>
       </>
     );

@@ -15,7 +15,7 @@ import type {
 } from "./sandbox-setup-account";
 
 interface VersionCardProps {
-  readonly repository: SandboxSetupRepository;
+  readonly repositories: readonly SandboxSetupRepository[];
   readonly version: SandboxSetupVersion;
   readonly view: "ready" | "waiting" | "changed";
   readonly fromReadyCard: boolean;
@@ -28,7 +28,7 @@ interface VersionCardProps {
 }
 
 export function SandboxSetupVersionCard(props: VersionCardProps) {
-  const { repository, version, view, fromReadyCard, patch } = props;
+  const { repositories, version, view, fromReadyCard, patch } = props;
   const { summary, checks } = version.content.card;
   const readyLayout = view === "ready" || fromReadyCard;
   return (
@@ -42,7 +42,7 @@ export function SandboxSetupVersionCard(props: VersionCardProps) {
             />
             <CardTitle>
               {readyLayout
-                ? `Setup for ${repository.owner}/${repository.repo}`
+                ? `Setup for ${repositories.map(({ owner, repo }) => `${owner}/${repo}`).join(", ")}`
                 : summary}
             </CardTitle>
           </div>

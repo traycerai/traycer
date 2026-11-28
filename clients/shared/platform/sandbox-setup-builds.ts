@@ -1,13 +1,11 @@
 import { z } from "zod";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
-import {
-  errorBodyCode,
-  type EnvironmentTransport,
-} from "../environment/environment-cloud";
+import { type EnvironmentTransport } from "../environment/environment-cloud";
 
 const idSchema = z.string().min(1);
 const sequenceSchema = z.int().positive();
 const pathSegment = /^[A-Za-z0-9_-]{1,128}$/u;
+const codedResponseSchema = z.object({ code: z.string() });
 export const sandboxSetupApprovalSchema = z.object({
   os: z.enum(["linux", "windows"]),
   turnOnCount: sequenceSchema,
@@ -155,10 +153,12 @@ export function createSandboxSetupBuildCalls(
       if (answer.status === 401 || answer.status === 403) {
         return { kind: "unauthorized" };
       }
-      const data: unknown =
-        answer.text === null ? null : JSON.parse(answer.text);
-      if (answer.status === 404 && errorBodyCode(data) === "ROUTE_NOT_FOUND") {
-        return { kind: "route-missing" };
+      const data = readBuildResponseBody(answer.text);
+      if (answer.status === 404) {
+        const parsed = codedResponseSchema.safeParse(data);
+        if (!parsed.success || parsed.data.code === "ROUTE_NOT_FOUND") {
+          return { kind: "route-missing" };
+        }
       }
       if (answer.status < 200 || answer.status >= 300) {
         return { kind: "refused", status: answer.status };
@@ -208,4 +208,14 @@ export function createSandboxSetupBuildCalls(
         sandboxSetupApprovalSchema.extend({ versionId: idSchema }),
       ),
   };
+}
+
+function readBuildResponseBody(text: string | null): unknown {
+  if (text === null) return null;
+  try {
+    const value: unknown = JSON.parse(text);
+    return value;
+  } catch {
+    return null;
+  }
 }
