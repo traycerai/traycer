@@ -181,12 +181,8 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
-import {
-  EpicSidebarCloudChatRow,
-  type CloudChatRowExpansion,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
+import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
 import { TaskHostsViewContext } from "@/hooks/sandboxes/use-chat-sandbox-row-line";
-import type { UnifiedCloudChatEntry } from "@/lib/chats/unified-chat-list";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import {
@@ -2934,12 +2930,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
     reopen: () => undefined,
     servingFor: () => null,
   };
-  const noCloudChatChildren: readonly UnifiedCloudChatEntry[] = [];
-  const noCloudChatExpansion: CloudChatRowExpansion = {
-    subscribe: () => () => undefined,
-    isExpanded: () => false,
-    toggleExpanded: () => undefined,
-  };
 
   type PoolDirectoryListener = Parameters<
     HostRuntimeBinding<HostRpcRegistry>["directory"]["onChange"]
@@ -3121,8 +3111,10 @@ describe("TabGroupView with the live and published chat renderers", () => {
                         <TaskHostsViewContext value={{ kind: "none" }}>
                           <EpicSidebarCloudChatRow
                             chat={cloudResolverFixture.summary}
-                            childEntries={noCloudChatChildren}
-                            expansion={noCloudChatExpansion}
+                            hasChildren={false}
+                            expanded={false}
+                            expansionId="cloud-chat-test-leaf"
+                            onToggleExpanded={() => undefined}
                             tabId={TAB_ID}
                             depth={0}
                             selectionMode={false}

@@ -7,6 +7,7 @@ import {
   type LiveSessionAnnouncement,
   type SelectionAuthoritySnapshot,
   type SelectionEvidenceReport,
+  type SelectionIncompatibility,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
@@ -40,6 +41,11 @@ export interface SelectionAuthorityFixture {
   readonly loseSession: (hostId: string) => SelectionAuthoritySnapshot;
   readonly succeedDial: (hostId: string) => SelectionAuthoritySnapshot;
   readonly refuseDial: (hostId: string) => SelectionAuthoritySnapshot;
+  readonly reportIncompatible: (
+    hostId: string,
+    incompatibility: SelectionIncompatibility,
+  ) => SelectionAuthoritySnapshot;
+  readonly expectRestart: (hostId: string) => SelectionAuthoritySnapshot;
   readonly goCold: (hostId: string) => SelectionAuthoritySnapshot;
   readonly advance: (ms: number) => SelectionAuthoritySnapshot;
   readonly finishReturnDamping: () => SelectionAuthoritySnapshot;
@@ -244,6 +250,30 @@ export function mountTestSelectionAuthority(
     succeedDial: (hostId) => {
       requireComputerId(hostId);
       reportDial(hostId, "success");
+      return publish();
+    },
+    reportIncompatible: (hostId, incompatibility) => {
+      requireComputerId(hostId);
+      ingest({
+        kind: "compat",
+        hostId,
+        probedOnSessionId: sessions.get(hostId)?.sessionId ?? null,
+        hostVersion: incompatibility.hostVersion,
+        verdict: "incompatible",
+        incompatibility,
+        at: clock.now(),
+      });
+      return publish();
+    },
+    expectRestart: (hostId) => {
+      requireComputerId(hostId);
+      ingest({
+        kind: "restart-intent",
+        hostId,
+        tombstoneId: `selection-restart-${++sequence}`,
+        expiresAt: null,
+        at: clock.now(),
+      });
       return publish();
     },
     goCold: (hostId) => {

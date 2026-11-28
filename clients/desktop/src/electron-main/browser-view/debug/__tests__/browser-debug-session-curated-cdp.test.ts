@@ -144,6 +144,47 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     browserDebugger.resolveResponse("Page.enable", undefined, {});
   });
 
+  it("fails a command whose route changed while around waited, without sending it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      { kind: "cdpInsertText", text: "stale" },
+      async (send) => {
+        entered();
+        await gate;
+        return send();
+      },
+    );
+    await enteredGate;
+    browserDebugger.emitDetach("target closed");
+    await harness.session.acquire().ready();
+    release();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Browser target route changed before command dispatch.",
+      },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+  });
+
   it("inherits a same-process frame route without attaching a child target", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;
