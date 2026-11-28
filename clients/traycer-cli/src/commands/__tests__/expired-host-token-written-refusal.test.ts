@@ -163,7 +163,11 @@ async function whenMintRefusalReported(person: CliSignInHandle): Promise<void> {
 }
 
 function callWithoutHeldToken(): Promise<unknown> {
-  return callHostRpcWithDispatch("bot.list", {}, CREATE_LIKE).then(
+  return callHostRpcWithDispatch(
+    "agent.selectionGuide.getGlobal",
+    {},
+    CREATE_LIKE,
+  ).then(
     () => undefined,
     (error: unknown) => error,
   );
@@ -232,7 +236,9 @@ async function knownRejectionCase<Result>(
 
 function expectWrittenOnSocket(index: number, openTokens: unknown[]): void {
   expect(unary.opens.map((open) => open.token)).toEqual(openTokens);
-  expect(unary.requests).toEqual([{ index, method: "bot.list" }]);
+  expect(unary.requests).toEqual([
+    { index, method: "agent.selectionGuide.getGlobal" },
+  ]);
 }
 
 /** What the call threw is the object its messenger ended the request with. */

@@ -41,7 +41,6 @@ import {
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import { CliError } from "../../runner/errors";
 import { createCliCredentialsStore } from "../../store/credentials-store";
-import { BOT_ID_A } from "./bot-test-support";
 import {
   ANSWERS_AT_ONCE,
   FRESH_HOST_TOKEN,
@@ -728,7 +727,7 @@ describe("a stream still open as its held token nears its end", () => {
           (client) =>
             new Promise<string>((resolve) => {
               client
-                .subscribe("bot.subscribe", { botId: BOT_ID_A })
+                .subscribe("providers.changed", {})
                 .onStatusChange((status) => {
                   if (status === "closed") resolve("closed");
                 });
@@ -945,7 +944,7 @@ describe("a stream still open as its held token nears its end", () => {
       try {
         dialled = dialOn(world, session, (client) => {
           stream.client = client;
-          client.subscribe("bot.subscribe", { botId: BOT_ID_A });
+          client.subscribe("providers.changed", {});
           return done.promise;
         });
         await untilWhileRunning(
@@ -963,7 +962,7 @@ describe("a stream still open as its held token nears its end", () => {
         expect(world.mint.requests).toHaveLength(1);
 
         // A second stream on the client opens: its open reads the bearer.
-        stream.client?.subscribe("bot.subscribe", { botId: BOT_ID_A });
+        stream.client?.subscribe("providers.changed", {});
         await untilWhileRunning(
           "the second subscribe",
           dialled,
@@ -1202,7 +1201,7 @@ describe("a unary call whose held token ends within the lead", () => {
     const unary = new UnaryDoor(world.mint, world.expiredHeld);
     liveUnary.door = unary;
     unary.expired = ANSWERS_AT_ONCE("admit");
-    unary.serve = () => ({ bots: [], mainBotIds: null });
+    unary.serve = () => ({ content: "", generatedDefaultContent: "" });
     // No production deadline moves but by a case's own hand: not the call's
     // budget for the work before its request, and not the held token's end.
     takeTheClockWithLeft(held, WITHIN_LEAD_MS);
@@ -1210,7 +1209,12 @@ describe("a unary call whose held token ends within the lead", () => {
       held,
       world,
       unary,
-      call: () => callHostRpcAtEndpoint("bot.list", {}, seams.endpoint),
+      call: () =>
+        callHostRpcAtEndpoint(
+          "agent.selectionGuide.getGlobal",
+          {},
+          seams.endpoint,
+        ),
     };
   }
 
@@ -1226,12 +1230,14 @@ describe("a unary call whose held token ends within the lead", () => {
         expect(unary.opens).toEqual([]);
         world.mint.respond("ok");
         expect(await whenDone("the call's end", run)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(unary.opens.map((open) => open.token)).toEqual([
           FRESH_HOST_TOKEN,
         ]);
-        expect(unary.requests).toEqual([{ index: 0, method: "bot.list" }]);
+        expect(unary.requests).toEqual([
+          { index: 0, method: "agent.selectionGuide.getGlobal" },
+        ]);
         expect(world.mint.requests).toHaveLength(1);
       } finally {
         world.mint.respond("unavailable");
@@ -1251,13 +1257,15 @@ describe("a unary call whose held token ends within the lead", () => {
       const { world, unary, call } = await unaryCase();
       world.mint.respond(answer);
       expect(await whenDone("the call's end", call())).toMatchObject({
-        bots: [],
+        content: "",
       });
       expect(world.mint.requests).toHaveLength(1);
       expect(unary.opens.map((open) => open.token)).toEqual([
         world.expiredHeld,
       ]);
-      expect(unary.requests).toEqual([{ index: 0, method: "bot.list" }]);
+      expect(unary.requests).toEqual([
+        { index: 0, method: "agent.selectionGuide.getGlobal" },
+      ]);
     },
     TIMEOUT,
   );
@@ -1268,7 +1276,7 @@ describe("a unary call whose held token ends within the lead", () => {
       const { world, unary, call } = await unaryCase();
       world.mint.respond("unavailable");
       expect(await whenDone("the call's end", call())).toMatchObject({
-        bots: [],
+        content: "",
       });
       expect(world.mint.requests).toHaveLength(1);
       // From here authn answers nothing: a call that asked would wait on it.
@@ -1279,7 +1287,7 @@ describe("a unary call whose held token ends within the lead", () => {
         await whenNextStep(world, unary, second, 2);
         expect(world.mint.requests).toHaveLength(1);
         expect(await whenDone("the second call's end", second)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(unary.opens.map((open) => open.token)).toEqual([
           world.expiredHeld,
@@ -1318,12 +1326,12 @@ describe("a unary call whose held token ends within the lead", () => {
           { index: 0, token: world.expiredHeld, mintStillOut: true },
         ]);
         expect(await whenDone("the second call's end", second)).toMatchObject({
-          bots: [],
+          content: "",
         });
 
         world.mint.respond("ok");
         expect(await whenDone("the first call's end", first)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(unary.opens.map((open) => open.token)).toEqual([
           world.expiredHeld,
@@ -1351,7 +1359,7 @@ describe("a unary call whose held token ends within the lead", () => {
       unary.openAt.set(0, ANSWERS_AT_ONCE("admit"));
 
       expect(await whenDone("the call's end", call())).toMatchObject({
-        bots: [],
+        content: "",
       });
 
       expect(
@@ -1359,7 +1367,9 @@ describe("a unary call whose held token ends within the lead", () => {
       ).toEqual([`Bearer ${STORED_SIGN_IN}`, `Bearer ${REFRESHED_SIGN_IN}`]);
       expect(refresh.accepted()).toBe(1);
       expect(unary.opens.map((open) => open.token)).toEqual([second]);
-      expect(unary.requests).toEqual([{ index: 0, method: "bot.list" }]);
+      expect(unary.requests).toEqual([
+        { index: 0, method: "agent.selectionGuide.getGlobal" },
+      ]);
 
       // The token bought last is still within the lead.
       world.mint.hold();
@@ -1370,7 +1380,7 @@ describe("a unary call whose held token ends within the lead", () => {
         await whenNextStep(world, unary, later, 3);
         expect(world.mint.requests).toHaveLength(2);
         expect(await whenDone("the later call's end", later)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(unary.opens.map((open) => open.token)).toEqual([second, second]);
       } finally {
@@ -1392,7 +1402,7 @@ describe("a unary call whose held token ends within the lead", () => {
       for (const index of [0, 1, 2])
         unary.openAt.set(index, ANSWERS_AT_ONCE("admit"));
       expect(await whenDone("the call's end", call())).toMatchObject({
-        bots: [],
+        content: "",
       });
       expect(unary.opens.map((open) => open.token)).toEqual([bought]);
 
@@ -1410,7 +1420,7 @@ describe("a unary call whose held token ends within the lead", () => {
         world.mint.respond("unavailable");
         expect(await whenDone("the waiting call's end", waiting)).toMatchObject(
           {
-            bots: [],
+            content: "",
           },
         );
 
@@ -1419,7 +1429,7 @@ describe("a unary call whose held token ends within the lead", () => {
         await whenNextStep(world, unary, later, 4);
         expect(world.mint.requests).toHaveLength(2);
         expect(await whenDone("the later call's end", later)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(unary.opens.map((open) => open.token)).toEqual([
           bought,
@@ -1486,7 +1496,7 @@ describe("a unary call whose held token ends within the lead", () => {
         unary.openAt.set(index, ANSWERS_AT_ONCE("admit"));
       world.mint.respond("unavailable");
       expect(await whenDone("the call's end", call())).toMatchObject({
-        bots: [],
+        content: "",
       });
       expect(world.mint.requests).toHaveLength(1);
 
@@ -1504,7 +1514,7 @@ describe("a unary call whose held token ends within the lead", () => {
         world.mint.respond("unavailable");
         expect(await whenDone("the waiting call's end", waiting)).toMatchObject(
           {
-            bots: [],
+            content: "",
           },
         );
 
@@ -1513,7 +1523,7 @@ describe("a unary call whose held token ends within the lead", () => {
         await whenNextStep(world, unary, later, 4);
         expect(world.mint.requests).toHaveLength(2);
         expect(await whenDone("the later call's end", later)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(unary.opens.map((open) => open.token)).toEqual([
           world.expiredHeld,
@@ -1569,7 +1579,7 @@ function invitingDoor(world: World): UnaryDoor {
   const unary = new UnaryDoor(world.mint, world.expiredHeld);
   liveUnary.door = unary;
   unary.expired = ANSWERS_AT_ONCE("admit");
-  unary.serve = () => ({ bots: [], mainBotIds: null });
+  unary.serve = () => ({ content: "", generatedDefaultContent: "" });
   return unary;
 }
 
@@ -1874,7 +1884,7 @@ describe("a command still running when the credentials file no longer holds its 
           (client) =>
             new Promise<string>((resolve) => {
               client
-                .subscribe("bot.subscribe", { botId: BOT_ID_A })
+                .subscribe("providers.changed", {})
                 .onStatusChange((status) => {
                   if (status === "closed") resolve("closed");
                 });
@@ -1899,7 +1909,7 @@ describe("a command still running when the credentials file no longer holds its 
         // dropped save offer the stored sign-in.
         world.mint.respond("unavailable");
         redial = dialOn(world, session, (client) => {
-          client.subscribe("bot.subscribe", { botId: BOT_ID_A });
+          client.subscribe("providers.changed", {});
           return callerEnds.promise.then(() => "ended by its caller");
         });
         let ending: unknown = null;
@@ -1941,12 +1951,16 @@ describe("a command still running when the credentials file no longer holds its 
       const unary = new UnaryDoor(world.mint, world.expiredHeld);
       liveUnary.door = unary;
       unary.expired = ANSWERS_AT_ONCE("admit");
-      unary.serve = () => ({ bots: [], mainBotIds: null });
+      unary.serve = () => ({ content: "", generatedDefaultContent: "" });
       const secrets = await privateStrings(world);
       takeTheClockWithLeft(held, WITHIN_LEAD_MS);
       let run: Promise<unknown> | null = null;
       try {
-        run = callHostRpcAtEndpoint("bot.list", {}, seams.endpoint);
+        run = callHostRpcAtEndpoint(
+          "agent.selectionGuide.getGlobal",
+          {},
+          seams.endpoint,
+        );
         await untilWhileRunning(
           "the call's mint",
           run,
@@ -1958,13 +1972,15 @@ describe("a command still running when the credentials file no longer holds its 
         loggedLines.length = 0;
         world.mint.respond("ok");
         expect(await whenDone("the call's end", run)).toMatchObject({
-          bots: [],
+          content: "",
         });
         expect(await world.heldToken()).toBe(world.expiredHeld);
         expect(unary.opens.map((open) => open.token)).toEqual([
           world.expiredHeld,
         ]);
-        expect(unary.requests).toEqual([{ index: 0, method: "bot.list" }]);
+        expect(unary.requests).toEqual([
+          { index: 0, method: "agent.selectionGuide.getGlobal" },
+        ]);
         expect(world.mint.requests).toHaveLength(1);
         expect(carried(world, secrets)).toEqual([]);
       } finally {
@@ -2120,7 +2136,13 @@ describe("a unary call whose token is answered when the credentials file cannot 
       takeTheClockWithLeft(held, WITHIN_LEAD_MS);
       const unary = invitingDoor(world);
       const call = (): Promise<unknown> =>
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
+        endingOf(
+          callHostRpcAtEndpoint(
+            "agent.selectionGuide.getGlobal",
+            {},
+            seams.endpoint,
+          ),
+        );
 
       const ending = await answeredAfter(world, call, () =>
         logOutElsewhere(world),
@@ -2145,7 +2167,13 @@ describe("a unary call whose token is answered when the credentials file cannot 
         ...privateStringsOf(ANOTHER_PERSON),
       ];
       const call = (): Promise<unknown> =>
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
+        endingOf(
+          callHostRpcAtEndpoint(
+            "agent.selectionGuide.getGlobal",
+            {},
+            seams.endpoint,
+          ),
+        );
 
       const ending = await answeredAfter(world, call, () =>
         signInAnotherPersonElsewhere(world),
@@ -2182,7 +2210,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
       const call = (): Promise<unknown> =>
         endingOf(
           callHostRpcAtResolvedEndpoint(
-            "bot.list",
+            "agent.selectionGuide.getGlobal",
             {},
             seams.endpoint,
             auth,
@@ -2219,7 +2247,13 @@ describe("a unary call whose token is answered when the credentials file cannot 
       const unary = invitingDoor(world);
       unary.expired = ANSWERS_AT_ONCE("released");
       const call = (): Promise<unknown> =>
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
+        endingOf(
+          callHostRpcAtEndpoint(
+            "agent.selectionGuide.getGlobal",
+            {},
+            seams.endpoint,
+          ),
+        );
 
       // The file is gone and logout's forget has not reached the row, so the
       // call still holds a token to go on.
@@ -2236,7 +2270,7 @@ describe("a unary call whose token is answered when the credentials file cannot 
         error: "HostRpcError",
         code: "UNAUTHORIZED",
         message: "door refused: released",
-        method: "bot.list",
+        method: "agent.selectionGuide.getGlobal",
         fatalDetails: {
           code: "UNAUTHORIZED",
           reason: "door refused: released",
@@ -2263,7 +2297,13 @@ describe("a unary call whose token is answered when the credentials file cannot 
         user: { ...ANOTHER_PERSON.user, id: other.userId },
       };
       const call = (): Promise<unknown> =>
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
+        endingOf(
+          callHostRpcAtEndpoint(
+            "agent.selectionGuide.getGlobal",
+            {},
+            seams.endpoint,
+          ),
+        );
       const first = await answeredAfter(world, call, async () => {
         await writeJsonFileAtomic(madeUpCredentialsPath(), otherStored, 0o600);
         await clearHostTokenRow(world);
@@ -2285,7 +2325,9 @@ describe("a unary call whose token is answered when the credentials file cannot 
       expect(world.mint.requests.at(-1)?.authorization).toBe(
         `Bearer ${other.signIn}`,
       );
-      expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
+      expect(next).toEqual({
+        answered: { content: "", generatedDefaultContent: "" },
+      });
       expect(await heldTokenOf(other.userId, world.hostId)).toBe(
         FRESH_HOST_TOKEN,
       );
@@ -2301,7 +2343,13 @@ describe("a unary call whose token is answered when the credentials file cannot 
       takeTheClock();
       const unary = invitingDoor(world);
       const call = (): Promise<unknown> =>
-        endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
+        endingOf(
+          callHostRpcAtEndpoint(
+            "agent.selectionGuide.getGlobal",
+            {},
+            seams.endpoint,
+          ),
+        );
 
       const ending = await answeredAfter(world, call, async () => {
         // A directory where the file was: a read fails, and not as missing.
