@@ -16,6 +16,13 @@ import { MAX_TREE_DEPTH, MIN_SPLIT_SIZE } from "./tile-tree-constants";
 
 export type SplitDirection = "horizontal" | "vertical";
 
+/**
+ * What a pane is for when the task canvas distinguishes its bot chats from
+ * the threads beside them. Absent on every pane a saved layout already had:
+ * those stay free-form tiles.
+ */
+export type TilePaneRole = "bots" | "threads";
+
 /** Edge drop positions; "center" routes to move-into-pane, not split. */
 export type EdgeDropPosition = "left" | "right" | "top" | "bottom";
 
@@ -32,6 +39,12 @@ export interface TilePane {
   readonly activeTabId: string | null;
   readonly previewTabId: string | null;
   readonly activationHistory: ReadonlyArray<string>;
+  /**
+   * `bots` holds the task's bot chats. `threads` holds threads, child
+   * agents, and panel opens. Absent means a free-form pane: a saved layout
+   * from before the distinction, or a tile split out of one.
+   */
+  readonly role?: TilePaneRole;
 }
 
 /**
@@ -235,6 +248,42 @@ export function collectPanes(
   if (root === null) return [];
   if (root.kind === "pane") return [root];
   return root.children.flatMap((child) => collectPanes(child));
+}
+
+/** The first pane stamped with `role`, in tree order. */
+export function findPaneByRole(
+  root: TileLayoutNode | null,
+  role: TilePaneRole,
+): TilePane | null {
+  for (const pane of collectPanes(root)) {
+    if (pane.role === role) return pane;
+  }
+  return null;
+}
+
+/**
+ * Whether `paneId` is the pane whose tab bar carries the task controls.
+ *
+ * That is the bots pane while it has a tab. A threads pane leads only once
+ * every bots tab is gone, so the controls follow the pane that remains.
+ */
+export function paneLeadsTaskChrome(
+  root: TileLayoutNode | null,
+  paneId: string,
+): boolean {
+  const pane = findPaneById(root, paneId);
+  if (pane === null || pane.role === undefined) return false;
+  if (pane.role === "bots") return true;
+  const bots = findPaneByRole(root, "bots");
+  return bots === null || bots.tabInstanceIds.length === 0;
+}
+
+/** Whether the canvas has a pane that is neither bots nor threads. */
+export function canvasHasFreePane(root: TileLayoutNode | null): boolean {
+  for (const pane of collectPanes(root)) {
+    if (pane.role === undefined) return true;
+  }
+  return false;
 }
 
 export function firstPaneId(root: TileLayoutNode): string {
