@@ -6,7 +6,13 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
+import {
+  ArtifactVersionPicker,
+  type ArtifactVersionKind,
+} from "@/components/artifacts/artifact-version-picker";
 import { useEpicHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-version";
+import { useEpicFileArtifactVersion } from "@/hooks/epic/use-epic-file-artifact-version";
+import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import {
   HtmlArtifactCommentSurface,
@@ -33,6 +39,13 @@ import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 const noop = (): void => undefined;
 
+// Every file pin comes from the list, so the chain's revision id names it.
+const FILE_VERSIONS: ArtifactVersionKind<FileArtifactVersion> = {
+  historyName: "File version history",
+  identity: (version) => version.id,
+  capturedAt: (version) => version.capturedAt,
+};
+
 export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
@@ -44,6 +57,11 @@ export function ObjectArtifactTile(props: {
     runnerHost !== null && resolveDesktopPlatform(runnerHost) !== null;
   const artifact = useArtifactById(props.node.id);
   const version = useEpicHtmlArtifactVersion({
+    epicId: props.epicId,
+    node: props.node,
+    artifact,
+  });
+  const fileVersion = useEpicFileArtifactVersion({
     epicId: props.epicId,
     node: props.node,
     artifact,
@@ -98,15 +116,18 @@ export function ObjectArtifactTile(props: {
     return (
       <div className="p-4 text-muted-foreground">Artifact unavailable.</div>
     );
-  if (artifact.kind === "file" && artifact.object !== undefined) {
+  if (artifact.kind === "file" && fileVersion.object !== null) {
     return (
       <FileArtifactViewer
-        key={`${artifact.id}:${artifact.object.sha256}`}
+        key={`${artifact.id}:${fileVersion.object.sha256}`}
         epicId={props.epicId}
         hostId={hostId}
         name={artifact.folderName}
-        object={artifact.object}
+        object={fileVersion.object}
         readSpan={readSpan}
+        toolbarControls={
+          <ArtifactVersionPicker version={fileVersion} kind={FILE_VERSIONS} />
+        }
       />
     );
   }

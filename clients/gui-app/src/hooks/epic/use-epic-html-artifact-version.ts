@@ -1,6 +1,4 @@
 import { useCallback, useState } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   htmlArtifactVersionSelectionSchema,
   htmlArtifactVersionIdentity,
@@ -17,26 +15,18 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  artifactVersionPaging,
+  type ArtifactVersionState,
+} from "@/hooks/epic/artifact-version-state";
 
-export interface HtmlArtifactVersionState {
+export interface HtmlArtifactVersionState extends ArtifactVersionState<
+  HtmlArtifactVersionSelection,
+  EpicListHtmlArtifactVersionsResponse
+> {
   readonly manifest: ArtifactManifest | null;
   /** null means use the live artifact's entry path. */
   readonly entryPath: string | null;
-  readonly selectedVersion: HtmlArtifactVersionSelection | null;
-  readonly selectedVersionNumber: number | null;
-  readonly currentVersionNumber: number | null;
-  readonly selectionAvailable: boolean;
-  readonly selectVersion: (
-    version: HtmlArtifactVersionSelection | null,
-  ) => void;
-  readonly supported: boolean;
-  readonly history: UseQueryResult<
-    EpicListHtmlArtifactVersionsResponse,
-    HostRpcError
-  >;
-  readonly showOlder: () => void;
-  readonly showNewest: () => void;
-  readonly hasNewer: boolean;
 }
 
 /** A tile's version: the pin its tab holds, which a pick rewrites. */
@@ -135,13 +125,7 @@ export function useHtmlArtifactVersion(props: {
     selectVersion,
     supported,
     history,
-    hasNewer: before !== undefined,
-    showNewest: () => setBefore(undefined),
-    showOlder: () => {
-      const nextCursor = history.data?.nextCursor;
-      if (nextCursor !== undefined && nextCursor !== null)
-        setBefore(nextCursor);
-    },
+    ...artifactVersionPaging(before, setBefore, history.data?.nextCursor),
   };
 }
 
@@ -184,15 +168,21 @@ function liveHtmlArtifactSelection(
   };
 }
 
+/**
+ * The listed number for the pinned version, else the number the pin was saved
+ * with. A saved number can be one host's own, which the task's history may
+ * number differently, so the list's number wins wherever it names the pin.
+ */
 function numberForHtmlSelection(
   selection: HtmlArtifactVersionSelection | null,
   versions: readonly HtmlArtifactVersion[],
 ): number | null {
   if (selection === null) return null;
-  if (selection.versionNumber !== undefined) return selection.versionNumber;
   const identity = htmlArtifactVersionIdentity(selection);
   return (
     versions.find((item) => htmlArtifactVersionIdentity(item) === identity)
-      ?.versionNumber ?? null
+      ?.versionNumber ??
+    selection.versionNumber ??
+    null
   );
 }

@@ -40,6 +40,8 @@ export function FileArtifactViewer(props: {
   readonly name: string;
   readonly object: ArtifactObjectRef;
   readonly readSpan: ArtifactReadSpan;
+  /** Shown first among the file's actions, in whichever toolbar it has. */
+  readonly toolbarControls: ReactNode;
 }) {
   const { object, name } = props;
   const kind = artifactFileViewer(name, object.mediaType);
@@ -136,6 +138,7 @@ export function FileArtifactViewer(props: {
   };
   const actions = (
     <div className="flex items-center gap-2">
+      {props.toolbarControls}
       {canDownloadToDevice(fileSave) && (
         <Button
           variant="outline"
