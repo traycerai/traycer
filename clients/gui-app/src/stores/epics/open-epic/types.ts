@@ -17,6 +17,7 @@
  * `OpenEpicState.getArtifactFragment(id)` - the editor escape hatch.
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   AgentMode,
   ChatRunSettings,
@@ -100,6 +101,16 @@ export interface ChatProjection {
   readonly id: string;
   readonly title: string;
   readonly parentId: string | null;
+  /**
+   * Bot facts the chat-record summary carries. Absent on a row whose plane
+   * predates them, which reads as "not a thread, no chosen look, not known to
+   * be agent-created".
+   */
+  readonly appearance?: ChatAppearance | undefined;
+  readonly threadOf?: string | undefined;
+  readonly anchorMessageId?: string | undefined;
+  readonly anchorAt?: number | undefined;
+  readonly creatorIsAgent?: boolean | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;

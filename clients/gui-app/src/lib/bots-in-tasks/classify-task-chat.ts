@@ -134,7 +134,8 @@ export function botsForPane(
   return records
     .filter(
       (record) =>
-        record.archivedAt === null && classifyTaskChat(record, census) === "bot",
+        record.archivedAt === null &&
+        classifyTaskChat(record, census) === "bot",
     )
     .slice()
     .sort((left, right) => {

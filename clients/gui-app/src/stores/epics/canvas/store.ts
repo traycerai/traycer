@@ -822,9 +822,7 @@ export interface EpicCanvasStore {
    * through `closeCanvasPane`, so a terminal still waits for the host.
    */
   closeFreePanesInTab: (tabId: string) => void;
-  prepareCloseFreePanesFocusTarget: (
-    tabId: string,
-  ) => NestedFocusTarget | null;
+  prepareCloseFreePanesFocusTarget: (tabId: string) => NestedFocusTarget | null;
   /** Commit a group's child fractions (clamped + normalized) on pointer-up. */
   resizeSplitInTab: (
     tabId: string,

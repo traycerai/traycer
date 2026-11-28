@@ -442,7 +442,11 @@ function TabStripTools(props: {
   if (props.taskTools) {
     return (
       <>
-        <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} tiles />
+        <SplitGroupButton
+          groupId={props.groupId}
+          onSplit={props.onSplit}
+          tiles
+        />
         <TaskPaneMoreMenu
           canCloseOtherTiles={props.canCloseOtherTiles}
           onCloseOtherTiles={props.onCloseOtherTiles}
@@ -1096,7 +1100,7 @@ function TabItemBody(
               isEditing={rename.isEditing}
               isPreview={isPreview}
               leaderBadge={leaderBadge}
-              pinClose={taskPane ? isActive : null}
+              pinClose={taskPane ? isActive : false}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}

@@ -921,13 +921,10 @@ function holdForLandingBotTabs(args: {
   });
   if (nodes.length === 0) return false;
   const canvasStore = useEpicCanvasStore.getState();
-  const seededPaneId = canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null;
+  const seededPaneId =
+    canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null;
   const before = canvasStore.canvasByTabId[args.tabId];
-  canvasStore.prepareSeedBotTabsFocusTarget(
-    args.tabId,
-    seededPaneId,
-    nodes,
-  );
+  canvasStore.prepareSeedBotTabsFocusTarget(args.tabId, seededPaneId, nodes);
   const after = useEpicCanvasStore.getState().canvasByTabId[args.tabId];
   if (before === after) return false;
   args.spendKey();

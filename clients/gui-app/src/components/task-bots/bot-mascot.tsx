@@ -6,25 +6,8 @@ import {
 import { BotMascotFrame } from "@/components/bots/bot-mascot-frame";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { botMascot, MASCOT_AT_REST } from "@/lib/bots/mascot-mark";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-
-/**
- * Look a chat summary may carry. The strings stay loose: a value this
- * client cannot draw falls back to the mascot derived from the chat id.
- */
-interface ChatSummaryAppearance {
-  readonly mark: { readonly kind: "mascot"; readonly shape: string } | null;
-  readonly color: string | null;
-  readonly eyewear?: string | null;
-  readonly accessory?: string | null;
-  readonly createdColor?: string | null;
-}
-
-/** Fields a chat row may grow before the projection type names them. */
-interface ChatTabSource {
-  readonly threadOf?: string | null;
-  readonly appearance?: ChatSummaryAppearance;
-}
 
 /**
  * A bot's mascot at tab size. `appearance` null draws the figure the chat
@@ -58,9 +41,7 @@ export function TaskChatTabMascot(props: {
     parentId === null ? null : chatRow(state.chats.byId, parentId),
   );
   const mascotChatId = parentId ?? props.chatId;
-  const appearance = readAppearance(
-    appearanceOf(parent) ?? appearanceOf(chat),
-  );
+  const appearance = readAppearance(appearanceOf(parent) ?? appearanceOf(chat));
   return <BotMascot chatId={mascotChatId} appearance={appearance} />;
 }
 
@@ -73,25 +54,19 @@ function chatRow(
 }
 
 function threadParentId(chat: ChatProjection | null): string | null {
-  if (chat === null) return null;
-  const source: ChatTabSource = chat;
-  const threadOf = source.threadOf;
-  if (threadOf === undefined || threadOf === null || threadOf.length === 0) {
-    return null;
-  }
+  const threadOf = chat?.threadOf;
+  if (threadOf === undefined || threadOf.length === 0) return null;
   return threadOf;
 }
 
 function appearanceOf(
   chat: ChatProjection | null,
-): ChatSummaryAppearance | undefined {
-  if (chat === null) return undefined;
-  const source: ChatTabSource = chat;
-  return source.appearance;
+): ChatAppearance | undefined {
+  return chat?.appearance;
 }
 
 function readAppearance(
-  appearance: ChatSummaryAppearance | undefined,
+  appearance: ChatAppearance | undefined,
 ): BotAppearance | null {
   if (appearance === undefined) return null;
   const parsed = botAppearanceSchema.safeParse(appearance);
