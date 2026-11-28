@@ -10,7 +10,12 @@ import type {
   TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { invalidateTaskListsAfterKindChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
-import { botsForPane, censusOf, classifiableChat } from "@/lib/bots-in-tasks";
+import {
+  botsForPane,
+  censusOf,
+  classifiableChat,
+  taskArtifactIds,
+} from "@/lib/bots-in-tasks";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { isSilentHostError } from "@/lib/host-error-toast";
@@ -300,6 +305,7 @@ function firstBotChatId(state: OpenEpicState): string | null {
   const census = censusOf({
     chatIds: state.chats.allIds,
     terminalAgentIds: state.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(state),
   });
   const records = state.chats.allIds
     .filter((id) => Object.hasOwn(state.chats.byId, id))

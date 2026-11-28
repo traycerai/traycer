@@ -31,7 +31,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { displayTitle } from "@/lib/display-title";
-import { startFreshThread } from "@/lib/bots-in-tasks";
+import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -94,6 +94,15 @@ function OpenTaskCard(props: {
     props.handle.store,
     (state) => state.tuiAgents,
   );
+  const artifacts = useStore(props.handle.store, (state) => state.artifacts);
+  const deletedArtifacts = useStore(
+    props.handle.store,
+    (state) => state.deletedArtifacts,
+  );
+  const artifactIds = useMemo(
+    () => taskArtifactIds({ artifacts, deletedArtifacts }),
+    [artifacts, deletedArtifacts],
+  );
   const rows = useMemo(() => {
     const list: TaskChatRow[] = [];
     for (const id of chats.allIds) {
@@ -116,6 +125,7 @@ function OpenTaskCard(props: {
       task={props.task}
       chats={rows}
       terminalAgents={links}
+      artifactIds={artifactIds}
       loading={false}
       unavailable={false}
       sessionHostId={props.handle.hostId}
@@ -176,6 +186,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       task={props.task}
       chats={rows}
       terminalAgents={NO_AGENTS}
+      artifactIds={null}
       loading={client !== null && records.isPending}
       unavailable={client === null || records.isError}
       sessionHostId={hostId ?? ""}
@@ -187,6 +198,8 @@ function TaskCardView(props: {
   readonly task: TaskCardTask;
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
+  /** `null` for a task that is not open, whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
   readonly loading: boolean;
   /** The task's computer could not be reached or could not answer. */
   readonly unavailable: boolean;
@@ -203,10 +216,18 @@ function TaskCardView(props: {
       summarizeTaskBots({
         chats: props.chats,
         terminalAgents: props.terminalAgents,
+        artifactIds: props.artifactIds,
         activity,
         needsYou: needsYouByChat(needsYouItems, task.id),
       }),
-    [activity, needsYouItems, props.chats, props.terminalAgents, task.id],
+    [
+      activity,
+      needsYouItems,
+      props.artifactIds,
+      props.chats,
+      props.terminalAgents,
+      task.id,
+    ],
   );
   const shown =
     bots.length > CARD_BOT_LIMIT

@@ -20,11 +20,13 @@ export function landingBotTiles(args: {
   readonly taskId: string;
   readonly chats: ChatsSlice;
   readonly terminalAgentIds: ReadonlyArray<string>;
+  readonly artifactIds: ReadonlyArray<string>;
   readonly sessionHostId: string;
 }): ReadonlyArray<EpicCanvasTileRef> {
   const census = censusOf({
     chatIds: args.chats.allIds,
     terminalAgentIds: args.terminalAgentIds,
+    artifactIds: args.artifactIds,
   });
   const records: ClassifiableTaskChat[] = [];
   for (const id of args.chats.allIds) {

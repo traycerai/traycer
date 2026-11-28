@@ -3,6 +3,7 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -34,6 +35,7 @@ export function useSettingsBotChatId(chatId: string): string | null {
     const census = censusOf({
       chatIds: state.chats.allIds,
       terminalAgentIds: state.tuiAgents.allIds,
+      artifactIds: taskArtifactIds(state),
     });
     return classifyTaskChat(classifiableChat(chat), census) === "bot"
       ? chat.id
