@@ -26,7 +26,9 @@ export interface CourierTranscriptInput {
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
  *   under their own ids;
- * - the settled routing card (its error and the notice it absorbs);
+ * - the settled routing card (its error and the notice it absorbs), the error
+ *   a failed turn ended on, and the error row a failed send's notification
+ *   points at;
  * - a decided approval, as its own segment, for its settled card;
  * - what the person chose on a question, answered or skipped, as a one-line
  *   text segment under its own id that {@link isCourierPersonSegment} names
@@ -51,11 +53,13 @@ export type CourierTranscriptProjection = (
 export const projectCourierTranscript: CourierTranscriptProjection = (
   input,
 ) => {
+  const fallbackByTurn = fallbackTextIdsByTurn(input.messages);
   const projected: ChatMessage[] = [];
   for (const row of input.messages) {
+    const fallbackTextId = fallbackByTurn.get(turnKeyOf(row)) ?? null;
     let entry = projectedRows.get(row);
-    if (entry === undefined) {
-      entry = { row: projectRow(row) };
+    if (entry === undefined || entry.fallbackTextId !== fallbackTextId) {
+      entry = { row: projectRow(row, fallbackTextId), fallbackTextId };
       projectedRows.set(row, entry);
     }
     if (entry.row !== null) projected.push(entry.row);
@@ -65,14 +69,40 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
- * renders, and a row's projection reads that row alone, so it is decided once.
- * A streamed token then re-projects only the row it changed, and every other
- * kept row keeps the identity the list compares.
+ * renders. A row's projection reads that row and its turn's fallback text, so
+ * it is decided once per pair. A streamed token then re-projects only the row
+ * it changed, and every other kept row keeps the identity the list compares.
  */
 interface ProjectedRowEntry {
   readonly row: ChatMessage | null;
+  readonly fallbackTextId: string | null;
 }
 const projectedRows = new WeakMap<ChatMessage, ProjectedRowEntry>();
+
+/**
+ * A steer splits one turn into several assistant rows that share its
+ * `turnId`, so the turn is what has a send to the person or a last text.
+ */
+function turnKeyOf(row: ChatMessage): string {
+  return row.turnId ?? row.id;
+}
+
+/** Each assistant turn's fallback text, by {@link turnKeyOf}. */
+function fallbackTextIdsByTurn(
+  messages: ReadonlyArray<ChatMessage>,
+): ReadonlyMap<string, string | null> {
+  const turns = new Map<string, ChatMessage[]>();
+  for (const row of messages) {
+    if (row.role !== "assistant") continue;
+    const key = turnKeyOf(row);
+    const rows = turns.get(key);
+    if (rows === undefined) turns.set(key, [row]);
+    else rows.push(row);
+  }
+  const fallback = new Map<string, string | null>();
+  for (const [key, rows] of turns) fallback.set(key, fallbackTextIdOf(rows));
+  return fallback;
+}
 
 /** Top-level only: a subagent's send never reaches the person. */
 function isCleanPersonSend(segment: MessageSegment): boolean {
@@ -92,10 +122,12 @@ function finishedCleanly(segment: ToolSegment): boolean {
   return segment.status === "completed" && segment.error === null;
 }
 
-function projectRow(row: ChatMessage): ChatMessage | null {
+function projectRow(
+  row: ChatMessage,
+  fallbackTextId: string | null,
+): ChatMessage | null {
   if (row.role === "user") return row.agentSenderInfo === null ? row : null;
   if (row.role !== "assistant") return null;
-  const fallbackTextId = fallbackTextIdOf(row);
   const segments = row.segments.flatMap((segment) =>
     projectSegment(segment, row, fallbackTextId),
   );
@@ -110,13 +142,15 @@ function projectRow(row: ChatMessage): ChatMessage | null {
 
 /**
  * The text that speaks for a turn with no clean send to the person: its last
- * plain text, once the turn has settled. A running turn has none yet, so its
- * working notes never flash up as a reply that a later send replaces.
+ * plain text across all its rows, once the turn has settled. A running turn
+ * has none yet, so its working notes never flash up as a reply that a later
+ * send replaces.
  */
-function fallbackTextIdOf(row: ChatMessage): string | null {
-  if (row.runState !== null) return null;
-  if (row.segments.some(isCleanPersonSend)) return null;
-  const last = row.segments.findLast(isPlainText);
+function fallbackTextIdOf(rows: ReadonlyArray<ChatMessage>): string | null {
+  if (rows.some((row) => row.runState !== null)) return null;
+  const segments = rows.flatMap((row) => row.segments);
+  if (segments.some(isCleanPersonSend)) return null;
+  const last = segments.findLast(isPlainText);
   return last === undefined ? null : last.id;
 }
 
@@ -160,6 +194,9 @@ function projectSegment(
     case "approval":
       return segment.decision === null ? [] : [segment];
     case "error":
+      return isSettledCardPart(row, segment.id) || isShownError(row, segment.id)
+        ? [segment]
+        : [];
     case "provider_notice":
       return isSettledCardPart(row, segment.id) ? [segment] : [];
     default:
@@ -219,6 +256,15 @@ function nestedArtifactCalls(
     if (child.kind === "subagent") return nestedArtifactCalls(child.children);
     return child.kind === "tool" && child.artifact !== null ? [child] : [];
   });
+}
+
+/**
+ * An error the person has to see: the one a failed turn ended on (its
+ * recovery anchor), and the error of a row no turn produced, which a failed
+ * send's notification points at.
+ */
+function isShownError(row: ChatMessage, segmentId: string): boolean {
+  return segmentId === row.manualRungAnchorId || row.turnId === undefined;
 }
 
 /** The settled card is the row's anchor error with the notice it absorbs. */
