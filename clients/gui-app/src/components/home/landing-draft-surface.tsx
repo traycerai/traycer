@@ -53,7 +53,8 @@ export function LandingDraftSurface() {
   const intro = useIntroDraft(draftId);
   const heroShown = showGreeting || intro !== null;
   const listShown = showRecentHistory && intro === null;
-  const layout = startPageLayout(heroShown, listShown);
+  const layout =
+    intro === null ? startPageLayout(heroShown, listShown) : INTRO_DRAFT_LAYOUT;
 
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
@@ -287,6 +288,13 @@ function usePendingDraftId(draftId: string | null): string {
   return pendingDraftId;
 }
 
+interface StartPageLayout {
+  readonly rows: string;
+  readonly hero: string;
+  readonly composer: string;
+  readonly placement: "centered" | "top";
+}
+
 /**
  * Where the composer sits, and the classes that put it there. With neither the
  * greeting nor the recent list there is no pair to balance above and below it,
@@ -302,12 +310,7 @@ function usePendingDraftId(draftId: string | null): string {
 function startPageLayout(
   showGreeting: boolean,
   showRecentHistory: boolean,
-): {
-  readonly rows: string;
-  readonly hero: string;
-  readonly composer: string;
-  readonly placement: "centered" | "top";
-} {
+): StartPageLayout {
   return showGreeting || showRecentHistory
     ? {
         rows: cn(
@@ -328,6 +331,21 @@ function startPageLayout(
         placement: "centered",
       };
 }
+
+/**
+ * A new task's or factory's greeting takes every row above the composer, as
+ * a conversation does, so its choices fit; the composer keeps its own height
+ * at the bottom. Below md it is the Start Page's own split.
+ */
+const INTRO_DRAFT_LAYOUT: StartPageLayout = {
+  rows: cn(
+    "md:grid-rows-[auto_minmax(0,1fr)_auto]",
+    "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
+  ),
+  hero: "",
+  composer: "md:pb-6",
+  placement: "top",
+};
 
 /**
  * Publishes the composer's centre, as percentages of the artwork surface, in
