@@ -161,6 +161,7 @@ import { LandingTeamChatLine } from "@/components/home/composer/landing-team-cha
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
 import {
+  introDraftPinsOwner,
   useIntroDraftOwner,
   useIntroDraftRefusal,
 } from "@/components/task-bots/intro-drafts";
@@ -1039,7 +1040,10 @@ export function LandingComposer(props: LandingComposerProps) {
       // before anything is created or woken; the draft and the chip stay.
       const run = async (): Promise<boolean> => {
         try {
-          const ownerResolution = actions.resolveOwnerForCreate(owner);
+          // A draft opened for an environment keeps that environment's owner.
+          const ownerResolution = introDraftPinsOwner(draftId)
+            ? owner
+            : actions.resolveOwnerForCreate(owner);
           const resolvedOwner =
             ownerResolution instanceof Promise
               ? await ownerResolution

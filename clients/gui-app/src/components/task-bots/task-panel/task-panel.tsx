@@ -22,6 +22,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { MakeFactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -289,6 +290,7 @@ function TaskPanelMoreMenu(props: { readonly tabId: string }): ReactNode {
           <Share2 />
           Sharing
         </DropdownMenuItem>
+        <MakeFactoryMenuItem />
       </DropdownMenuContent>
     </DropdownMenu>
   );

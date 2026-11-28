@@ -3,6 +3,8 @@ import { ChevronRight, Maximize2, Plus } from "lucide-react";
 import { useStore } from "zustand";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
+import { useFactoryContactChatId } from "@/components/task-bots/listed-task";
 import {
   addBotAction,
   botStartsThreads,
@@ -222,6 +224,7 @@ function TaskCardView(props: {
       isThreadUnread(readState, thread.chat),
   ).length;
   const addBot = addBotAction;
+  const contactChatId = useFactoryContactChatId(task.id);
   const openPanel = (view: "bots" | "threads"): void => {
     task.onOpen();
     showTaskPanel(task.id, view);
@@ -270,6 +273,7 @@ function TaskCardView(props: {
         <CardBotRow
           key={bot.chat.id}
           bot={bot}
+          contact={bot.chat.id === contactChatId}
           startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           word={botStateWord(bot.state, bot.chat, readState, now)}
           // An action on a task that is not open waits for the task to open
@@ -313,6 +317,8 @@ function TaskCardView(props: {
 
 function CardBotRow(props: {
   readonly bot: TaskBotSummary;
+  /** The bot a factory's people talk to. */
+  readonly contact: boolean;
   readonly startsThreads: boolean;
   readonly word: string;
   readonly onOpen: () => void;
@@ -335,6 +341,7 @@ function CardBotRow(props: {
         <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
           {displayTitle(bot.chat.title, "agent")}
         </span>
+        {props.contact ? <FactoryPocMarker /> : null}
         <span
           className={cn(
             "flex shrink-0 items-center gap-1.5 text-ui-xs",

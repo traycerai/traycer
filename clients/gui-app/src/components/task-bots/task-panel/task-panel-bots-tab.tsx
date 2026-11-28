@@ -6,6 +6,8 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
+import { useFactoryContactChatId } from "@/components/task-bots/listed-task";
 import {
   addBotAction,
   botStartsThreads,
@@ -38,6 +40,7 @@ export function TaskPanelBotsTab(props: {
 }): ReactNode {
   const { epicId } = props;
   const addBot = addBotAction;
+  const contactChatId = useFactoryContactChatId(epicId);
   return (
     <div className="flex flex-col" data-testid="task-panel-bots">
       <PanelGroupHeading
@@ -66,6 +69,7 @@ export function TaskPanelBotsTab(props: {
             sessionHostId={props.sessionHostId}
             bot={bot}
             front={bot.chat.id === props.frontBotId}
+            contact={bot.chat.id === contactChatId}
           />
         ))
       )}
@@ -78,6 +82,8 @@ function TaskBotBlock(props: {
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
   readonly front: boolean;
+  /** The bot a factory's people talk to. */
+  readonly contact: boolean;
 }): ReactNode {
   const { epicId, bot } = props;
   const now = useSampledNow();
@@ -112,15 +118,18 @@ function TaskBotBlock(props: {
               : "group-focus-within/bot:pe-7 group-hover/bot:pe-7",
           )}
         >
-          <button
-            type="button"
-            className="min-w-0 truncate rounded-sm text-start text-ui-sm text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            onClick={() => {
-              openBotTab(epicId, bot.chat, props.sessionHostId);
-            }}
-          >
-            {bot.chat.title.length > 0 ? bot.chat.title : "Untitled bot"}
-          </button>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              className="min-w-0 truncate rounded-sm text-start text-ui-sm text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              onClick={() => {
+                openBotTab(epicId, bot.chat, props.sessionHostId);
+              }}
+            >
+              {bot.chat.title.length > 0 ? bot.chat.title : "Untitled bot"}
+            </button>
+            {props.contact ? <FactoryPocMarker /> : null}
+          </div>
           {bot.state.kind === "working" ? (
             <TooltipWrapper
               label="Show these agents"

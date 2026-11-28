@@ -153,6 +153,7 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import {
   introDraftPinsOwner,
   landIntroDraft,
+  landIntroDraftWithoutChat,
 } from "@/components/task-bots/intro-drafts";
 import type {
   PermissionMode,
@@ -1567,7 +1568,9 @@ export function useLandingComposerActions(
         captureSeedRecovery: () => undefined,
         chat: null,
         owner,
-        ownerState: "resolve",
+        ownerState: introDraftPinsOwner(workspaceContext.draftId)
+          ? "settled"
+          : "resolve",
       })
         .then(
           (response) => {
@@ -1590,6 +1593,11 @@ export function useLandingComposerActions(
               unmarkEpicCreatedThisSession(epicId);
               return;
             }
+            landIntroDraftWithoutChat({
+              draftId: workspaceContext.draftId,
+              epicId,
+              hostId,
+            });
             // This staged selection now belongs to a successfully-created
             // epic. Until this point a retry must see the exact same intent.
             clearConsumedLandingWorktreeIntent(workspaceContext);
@@ -1842,6 +1850,7 @@ export function useLandingComposerActions(
             return;
           }
           markEpicCreatedThisSession(epicId, hostId);
+          landIntroDraftWithoutChat({ draftId: args.draftId, epicId, hostId });
           if (!handed.isCurrent()) return;
           // The task stays on its placement, with its chosen owner. Its team
           // sandbox may serve it only after this personal-host attachment.

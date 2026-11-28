@@ -24,8 +24,6 @@ export interface NewConversationTargets {
   readonly factory: IntroDraftSpec | null;
   /** Whether the list's host can make a task a factory. */
   readonly makeFactoryOffered: boolean;
-  /** The colour the next factory takes. */
-  readonly nextBadgeColor: TaskListBadgeColor;
 }
 
 /**
@@ -77,7 +75,6 @@ export function useNewConversationTargets(input: {
             }
           : null,
       makeFactoryOffered,
-      nextBadgeColor: badgeColor,
     };
   }, [environments, makeFactoryOffered, rows, tickedIds]);
 }
@@ -96,7 +93,7 @@ const FACTORY_BADGE_COLORS: readonly TaskListBadgeColor[] = [
  * The first colour no listed factory uses, so a new factory reads apart from
  * the others. With all six taken it cycles by count.
  */
-function nextFactoryBadgeColor(
+export function nextFactoryBadgeColor(
   taken: ReadonlyArray<TaskListBadgeColor | null>,
 ): TaskListBadgeColor {
   const used = new Set(taken);

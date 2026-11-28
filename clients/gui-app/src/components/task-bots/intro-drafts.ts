@@ -10,10 +10,12 @@ import type {
   TaskListBucket,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { invalidateTaskListsAfterKindChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import { botsForPane, censusOf, classifiableChat } from "@/lib/bots-in-tasks";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { isSilentHostError } from "@/lib/host-error-toast";
 import { isMobileApp } from "@/lib/mobile-app";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
@@ -23,6 +25,10 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
@@ -162,7 +168,8 @@ export function useIntroDraftRefusal(
  * sends it as it is rather than asking the computer for one. A Local draft
  * leaves the owner to the computer, as the Start Page does.
  */
-export function introDraftPinsOwner(draftId: string): boolean {
+export function introDraftPinsOwner(draftId: string | null): boolean {
+  if (draftId === null) return false;
   const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
   return intro !== null && intro.environment.bucket !== "local";
 }
@@ -200,17 +207,8 @@ export function landIntroDraft(input: {
   readonly chatId: string;
   readonly hostId: string;
 }): void {
-  const intro = introDraftIn(
-    useIntroDraftStore.getState().byDraftId,
-    input.draftId,
-  );
-  if (intro === null) return;
-  useIntroDraftStore.setState((state) => ({
-    byDraftId: Object.fromEntries(
-      Object.entries(state.byDraftId).filter(([id]) => id !== input.draftId),
-    ),
-  }));
-  if (intro.kind !== "factory") return;
+  const intro = takeIntroDraft(input.draftId);
+  if (intro === null || intro.kind !== "factory") return;
   void sendFactoryKind({
     hostId: input.hostId,
     epicId: input.epicId,
@@ -219,24 +217,116 @@ export function landIntroDraft(input: {
   });
 }
 
+/**
+ * The task a marked draft was sent as now exists with no chat yet: its first
+ * agent starts later, on a sandbox or as a terminal agent. A factory draft
+ * makes it a factory at once, so it is one even if it is closed before the
+ * agent arrives, then names the first bot that appears in it as the contact,
+ * while the task stays open here.
+ */
+export function landIntroDraftWithoutChat(input: {
+  readonly draftId: string | null;
+  readonly epicId: string;
+  readonly hostId: string;
+}): void {
+  if (input.draftId === null) return;
+  const intro = takeIntroDraft(input.draftId);
+  if (intro === null || intro.kind !== "factory") return;
+  const write = {
+    hostId: input.hostId,
+    epicId: input.epicId,
+    badgeColor: intro.badgeColor,
+  };
+  // The contact is written only after the kind has landed, so a kind write
+  // that arrives late cannot clear it.
+  void sendFactoryKind({ ...write, contactChatId: null }).then((written) => {
+    if (!written) return;
+    whenFirstBot(input.epicId, (chatId) => {
+      void sendFactoryKind({ ...write, contactChatId: chatId });
+    });
+  });
+}
+
+/** Remove `draftId`'s marker and return what it marked. */
+function takeIntroDraft(draftId: string): IntroDraft | null {
+  const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
+  if (intro === null) return null;
+  useIntroDraftStore.setState((state) => ({
+    byDraftId: Object.fromEntries(
+      Object.entries(state.byDraftId).filter(([id]) => id !== draftId),
+    ),
+  }));
+  return intro;
+}
+
+/**
+ * Run `then` with the first bot that appears in `epicId`'s session here.
+ * Stops when the session closes: the factory then keeps no contact, and
+ * nothing is left watching.
+ */
+function whenFirstBot(epicId: string, then: (chatId: string) => void): void {
+  const registry = getOpenEpicRegistry();
+  let watched: OpenEpicStoreHandle | null = null;
+  let unsubscribeStore: () => void = () => undefined;
+  let unsubscribeRegistry: () => void = () => undefined;
+  let done = false;
+  const finish = (): void => {
+    done = true;
+    unsubscribeStore();
+    unsubscribeRegistry();
+  };
+  const check = (): void => {
+    if (done) return;
+    const handle = registry.peek(epicId);
+    if (handle === null) {
+      finish();
+      return;
+    }
+    if (handle !== watched) {
+      unsubscribeStore();
+      watched = handle;
+      unsubscribeStore = handle.store.subscribe(check);
+    }
+    const chatId = firstBotChatId(handle.store.getState());
+    if (chatId === null) return;
+    finish();
+    then(chatId);
+  };
+  unsubscribeRegistry = registry.subscribe(check);
+  check();
+}
+
+function firstBotChatId(state: OpenEpicState): string | null {
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    terminalAgentIds: state.tuiAgents.allIds,
+  });
+  const records = state.chats.allIds
+    .filter((id) => Object.hasOwn(state.chats.byId, id))
+    .map((id) => classifiableChat(state.chats.byId[id]));
+  return botsForPane(records, census).at(0)?.id ?? null;
+}
+
 interface FactoryKindWrite {
   readonly hostId: string;
   readonly epicId: string;
   readonly badgeColor: TaskListBadgeColor | null;
-  readonly contactChatId: string;
+  /** `null` while the factory has no bot yet. */
+  readonly contactChatId: string | null;
 }
 
 /**
  * Sent from outside any component: the task lands after the draft that sent
  * it has gone, so nothing mounted is left to own a mutation. The task and its
  * kind are two outcomes: a failed kind keeps the task, and Try again writes
- * the kind on that same task, creating and sending nothing again.
+ * the kind on that same task, creating and sending nothing again. Resolves
+ * whether the kind was written.
  */
-async function sendFactoryKind(input: FactoryKindWrite): Promise<void> {
+async function sendFactoryKind(input: FactoryKindWrite): Promise<boolean> {
   const client = resolveNamedHostClient(getHostBindingSnapshot(), input.hostId);
   if (client === null) {
     offerFactoryKindRetry(input);
-    return;
+    return false;
   }
   try {
     await client.request("epic.setTaskKind", {
@@ -246,9 +336,13 @@ async function sendFactoryKind(input: FactoryKindWrite): Promise<void> {
       contactChatId: input.contactChatId,
     });
     invalidateTaskListsAfterKindChange(queryClient);
+    return true;
   } catch (caught) {
-    if (isSilentHostError(toHostRpcError(caught, "epic.setTaskKind"))) return;
+    if (isSilentHostError(toHostRpcError(caught, "epic.setTaskKind"))) {
+      return false;
+    }
     offerFactoryKindRetry(input);
+    return false;
   }
 }
 
