@@ -4,6 +4,7 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
+import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
@@ -108,6 +109,7 @@ function TaskBotBlock(props: {
         data-sidebar-node-id={bot.chat.id}
         className={cn(
           "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
+          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
           props.front && "bg-foreground/6",
         )}
       >

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
@@ -73,6 +74,7 @@ export function PanelRow(props: {
       data-sidebar-node-id={props.nodeId ?? undefined}
       className={cn(
         "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+        SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
         props.active && "bg-foreground/6",
       )}
       onClick={props.onClick}

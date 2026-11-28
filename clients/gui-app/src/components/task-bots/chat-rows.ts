@@ -68,8 +68,12 @@ export function taskPanelChatList(
   switch (classifyTaskChat(classifiableChat(chat), census)) {
     case "bot":
       return "bots";
-    case "thread":
-      return "threads";
+    case "thread": {
+      // Threads groups threads under the task's live bots alone.
+      const botId = threadParentId(chat);
+      const bot = botId === null ? null : chatRow(state.chats.byId, botId);
+      return bot !== null && bot.archivedAt === null ? "threads" : null;
+    }
     case "agent":
     case "terminal-agent":
     case "artifact-chat":
@@ -77,12 +81,23 @@ export function taskPanelChatList(
   }
 }
 
+/** A chat or terminal agent the task panel may have a row for. */
+export interface PanelRowRef {
+  readonly kind: "chat" | "terminal-agent";
+  readonly id: string;
+}
+
 /**
- * {@link taskPanelChatList} for one chat of the open task. Outside a task's
- * session there is no panel, so no row.
+ * Whether the open task's panel has a row for a chat or terminal agent: a
+ * bot or thread for a chat, a live terminal agent in Open for an agent.
+ * Outside a task's session there is no panel, so no row.
  */
-export function useTaskPanelChatList(chatId: string): TaskPanelChatList {
-  return useMaybeEpicStore((state) => taskPanelChatList(state, chatId), null);
+export function useTaskPanelHasRow(row: PanelRowRef): boolean {
+  return useMaybeEpicStore((state) => {
+    if (row.kind === "chat") return taskPanelChatList(state, row.id) !== null;
+    const agents = state.tuiAgents.byId;
+    return Object.hasOwn(agents, row.id) && agents[row.id].archivedAt === null;
+  }, false);
 }
 
 /**

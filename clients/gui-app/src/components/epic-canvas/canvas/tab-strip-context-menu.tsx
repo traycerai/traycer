@@ -21,7 +21,8 @@ import type { SplitDirection } from "@/stores/epics/canvas/types";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import {
   useSettingsBotChatId,
-  useTaskPanelChatList,
+  useTaskPanelHasRow,
+  type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
 import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
@@ -42,10 +43,11 @@ export interface TabStripContextMenuProps {
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
   /**
-   * The chat a chat tab shows, whose row a reveal lands on; `null` for every
-   * other tab. A chat with no row in the task panel offers no reveal.
+   * The task panel row a chat or terminal-agent tab's reveal lands on;
+   * `null` for every other tab. A tab whose row is not in the panel offers
+   * no reveal.
    */
-  readonly revealChatId: string | null;
+  readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
   readonly onCopyFilePath: (() => void) | null;
   /**
@@ -105,11 +107,11 @@ function RevealInSidebarItem(props: {
   );
 }
 
-function RevealChatInSidebarItem(props: {
-  readonly chatId: string;
+function RevealRowInSidebarItem(props: {
+  readonly row: PanelRowRef;
   readonly onSelect: () => void;
 }): ReactNode {
-  if (useTaskPanelChatList(props.chatId) === null) return null;
+  if (!useTaskPanelHasRow(props.row)) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 
@@ -131,7 +133,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onCloseAll,
     onSplit,
     onRevealInSidebar,
-    revealChatId,
+    revealRow,
     onCopyFilePath,
     canRename,
     onEditTitle,
@@ -200,11 +202,11 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           Copy File Path
         </ContextMenuItem>
       )}
-      {revealChatId === null ? (
+      {revealRow === null ? (
         <RevealInSidebarItem onSelect={() => onRevealInSidebar(tabId)} />
       ) : (
-        <RevealChatInSidebarItem
-          chatId={revealChatId}
+        <RevealRowInSidebarItem
+          row={revealRow}
           onSelect={() => onRevealInSidebar(tabId)}
         />
       )}
