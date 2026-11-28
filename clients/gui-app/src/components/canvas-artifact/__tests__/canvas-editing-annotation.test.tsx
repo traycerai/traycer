@@ -25,7 +25,8 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useNewConversationAnnotationStore } from "@/stores/epics/new-conversation-annotation-store";
+import { readNewConversationAnnotations } from "@/stores/epics/new-conversation-annotation-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
@@ -324,7 +325,7 @@ beforeEach(() => {
   outside.menuExit.release = null;
   useCanvasSelectionStore.getState().clear();
   resetNegotiatedManifests();
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
+  useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalOpenStore.setState({ request: null });
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
@@ -778,8 +779,7 @@ describe("sending a selected range to a new chat", () => {
         hostId: null,
       });
     });
-    const cards =
-      useNewConversationAnnotationStore.getState().byEpicId[SCOPE.epicId] ?? [];
+    const cards = readNewConversationAnnotations(SCOPE.epicId);
     expect(cards).toHaveLength(1);
     expect(cards[0].elements[0]).toMatchObject({
       tid: "t",

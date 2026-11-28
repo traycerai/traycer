@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  canonicalJsonStringify,
+  isJsonValue,
+} from "@traycer/protocol/persistence/chat-sync/json";
+import {
+  utf8Bytes,
+  webCryptoSha256Hex,
+} from "@traycer-clients/shared/cloud-chat/bytes";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
@@ -623,6 +631,65 @@ async function ownWholeSend(): Promise<{ release: () => void; crop: string }> {
 }
 
 describe("a new agent's whole-draft save", () => {
+  it("replaces a clean projection when the acknowledged head has the same timestamp and a larger digest", async () => {
+    const { release } = await ownWholeSend();
+    let winningContent: JsonContent | undefined;
+    pool.mutate.mockImplementationOnce(async (payload) => {
+      const op = wholeDraftMutationSchema.parse(payload);
+      if (op.kind !== "save") throw new Error("expected a whole save");
+      const alternate = {
+        ...op.head,
+        portable: { ...op.head.portable, content: OCCUPIED_DOC },
+      };
+      if (!isJsonValue(op.head) || !isJsonValue(alternate))
+        throw new Error("expected decoded JSON heads");
+      const incomingSha = await webCryptoSha256Hex(
+        utf8Bytes(canonicalJsonStringify(op.head)),
+      );
+      const alternateSha = await webCryptoSha256Hex(
+        utf8Bytes(canonicalJsonStringify(alternate)),
+      );
+      const alternateWins = alternateSha > incomingSha;
+      const lower = alternateWins ? op.head : alternate;
+      const winner = alternateWins ? alternate : op.head;
+      winningContent = winner.portable.content;
+      expect(
+        useLandingDraftStore.getState().installLandingDraft({
+          id: op.draftId,
+          wholeDraftAnnotations: lower.portable.annotations,
+          wholeDraftHeadSha256: alternateWins ? incomingSha : alternateSha,
+          content: lower.portable.content,
+          selection: null,
+          lastTouchedAt: lower.lastTouchedAt,
+          settings: null,
+          composerMode: "chat",
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          closed: true,
+          returnedSandbox: null,
+          namedHostId: null,
+          durability: "saved",
+        }),
+      ).toBe(true);
+      return alternateWins
+        ? { kind: "saved", draftId: op.draftId, outcome: "kept", head: winner }
+        : { kind: "saved", draftId: op.draftId, outcome: "written" };
+    });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+      ).toEqual({
+        kind: "landing-draft",
+        draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      });
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { content: winningContent },
+      ]);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    } finally {
+      release();
+    }
+  });
+
   it("replays its sealed head after a lost receipt and restart, and installs the pool's newer winner", async () => {
     const { release, crop } = await ownWholeSend();
     const recoveryId = pendingSandboxRecoveryDraftId(SEND_ID);

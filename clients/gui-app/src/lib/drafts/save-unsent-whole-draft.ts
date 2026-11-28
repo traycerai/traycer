@@ -1,8 +1,5 @@
 import { v5 as uuidv5 } from "uuid";
-import {
-  canonicalJsonStringify,
-  jsonValueSchema,
-} from "@traycer/protocol/persistence/chat-sync/json";
+import { canonicalFoldJson } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -96,17 +93,14 @@ export function wholeLandingDraft(draftId: string | null | undefined) {
 export function wholeDraftSourceWitness(row: LandingDraftTab): string {
   const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
     row;
-  const fields: unknown = JSON.parse(
-    JSON.stringify({
+  return uuidv5(
+    `whole-draft-submission:${canonicalFoldJson({
       content,
       wholeDraftAnnotations,
       settings,
       composerMode,
       workspace,
-    }),
-  );
-  return uuidv5(
-    `whole-draft-submission:${canonicalJsonStringify(jsonValueSchema.parse(fields))}`,
+    })}`,
     uuidv5.URL,
   );
 }

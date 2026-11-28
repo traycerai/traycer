@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { useNewConversationModalStore } from "../new-conversation-modal-store";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
+  addNewConversationAnnotation,
+  removeNewConversationAnnotation,
 } from "../new-conversation-annotation-store";
 
 function record(annotationId: string): BrowserAnnotationRecord {
@@ -27,17 +29,16 @@ function record(annotationId: string): BrowserAnnotationRecord {
 }
 
 afterEach(() => {
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
+  useNewConversationModalStore.getState().resetForTests();
 });
 
-describe("the new-conversation annotation sidecar", () => {
+describe("the new-conversation draft cards", () => {
   it("keeps each epic's cards apart and removes one by id", () => {
-    const store = useNewConversationAnnotationStore.getState();
-    store.add("epic-1", record("a"));
-    store.add("epic-1", record("b"));
-    store.add("epic-2", record("c"));
+    addNewConversationAnnotation("epic-1", record("a"));
+    addNewConversationAnnotation("epic-1", record("b"));
+    addNewConversationAnnotation("epic-2", record("c"));
 
-    store.remove("epic-1", "a");
+    removeNewConversationAnnotation("epic-1", "a");
 
     expect(
       readNewConversationAnnotations("epic-1").map((r) => r.annotationId),
@@ -48,11 +49,10 @@ describe("the new-conversation annotation sidecar", () => {
   });
 
   it("clears one epic and reads an unknown epic as empty", () => {
-    const store = useNewConversationAnnotationStore.getState();
-    store.add("epic-1", record("a"));
-    store.add("epic-2", record("c"));
+    addNewConversationAnnotation("epic-1", record("a"));
+    addNewConversationAnnotation("epic-2", record("c"));
 
-    store.clear("epic-1");
+    useNewConversationModalStore.getState().clearDraft("epic-1");
 
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(readNewConversationAnnotations("epic-2")).toHaveLength(1);

@@ -75,6 +75,7 @@ const EXPECTED_POOL_ONLY = [
   "autoPolicy.get",
   "autoPolicy.set",
   "chat.serving.subscribe",
+  "drafts.mutateWhole",
   "environment.chats.subscribe",
   "environment.invitations.accept",
   "environment.invitations.list",

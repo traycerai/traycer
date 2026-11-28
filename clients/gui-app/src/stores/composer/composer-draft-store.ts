@@ -789,27 +789,19 @@ export function installReturnedComposerDraft(
   const current = ensureDraft(drafts, chatId);
   try {
     const saved = readPersistedComposerBox(chatId);
-    if (isRecord(saved)) {
-      if (saved.returnedSendId === returned.id)
-        return { kind: "applied", revision: normalizedLegacyRevision(saved) };
-      if (returned.admitsBox === false) return { kind: "occupied" };
-      if (
-        typeof saved.returnedSendId === "string" &&
-        returnStillPending(saved.returnedSendId)
-      )
-        return { kind: "storage-failed" };
-      if (
-        (isJsonContent(saved.content, 0) &&
-          contentIsSubmittable(saved.content)) ||
-        parseBrowserAnnotationRecords(saved.browserAnnotations).length > 0
-      )
-        return { kind: "occupied" };
-    }
+    if (isRecord(saved) && saved.returnedSendId === returned.id)
+      return { kind: "applied", revision: normalizedLegacyRevision(saved) };
+    if (returned.admitsBox === false) return { kind: "occupied" };
+    if (
+      isRecord(saved) &&
+      typeof saved.returnedSendId === "string" &&
+      returnStillPending(saved.returnedSendId)
+    )
+      return { kind: "storage-failed" };
   } catch {
     return { kind: "storage-failed" };
   }
   if (
-    returned.admitsBox === false ||
     contentIsSubmittable(current.content) ||
     current.browserAnnotations.length > 0
   )

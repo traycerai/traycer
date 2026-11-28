@@ -250,7 +250,7 @@ const mergePatch = (
   >,
   epicId: string,
   partial: Partial<NewConversationModalDraftPatch>,
-  bumpRevision: boolean,
+  change: boolean | "cards",
 ): {
   readonly next: Record<string, NewConversationModalDraftPatch | undefined>;
   readonly draftId: string;
@@ -265,9 +265,10 @@ const mergePatch = (
         ...current,
         ...partial,
         draftId,
-        lastTouchedAt: Date.now(),
-        generation: current.generation + 1,
-        revision: bumpRevision ? current.revision + 1 : current.revision,
+        lastTouchedAt: change === "cards" ? current.lastTouchedAt : Date.now(),
+        generation:
+          change === "cards" ? current.generation : current.generation + 1,
+        revision: change === true ? current.revision + 1 : current.revision,
       },
     },
   };
@@ -516,12 +517,17 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           if (!isRecord(raw)) continue;
           // A patch with no restorable document is not a draft: it lists
           // nothing and seeds nothing.
-          if (!isJsonContent(raw.content, 0)) continue;
+          const browserAnnotations = parseBrowserAnnotationRecords(
+            raw.browserAnnotations,
+          );
+          if (
+            !isJsonContent(raw.content, 0) &&
+            !(raw.content === null && browserAnnotations.length > 0)
+          )
+            continue;
           const patch: NewConversationModalDraftPatch = {
             content: raw.content,
-            browserAnnotations: parseBrowserAnnotationRecords(
-              raw.browserAnnotations,
-            ),
+            browserAnnotations,
             selection: parseNewChatSelection(raw.selection),
             settings: parseChatRunSettings(raw.settings),
             composerMode: parsePersistedComposerMode(raw.composerMode),
@@ -607,7 +613,7 @@ function sameNewChatSelection(
 function applyNewChatLocalPatch(
   epicId: string,
   partial: Partial<NewConversationModalDraftPatch>,
-  bumpRevision: boolean,
+  change: boolean | "cards",
 ): string {
   let draftId = "";
   useNewConversationModalStore.setState((state) => {
@@ -615,7 +621,7 @@ function applyNewChatLocalPatch(
       state.draftPatchesByEpicId,
       epicId,
       partial,
-      bumpRevision,
+      change,
     );
     draftId = merged.draftId;
     return { draftPatchesByEpicId: merged.next };
@@ -628,12 +634,11 @@ type TaskBoxInstall = "applied" | "occupied" | "storage-failed";
 function writeTaskBoxPatch(
   epicId: string,
   patch: Partial<NewConversationModalDraftPatch>,
-  publish: boolean,
+  change: true | "cards",
 ): boolean {
   const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
-  let draftId: string;
   try {
-    draftId = applyNewChatLocalPatch(epicId, patch, true);
+    applyNewChatLocalPatch(epicId, patch, change);
   } catch {
     try {
       useNewConversationModalStore.setState({ draftPatchesByEpicId });
@@ -642,7 +647,6 @@ function writeTaskBoxPatch(
     }
     return false;
   }
-  if (publish) notifyDraftLocalEdit(draftId);
   return true;
 }
 
@@ -652,26 +656,9 @@ export function setTaskBoxAnnotations(
 ): void {
   const patch =
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-  if (patch === undefined && browserAnnotations.length === 0) return;
-  writeTaskBoxPatch(
-    epicId,
-    {
-      content: patch?.content ?? createEmptyNewConversationContent(),
-      browserAnnotations,
-    },
-    true,
-  );
-}
-
-function storedTaskBoxOccupied(saved: Record<string, unknown>): boolean {
-  return (
-    (isJsonContent(saved.content, 0) &&
-      !isEmptyLandingDraftContent(saved.content)) ||
-    parseChatRunSettings(saved.settings) !== null ||
-    parsePersistedWorkspace(saved.workspace) !== null ||
-    parsePersistedComposerMode(saved.composerMode) !== null ||
-    parseBrowserAnnotationRecords(saved.browserAnnotations).length > 0
-  );
+  if (!patch?.browserAnnotations?.length && browserAnnotations.length === 0)
+    return;
+  writeTaskBoxPatch(epicId, { browserAnnotations }, "cards");
 }
 
 export function installReturnedTaskBox(
@@ -697,27 +684,24 @@ export function installReturnedTaskBox(
       isRecord(state) && isRecord(state.draftPatchesByEpicId)
         ? state.draftPatchesByEpicId[epicId]
         : undefined;
-    if (isRecord(saved)) {
-      if (saved.draftId === patch.draftId) return "applied";
-      if (!admitsBox) return "occupied";
-      if (
-        typeof saved.draftId === "string" &&
-        returnStillPending(saved.draftId)
-      )
-        return "storage-failed";
-      if (storedTaskBoxOccupied(saved)) return "occupied";
-    }
+    if (isRecord(saved) && saved.draftId === patch.draftId) return "applied";
+    if (!admitsBox) return "occupied";
+    if (
+      isRecord(saved) &&
+      typeof saved.draftId === "string" &&
+      returnStillPending(saved.draftId)
+    )
+      return "storage-failed";
   } catch {
     return "storage-failed";
   }
   if (
-    !admitsBox ||
     isNewConversationDraftOccupied(
       useNewConversationModalStore.getState().draftPatchesByEpicId[epicId],
     )
   )
     return "occupied";
-  return writeTaskBoxPatch(epicId, { ...patch, selection: null }, false)
+  return writeTaskBoxPatch(epicId, { ...patch, selection: null }, true)
     ? "applied"
     : "storage-failed";
 }

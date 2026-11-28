@@ -167,8 +167,7 @@ import {
   type PendingSandboxSendDispatch,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
-  recordCancelledSandboxSend,
-  recordStoppedSandboxSend,
+  recordReturnedSandboxSend,
   useStoppedSandboxSendReceiptStore,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
@@ -8585,16 +8584,19 @@ describe("a task with no chat whose message came back to its own composer on a s
           draftId: null,
         } as const;
         if (kind === "cancelled") {
-          recordCancelledSandboxSend(send, returned);
+          recordReturnedSandboxSend(send, returned, { kind: "cancelled" });
         } else {
           useStagedSandboxStore.getState().stage(SURFACE, RESUME_TARGET);
           useStagedSandboxStore.getState().report(SURFACE, {
             createdSandboxId: SANDBOX_ID,
             createdHostId: SANDBOX_HOST,
           });
-          const stage = readStagedSandbox(SURFACE);
-          if (stage === null) throw new Error("expected the send's stage");
-          recordStoppedSandboxSend(send, stage, "build-box", returned);
+          recordReturnedSandboxSend(send, returned, {
+            kind: "stopped",
+            sandboxId: SANDBOX_ID,
+            name: "build-box",
+            confirmedAt: Date.now(),
+          });
         }
         mount();
 
