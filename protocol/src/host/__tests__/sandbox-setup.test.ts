@@ -191,10 +191,55 @@ describe("sandbox setup frames", () => {
     }
   });
 
-  it("accepts a complete rewrite patch between two 8 Mi-character scripts", () => {
-    const oldScript = `${"a".repeat(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS - 1)}\n`;
-    const newScript = `${"b".repeat(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS - 1)}\n`;
-    const patch = `--- a/.sandbox/setup.sh\n+++ b/.sandbox/setup.sh\n@@ -1 +1 @@\n-${oldScript}+${newScript}`;
+  it("accepts a full-size LF-heavy complete rewrite as one hunk", () => {
+    const scriptChars = SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS;
+    // Represents replacing N LF-only lines with N/2 lines containing x.
+    const patch =
+      `--- a/.sandbox/setup.sh\n+++ b/.sandbox/setup.sh\n` +
+      `@@ -1,${scriptChars} +1,${scriptChars / 2} @@\n` +
+      "-\n".repeat(scriptChars) +
+      "+x\n".repeat(scriptChars / 2);
+
+    expect(patch.length).toBeGreaterThan(2 * scriptChars + 256);
+    const parsed = sandboxSetupSubscribeServerFrameSchema.safeParse({
+      kind: "setup",
+      hasBinaryPayload: false,
+      state: {
+        ...sandboxSetupScriptChangePanels.exactVersion,
+        scriptChange: {
+          versionId: sandboxSetupVersionId,
+          patch,
+        },
+      },
+    });
+
+    expect(parsed.success).toBe(true);
+  });
+
+  it("accepts a full-size zero-context rewrite with separated hunks", () => {
+    const hunkCount = Math.floor(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS / 3);
+    // Represents changing the odd-numbered lines in `a\n\n` groups to `b`.
+    const patchBatches: string[] = [];
+    let batch: string[] = [];
+    const hunksPerBatch = 4096;
+
+    for (let index = 0; index < hunkCount; index += 1) {
+      const line = 2 * index + 1;
+      batch.push(`@@ -${line} +${line} @@\n-a\n+b\n`);
+      if (batch.length === hunksPerBatch) {
+        patchBatches.push(batch.join(""));
+        batch = [];
+      }
+    }
+    if (batch.length > 0) patchBatches.push(batch.join(""));
+    const patch =
+      "--- a/.sandbox/setup.sh\n+++ b/.sandbox/setup.sh\n" +
+      patchBatches.join("");
+    patchBatches.length = 0;
+
+    expect(patch.length).toBeGreaterThan(
+      4 * SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS + 256,
+    );
     const parsed = sandboxSetupSubscribeServerFrameSchema.safeParse({
       kind: "setup",
       hasBinaryPayload: false,
