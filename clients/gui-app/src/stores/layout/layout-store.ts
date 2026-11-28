@@ -10,6 +10,7 @@ import {
   resolvePersistedArrangement,
 } from "@/lib/layout/arrangement-persist";
 import {
+  AGENTS_ARTIFACTS_STACK_ID,
   DEFAULT_RAIL,
   BROWSERS_SIMULATORS_STACK_ID,
   GIT_DIFF_PULL_REQUESTS_STACK_ID,
@@ -126,6 +127,10 @@ const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
  *   not say against the EARLIER defaults, so an install that exists keeps
  *   the layout it had. File Tree is a value, read through the record's
  *   delta, so no earlier record can leave it out: each is given it as shown.
+ * - 10: this shape, whose rail opens on Bots, Threads, Artifacts and Skills.
+ *   Every earlier record's rail drops the stack of the first panel on
+ *   Artifacts that each shipped rail carried, since Bots stands alone; the
+ *   rail places Threads and Skills by their neighbours.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version
@@ -136,7 +141,8 @@ const MISSING_LAYOUT_VERSION = 0;
 const SHIPPED_LAYOUT_VERSION = 1;
 const EARLIER_DEFAULTS_LAYOUT_VERSION = 7;
 const FILE_TREE_ON_LAYOUT_VERSION = 8;
-const LAYOUT_PERSIST_VERSION = 9;
+const AGENTS_ON_ARTIFACTS_LAYOUT_VERSION = 9;
+const LAYOUT_PERSIST_VERSION = 10;
 
 /**
  * The fields whose shipped default changed after a release wrote records, as
@@ -381,9 +387,10 @@ function seedMissingLayoutRecord(): void {
  * with no layout data in it, and both take the values that shipped in the
  * settings and sidebar records alongside. 7 is this store's own record from
  * before `sidebarStartCollapsed`, and 8 adds that field. Both use the earlier
- * defaults when translating their records. Anything else - a pre-release 2 to
- * 6, or a newer build's record after a downgrade - resets to the defaults
- * rather than guessing at a shape this build never defined.
+ * defaults when translating their records. 9 is this shape with the rail's
+ * first panel stacked on Artifacts. Anything else - a pre-release 2 to 6, or
+ * a newer build's record after a downgrade - resets to the defaults rather
+ * than guessing at a shape this build never defined.
  */
 function migrateLayoutPersistedState(
   persistedState: unknown,
@@ -405,7 +412,44 @@ function migrateLayoutPersistedState(
   ) {
     return fromEarlierDefaultsRecord(stored);
   }
+  if (version === AGENTS_ON_ARTIFACTS_LAYOUT_VERSION) {
+    return fromAgentsOnArtifactsRecord(stored);
+  }
   return DEFAULT_LAYOUT_SNAPSHOT;
+}
+
+/** A version-9 record, read as a rehydrate reads one, less the stack Bots leaves. */
+function fromAgentsOnArtifactsRecord(
+  stored: Record<string, unknown>,
+): LayoutSnapshot {
+  const basePreset = isLayoutPresetId(stored.basePreset)
+    ? stored.basePreset
+    : DEFAULT_LAYOUT_SNAPSHOT.basePreset;
+  return {
+    basePreset,
+    overrides: resolvePersistedRecordOverrides(stored.overrides, basePreset),
+    arrangement: resolvePersistedArrangement(
+      withoutAgentsArtifactsStack(recordOrEmpty(stored.arrangement)),
+    ),
+  };
+}
+
+/**
+ * A stored arrangement without the two-panel stack of the rail's first panel
+ * on Artifacts, which every shipped rail carried while that panel was Agents.
+ * A stack with more members was built by the user and stays.
+ */
+function withoutAgentsArtifactsStack(
+  arrangement: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Array.isArray(arrangement.rail)) return arrangement;
+  const rail: ReadonlyArray<unknown> = arrangement.rail;
+  return {
+    ...arrangement,
+    rail: rail.filter(
+      (entry) => !(isRecord(entry) && entry.id === AGENTS_ARTIFACTS_STACK_ID),
+    ),
+  };
 }
 
 /**
@@ -427,10 +471,12 @@ function fromEarlierDefaultsRecord(
       { ...EARLIER_INSTALL_OVERRIDES, ...recordOrEmpty(stored.overrides) },
       basePreset,
     ),
-    arrangement: resolvePersistedArrangement({
-      ...EARLIER_INSTALL_ARRANGEMENT,
-      ...recordOrEmpty(stored.arrangement),
-    }),
+    arrangement: resolvePersistedArrangement(
+      withoutAgentsArtifactsStack({
+        ...EARLIER_INSTALL_ARRANGEMENT,
+        ...recordOrEmpty(stored.arrangement),
+      }),
+    ),
   };
 }
 

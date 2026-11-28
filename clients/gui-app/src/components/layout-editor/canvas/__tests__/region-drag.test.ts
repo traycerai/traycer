@@ -364,10 +364,10 @@ describe("dragging a region on the canvas", () => {
 });
 
 /**
- * The nine panels with no link and no divider.
+ * The twelve panels with no link and no divider.
  *
  * What most of these cases are about is the drag ENGINE's geometry, so they
- * use this flat list rather than the shipped rail's own stack - the "carries
+ * use this flat list rather than the shipped rail's own stacks - the "carries
  * a pair whole" claim gets its own case below instead of complicating every
  * one of these with a member that has no node of its own.
  */
@@ -383,12 +383,12 @@ const FLAT_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
  */
 describe("dragging in the sidebar rail", () => {
   it("moves a panel past its neighbour, placed by id", () => {
-    // Artifacts sits at 40..76 and Terminals at 80..116 (centre 98). A slot is
+    // Threads sits at 40..76 and Artifacts at 80..116 (centre 98). A slot is
     // claimed when the leading edge passes the neighbour's centre (L-143).
     // The engine's grab point is the move that crosses the 6px activation
     // distance, which this helper sends at clientY:8, so a final clientY:40
-    // travels 32 past that grab point - carrying Artifacts' bottom edge to
-    // 40 + 32 + 36 = 108, past Terminals' centre at 98 and short of Browsers'
+    // travels 32 past that grab point - carrying Threads' bottom edge to
+    // 40 + 32 + 36 = 108, past Artifacts' centre at 98 and short of Skills'
     // at 138.
     setRail(FLAT_RAIL);
     const nodes = mountRail(FLAT_RAIL);
@@ -397,8 +397,10 @@ describe("dragging in the sidebar rail", () => {
 
     expect(railOrder()).toEqual([
       "chats",
-      "terminals",
       "artifacts",
+      "threads",
+      "skills",
+      "terminals",
       "browsers",
       "simulators",
       "git-diff",
@@ -411,40 +413,42 @@ describe("dragging in the sidebar rail", () => {
   });
 
   it("carries a stacked pair whole and lands it beside a target's whole pair, never between (G3)", () => {
-    // Two joined pairs: the shipped Agents+Artifacts, and a second one made up
-    // for this case - Terminals+Browsers - so the DROP TARGET is a pair too.
-    // Neither bottom member (Artifacts, Browsers) draws a canvas node, so the
-    // press only ever sees the two tops.
+    // Two joined pairs: Agents+Threads, and a second one made up for this
+    // case - Artifacts+Skills - so the DROP TARGET is a pair too. Neither
+    // bottom member (Threads, Skills) draws a canvas node, so the press only
+    // ever sees the two tops.
     const rail: ReadonlyArray<RailEntry> = [
       { kind: "panel", id: "railAgents" },
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
+      { kind: "stack", id: "stack:railAgents+railThreads" },
+      { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railArtifacts" },
-      { kind: "panel", id: "railTerminals" },
-      { kind: "stack", id: "stack:railTerminals+railBrowsers" },
-      { kind: "panel", id: "railBrowsers" },
+      { kind: "stack", id: "stack:railArtifacts+railSkills" },
+      { kind: "panel", id: "railSkills" },
       ...FLAT_RAIL.slice(4),
     ];
     setRail(rail);
     const nodes = mountRail([
       { kind: "panel", id: "railAgents" },
-      { kind: "panel", id: "railTerminals" },
+      { kind: "panel", id: "railArtifacts" },
       ...FLAT_RAIL.slice(4),
     ]);
 
     dragBy(nodes[0], { clientY: 40 });
 
-    // The Agents pair lands AFTER the whole Terminals+Browsers pair - not
-    // wedged between Terminals and Browsers, even though the press only ever
-    // targeted Terminals' own icon.
+    // The Agents pair lands AFTER the whole Artifacts+Skills pair - not
+    // wedged between Artifacts and Skills, even though the press only ever
+    // targeted Artifacts' own icon.
     expect(
       useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
     ).toEqual([
-      "railTerminals",
-      "stack:railTerminals+railBrowsers",
-      "railBrowsers",
-      "railAgents",
-      "stack:railAgents+railArtifacts",
       "railArtifacts",
+      "stack:railArtifacts+railSkills",
+      "railSkills",
+      "railAgents",
+      "stack:railAgents+railThreads",
+      "railThreads",
+      "railTerminals",
+      "railBrowsers",
       "railSimulators",
       "railGitDiff",
       "railPullRequests",
@@ -456,11 +460,11 @@ describe("dragging in the sidebar rail", () => {
   });
 
   it("moves a DIVIDER, placed the same way a panel is", () => {
-    // A divider the user added between Chats and Artifacts (which the drop
+    // A divider the user added between Chats and Threads (which the drop
     // pushes to 52..88, centre 70). The same clientY:40 (32px past the
     // clientY:8 grab point) carries the divider's leading edge to 80, past
-    // Artifacts' centre and short of Files' at 110, so it settles right
-    // after Artifacts instead of before it.
+    // Threads' centre and short of Artifacts' at 110, so it settles right
+    // after Threads instead of before it.
     const entries: ReadonlyArray<RailEntry> = [
       ...FLAT_RAIL.slice(0, 1),
       { kind: "divider", id: railDividerId(1) },
@@ -473,8 +477,10 @@ describe("dragging in the sidebar rail", () => {
 
     expect(railOrder()).toEqual([
       "chats",
-      "artifacts",
+      "threads",
       railDividerId(1),
+      "artifacts",
+      "skills",
       "terminals",
       "browsers",
       "simulators",

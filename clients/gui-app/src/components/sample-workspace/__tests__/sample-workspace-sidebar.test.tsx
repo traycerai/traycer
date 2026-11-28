@@ -18,10 +18,7 @@ import {
   SAMPLE_SIDEBAR_AGENTS,
   SAMPLE_SIDEBAR_ARTIFACTS,
 } from "@/components/sample-workspace/sample-workspace-scene";
-import {
-  insertRailDivider,
-  unstackRail,
-} from "@/lib/layout/layout-arrangement";
+import { insertRailDivider } from "@/lib/layout/layout-arrangement";
 import {
   BROWSERS_SIMULATORS_STACK_ID,
   leftPanelIdForRailRegion,
@@ -62,8 +59,8 @@ function sidebarBody(): HTMLElement {
 
 /**
  * The shipped rail also stacks Git Diff on Pull Requests, which draws those two
- * as one icon; the cases below are written against Agents on Artifacts as the
- * only stack, so each icon is one panel.
+ * as one icon; the cases below are written against Browsers on Simulators as
+ * the only stack, so each icon is one panel.
  */
 const ONE_STACK_LAYOUT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -95,14 +92,6 @@ function addDivider(index: number): void {
     .setArrangement(insertRailDivider(arrangement, index));
 }
 
-/** The rail with its one shipped stack taken apart, for a flat-rail case. */
-function unstackShippedPair(): void {
-  const { arrangement } = useLayoutStore.getState();
-  useLayoutStore
-    .getState()
-    .setArrangement(unstackRail(arrangement, "stack:railAgents+railArtifacts"));
-}
-
 function hidePanel(railRegion: "railBrowsers"): void {
   useLayoutStore.setState({
     overrides: {
@@ -113,25 +102,25 @@ function hidePanel(railRegion: "railBrowsers"): void {
 }
 
 describe("the sample sidebar's icon rail", () => {
-  it("is six icons and nothing else by default (L-155, L-166, L-181)", () => {
+  it("is nine icons and nothing else by default (L-155, L-166, L-181)", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     render(<SampleWorkspaceSidebar />);
 
     const nodes = railEntries();
-    // Six things in the toolbar: each shipped stack draws as ONE group icon
-    // (G3), and File Tree is off.
-    expect(nodes).toHaveLength(6);
+    // Nine things in the toolbar: Git Diff and Pull Requests draw as ONE group
+    // icon (G3), Browsers stands alone because the sample task holds no
+    // simulator, and File Tree is off.
+    expect(nodes).toHaveLength(9);
     const stacks = screen.getAllByTestId("epic-rail-stack");
-    expect(stacks).toHaveLength(2);
+    expect(stacks).toHaveLength(1);
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(9);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 
   it("draws a divider the user added as a gap at rest, and its panels in order", () => {
-    unstackShippedPair();
     addDivider(2);
     render(<SampleWorkspaceSidebar />);
 
@@ -289,7 +278,7 @@ describe("the sample sidebar's body", () => {
     expect(screen.getByLabelText("Comments")).not.toBeNull();
   });
 
-  it("shows the Agents+Artifacts stack for the default selection, agents first", () => {
+  it("shows the agents for the default selection", () => {
     render(<SampleWorkspaceSidebar />);
 
     const body = within(sidebarBody());
@@ -366,7 +355,7 @@ describe("the sample sidebar's body", () => {
     }
   });
 
-  it("shows the Agents+Artifacts stack when the stacked member is selected", () => {
+  it("shows only the artifacts when Artifacts is selected", () => {
     render(<SampleWorkspaceSidebar />);
 
     act(() => {
@@ -378,7 +367,7 @@ describe("the sample sidebar's body", () => {
       expect(body.getByText(artifact.name)).not.toBeNull();
     }
     for (const agent of SAMPLE_SIDEBAR_AGENTS) {
-      expect(body.getByText(agent.title)).not.toBeNull();
+      expect(body.queryByText(agent.title)).toBeNull();
     }
   });
 

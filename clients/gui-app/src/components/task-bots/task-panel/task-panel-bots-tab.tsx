@@ -5,6 +5,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
@@ -15,6 +16,7 @@ import {
 } from "@/components/task-bots/task-panel-actions";
 import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
 import { useSampledNow } from "@/lib/relative-time";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
@@ -24,11 +26,7 @@ import type {
   TaskThreadSummary,
 } from "./task-bots-model";
 import { openBotAgents, openBotTab } from "./task-panel-open";
-import {
-  PanelEmpty,
-  PanelGroupHeading,
-  PanelIconButton,
-} from "./task-panel-parts";
+import { PanelEmpty, PanelIconButton } from "./task-panel-parts";
 import {
   botStateLine,
   inMyThreads,
@@ -36,52 +34,54 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useFrontBotChatId, useOpenTaskBots } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
-/** Each bot with the threads the person follows nested under it. */
-export function TaskPanelBotsTab(props: {
-  readonly epicId: string;
-  readonly sessionHostId: string;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-}): ReactNode {
+/** The Bots panel: each bot with the threads the person follows nested under it. */
+export function BotsPanelBody(props: LeftPanelSlotProps): ReactNode {
   const { epicId } = props;
-  const addBot = addBotAction;
-  const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
+  const sessionHostId = useOpenEpicHandle().hostId;
+  const bots = useOpenTaskBots(epicId);
+  const frontBotId = useFrontBotChatId(props.tabId);
+  const region = usePanelNodeReveal<HTMLDivElement>(bots);
   const contactChatId = useFactoryContactChatId(epicId);
   return (
-    <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
-      <PanelGroupHeading
-        label="Bots"
-        count={props.bots.length}
-        action={
-          addBot === null ? null : (
-            <PanelIconButton
-              label="Add a bot"
-              onClick={() => {
-                addBot(epicId);
-              }}
-            >
-              <Plus />
-            </PanelIconButton>
-          )
-        }
-      />
-      {props.bots.length === 0 ? (
+    <div
+      ref={region}
+      className="flex flex-col px-1.5 pb-2"
+      data-testid="task-panel-bots"
+    >
+      {bots.length === 0 ? (
         <PanelEmpty text="No bots in this task yet." />
       ) : (
-        props.bots.map((bot) => (
+        bots.map((bot) => (
           <TaskBotBlock
             key={bot.chat.id}
             epicId={epicId}
-            sessionHostId={props.sessionHostId}
+            sessionHostId={sessionHostId}
             bot={bot}
-            front={bot.chat.id === props.frontBotId}
+            front={bot.chat.id === frontBotId}
             contact={bot.chat.id === contactChatId}
           />
         ))
       )}
     </div>
+  );
+}
+
+/** The Bots panel's header action: a new bot. */
+export function BotsPanelActions(props: LeftPanelSlotProps): ReactNode {
+  const addBot = addBotAction;
+  if (addBot === null) return null;
+  return (
+    <PanelIconButton
+      label="Add a bot"
+      onClick={() => {
+        addBot(props.epicId);
+      }}
+    >
+      <Plus />
+    </PanelIconButton>
   );
 }
 

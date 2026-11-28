@@ -39,10 +39,17 @@ export type RailEntry =
   | { readonly kind: "divider"; readonly id: string }
   | { readonly kind: "stack"; readonly id: string };
 
-/** The rail's panels in canonical order, which is the sidebar's own. */
+/**
+ * The rail's panels in canonical order, which is the sidebar's own. A panel a
+ * stored rail never named is placed beside its neighbours here, so a rail
+ * saved before Threads and Skills existed gets each after the panel it
+ * follows in this list.
+ */
 export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
   "railAgents",
+  "railThreads",
   "railArtifacts",
+  "railSkills",
   "railTerminals",
   "railBrowsers",
   "railSimulators",
@@ -57,12 +64,14 @@ export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
  * The rail regions and the sidebar panels they draw, both ways.
  *
  * Written out twice rather than derived, because deriving the inverse of a
- * `Record` costs a cast and buys nothing: the pair is ten lines that a reader
- * checks by looking.
+ * `Record` costs a cast and buys nothing: the pair is twelve lines that a
+ * reader checks by looking.
  */
 const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, LeftPanelId>> = {
   railAgents: "chats",
+  railThreads: "threads",
   railArtifacts: "artifacts",
+  railSkills: "skills",
   railTerminals: "terminals",
   railBrowsers: "browsers",
   railSimulators: "simulators",
@@ -81,7 +90,9 @@ const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, LeftPanelId>> = {
 export const RAIL_REGION_BY_PANEL: Readonly<Record<LeftPanelId, RailRegionId>> =
   {
     chats: "railAgents",
+    threads: "railThreads",
     artifacts: "railArtifacts",
+    skills: "railSkills",
     terminals: "railTerminals",
     browsers: "railBrowsers",
     simulators: "railSimulators",
@@ -121,7 +132,7 @@ export function isAutoRailRegionId(id: string): id is AutoRailRegionId {
 }
 
 /**
- * The ten rail regions' `shown` as the sparse show/hide map every sidebar
+ * The rail regions' `shown` as the sparse show/hide map every sidebar
  * render path already reads (`isLeftPanelVisible`). An entry is written only
  * where the value departs from the panel's own rule: `hidden` always, `shown`
  * only on the two panels whose rule can leave them out. An always-present
@@ -263,24 +274,26 @@ export const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railBrowsers",
   "railSimulators",
 ]);
+/**
+ * The first panel stacked on Artifacts, which every rail shipped with while
+ * that panel was Agents. Bots stands alone, so a rail saved then drops it
+ * (`layout-store.ts`).
+ */
+export const AGENTS_ARTIFACTS_STACK_ID = railStackId([
+  "railAgents",
+  "railArtifacts",
+]);
 
 /**
- * The shipped rail: the ten panels in order, no dividers (L-155), and three
- * stacks (L-166): Agents with Artifacts, Browsers with Simulators, and Git
- * Diff with Pull Requests. A pair shares one body so that neither takes a
- * rail slot of its own in a task with little of it to show. Browsers sits on
- * top of Simulators, and where Simulators does not apply Browsers stands
- * alone.
+ * The shipped rail: the twelve panels in order, no dividers (L-155), and two
+ * stacks (L-166): Browsers with Simulators, and Git Diff with Pull Requests.
+ * A pair shares one body so that neither takes a rail slot of its own in a
+ * task with little of it to show. Browsers sits on top of Simulators, and
+ * where Simulators does not apply Browsers stands alone.
  */
 export const DEFAULT_RAIL: ReadonlyArray<RailEntry> = RAIL_REGION_IDS.flatMap(
   (id): ReadonlyArray<RailEntry> => {
     const panel: RailEntry = { kind: "panel", id };
-    if (id === "railAgents") {
-      return [
-        panel,
-        { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
-      ];
-    }
     if (id === "railBrowsers") {
       return [panel, { kind: "stack", id: BROWSERS_SIMULATORS_STACK_ID }];
     }
@@ -611,7 +624,7 @@ function normalizedPanelsAndDividers(
  * A stack has no cap (L-181). It had one of four, so each section kept three
  * rows at the window's 600px minimum height, but the sidebar's groups never
  * had one and users stack more: the split shrinks each section toward its
- * header, and a section's own body scrolls. All ten 36px headers fit the
+ * header, and a section's own body scrolls. All twelve 36px headers fit the
  * minimum height's ~460px body.
  */
 function withRailStacks(

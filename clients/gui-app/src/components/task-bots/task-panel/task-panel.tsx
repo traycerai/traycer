@@ -34,15 +34,15 @@ import {
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
-import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { BotsPanelBody } from "./task-panel-bots-tab";
 import {
   TaskPanelChangesTab,
   TaskPanelOpenTab,
   TaskPanelSection,
 } from "./task-panel-sections";
-import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
-import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-import { useFrontBotChatId, useOpenTaskBots } from "./use-task-bots";
+import { SkillsPanelBody } from "./task-panel-skills-tab";
+import { ThreadsPanelBody } from "./task-panel-threads-tab";
+import { useOpenTaskBots } from "./use-task-bots";
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
@@ -72,7 +72,6 @@ export function TaskPanel(props: {
   const view = useTaskPanelView(tabId);
   const showView = useTaskPanelStore((state) => state.showView);
   const bots = useOpenTaskBots(epicId);
-  const frontBotId = useFrontBotChatId(tabId);
   useApplyPendingView(epicId, tabId);
   return (
     <TaskPanelFrame epicId={epicId} tabId={tabId} sessionReady>
@@ -97,12 +96,7 @@ export function TaskPanel(props: {
             </TabsList>
           </div>
           <ScrollContent value="bots">
-            <TaskPanelBotsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-              frontBotId={frontBotId}
-            />
+            <BotsPanelBody epicId={epicId} tabId={tabId} />
           </ScrollContent>
           <ScrollContent value="artifacts">
             <TaskPanelArtifactsTab
@@ -112,15 +106,10 @@ export function TaskPanel(props: {
             />
           </ScrollContent>
           <ScrollContent value="skills">
-            <TaskPanelSkillsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-              frontBotId={frontBotId}
-            />
+            <SkillsPanelBody epicId={epicId} tabId={tabId} />
           </ScrollContent>
           <ScrollContent value="threads">
-            <TaskPanelThreadsTab epicId={epicId} bots={bots} />
+            <ThreadsPanelBody epicId={epicId} tabId={tabId} />
           </ScrollContent>
           <SectionContent value="changes">
             <TaskPanelChangesTab epicId={epicId} tabId={tabId} />

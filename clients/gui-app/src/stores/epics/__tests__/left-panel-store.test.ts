@@ -578,6 +578,8 @@ describe("useLeftPanelStore", () => {
     expect(railPanelIds(currentRail())).toEqual([
       "artifacts",
       "chats",
+      "threads",
+      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -620,7 +622,9 @@ describe("useLeftPanelStore", () => {
     // one already in the store - but a persisted blob from an older build can.
     expect(railPanelIds(currentRail())).toEqual([
       "chats",
+      "threads",
       "artifacts",
+      "skills",
       "terminals",
       "browsers",
       "simulators",

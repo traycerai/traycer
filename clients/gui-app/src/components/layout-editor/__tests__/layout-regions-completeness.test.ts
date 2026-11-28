@@ -116,6 +116,8 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   // hidden.
   mic: { shown: "hidden" },
   railAgents: { shown: "hidden" },
+  railThreads: { shown: "hidden" },
+  railSkills: { shown: "hidden" },
   railTerminals: { shown: "hidden" },
   railBrowsers: { shown: "hidden" },
   railSimulators: { shown: "hidden" },
@@ -173,9 +175,9 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all twenty-six regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(26);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(26);
+  it("lists all twenty-eight regions, grouped by surface", () => {
+    expect(LAYOUT_REGION_IDS).toHaveLength(28);
+    expect(new Set(LAYOUT_REGION_IDS).size).toBe(28);
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -231,7 +233,9 @@ describe("the region registry covers every region", () => {
   });
 
   it("names the rail panels after the sidebar's own titles", () => {
-    expect(regionFacts("railAgents").name).toBe("Agents");
+    expect(regionFacts("railAgents").name).toBe("Bots");
+    expect(regionFacts("railThreads").name).toBe("Threads");
+    expect(regionFacts("railSkills").name).toBe("Skills");
     expect(regionFacts("railPullRequests").name).toBe("Pull Requests");
     expect(regionFacts("railGitDiff").name).toBe("Git Diff");
   });

@@ -76,8 +76,12 @@ function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
   switch (panelId) {
     case "chats":
       return "bots";
+    case "threads":
+      return "threads";
     case "artifacts":
       return "artifacts";
+    case "skills":
+      return "skills";
     case "git-diff":
     case "pull-requests":
       return "changes";

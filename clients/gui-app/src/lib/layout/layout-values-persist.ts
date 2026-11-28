@@ -88,6 +88,8 @@ function resolveOverrides(
     model: modelPatch(stored.model),
     mic: shownPatch(stored.mic),
     railAgents: railPatch(stored.railAgents),
+    railThreads: railPatch(stored.railThreads),
+    railSkills: railPatch(stored.railSkills),
     railTerminals: railPatch(stored.railTerminals),
     railBrowsers: railPatch(stored.railBrowsers),
     railSimulators: autoRailPatch(stored.railSimulators),

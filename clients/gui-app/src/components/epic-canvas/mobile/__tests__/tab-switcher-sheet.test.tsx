@@ -137,7 +137,9 @@ describe("<TabSwitcherSheet />", () => {
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
       "mobile-switcher-tab-chats",
+      "mobile-switcher-tab-threads",
       "mobile-switcher-tab-artifacts",
+      "mobile-switcher-tab-skills",
       "mobile-switcher-tab-terminals",
       "mobile-switcher-tab-browsers",
       "mobile-switcher-tab-simulators",

@@ -3,6 +3,7 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
+import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
@@ -24,6 +25,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useOpenTaskBots } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
@@ -35,17 +37,15 @@ function isThreadFilter(value: string): value is TaskThreadFilter {
   return value === "mine" || value === "all";
 }
 
-/** The task's threads, grouped by the bot each branched from. */
-export function TaskPanelThreadsTab(props: {
-  readonly epicId: string;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-}): ReactNode {
+/** The Threads panel: the task's threads, grouped by the bot each branched from. */
+export function ThreadsPanelBody(props: LeftPanelSlotProps): ReactNode {
+  const bots = useOpenTaskBots(props.epicId);
   const filter = useTaskPanelStore((state) => state.threadFilter);
   const setThreadFilter = useTaskPanelStore((state) => state.setThreadFilter);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const now = useSampledNow();
-  const groups = props.bots
+  const groups = bots
     .map((bot) => ({
       bot,
       threads: unreadFirst(
@@ -60,7 +60,7 @@ export function TaskPanelThreadsTab(props: {
   return (
     <div
       ref={region}
-      className="flex flex-col"
+      className="flex flex-col px-1.5 pb-2"
       data-testid="task-panel-threads"
     >
       <Tabs
