@@ -177,6 +177,9 @@ export interface ToolSegment {
   // (Tracy Bots T94). Null for every other tool call and for sends persisted
   // before the host carried this.
   botSendReceipt: BotSendReceipt | null;
+  // The block's own status. Only this tells a completed call from an errored
+  // one whose `error` is null; `isStreaming` and `endState` derive from it.
+  status: Extract<OpenContentBlock, { type: "tool_call" }>["status"];
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-flight (else null). See SegmentEndState.
   endState: SegmentEndState;

@@ -29,7 +29,11 @@ function rowOf(overrides: Partial<Row>): Row {
 }
 
 function activityOf(turn: readonly string[]): EpicAgentActivity {
-  return { working: new Set<string>(), turn: new Set(turn) };
+  return {
+    working: new Set<string>(),
+    turn: new Set(turn),
+    doing: new Map<string, string>(),
+  };
 }
 
 describe("soundtrackViewOfLocation", () => {
@@ -123,7 +127,11 @@ describe("agentTurnsInFlight", () => {
             ["epic-1", activityOf(["agent-1", "agent-2"])],
             [
               "epic-2",
-              { working: new Set(["agent-9"]), turn: new Set<string>() },
+              {
+                working: new Set(["agent-9"]),
+                turn: new Set<string>(),
+                doing: new Map<string, string>(),
+              },
             ],
           ]),
         },

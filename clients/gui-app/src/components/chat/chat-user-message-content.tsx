@@ -25,6 +25,7 @@ import type {
 } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
@@ -245,12 +246,23 @@ function MentionChipIcon({
   return <File className={MENTION_ICON_CLASS} aria-hidden />;
 }
 
-/** The message bubble shared by live turns and passive sample scenes. */
+/**
+ * The message bubble shared by live turns and passive sample scenes. A bot's
+ * conversation fills it instead of outlining it.
+ */
 export function UserMessageBubble({
   children,
 }: {
   readonly children: ReactNode;
 }) {
+  const courierSkin = useCourierSkin();
+  if (courierSkin) {
+    return (
+      <div className="rounded-2xl bg-foreground/8 px-3.75 py-2.5 text-ui leading-7 text-foreground [overflow-wrap:anywhere]">
+        {children}
+      </div>
+    );
+  }
   return (
     <div className="rounded-lg border border-border/50 bg-muted/30 px-4 py-3 text-ui leading-7 text-foreground [overflow-wrap:anywhere]">
       {children}

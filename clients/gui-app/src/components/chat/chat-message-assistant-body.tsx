@@ -60,6 +60,18 @@ import {
   useSampledNow,
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import {
+  CourierBotBubble,
+  CourierPersonLine,
+  CourierSettledApprovalCard,
+} from "@/components/courier/courier-cards";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  courierGroupStampClassName,
+  useCourierThreadMarks,
+} from "@/components/courier/courier-thread-context";
+import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
+import { isCourierPersonSegment } from "@/components/courier/courier-transcript-projection";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -290,6 +302,13 @@ function turnPartView(
   };
 }
 
+/** A bot's conversation stacks a turn's bubbles and cards 8px apart. */
+function assistantTurnClassName(courierSkin: boolean): string {
+  return courierSkin
+    ? "flex w-full max-w-none flex-col items-start gap-2 @container"
+    : "flex w-full max-w-none flex-col gap-2 py-1 @container";
+}
+
 export function AssistantMessageBody({
   segments,
   backgroundToolBlockIds,
@@ -315,6 +334,7 @@ export function AssistantMessageBody({
   part,
 }: AssistantBodyProps) {
   const partView = turnPartView(part);
+  const courierSkin = useCourierSkin();
   const activityTimelineTurnState = runState === null ? "complete" : "active";
   // A ghost while the editor points at hidden Thinking (L-14).
   const thinkingShown = useRegionShown("thinking");
@@ -451,10 +471,7 @@ export function AssistantMessageBody({
     // The row's own turn, for a report from an error anywhere inside it -
     // nested subagent cards included (`ChatRowTurnContext`).
     <ChatRowTurnContext value={turnId}>
-      <div
-        className="flex w-full max-w-none flex-col gap-2 py-1 @container"
-        data-assistant-turn
-      >
+      <div className={assistantTurnClassName(courierSkin)} data-assistant-turn>
         {partItems.map(({ item, key }) => {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
@@ -475,6 +492,28 @@ export function AssistantMessageBody({
           });
           // The settled notice is painted inside the anchor's settled card.
           if (recovery === "absorbed") return null;
+          if (
+            courierSkin &&
+            item.segment.kind === "text" &&
+            item.segment.browserSession === undefined
+          ) {
+            return (
+              <CourierTextItem
+                key={key}
+                id={item.id}
+                messageId={messageId}
+                segment={item.segment}
+                nextStepActions={nextStepActions}
+              />
+            );
+          }
+          if (courierSkin && item.segment.kind === "approval") {
+            return (
+              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+                <CourierSettledApprovalCard segment={item.segment} />
+              </ChatBlockNavigationAnchor>
+            );
+          }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
               <AssistantSegment
@@ -550,6 +589,53 @@ export function AssistantMessageBody({
 }
 
 /**
+ * A text block in a bot's conversation: the bot's bubble, or a line of the
+ * person's on the right, with the group's time after it when the group ends
+ * inside the turn.
+ */
+function CourierTextItem({
+  id,
+  messageId,
+  segment,
+  nextStepActions,
+}: {
+  readonly id: string;
+  readonly messageId: string;
+  readonly segment: Extract<MessageSegment, { kind: "text" }>;
+  readonly nextStepActions: NextStepActionHandler | null;
+}) {
+  const marks = useCourierThreadMarks();
+  const stamp =
+    marks?.segmentEnd.get(courierSegmentKey(messageId, segment.id)) ?? null;
+  const text = (
+    <TextSegment
+      findUnitId={chatFindSegmentUnitId(id)}
+      markdown={segment.markdown}
+      isStreaming={segment.isStreaming}
+      nextStepActions={nextStepActions}
+      imageContext={segment.assistantImageContext}
+    />
+  );
+  const mine = isCourierPersonSegment(segment);
+  return (
+    <>
+      <ChatBlockNavigationAnchor blockId={id}>
+        {mine ? (
+          <CourierPersonLine>{text}</CourierPersonLine>
+        ) : (
+          <CourierBotBubble>{text}</CourierBotBubble>
+        )}
+      </ChatBlockNavigationAnchor>
+      {stamp === null || stamp.time === null ? null : (
+        <span className={cn(courierGroupStampClassName(stamp.mine), "pb-2.5")}>
+          {stamp.time}
+        </span>
+      )}
+    </>
+  );
+}
+
+/**
  * How the turn ENDED, and nothing about what it said: the in-progress
  * indicator, the note for a turn stopped before it replied, and the elapsed
  * footer with its reply actions. A background event the agent let pass says
@@ -591,6 +677,9 @@ function AssistantTurnEnding({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
   forkAction: ChatMessageForkAction | null;
 }) {
+  // A bot's conversation ends a turn with the group's time alone: no elapsed
+  // line and no reply actions under its bubbles.
+  const courierSkin = useCourierSkin();
   return (
     <>
       {/* Trailing indicator keeps the in-progress cue visible for the whole
@@ -606,7 +695,7 @@ function AssistantTurnEnding({
         />
       ) : null}
       {stoppedBeforeResponding ? <StoppedBeforeResponding /> : null}
-      {showElapsedFooter ? (
+      {showElapsedFooter && !courierSkin ? (
         <AssistantElapsedFooter
           messageId={messageId}
           createdAt={elapsedStartedAt}
@@ -1362,6 +1451,27 @@ function AssistantRunIndicator({
 }) {
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
+  const courierSkin = useCourierSkin();
+  // A bot's conversation reads a running turn as the bot typing: a bubble of
+  // dots alone, with no harness, verb or timer.
+  if (courierSkin) {
+    return (
+      <div
+        data-testid="assistant-run-indicator"
+        data-run-state={runState}
+        role="status"
+        aria-label="Working"
+        className="inline-flex h-10 w-fit items-center rounded-2xl border border-border bg-card px-4 text-muted-foreground"
+      >
+        <AgentSpinningDots
+          className={undefined}
+          testId="assistant-run-dots"
+          variant="typing"
+          animationOrigin={createdAt}
+        />
+      </div>
+    );
+  }
   const verb =
     runState === "stopping"
       ? "Stopping"

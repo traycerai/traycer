@@ -45,7 +45,10 @@ import {
   type ChatPinnedStackTopSpacing,
 } from "@/components/chat/chat-pinned-stack";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
-import { useAgentStopControls } from "@/hooks/agent/use-agent-stop-controls";
+import {
+  useAgentStopControls,
+  type AgentRow,
+} from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
@@ -54,6 +57,14 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
+import {
+  CourierPendingApprovalCards,
+  CourierQuestionCard,
+} from "@/components/courier/courier-pending-cards";
+import { courierAsksSimply } from "@/components/courier/courier-question-shape";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import { useOpenListedAgentInTile } from "@/components/courier/use-open-listed-agent";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
@@ -88,6 +99,7 @@ import type {
 } from "./chat-tile-types";
 import {
   composerHasBlockingApprovals,
+  humanActionableApprovals,
   visibleComposerApprovals,
 } from "./chat-approval-visibility";
 import {
@@ -387,6 +399,7 @@ export function ChatLowerInteractionSurfaces(
     rootAgentId: props.chatId,
   });
   const activeAgents = stopControls.descendants;
+  const courierSkin = useCourierSkin();
   const tabHostClient = useTabHostClient();
   const agentStop = useAgentStop(tabHostClient);
   const [stopConfirmation, setStopConfirmation] = useState<{
@@ -553,8 +566,11 @@ export function ChatLowerInteractionSurfaces(
     heldManagedCommandCount,
     portForwardCount,
   });
-  const activeAgentsVisible =
-    stopControls.self !== null && activeAgents.length > 0;
+  const activeAgentsVisible = dockListsActiveAgents(
+    courierSkin,
+    stopControls.self,
+    activeAgents,
+  );
   // With the keyboard up on a short viewport and this chat's composer focused,
   // only its one row stays over the transcript, so the dock gives its height up
   // and nothing around the row spaces itself against it.
@@ -735,6 +751,15 @@ export function ChatLowerInteractionSurfaces(
               onBackgroundSessionStop={props.queue.onStopBackgroundSession}
             />
           </div>
+          <CourierWorkingSlot
+            epicId={props.epicId}
+            viewTabId={props.viewTabId}
+            snapshotLoaded={props.runtime.snapshotLoaded}
+            selfAgent={stopControls.self}
+            agents={activeAgents}
+            approvals={props.approvals}
+            interview={props.interview}
+          />
           <ComposerFocusLayoutContext value={focusLayout}>
             <ChatComposerRegion model={composerModel} layout={composerLayout} />
           </ComposerFocusLayoutContext>
@@ -819,12 +844,18 @@ function RuntimeGatedApprovalSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
+  const courierSkin = useCourierSkin();
   if (
     !model.runtime.snapshotLoaded ||
     model.access.isViewer ||
     model.pendingApprovalCount === 0
   ) {
     return null;
+  }
+  if (courierSkin) {
+    return (
+      <CourierApprovalSurface model={model} layout={layout} />
+    );
   }
   return (
     <ComposerSlotShell
@@ -846,6 +877,140 @@ function RuntimeGatedApprovalSurface(props: {
   );
 }
 
+/**
+ * A bot chat's approvals: each one the person can answer as a card, and the
+ * file edits as the composer slot draws them everywhere.
+ */
+function CourierApprovalSurface(props: {
+  readonly model: ComposerSurfaceModel;
+  readonly layout: ComposerSurfaceLayout;
+}): ReactNode {
+  const { model, layout } = props;
+  if (
+    humanActionableApprovals(model.approvals.pendingApprovals).length === 0 &&
+    model.approvals.pendingFileEditApprovals.length === 0
+  ) {
+    return null;
+  }
+  return (
+    <ComposerSlotShell
+      topSpacing={layout.topSpacing}
+      bottomSpacing={layout.slotBottomSpacing}
+    >
+      <div className="flex flex-col gap-2">
+        <ComposerSlotFileEditApprovalQueue
+          approvals={model.approvals.pendingFileEditApprovals}
+          canAct={model.access.canAct}
+          onDecision={model.approvals.onFileEditDecision}
+          highlightedApprovalId={model.approvals.highlightedApprovalId}
+          highlightedGeneration={model.approvals.highlightedGeneration}
+        />
+        <CourierPendingApprovalCards
+          approvals={model.approvals.pendingApprovals}
+          canAct={model.access.canAct}
+          onDecision={model.approvals.onApprovalDecision}
+          ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
+          onOpenSettings={model.approvals.onOpenSettings}
+        />
+      </div>
+    </ComposerSlotShell>
+  );
+}
+
+/**
+ * Whether the dock lists the agents this chat started. A bot's chat lists
+ * them on its own line above the message box instead.
+ */
+function dockListsActiveAgents(
+  courierSkin: boolean,
+  selfAgent: AgentRow | null,
+  activeAgents: ReadonlyArray<AgentRow>,
+): boolean {
+  return !courierSkin && selfAgent !== null && activeAgents.length > 0;
+}
+
+/**
+ * A bot chat's "Working with N agents" line, while agents it started work and
+ * it is not waiting on the person: then the card they answer is what stands
+ * above the message box.
+ */
+function CourierWorkingSlot(props: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly snapshotLoaded: boolean;
+  readonly selfAgent: AgentRow | null;
+  readonly agents: ReadonlyArray<AgentRow>;
+  readonly approvals: ChatLowerApprovalsState;
+  readonly interview: ChatLowerInterviewState;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  const openListedAgentInTile = useOpenListedAgentInTile(
+    props.viewTabId,
+    props.agents,
+  );
+  const waitingOnPerson =
+    humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
+    props.approvals.pendingFileEditApprovals.length > 0 ||
+    props.interview.pending !== null;
+  if (
+    !courierSkin ||
+    !props.snapshotLoaded ||
+    props.selfAgent === null ||
+    props.agents.length === 0 ||
+    waitingOnPerson
+  ) {
+    return null;
+  }
+  return (
+    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+      <CourierWorkingLine
+        epicId={props.epicId}
+        agents={props.agents}
+        onOpenAgentChat={openListedAgentInTile}
+      />
+    </ComposerSlotShell>
+  );
+}
+
+/**
+ * A bot chat's pending question as the conversation's own card, while it is
+ * one that card can ask and the person has not chosen to answer it some other
+ * way; `null` leaves it to the full question card.
+ */
+function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
+  const courierSkin = useCourierSkin();
+  const [fullQuestionBlockId, setFullQuestionBlockId] = useState<
+    string | null
+  >(null);
+  const pending = model.interview.pending;
+  if (
+    pending === null ||
+    !courierSkin ||
+    fullQuestionBlockId === pending.blockId ||
+    !courierAsksSimply(pending.questions)
+  ) {
+    return null;
+  }
+  const onAnswer = model.interview.onAnswer;
+  return (
+    <CourierQuestionCard
+      key={`${model.composer.nodeId}:${pending.blockId}`}
+      question={pending.questions[0]}
+      isBusy={model.interview.isBusy}
+      onAnswer={
+        model.access.canAct
+          ? (answers) => {
+              onAnswer(pending.blockId, answers);
+            }
+          : null
+      }
+      onSomethingElse={() => {
+        setFullQuestionBlockId(pending.blockId);
+      }}
+    />
+  );
+}
+
 const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   readonly model: ComposerSurfaceModel;
   readonly layout: ComposerSurfaceLayout;
@@ -861,6 +1026,7 @@ function ComposerSurface(props: {
   const { model, layout } = props;
   const tabHostId = useTabHostId();
   const stateLine = useContext(ChatStateLineContext);
+  const courierQuestion = useCourierQuestionCard(model);
   // Before the snapshot the pre-content body says the state line instead.
   if (!model.runtime.snapshotLoaded) {
     return null;
@@ -901,6 +1067,16 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
+  if (courierQuestion !== null) {
+    return (
+      <>
+        {escapeHatch}
+        <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
+          {courierQuestion}
+        </ComposerSlotShell>
+      </>
+    );
+  }
   if (model.interview.pending !== null) {
     return (
       <>

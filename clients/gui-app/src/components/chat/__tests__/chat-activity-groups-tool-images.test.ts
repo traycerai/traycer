@@ -43,6 +43,7 @@ function toolSegment(id: string, toolName: string): ToolMessageSegment {
     agentMessageReceipt: null,
     agentMessageDelivery: null,
     botSendReceipt: null,
+    status: "completed",
     isStreaming: false,
     endState: null,
     stopped: false,

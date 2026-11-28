@@ -194,6 +194,9 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { LegendListRef } from "@legendapp/list/react";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
   use,
   useCallback,
@@ -353,6 +356,7 @@ export type ChatMessageScrollRequest =
       readonly animated?: boolean;
     };
 
+const COURIER_KEY_PREFIX = "courier:";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_ROW_INDEX_BY_KEY: ReadonlyMap<string, number> = new Map();
 /** Stable identity, so the legacy line's skeleton hand-off stays a no-op. */
@@ -1138,12 +1142,19 @@ export function ChatMessages(props: ChatMessagesProps) {
   // the durable fallback. Stable for the component's whole lifetime (a chat
   // tile fully remounts on any real identity change), so a
   // `useState` initializer is enough; no need to react to prop changes.
-  const [identity] = useState<ChatTabPersistenceIdentity>(() => ({
-    tileInstanceId: props.instanceId,
-    epicId: props.epicId,
-    chatId: props.taskId,
-    hostId: props.hostId,
-  }));
+  // A bot's conversation draws other rows than its full transcript, so its
+  // saved positions live under their own keys; the tile remounts this when it
+  // switches between the two.
+  const courierSkin = useCourierSkin();
+  const [identity] = useState<ChatTabPersistenceIdentity>(() => {
+    const prefix = courierSkin ? COURIER_KEY_PREFIX : "";
+    return {
+      tileInstanceId: prefix + props.instanceId,
+      epicId: props.epicId,
+      chatId: prefix + props.taskId,
+      hostId: props.hostId,
+    };
+  });
   // The transcript's own chat, for segments that ask its live session whether
   // a shell still exists. Memoised so the provider does not re-render every
   // consumer per transcript render; `null` with no bound host, where no live
@@ -2246,18 +2257,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // no message and rebuilds no line.
   const exchanges = use(BotExchangeLinesContext)?.exchanges ?? NO_EXCHANGES;
   const [collateExchangeLines] = useState(createBotExchangeLineCollator);
+  // A bot's conversation draws its projection: a dropped row leaves an empty
+  // ordinal, so the window and its hydration do not move.
+  const courierSkin = useCourierSkin();
   const listRows = useMemo(
     () =>
       collateExchangeLines(
         transcriptListRows({
           window: transcriptWindow,
-          rendered: messages,
+          rendered: courierSkin
+            ? projectCourierTranscript({ messages })
+            : messages,
           splitLongTurns,
         }),
         exchanges,
       ),
     [
       collateExchangeLines,
+      courierSkin,
       exchanges,
       splitLongTurns,
       transcriptWindow,
@@ -5092,12 +5109,51 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // would float over that view (z-40), so it steps aside until the view closes.
   const showTurnMinimap =
     props.minimapEnabled !== false &&
+    !courierSkin &&
     subagentDrillIn.openId === null &&
     shouldMountChatTurnMinimap({
       hasContent,
       shown: minimapShown,
       mobileViewport: isMobileViewport,
     });
+
+  const timeline = (
+    <ChatTimeline
+      rows={listRows}
+      onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
+      taskTitle={taskTitle}
+      backgroundToolBlockIds={backgroundToolBlockIds}
+      getMessageActions={getMessageActions}
+      nextStepActions={nextStepActions}
+      listRef={chatTimelineRef}
+      onScroll={handleScroll}
+      initialScrollAtEnd={initialScrollAtEnd}
+      initialParkAtEnd={initialParkAtEnd}
+      initialScrollIndex={initialScrollIndexAnchor}
+      contentInsetEndAdjustment={endInset}
+      onFollowIntentChange={onFollowIntentChange}
+      onReaderGesture={handleTimelineReaderGesture}
+      followLatchRef={followLatchRef}
+      isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
+      resolveSuppressedEndLanding={resolveSuppressedEndLanding}
+      isReattachSuppressed={isReattachSuppressed}
+      isTranscriptWindowInvalidated={
+        transcriptWindow?.invalidated === true
+      }
+      navigationHighlightedMessageId={
+        navigationHighlight?.messageId ?? null
+      }
+      navigationHighlightedBlockId={
+        navigationHighlight?.blockId ?? null
+      }
+      rowHeightMemory={rowHeightMemory}
+      onItemSizeChanged={onChatTimelineItemSizeChanged}
+      onRowMount={onChatTimelineRowMount}
+      onListMetricsChange={onListMetricsChange}
+      data-testid="chat-messages-scroll"
+      data-scroll-mode={scrollMode}
+    />
+  );
 
   return (
     <ChatOpenStoreScopeProvider value={instanceId}>
@@ -5133,41 +5189,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   view too. Closing drops `inert` in the same commit, before
                   the view's layout effect returns focus to the open control. */}
               <div className="contents" inert={subagentDrillIn.openId !== null}>
-                <ChatTimeline
-                  rows={listRows}
-                  onVisibleRowRangeChange={onChatTimelineVisibleRowsChange}
-                  taskTitle={taskTitle}
-                  backgroundToolBlockIds={backgroundToolBlockIds}
-                  getMessageActions={getMessageActions}
-                  nextStepActions={nextStepActions}
-                  listRef={chatTimelineRef}
-                  onScroll={handleScroll}
-                  initialScrollAtEnd={initialScrollAtEnd}
-                  initialParkAtEnd={initialParkAtEnd}
-                  initialScrollIndex={initialScrollIndexAnchor}
-                  contentInsetEndAdjustment={endInset}
-                  onFollowIntentChange={onFollowIntentChange}
-                  onReaderGesture={handleTimelineReaderGesture}
-                  followLatchRef={followLatchRef}
-                  isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
-                  resolveSuppressedEndLanding={resolveSuppressedEndLanding}
-                  isReattachSuppressed={isReattachSuppressed}
-                  isTranscriptWindowInvalidated={
-                    transcriptWindow?.invalidated === true
-                  }
-                  navigationHighlightedMessageId={
-                    navigationHighlight?.messageId ?? null
-                  }
-                  navigationHighlightedBlockId={
-                    navigationHighlight?.blockId ?? null
-                  }
-                  rowHeightMemory={rowHeightMemory}
-                  onItemSizeChanged={onChatTimelineItemSizeChanged}
-                  onRowMount={onChatTimelineRowMount}
-                  onListMetricsChange={onListMetricsChange}
-                  data-testid="chat-messages-scroll"
-                  data-scroll-mode={scrollMode}
-                />
+                {courierSkin ? (
+                  <CourierThreadProvider
+                    rows={listRows}
+                    sourceRows={messages}
+                    epicId={epicId}
+                    hostId={hostId}
+                    chatId={taskId}
+                  >
+                    {timeline}
+                  </CourierThreadProvider>
+                ) : (
+                  timeline
+                )}
                 {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.
                 `contents` keeps the absolutely-positioned rail's layout

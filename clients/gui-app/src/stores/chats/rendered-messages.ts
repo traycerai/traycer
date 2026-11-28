@@ -5428,6 +5428,7 @@ const BLOCK_HANDLERS: {
     agentMessageReceipt: absentAsNull(block.agentMessageReceipt),
     agentMessageDelivery: absentAsNull(block.agentMessageDelivery),
     botSendReceipt: botSendReceiptOf(block.botSendReceipt),
+    status: block.status,
     isStreaming: block.status === "streaming",
     endState: segmentEndState(block.status),
     stopped: block.stopped,
