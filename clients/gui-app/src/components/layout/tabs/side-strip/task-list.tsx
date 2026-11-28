@@ -181,7 +181,7 @@ export function TaskList(): ReactNode {
   return (
     <div
       data-testid="task-list"
-      className="no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]"
+      className="no-scrollbar flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]"
     >
       <div className={SIDE_STRIP_LIST_CLASS.expanded}>
         {model.categories.map((category) => (
