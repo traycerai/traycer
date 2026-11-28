@@ -19,6 +19,7 @@ import {
 import type { TuiAgentProjection } from "@/stores/epics/open-epic/types";
 import { PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { panelTimeLabel } from "./task-thread-state";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 /**
  * Today's sidebar panel, drawn as a section of the task panel: its title and
@@ -65,7 +66,13 @@ export function TaskPanelSection(props: {
   );
 }
 
-/** The task's pull requests, when it has any, over its working-tree diff. */
+/**
+ * The task's pull requests, when it has any, over its working-tree diff.
+ *
+ * The pull request section stays mounted while it is hidden: its body holds
+ * the subscription that finds a task's first pull request and records it,
+ * so it shows once the live list names one.
+ */
 export function TaskPanelChangesTab(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -80,14 +87,19 @@ export function TaskPanelChangesTab(props: {
       className="flex min-h-0 flex-1 flex-col"
       data-testid="task-panel-changes"
     >
-      {hasPullRequests ? (
+      <div
+        className={cn(
+          "min-h-0 flex-col",
+          hasPullRequests ? "flex flex-1" : "hidden",
+        )}
+      >
         <TaskPanelSection
           epicId={props.epicId}
           tabId={props.tabId}
           panelId="pull-requests"
           fill
         />
-      ) : null}
+      </div>
       <TaskPanelSection
         epicId={props.epicId}
         tabId={props.tabId}
@@ -145,6 +157,7 @@ function TaskTerminalAgents(props: { readonly tabId: string }): ReactNode {
     }
     return rows.sort((left, right) => right.updatedAt - left.updatedAt);
   }, [terminalAgents]);
+  const region = usePanelNodeReveal<HTMLDivElement>(agents);
   if (agents.length === 0) return null;
   return (
     <section
@@ -156,13 +169,14 @@ function TaskTerminalAgents(props: { readonly tabId: string }): ReactNode {
         count={agents.length}
         action={null}
       />
-      <div className="flex min-h-0 flex-col overflow-auto pb-1">
+      <div ref={region} className="flex min-h-0 flex-col overflow-auto pb-1">
         {agents.map((agent) => {
           const name = displayTitle(agent.title, "agent");
           return (
             <PanelRow
               key={agent.id}
               testId="task-panel-terminal-agent-row"
+              nodeId={agent.id}
               lead={<Bot className="size-3.5" />}
               title={name}
               bold={false}

@@ -1,9 +1,16 @@
+import type {
+  ArtifactsSlice,
+  DeletedArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
+
 /**
  * Which pane, if any, a task chat belongs in.
  *
- * `bot` is a top-level GUI chat. `thread` carries `threadOf`. `agent` is a
- * child chat of a chat or terminal agent in this task. `terminal-agent` is a
- * terminal-agent row. `artifact-chat` is parented at something that is neither.
+ * `bot` is a top-level GUI chat, including one parented at a chat of another
+ * task that started this one. `thread` carries `threadOf`. `agent` is a child
+ * chat of a chat or terminal agent in this task. `terminal-agent` is a
+ * terminal-agent row. `artifact-chat` is parented at one of this task's
+ * artifacts.
  */
 export type TaskChatRole =
   | "bot"
@@ -42,22 +49,37 @@ export interface TaskChatSource {
   readonly creatorIsAgent?: boolean | null;
 }
 
-/** Ids of every chat and terminal agent in the task, archived included. */
+/**
+ * Ids of every chat, terminal agent and artifact in the task, archived and
+ * deleted included. `artifactIds` is `null` where the task's artifacts are
+ * not known (a task that is not open, read from its chat records alone).
+ */
 export interface TaskChatCensus {
   readonly chatIds: ReadonlySet<string>;
   readonly terminalAgentIds: ReadonlySet<string>;
+  readonly artifactIds: ReadonlySet<string> | null;
 }
 
 export interface TaskChatCensusIds {
   readonly chatIds: ReadonlyArray<string>;
   readonly terminalAgentIds: ReadonlyArray<string>;
+  readonly artifactIds: ReadonlyArray<string> | null;
 }
 
 export function censusOf(ids: TaskChatCensusIds): TaskChatCensus {
   return {
     chatIds: new Set(ids.chatIds),
     terminalAgentIds: new Set(ids.terminalAgentIds),
+    artifactIds: ids.artifactIds === null ? null : new Set(ids.artifactIds),
   };
+}
+
+/** The open task's artifact ids, deleted ones included. */
+export function taskArtifactIds(state: {
+  readonly artifacts: ArtifactsSlice;
+  readonly deletedArtifacts: DeletedArtifactsSlice;
+}): ReadonlyArray<string> {
+  return [...state.artifacts.allIds, ...state.deletedArtifacts.allIds];
 }
 
 function statedString(value: string | null | undefined): string | null {
@@ -98,9 +120,15 @@ export function classifiableTerminalAgent(
  * Order is the classification: a terminal-agent row is that kind before any
  * parent rule; a stated `threadOf` is a thread before the parent rules; a
  * parent that is neither a chat nor a terminal agent of this task is an
- * artifact chat; a child of a chat (or, when `creatorIsAgent` is true, of a
- * terminal agent) is an agent. Everything else is a bot, including a
- * top-level chat whose parent is null.
+ * artifact chat when it is one of this task's artifacts, and otherwise a bot
+ * (a task another task's agent started names that agent's chat); a child of
+ * a chat (or, when `creatorIsAgent` is true, of a terminal agent) is an
+ * agent. Everything else is a bot, including a top-level chat whose parent
+ * is null.
+ *
+ * With the artifacts unknown, a foreign parent reads as an artifact unless
+ * an agent created the chat: people open chats on artifacts, and an agent's
+ * chat outside this task's chats is the one that started the task.
  */
 export function classifyTaskChat(
   record: ClassifiableTaskChat,
@@ -112,7 +140,13 @@ export function classifyTaskChat(
   if (parentId === null) return "bot";
   const parentIsChat = census.chatIds.has(parentId);
   const parentIsTerminalAgent = census.terminalAgentIds.has(parentId);
-  if (!parentIsChat && !parentIsTerminalAgent) return "artifact-chat";
+  if (!parentIsChat && !parentIsTerminalAgent) {
+    const parentIsArtifact =
+      census.artifactIds === null
+        ? record.creatorIsAgent !== true
+        : census.artifactIds.has(parentId);
+    return parentIsArtifact ? "artifact-chat" : "bot";
+  }
   if (record.creatorIsAgent === null && parentIsChat) return "agent";
   if (
     record.creatorIsAgent === true &&

@@ -1,12 +1,12 @@
 import { v4 as uuidv4 } from "uuid";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { openInSidePane } from "@/lib/bots-in-tasks";
+import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   openTileWithNavigation,
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
-import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { displayTitle } from "@/lib/display-title";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import {
@@ -26,31 +26,29 @@ import {
   useTaskPanelStore,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
 import type { TaskChatRow } from "./task-bots-model";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
- * else added to the task's bots pane. Mints the task's view tab when it has
- * none.
+ * live or as its published copy, else added to the task's bots pane, as the
+ * published copy when the bot's computer is known to refuse the task's
+ * store. Mints the task's view tab when it has none. The chat marks itself
+ * seen once it shows.
  */
 export function openBotTab(
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
 ): void {
-  const node = makeChatOpenTileRef({
+  const node = taskChatTileRef({
     taskId,
     chatId: bot.id,
     name: displayTitle(bot.title, "agent"),
     ownerHostId: bot.hostId,
     ownerUserId: bot.userId,
-    ownerIsUnreachable: false,
-    ownerRefusesStore: false,
     sessionHostId,
   });
-  useThreadReadStore.getState().markThreadSeen(bot.id, bot.updatedAt);
   openInTask(taskId, node, botsPaneId(taskId));
 }
 

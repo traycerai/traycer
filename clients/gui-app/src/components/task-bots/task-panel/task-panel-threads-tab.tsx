@@ -14,6 +14,7 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
 import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import {
@@ -22,6 +23,7 @@ import {
   threadUnread,
   unreadFirst,
 } from "./task-thread-state";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   mine: "My threads",
@@ -53,8 +55,13 @@ export function TaskPanelThreadsTab(props: {
       ),
     }))
     .filter((group) => group.threads.length > 0);
+  const region = usePanelNodeReveal<HTMLDivElement>(groups);
   return (
-    <div className="flex flex-col" data-testid="task-panel-threads">
+    <div
+      ref={region}
+      className="flex flex-col"
+      data-testid="task-panel-threads"
+    >
       <Tabs
         value={filter}
         onValueChange={(value) => {
@@ -111,15 +118,18 @@ function ThreadRow(props: {
   readonly time: string;
 }): ReactNode {
   const { bot, thread } = props;
+  // A row that names no owner is the session's, as its conversation keys it.
+  const sessionHostId = useOpenEpicHandle().hostId;
   // Known only for a thread drawn in this window; nothing shows until then.
   const newest =
     useCourierThreadSummary({
-      hostId: thread.chat.hostId,
+      hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
   return (
     <PanelRow
       testId="task-panel-threads-row"
+      nodeId={thread.chat.id}
       lead={
         <BotMascot
           chatId={bot.chat.id}

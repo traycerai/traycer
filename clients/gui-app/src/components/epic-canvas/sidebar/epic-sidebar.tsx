@@ -2154,7 +2154,7 @@ function useCollapseAllPanelAction(
   }, [collapseAll, expandedIds, panelId, tabId]);
 }
 
-function TreePanelActions(props: TreePanelActionsProps) {
+export function TreePanelActions(props: TreePanelActionsProps) {
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";

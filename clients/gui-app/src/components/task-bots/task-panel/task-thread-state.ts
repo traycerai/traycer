@@ -47,6 +47,7 @@ export function unreadFirst(
 const NEEDS_YOU_ASK = {
   approval: "approve a command",
   reply: "answer a question",
+  secret: "approve a secret",
 } as const;
 
 /** The bot row's second line. */

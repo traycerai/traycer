@@ -54,7 +54,6 @@ import {
   type AutoOpenRecord,
 } from "@/lib/epic-auto-open";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 import { getHistoryController } from "@/lib/persistent-history";
@@ -83,6 +82,7 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
@@ -500,10 +500,6 @@ export function useEpicRouteSynchronization(
     if (type !== "html" && type !== "canvas") {
       useLeftPanelStore.getState().revealCommentsPanel(tabId);
       useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
-      // Comments are a view of the task panel, reached from its More menu
-      // even where the layout hid the old sidebar's Comments panel.
-      useTaskPanelStore.getState().showView(tabId, "comments");
-      useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     }
     useCommentThreadsStore.getState().setActiveThread(epicId, focusThreadId);
     if (type === "html" || type === "canvas") {
@@ -923,6 +919,7 @@ function autoOpenCandidates(
   const census = censusOf({
     chatIds: epicState.chats.allIds,
     terminalAgentIds: epicState.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(epicState),
   });
   return records.filter((record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
@@ -961,6 +958,7 @@ function holdForLandingBotTabs(args: {
     taskId: args.epicId,
     chats: epicState.chats,
     terminalAgentIds: epicState.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(epicState),
     sessionHostId: args.handle.hostId,
   });
   if (nodes.length === 0) return false;

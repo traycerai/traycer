@@ -99,12 +99,15 @@ export function needsYouByChat(
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
+  /** `null` for a task whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
 }): ReadonlyArray<TaskBotSummary> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
+    artifactIds: input.artifactIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const threadIds = new Set(
@@ -119,17 +122,24 @@ export function summarizeTaskBots(input: {
     input.chats.map((chat) => classifiableChat(chat)),
     census,
   );
+  const threadsByBot = new Map<string, TaskChatRow[]>();
+  for (const thread of input.chats) {
+    if (
+      thread.threadOf === null ||
+      thread.archivedAt !== null ||
+      !threadIds.has(thread.id)
+    ) {
+      continue;
+    }
+    const list = threadsByBot.get(thread.threadOf);
+    if (list === undefined) threadsByBot.set(thread.threadOf, [thread]);
+    else list.push(thread);
+  }
   const summaries: TaskBotSummary[] = [];
   for (const bot of bots) {
     const chat = byId.get(bot.id);
     if (chat === undefined) continue;
-    const threads = input.chats
-      .filter(
-        (thread) =>
-          thread.threadOf === chat.id &&
-          thread.archivedAt === null &&
-          threadIds.has(thread.id),
-      )
+    const threads = (threadsByBot.get(chat.id) ?? [])
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map((thread) => {
         const ids = [thread.id, ...subtreeOf(thread.id)];

@@ -19,7 +19,10 @@ import {
 
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
-import { useSettingsBotChatId } from "@/components/task-bots/chat-rows";
+import {
+  useSettingsBotChatId,
+  useTaskPanelChatList,
+} from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
 import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 
@@ -38,8 +41,11 @@ export interface TabStripContextMenuProps {
     leading: boolean,
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
-  /** Whether the panel that lists this tab is on, so a reveal can land. */
-  readonly canRevealInSidebar: boolean;
+  /**
+   * The chat a chat tab shows, whose row a reveal lands on; `null` for every
+   * other tab. A chat with no row in the task panel offers no reveal.
+   */
+  readonly revealChatId: string | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
   readonly onCopyFilePath: (() => void) | null;
   /**
@@ -88,6 +94,25 @@ function BotSettingsContextItem(props: {
   );
 }
 
+function RevealInSidebarItem(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <ContextMenuItem onSelect={props.onSelect}>
+      <Eye className="size-4" />
+      Reveal in Sidebar
+    </ContextMenuItem>
+  );
+}
+
+function RevealChatInSidebarItem(props: {
+  readonly chatId: string;
+  readonly onSelect: () => void;
+}): ReactNode {
+  if (useTaskPanelChatList(props.chatId) === null) return null;
+  return <RevealInSidebarItem onSelect={props.onSelect} />;
+}
+
 /**
  * Right-click menu rendered inside a `<ContextMenu>` parent. The
  * close-family items map to the canvas store's `closeTab*` actions; the
@@ -106,7 +131,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onCloseAll,
     onSplit,
     onRevealInSidebar,
-    canRevealInSidebar,
+    revealChatId,
     onCopyFilePath,
     canRename,
     onEditTitle,
@@ -175,12 +200,14 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           Copy File Path
         </ContextMenuItem>
       )}
-      {canRevealInSidebar ? (
-        <ContextMenuItem onSelect={() => onRevealInSidebar(tabId)}>
-          <Eye className="size-4" />
-          Reveal in Sidebar
-        </ContextMenuItem>
-      ) : null}
+      {revealChatId === null ? (
+        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tabId)} />
+      ) : (
+        <RevealChatInSidebarItem
+          chatId={revealChatId}
+          onSelect={() => onRevealInSidebar(tabId)}
+        />
+      )}
       {chatRouting === null ? null : (
         <>
           <ContextMenuSeparator />

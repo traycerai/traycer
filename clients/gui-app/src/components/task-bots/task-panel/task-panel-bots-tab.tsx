@@ -16,7 +16,7 @@ import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
 import { useSampledNow } from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
-import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { useThreadReads } from "@/stores/task-bots/thread-read-store";
 import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
 import { openBotAgents, openBotTab } from "./task-panel-open";
 import {
@@ -30,6 +30,7 @@ import {
   threadUnread,
   unreadFirst,
 } from "./task-thread-state";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 /** Each bot with the threads the person follows nested under it. */
 export function TaskPanelBotsTab(props: {
@@ -40,9 +41,10 @@ export function TaskPanelBotsTab(props: {
 }): ReactNode {
   const { epicId } = props;
   const addBot = addBotAction;
+  const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
   const contactChatId = useFactoryContactChatId(epicId);
   return (
-    <div className="flex flex-col" data-testid="task-panel-bots">
+    <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
       <PanelGroupHeading
         label="Bots"
         count={props.bots.length}
@@ -87,7 +89,10 @@ function TaskBotBlock(props: {
 }): ReactNode {
   const { epicId, bot } = props;
   const now = useSampledNow();
-  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const byChatId = useThreadReads([
+    bot.chat.id,
+    ...bot.threads.map((thread) => thread.chat.id),
+  ]);
   const readState = { byChatId };
   const threads = unreadFirst(
     readState,
@@ -100,6 +105,7 @@ function TaskBotBlock(props: {
       <div
         data-testid="task-panel-bot-row"
         data-chat-id={bot.chat.id}
+        data-sidebar-node-id={bot.chat.id}
         className={cn(
           "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
           props.front && "bg-foreground/6",

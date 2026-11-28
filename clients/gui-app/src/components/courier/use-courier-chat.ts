@@ -31,6 +31,12 @@ function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
       parentId !== null && Object.hasOwn(s.tuiAgents.byId, parentId)
         ? [parentId]
         : [],
+    artifactIds:
+      parentId !== null &&
+      (Object.hasOwn(s.artifacts.byId, parentId) ||
+        Object.hasOwn(s.deletedArtifacts.byId, parentId))
+        ? [parentId]
+        : [],
   });
   return classifyTaskChat(classifiableChat(chat), census);
 }

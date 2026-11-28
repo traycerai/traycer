@@ -63,11 +63,14 @@ export function PanelRow(props: {
   readonly active: boolean;
   readonly onClick: () => void;
   readonly testId: string | undefined;
+  /** The node a tile's "Reveal in Sidebar" names this row by, if any. */
+  readonly nodeId: string | null;
 }): ReactNode {
   return (
     <button
       type="button"
       data-testid={props.testId}
+      data-sidebar-node-id={props.nodeId ?? undefined}
       className={cn(
         "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
         props.active && "bg-foreground/6",
