@@ -49,9 +49,9 @@ export type EpicExistenceVerdict = "exists" | "absent" | "unknown";
  * its own comments there are what this list is derived from - it is a reading of
  * the three-way taxonomy, not a guess:
  *
- *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the original execution passed the host's
- *    in-flight replay ceiling, so the host "can no longer promise a committed or
- *    rejected answer". Genuinely ambiguous, which is precisely this poll's case.
+ *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the peer cannot confirm the result of a
+ *    write that may have dispatched. Exceeding the keyed in-flight replay
+ *    ceiling is one way to get this answer.
  *  - `E_IDEMPOTENCY_REPLAY_TOO_LARGE` - the original "SETTLED", and only its
  *    response was too large to retain. So the create almost certainly LANDED and
  *    the poll will find it; narrating this one as a failure is the worst answer

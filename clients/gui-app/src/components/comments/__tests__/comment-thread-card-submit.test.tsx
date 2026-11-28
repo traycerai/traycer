@@ -352,6 +352,30 @@ function editAt(
   return recorded;
 }
 
+async function waitForCommentMutationError(
+  variables: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  await waitFor(() => {
+    const settled = queryClient
+      .getMutationCache()
+      .getAll()
+      .some((mutation) => {
+        const mutationVariables = mutation.state.variables;
+        return (
+          mutation.state.status === "error" &&
+          typeof mutationVariables === "object" &&
+          mutationVariables !== null &&
+          Object.entries(variables).every(
+            ([key, value]) =>
+              Object.hasOwn(mutationVariables, key) &&
+              Reflect.get(mutationVariables, key) === value,
+          )
+        );
+      });
+    expect(settled).toBe(true);
+  });
+}
+
 describe("<CommentThreadCard /> reply submit", () => {
   it("sends a task comment action to the session peer while another computer serves the app", async () => {
     await renderExpandedCard();
@@ -696,10 +720,20 @@ describe("<CommentThreadCard /> other comment verbs", () => {
         messenger.calls.some((call) => call.method === "epic.deleteComment"),
       ).toBe(true);
     });
+    await waitForCommentMutationError({
+      epicId: EPIC_ID,
+      artifactType: "spec",
+      artifactId: ARTIFACT_ID,
+      threadId: THREAD_ID,
+      commentId: COMMENT_ID,
+    });
     expect(
       messenger.calls.find((call) => call.method === "epic.deleteComment")
         ?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.deleteComment"),
+    ).toHaveLength(1);
     expect(screen.getByText("original comment")).toBeDefined();
     expect(createCount).toBe(0);
   });
@@ -717,10 +751,21 @@ describe("<CommentThreadCard /> other comment verbs", () => {
         ),
       ).toBe(true);
     });
+    await waitForCommentMutationError({
+      epicId: EPIC_ID,
+      artifactType: "spec",
+      artifactId: ARTIFACT_ID,
+      threadId: THREAD_ID,
+    });
     expect(
       messenger.calls.find((call) => call.method === "epic.deleteCommentThread")
         ?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "epic.deleteCommentThread",
+      ),
+    ).toHaveLength(1);
     expect(screen.getByRole("article").getAttribute("data-slot")).toBe(
       "comment-thread-card",
     );
@@ -740,11 +785,23 @@ describe("<CommentThreadCard /> other comment verbs", () => {
         ),
       ).toBe(true);
     });
+    await waitForCommentMutationError({
+      epicId: EPIC_ID,
+      artifactType: "spec",
+      artifactId: ARTIFACT_ID,
+      threadId: THREAD_ID,
+      resolved: true,
+    });
     expect(
       messenger.calls.find(
         (call) => call.method === "epic.setCommentThreadResolved",
       )?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "epic.setCommentThreadResolved",
+      ),
+    ).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Resolve" })).toBeDefined();
     expect(screen.queryByText("Resolved")).toBeNull();
     expect(createCount).toBe(0);

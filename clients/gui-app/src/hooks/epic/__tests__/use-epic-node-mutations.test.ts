@@ -112,6 +112,7 @@ import { toast } from "sonner";
 import { act, renderHook } from "@testing-library/react";
 import {
   useEpicCreateArtifact,
+  ExpiredEpicWriteOutcomeError,
   useEpicDeleteArtifact,
   useEpicDeleteArtifactInBatch,
   useEpicUpdateArtifactStatus,
@@ -124,6 +125,7 @@ import {
 import { toastFromOwnerHostBatchWriteFailures } from "@/lib/owner-host-write-error-toast";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { UNCONFIRMED_WRITE_EXPIRY } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { hostQueryKeys } from "@/lib/query-keys";
 
 function makeError(code: RpcErrorCode): HostRpcError {
@@ -203,6 +205,34 @@ describe("useEpicCreateArtifact", () => {
     });
     expect(floor({ artifactType: "spec" })).toBeNull();
   });
+});
+
+it("keeps expired artifact writes out of individual operation-failure notices", async () => {
+  commandFixture.state.enqueueWriteCommand.mockReturnValue("command-1");
+  commandFixture.state.waitForWriteCommand.mockResolvedValue({
+    state: "superseded",
+    resolution: { kind: "superseded", via: UNCONFIRMED_WRITE_EXPIRY },
+  });
+  const { result } = renderHook(() => ({
+    deleteArtifact: useEpicDeleteArtifact("artifact-1"),
+    status: useEpicUpdateArtifactStatus("artifact-1"),
+    rename: useEpicRenameArtifact("artifact-1", true),
+  }));
+  const target = { epicId: "epic-1", artifactId: "artifact-1" };
+  await expect(
+    result.current.deleteArtifact.mutateAsync(target),
+  ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+  await expect(
+    result.current.status.mutateAsync({
+      ...target,
+      artifactType: "story",
+      status: 1,
+    }),
+  ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+  await expect(
+    result.current.rename.mutateAsync({ ...target, title: "Renamed" }),
+  ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+  expect(toast.error).not.toHaveBeenCalled();
 });
 
 describe("useEpicDeleteArtifact", () => {
