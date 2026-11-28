@@ -3649,7 +3649,8 @@ describe("epic sidebar selection mode", () => {
     const toastMessage = vi.spyOn(toast, "message");
     testState.deleteArtifactMutateAsync.mockImplementation(
       (input: { readonly artifactId: string }) => {
-        if (input.artifactId === specA.id) return Promise.resolve({});
+        if (input.artifactId === specA.id)
+          return Promise.resolve({ deleted: true });
         if (input.artifactId === specB.id) {
           return Promise.reject(new ExpiredEpicWriteOutcomeError());
         }
@@ -3731,7 +3732,8 @@ describe("epic sidebar selection mode", () => {
     const toastMessage = vi.spyOn(toast, "message");
     testState.deleteArtifactMutateAsync.mockImplementation(
       (input: { readonly artifactId: string }) => {
-        if (input.artifactId === applied.id) return Promise.resolve({});
+        if (input.artifactId === applied.id)
+          return Promise.resolve({ deleted: true });
         if (input.artifactId === unknown.id) {
           return Promise.reject(new ExpiredEpicWriteOutcomeError());
         }
