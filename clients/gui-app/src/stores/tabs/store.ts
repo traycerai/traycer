@@ -54,7 +54,10 @@ import type { SystemTab, TabRef } from "@/stores/tabs/types";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import { canMutateTabSplits } from "@/stores/tabs/tab-split-compatibility";
 import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
-import { withoutRetiredActiveItem } from "@/stores/tabs/retired-tab-refs";
+import {
+  withRetiredSplitSidesCollapsed,
+  withoutRetiredActiveItem,
+} from "@/stores/tabs/retired-tab-refs";
 
 export type PersistedTabsStoreState = PersistedTabStripLayout;
 
@@ -299,8 +302,9 @@ function firstRefPosition(
 /**
  * Reads a persisted layout - this store's own, or a desktop window's
  * snapshot - into the current shape. A ref of a kind no surface opens is
- * dropped with every trace of it, and a layout whose active item held only
- * such refs opens on its most recent task, else Home
+ * dropped with every trace of it: a split it was one side of collapses to the
+ * other side (`withRetiredSplitSidesCollapsed`), and a layout whose active
+ * item held only such refs opens on its most recent task, else Home
  * (`withoutRetiredActiveItem`).
  */
 export function migrateTabsPersistedState(
@@ -314,18 +318,23 @@ export function migrateTabsPersistedState(
   if (v2Items !== null) {
     return committedLayout(
       withoutRetiredActiveItem(
-        {
-          version: 2,
-          items: v2Items,
-          activeItemId:
-            typeof value.activeItemId === "string" ? value.activeItemId : null,
-          systemTabs,
-          customizations: parseTabCustomizations(value.customizations),
-          groups: parseTabGroups(value.groups),
-          activationHistory: Array.isArray(value.activationHistory)
-            ? value.activationHistory.flatMap(parseTabRef)
-            : undefined,
-        },
+        withRetiredSplitSidesCollapsed(
+          {
+            version: 2,
+            items: v2Items,
+            activeItemId:
+              typeof value.activeItemId === "string"
+                ? value.activeItemId
+                : null,
+            systemTabs,
+            customizations: parseTabCustomizations(value.customizations),
+            groups: parseTabGroups(value.groups),
+            activationHistory: Array.isArray(value.activationHistory)
+              ? value.activationHistory.flatMap(parseTabRef)
+              : undefined,
+          },
+          value,
+        ),
         value,
       ),
     );

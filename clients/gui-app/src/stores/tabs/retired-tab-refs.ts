@@ -1,8 +1,12 @@
 import {
   findStripItemForRef,
   flattenStripItemRefs,
+  tabItemId,
   type PersistedTabStripLayout,
+  type SplitSide,
+  type StripItem,
 } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
 
 /**
  * Tab kinds a saved layout can still name although no surface opens them.
@@ -32,6 +36,51 @@ export function withoutRetiredActiveItem(
       .map((ref) => findStripItemForRef(layout, ref))
       .find((item) => item !== null) ?? null;
   return { ...layout, activeItemId: taskItem === null ? null : taskItem.id };
+}
+
+/**
+ * `layout` with every split that had a retired side collapsed: to a tab of
+ * the surviving side, which keeps the split's place and, if the split was
+ * active, the focus; or, when nothing on it survives, to nothing. `raw` is
+ * the payload `layout` was parsed from. A split that never held a retired ref
+ * keeps an empty side it was saved with.
+ */
+export function withRetiredSplitSidesCollapsed(
+  layout: PersistedTabStripLayout,
+  raw: Record<string, unknown>,
+): PersistedTabStripLayout {
+  const rawItems: ReadonlyArray<unknown> = Array.isArray(raw.items)
+    ? raw.items
+    : [];
+  const retiredSplitIds = new Set(
+    rawItems
+      .filter(
+        (item): item is Record<string, unknown> =>
+          isRecord(item) &&
+          item.kind === "split" &&
+          (isRetiredSide(item.left) || isRetiredSide(item.right)),
+      )
+      .map((item) => (typeof item.id === "string" ? item.id : "split")),
+  );
+  if (retiredSplitIds.size === 0) return layout;
+  let activeItemId = layout.activeItemId;
+  const items = layout.items.flatMap((item): ReadonlyArray<StripItem> => {
+    if (item.kind !== "split" || !retiredSplitIds.has(item.id)) return [item];
+    const survivor = survivingRef(item.left) ?? survivingRef(item.right);
+    if (survivor === null) return [];
+    const collapsed: StripItem = {
+      kind: "tab",
+      id: tabItemId(survivor),
+      ref: survivor,
+    };
+    if (activeItemId === item.id) activeItemId = collapsed.id;
+    return [collapsed];
+  });
+  return { ...layout, items, activeItemId };
+}
+
+function survivingRef(side: SplitSide): TabRef | null {
+  return side.kind === "tab" ? side.ref : null;
 }
 
 function rawActiveItemHeldRetiredRef(raw: Record<string, unknown>): boolean {
