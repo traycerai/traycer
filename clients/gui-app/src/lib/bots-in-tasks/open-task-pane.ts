@@ -4,50 +4,116 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  isPublishedChatTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 
 const THREAD_TILE_NAME = "Thread";
 
+/** A task's bot or thread, as a tab is opened for it. */
+export interface TaskChatOpen {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly name: string;
+  /** The chat's owner host, or `null` for a row that names none. */
+  readonly ownerHostId: string | null;
+  readonly ownerUserId: string | null;
+  readonly sessionHostId: string;
+}
+
 /**
  * Open `chatId` as a tab in the task's side pane, creating that pane when
- * the task has none.
- *
- * The id does not have to be a thread: a child agent opens here too. The
- * tile is the live chat bound to the row's owner host, or to the session
- * host when the row has no owner, and the published copy when that owner is
- * known to refuse the epic store. An unreachable owner still opens live:
- * reachability is a mounted read, and the live tile shows the published copy
- * itself for an owner it cannot reach.
+ * the task has none. The id does not have to be a thread: a child agent opens
+ * here too.
  *
  * No-op when the task has no open header tab, or its session is not live.
  * Does not activate a different header tab.
  */
 export function openThread(taskId: string, chatId: string): void {
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(taskId);
-  if (tabId === null) return;
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
   const chats = handle.store.getState().chats.byId;
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
-  const name =
-    chat === undefined || chat.title.length === 0
-      ? THREAD_TILE_NAME
-      : chat.title;
-  const ownerHostId = chat === undefined ? null : chat.hostId;
   openInSidePane(
     taskId,
-    makeChatOpenTileRef({
+    taskChatTileRef({
       taskId,
       chatId,
-      name,
-      ownerHostId,
+      name:
+        chat === undefined || chat.title.length === 0
+          ? THREAD_TILE_NAME
+          : chat.title,
+      ownerHostId: chat === undefined ? null : chat.hostId,
       ownerUserId: chat === undefined ? null : chat.userId,
-      ownerIsUnreachable: false,
-      ownerRefusesStore: readHostRefusesEpicStore(ownerHostId, taskId),
       sessionHostId: handle.hostId,
     }),
   );
+}
+
+/**
+ * Open a thread this client has just created, from the create's own answer.
+ * Its record may not have reached the task yet, and a tab opened from the
+ * task's rows alone would bind to the task's host for life instead of the
+ * bot's.
+ */
+export function openCreatedThread(created: TaskChatOpen): void {
+  openInSidePane(
+    created.taskId,
+    taskChatTileRef({
+      ...created,
+      name: created.name.length === 0 ? THREAD_TILE_NAME : created.name,
+    }),
+  );
+}
+
+/**
+ * The tab a task's bot or thread opens as. A tab already open for the same
+ * chat and owner, live or its published copy, is reused, so one chat never
+ * holds two tabs. Otherwise the live chat, or its published copy when the
+ * owner is known to refuse the task's store. An unreachable owner still opens
+ * live: reachability is a mounted read, and the live tab shows the published
+ * copy itself for an owner it cannot reach.
+ */
+export function taskChatTileRef(input: TaskChatOpen): EpicCanvasTileRef {
+  return (
+    openTabOfChat(input) ??
+    makeChatOpenTileRef({
+      ...input,
+      ownerIsUnreachable: false,
+      ownerRefusesStore: readHostRefusesEpicStore(
+        input.ownerHostId,
+        input.taskId,
+      ),
+    })
+  );
+}
+
+function openTabOfChat(input: TaskChatOpen): EpicCanvasTileRef | null {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.resolveTabIdForEpic(input.taskId);
+  if (tabId === null) return null;
+  const canvas = store.canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const ownerHostId = input.ownerHostId ?? input.sessionHostId;
+  for (const ref of Object.values(canvas.tilesByInstanceId)) {
+    if (ref !== undefined && isTabOfChat(ref, input.chatId, ownerHostId)) {
+      return ref;
+    }
+  }
+  return null;
+}
+
+function isTabOfChat(
+  ref: EpicCanvasTileRef,
+  chatId: string,
+  ownerHostId: string,
+): boolean {
+  if (isPublishedChatTileRef(ref)) {
+    return ref.chatId === chatId && ref.ownerHostId === ownerHostId;
+  }
+  return ref.type === "chat" && ref.id === chatId && ref.hostId === ownerHostId;
 }
 
 /**
@@ -65,6 +131,32 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
   if (tabId === null) return;
   const prepare = (): NestedFocusTarget | null =>
     store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  const navigate = readNestedFocusNavigation();
+  if (navigate === null) {
+    prepare();
+    return;
+  }
+  navigate(taskId, tabId, prepare, "user");
+}
+
+/**
+ * Close the tile `instanceId` of the task's header tab `tabId`, as its tab's
+ * close button does. No-op when that tile is not open there.
+ */
+export function closeTaskTile(
+  taskId: string,
+  tabId: string,
+  instanceId: string,
+): void {
+  const store = useEpicCanvasStore.getState();
+  const canvas = store.canvasByTabId[tabId];
+  if (canvas === undefined) return;
+  const pane = collectPanes(canvas.root).find((candidate) =>
+    candidate.tabInstanceIds.includes(instanceId),
+  );
+  if (pane === undefined) return;
+  const prepare = (): NestedFocusTarget | null =>
+    store.prepareCloseCanvasTabFocusTarget(tabId, pane.id, instanceId);
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();

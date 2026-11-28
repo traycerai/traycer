@@ -150,6 +150,11 @@ import {
   type LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import {
+  introDraftPinsOwner,
+  landIntroDraft,
+  landIntroDraftWithoutChat,
+} from "@/components/task-bots/intro-drafts";
 import type {
   PermissionMode,
   HarnessModelSelection,
@@ -872,6 +877,12 @@ export function useLandingComposerActions(
       // which is the kind of divergence nothing would notice until someone
       // lost a tab.
       const placeLandedEpic = (settlement: DraftSubmissionSettlement): void => {
+        landIntroDraft({
+          draftId: attempt.draftId,
+          epicId,
+          chatId,
+          hostId: activeHostId,
+        });
         if (settlement.kind === "current") {
           placeCreatedDraftEpic({
             draftId: attempt.draftId,
@@ -938,7 +949,9 @@ export function useLandingComposerActions(
           seedRecovery.run = recover;
         },
         owner: args.owner,
-        ownerState: "resolve",
+        ownerState: introDraftPinsOwner(attempt.draftId)
+          ? "settled"
+          : "resolve",
         chat: {
           chatId,
           parentId: null,
@@ -1555,7 +1568,9 @@ export function useLandingComposerActions(
         captureSeedRecovery: () => undefined,
         chat: null,
         owner,
-        ownerState: "resolve",
+        ownerState: introDraftPinsOwner(workspaceContext.draftId)
+          ? "settled"
+          : "resolve",
       })
         .then(
           (response) => {
@@ -1578,6 +1593,11 @@ export function useLandingComposerActions(
               unmarkEpicCreatedThisSession(epicId);
               return;
             }
+            landIntroDraftWithoutChat({
+              draftId: workspaceContext.draftId,
+              epicId,
+              hostId,
+            });
             // This staged selection now belongs to a successfully-created
             // epic. Until this point a retry must see the exact same intent.
             clearConsumedLandingWorktreeIntent(workspaceContext);
@@ -1830,6 +1850,7 @@ export function useLandingComposerActions(
             return;
           }
           markEpicCreatedThisSession(epicId, hostId);
+          landIntroDraftWithoutChat({ draftId: args.draftId, epicId, hostId });
           if (!handed.isCurrent()) return;
           // The task stays on its placement, with its chosen owner. Its team
           // sandbox may serve it only after this personal-host attachment.

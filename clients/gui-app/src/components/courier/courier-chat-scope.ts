@@ -4,6 +4,8 @@ import { createContext, useContext } from "react";
 export interface CourierChatScope {
   readonly taskId: string;
   readonly chatId: string;
+  /** The host the conversation's tab is bound to. */
+  readonly hostId: string | null;
   /** The bot itself in its own chat, or the bot a thread belongs to. */
   readonly botChatId: string;
   readonly botName: string;

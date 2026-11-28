@@ -197,7 +197,7 @@ export function groupTaskList(input: {
     viewerId,
     showEnvironmentHeadings,
   });
-  if (factories.count > 0) categories.push(factories);
+  categories.push(factories);
   categories.push(
     categoryOf({
       kind: "task",

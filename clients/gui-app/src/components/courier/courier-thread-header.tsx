@@ -1,62 +1,79 @@
-import { useEffect, type ReactNode } from "react";
-import { Bell, BellOff, ChevronRight, MessagesSquare } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+  Bell,
+  BellOff,
+  ChevronRight,
+  Eye,
+  MessagesSquare,
+  MoreHorizontal,
+  X,
+} from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import { closeTaskTile, openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import {
+  setCourierDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   isThreadFollowed,
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
 
-const NEW_THREAD_TITLE = "New thread";
 const BOT_NAME_FALLBACK = "Bot";
 
 interface ThreadHeaderFacts {
   readonly botChatId: string;
   readonly botName: string;
+  readonly botHostId: string | null;
   readonly title: string;
+  readonly anchorMessageId: string | null;
   readonly updatedAt: number;
   readonly ownedByViewer: boolean;
 }
 
+/** The thread's tab, which its menu closes. */
+export interface CourierThreadTile {
+  readonly tabId: string;
+  readonly instanceId: string;
+}
+
 /**
- * The line over a thread: its bot, which opens the bot's chat, the thread's
- * title, and whether the person follows it. While the thread is on screen
- * the person has seen it up to its newest change. Nothing for any other chat.
+ * The line over a thread: its bot, which opens the bot's chat, and the
+ * thread's title; once the thread has a first message, whether the person
+ * follows it and its menu. Nothing for any other chat.
  */
 export function CourierThreadHeader(props: {
   readonly taskId: string;
   readonly chatId: string;
-  readonly visible: boolean;
+  /** The host the thread's tab is bound to. */
+  readonly sessionHostId: string;
+  readonly hasMessages: boolean;
+  readonly tile: CourierThreadTile;
 }): ReactNode {
-  const { taskId, chatId, visible } = props;
-  const facts = useEpicStore(useShallow((s) => threadHeaderFacts(s, chatId)));
-  const following = useThreadReadStore((state) =>
-    facts === null
-      ? false
-      : isThreadFollowed(
-          state,
-          { id: chatId, updatedAt: facts.updatedAt },
-          facts.ownedByViewer,
-        ),
+  const { taskId, chatId, sessionHostId } = props;
+  const facts = useEpicStore(
+    useShallow((s) => threadHeaderFacts(s, chatId, sessionHostId)),
   );
-  const setThreadFollowing = useThreadReadStore(
-    (state) => state.setThreadFollowing,
-  );
-  const markThreadSeen = useThreadReadStore((state) => state.markThreadSeen);
-  const updatedAt = facts?.updatedAt ?? null;
-  useEffect(() => {
-    if (!visible || updatedAt === null) return;
-    markThreadSeen(chatId, updatedAt);
-  }, [chatId, markThreadSeen, updatedAt, visible]);
+  const anchorText = useThreadAnchorText({
+    taskId,
+    botChatId: facts?.botChatId ?? chatId,
+    botHostId: facts?.botHostId ?? null,
+    anchorMessageId: facts?.anchorMessageId ?? null,
+  });
   if (facts === null) return null;
-  const followLabel = following
-    ? "Following this thread"
-    : "Follow this thread";
   return (
     <div
       data-testid="courier-thread-header"
@@ -83,52 +100,131 @@ export function CourierThreadHeader(props: {
         aria-hidden
       />
       <b className="min-w-0 flex-1 truncate font-semibold text-foreground">
-        {facts.title.length === 0 ? NEW_THREAD_TITLE : facts.title}
+        {threadDisplayTitle(facts.title, anchorText)}
       </b>
+      {props.hasMessages ? (
+        <>
+          <ThreadFollowToggle chatId={chatId} facts={facts} />
+          <ThreadMenu taskId={taskId} chatId={chatId} tile={props.tile} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function ThreadFollowToggle(props: {
+  readonly chatId: string;
+  readonly facts: ThreadHeaderFacts;
+}): ReactNode {
+  const { chatId, facts } = props;
+  const following = useThreadReadStore((state) =>
+    isThreadFollowed(
+      state,
+      { id: chatId, updatedAt: facts.updatedAt },
+      facts.ownedByViewer,
+    ),
+  );
+  const setThreadFollowing = useThreadReadStore(
+    (state) => state.setThreadFollowing,
+  );
+  const followLabel = following
+    ? "Following this thread"
+    : "Follow this thread";
+  return (
+    <TooltipWrapper
+      label={followLabel}
+      side="bottom"
+      sideOffset={undefined}
+      align="end"
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={followLabel}
+        aria-pressed={following}
+        data-testid="courier-thread-follow"
+        onClick={() => {
+          setThreadFollowing(chatId, !following);
+        }}
+      >
+        {following ? (
+          <Bell className="size-4" aria-hidden />
+        ) : (
+          <BellOff className="size-4" aria-hidden />
+        )}
+      </Button>
+    </TooltipWrapper>
+  );
+}
+
+function ThreadMenu(props: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly tile: CourierThreadTile;
+}): ReactNode {
+  const { taskId, chatId, tile } = props;
+  const detailed = useCourierDetailedView(chatId);
+  return (
+    <DropdownMenu>
       <TooltipWrapper
-        label={followLabel}
+        label="More"
         side="bottom"
         sideOffset={undefined}
         align="end"
       >
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={followLabel}
-          aria-pressed={following}
-          data-testid="courier-thread-follow"
-          onClick={() => {
-            setThreadFollowing(chatId, !following);
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="More"
+            data-testid="courier-thread-more"
+          >
+            <MoreHorizontal className="size-4" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          onSelect={() => {
+            setCourierDetailedView(chatId, !detailed);
           }}
         >
-          {following ? (
-            <Bell className="size-4" aria-hidden />
-          ) : (
-            <BellOff className="size-4" aria-hidden />
-          )}
-        </Button>
-      </TooltipWrapper>
-    </div>
+          <Eye aria-hidden />
+          {detailed ? "Leave detailed view" : "Detailed view"}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            closeTaskTile(taskId, tile.tabId, tile.instanceId);
+          }}
+        >
+          <X aria-hidden />
+          Close this thread
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 function threadHeaderFacts(
   s: OpenEpicState,
   chatId: string,
+  sessionHostId: string,
 ): ThreadHeaderFacts | null {
   const chats = s.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return null;
   const chat = chats[chatId];
   const botChatId = chat.threadOf;
   if (botChatId === undefined) return null;
-  const botTitle = Object.hasOwn(chats, botChatId)
-    ? chats[botChatId].title
-    : "";
+  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
   return {
     botChatId,
-    botName: botTitle.length === 0 ? BOT_NAME_FALLBACK : botTitle,
+    botName:
+      bot === null || bot.title.length === 0 ? BOT_NAME_FALLBACK : bot.title,
+    botHostId: bot?.hostId ?? sessionHostId,
     title: chat.title,
+    anchorMessageId: chat.anchorMessageId ?? null,
     updatedAt: chat.updatedAt,
     ownedByViewer: chat.ownedByViewer,
   };

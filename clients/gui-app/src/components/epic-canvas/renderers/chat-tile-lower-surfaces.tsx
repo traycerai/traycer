@@ -64,7 +64,7 @@ import {
 import { courierAsksSimply } from "@/components/courier/courier-question-shape";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
-import { submitWithCourierReply } from "@/components/courier/courier-reply-send";
+import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import { openThread } from "@/lib/bots-in-tasks";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
@@ -1215,11 +1215,16 @@ function LiveChatComposer(props: {
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const sendGate = composerSendGate(model);
   const chatId = model.composer.nodeId;
-  const submitMessage = model.composer.onSubmitMessage;
-  const onSubmitMessage = useMemo(
-    () => submitWithCourierReply(chatId, submitMessage),
-    [chatId, submitMessage],
+  const editingQueuedMessage = model.queue.editingItem !== null;
+  const replyKey = useMemo(
+    () => ({ hostId: tabHostId, chatId }),
+    [chatId, tabHostId],
   );
+  const onSubmitMessage = useCourierComposerSubmit({
+    replyKey,
+    editingQueuedMessage,
+    submit: model.composer.onSubmitMessage,
+  });
   return (
     <ChatComposer
       key={model.queue.editingItem?.queueItemId}
@@ -1277,7 +1282,9 @@ function LiveChatComposer(props: {
           </div>
           <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
           <ChatComposerOpencodeLineHeld />
-          <CourierReplyBar chatId={chatId} />
+          {editingQueuedMessage ? null : (
+            <CourierReplyBar replyKey={replyKey} />
+          )}
         </>
       }
       suggestedPrompt={model.composer.suggestedPrompt}

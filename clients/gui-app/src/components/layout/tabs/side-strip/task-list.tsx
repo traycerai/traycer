@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
-import { useNavigate } from "@tanstack/react-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
@@ -17,11 +16,16 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import {
+  useIntroDraftListModel,
+  useNewConversationTargets,
+} from "@/components/task-bots/intro-draft-list";
+import { IntroDraftRows } from "@/components/task-bots/intro-draft-rows";
+import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { Button } from "@/components/ui/button";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
@@ -83,7 +87,6 @@ const EMPTY_DIRECTORY: readonly [] = [];
  * which activates the task and leaves the previous canvas mounted.
  */
 export function TaskList(): ReactNode {
-  const navigate = useNavigate();
   const tasksQuery = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
   });
@@ -148,7 +151,7 @@ export function TaskList(): ReactNode {
       }),
     [freshItems, hiddenIds, tasksQuery.currentUserId, visibleTasks],
   );
-  const model = useMemo(
+  const groupedModel = useMemo(
     () =>
       groupTaskList({
         rows,
@@ -159,6 +162,17 @@ export function TaskList(): ReactNode {
       }),
     [activeEpicId, environments, rows, tasksQuery.currentUserId, tickedIds],
   );
+  const model = useIntroDraftListModel({
+    model: groupedModel,
+    environments,
+    tickedIds,
+  });
+  const newTargets = useNewConversationTargets({
+    rows,
+    environments,
+    tickedIds,
+    listHostId: tasksQuery.hostId,
+  });
   const historyById = useMemo(() => {
     const map = new Map<string, HistoryItem>();
     for (const item of historyItems) map.set(item.epicId, item);
@@ -194,9 +208,6 @@ export function TaskList(): ReactNode {
     [activeTabId, headerTabs, recentTabIdByEpic],
   );
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
-  const onNewTask = useCallback(() => {
-    navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
-  }, [navigate]);
   const onOpen = useCallback(
     (row: TaskListGroupInput) => {
       const item = historyById.get(row.id);
@@ -241,7 +252,7 @@ export function TaskList(): ReactNode {
                   !foldedFor(category.kind),
                 );
             }}
-            onNew={category.kind === "factory" ? openNewFactory : onNewTask}
+            onNew={newControlFor(category.kind, newTargets.makeFactoryOffered)}
             onOpen={onOpen}
             onTogglePanel={activeTabId === null ? null : onTogglePanel}
             onClose={(tab) => {
@@ -259,8 +270,18 @@ export function TaskList(): ReactNode {
         />
       </div>
       {closeFlow.unsyncedDialog}
+      <NewConversationActionsHost targets={newTargets} />
     </div>
   );
+}
+
+/** A category's plus: none for Factories when the list's host cannot make one. */
+function newControlFor(
+  kind: TaskListCategory["kind"],
+  factoryOffered: boolean,
+): (() => void) | null {
+  if (kind === "task") return startNewTask;
+  return factoryOffered ? openNewFactory : null;
 }
 
 function TaskListCategoryBlock(props: {
@@ -274,7 +295,7 @@ function TaskListCategoryBlock(props: {
   readonly listHostId: string | null;
   readonly panelExpanded: boolean;
   readonly onToggleFold: () => void;
-  readonly onNew: () => void;
+  readonly onNew: (() => void) | null;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (tab: HeaderTab) => void;
@@ -312,14 +333,16 @@ function TaskListCategoryBlock(props: {
           </span>
           <TaskListFoldMark needsYou={needsYou} working={working} />
         </button>
-        <button
-          type="button"
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-          aria-label={newLabel}
-          onClick={props.onNew}
-        >
-          <Plus className="size-3.5" aria-hidden />
-        </button>
+        {props.onNew === null ? null : (
+          <button
+            type="button"
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            aria-label={newLabel}
+            onClick={props.onNew}
+          >
+            <Plus className="size-3.5" aria-hidden />
+          </button>
+        )}
       </div>
       {props.folded ? (
         <FoldedSelection
@@ -412,6 +435,7 @@ function TaskListSectionBlock(props: {
           <span className="truncate">{props.section.heading}</span>
         </div>
       )}
+      <IntroDraftRows sectionKey={props.section.key} at="start" />
       {props.section.rows.map((row) => (
         <Row
           key={row.id}
@@ -427,6 +451,7 @@ function TaskListSectionBlock(props: {
           onClose={props.onClose}
         />
       ))}
+      <IntroDraftRows sectionKey={props.section.key} at="end" />
     </div>
   );
 }

@@ -30,8 +30,8 @@ function reportCopyError(): void {
 
 /**
  * The actions on a bot's bubble, over its top right while the bubble is
- * hovered or holds focus: reply with a quote, open a thread from it, and
- * copy its text.
+ * hovered or holds focus, as a click or tap on it gives it: reply with a
+ * quote, open a thread from it, and copy its text.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
@@ -46,15 +46,15 @@ export function CourierBubbleActions(props: {
   return (
     <div
       data-testid="courier-bubble-actions"
-      className="pointer-events-none absolute -top-3.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100"
+      className="pointer-events-none absolute -top-3.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100"
     >
       <BubbleActionButton
         label="Reply"
         onClick={() => {
-          setCourierReply(scope.chatId, {
-            author: scope.botName,
-            text: anchor.text,
-          });
+          setCourierReply(
+            { hostId: scope.hostId, chatId: scope.chatId },
+            { author: scope.botName, text: anchor.text },
+          );
         }}
       >
         <Reply className="size-3.5" aria-hidden />

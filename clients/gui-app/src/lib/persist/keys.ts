@@ -577,8 +577,8 @@ export const PERSIST_STORES = [
     leaf: "bot-search-recents",
     kind: "static",
   },
-  // Per device, per thread chat: whether the person follows it and when they
-  // last saw it (`thread-read-store.ts`). A chat id is unique across hosts.
+  // Per device, per signed-in person, per thread chat: whether the person
+  // follows it and when they last saw it (`thread-read-store.ts`).
   {
     camelName: "taskThreadReads",
     leaf: "task-thread-reads",

@@ -17,6 +17,9 @@ export function useCourierThreadMarks(): CourierThreadMarks | null {
   return useContext(CourierThreadContext);
 }
 
+/** The bot chat a conversation transcript belongs to, or `null` outside one. */
+export const CourierChatIdContext = createContext<string | null>(null);
+
 /** The pull requests this chat opened, each under the bot turn that opened it. */
 export interface CourierPullRequestCards {
   /** By the message id of the row whose last item carries the cards. */

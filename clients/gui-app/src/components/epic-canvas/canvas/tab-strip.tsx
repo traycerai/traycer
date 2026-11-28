@@ -85,6 +85,7 @@ import {
   isGitDiffTileRef,
   isManagedCommandOutputTileRef,
   isOpenableEpicNodeKind,
+  isPublishedChatTileRef,
   isRecordBackedEpicNodeKind,
 } from "@/stores/epics/canvas/types";
 import { isEpicNodeTileRef } from "@/stores/epics/canvas/tile-schema";
@@ -584,6 +585,11 @@ function TabItemIcon(props: {
 }): ReactNode {
   if (props.taskPane && props.tab.type === "chat") {
     return <TaskChatTabMascot chatId={props.tab.id} />;
+  }
+  // A bot's or thread's published copy is still that chat: it carries its
+  // read-only mark in the body, not in place of the bot's face.
+  if (props.taskPane && isPublishedChatTileRef(props.tab)) {
+    return <TaskChatTabMascot chatId={props.tab.chatId} />;
   }
   return (
     <TabIcon

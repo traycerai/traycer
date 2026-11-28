@@ -159,6 +159,12 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
+import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
+import {
+  introDraftPinsOwner,
+  useIntroDraftOwner,
+  useIntroDraftRefusal,
+} from "@/components/task-bots/intro-drafts";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
@@ -242,8 +248,11 @@ export function LandingComposer(props: LandingComposerProps) {
   const composerFollowsEffective = placement.followsEffective;
   const hostLabelFromDirectory = placement.hostLabelFor;
   const resolvedHostId = placementTarget.resolvedHostId;
-  // Who the task belongs to, read at submit.
-  const owner = useLandingOwner(resolvedHostId);
+  // Who the task belongs to, read at submit. A draft started from the task
+  // list belongs to the environment it was started under.
+  const placementOwner = useLandingOwner(resolvedHostId);
+  const owner = useIntroDraftOwner(props.draftId, placementOwner);
+  const introRefusal = useIntroDraftRefusal(props.draftId, placementOwner);
   const hostClient = placementTarget.client;
   // A harness a team sandbox does not offer is refused at submit and at a
   // terminal launch.
@@ -1031,7 +1040,10 @@ export function LandingComposer(props: LandingComposerProps) {
       // before anything is created or woken; the draft and the chip stay.
       const run = async (): Promise<boolean> => {
         try {
-          const ownerResolution = actions.resolveOwnerForCreate(owner);
+          // A draft opened for an environment keeps that environment's owner.
+          const ownerResolution = introDraftPinsOwner(draftId)
+            ? owner
+            : actions.resolveOwnerForCreate(owner);
           const resolvedOwner =
             ownerResolution instanceof Promise
               ? await ownerResolution
@@ -1104,6 +1116,10 @@ export function LandingComposer(props: LandingComposerProps) {
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit) return false;
+    if (introRefusal !== null) {
+      raiseHostNotice({ kind: "refused", message: introRefusal, action: null });
+      return false;
+    }
     // A staged sandbox takes the send: the task
     // opens at once and the message waits in it, behind the setup line,
     // until the agent the person picked is ready on the sandbox. It runs
@@ -1162,6 +1178,7 @@ export function LandingComposer(props: LandingComposerProps) {
     actions,
     canSubmit,
     draftId,
+    introRefusal,
     owner,
     pickerStore,
     composerSurfaceKey,
@@ -1173,6 +1190,12 @@ export function LandingComposer(props: LandingComposerProps) {
     teamSandboxHarnessBlockedFor,
     toolbarStore,
   ]);
+  useIntroChoiceSubmit({
+    key: props.draftId,
+    editorRef,
+    canSubmit,
+    submit: handleSubmit,
+  });
   // Whether the terminal agent's create went out: false on a refusal, which
   // says why inline, and on a hold, which creates nothing.
   const dispatchStartTerminal = useCallback(

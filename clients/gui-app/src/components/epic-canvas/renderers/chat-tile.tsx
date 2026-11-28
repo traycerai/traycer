@@ -5,12 +5,14 @@ import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
+  CourierJudgingApprovalsContext,
   CourierSkinContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import {
   useCourierChatSkin,
-  useMarkCourierBotSeen,
+  courierHasMessages,
+  useMarkCourierChatSeen,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
@@ -420,7 +422,10 @@ import {
 } from "./chat-tile-lower-surfaces";
 import { FallbackRetryRow } from "@/components/chat/fallback/fallback-retry-row";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
-import { composerHasBlockingApprovals } from "./chat-approval-visibility";
+import {
+  approvalAwaitingJudge,
+  composerHasBlockingApprovals,
+} from "./chat-approval-visibility";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import {
   chatTileUiReducer,
@@ -1374,7 +1379,19 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightGeneration,
   );
   const courierSkin = useCourierChatSkin(view.node.id);
-  useMarkCourierBotSeen(view.node.id, view.surfaceVisible);
+  const threadTile = useMemo(
+    () => ({ tabId: view.viewTabId, instanceId: view.node.instanceId }),
+    [view.node.instanceId, view.viewTabId],
+  );
+  useMarkCourierChatSeen({
+    chatId: view.node.id,
+    visible: view.surfaceVisible,
+    snapshotLoaded: view.snapshotLoaded,
+    failed: view.fatalClose !== null,
+    isLiveSession: props.isLiveSession,
+    messages: view.messages,
+    transcriptWindow: view.transcriptWindow,
+  });
   // Viewport → hydration bridge: `ChatMessages` computes which ordinals the
   // reader is looking at; the session store turns that into range requests.
   // Keyed on the handle so a reconnected store keeps receiving reports.
@@ -1399,6 +1416,18 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const queuePauseReasonSupport = useStore(
     viewHandle.store,
     (s) => s.queuePauseReasonProtocolSupported,
+  );
+  const judgingApprovalIdList = useStore(
+    viewHandle.store,
+    useShallow((s) =>
+      s.pendingApprovals
+        .filter(approvalAwaitingJudge)
+        .map((approval) => approval.approvalId),
+    ),
+  );
+  const judgingApprovalIds = useMemo(
+    () => new Set(judgingApprovalIdList),
+    [judgingApprovalIdList],
   );
   const hostId = useTabHostId();
   // Chat image byte reads are scoped here, once per tile, rather than per
@@ -2047,7 +2076,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               <CourierThreadHeader
                 taskId={view.currentEpicId}
                 chatId={view.node.id}
-                visible={view.surfaceVisible}
+                sessionHostId={hostId}
+                hasMessages={courierHasMessages(
+                  view.messages,
+                  view.transcriptWindow,
+                )}
+                tile={threadTile}
               />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                * transcript root relies on `flex-1` from ITS immediate parent to
@@ -2065,45 +2099,51 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   <TranscriptQueuePauseReasonSupportContext
                     value={queuePauseReasonSupport}
                   >
-                    <ChatSessionMessagesSurface
-                      snapshotLoaded={view.snapshotLoaded}
-                      thinkingTokensSource={view.handle.store}
-                      connectionStatus={view.connectionStatus}
-                      fatalClose={view.fatalClose}
-                      preSnapshotRetries={view.preSnapshotRetries}
-                      preSnapshotReloadStartedAt={
-                        view.preSnapshotReloadStartedAt
-                      }
-                      onRetry={view.onChatRetryFromUser}
-                      preContent={view.preContent}
-                      restoreContext={view.restoreContext}
-                      node={view.node}
-                      taskTitle={view.taskTitle}
-                      epicId={view.currentEpicId}
-                      viewTabId={view.viewTabId}
-                      tabHostId={view.tabHostId}
-                      workspaceRoots={view.linkResolutionRoots}
-                      messages={view.messages}
-                      activeTurnId={view.activeTurnId}
-                      transcriptWindow={view.transcriptWindow}
-                      onVisibleOrdinalRangeChange={onVisibleOrdinalRangeChange}
-                      onFindReadOrdinalChange={onFindReadOrdinalChange}
-                      baselineEpoch={view.transcriptBaselineEpoch}
-                      hydrationSequence={view.transcriptHydrationSequence}
-                      coldRewrittenMessageIds={view.coldRewrittenMessageIds}
-                      backgroundItems={view.lower.backgroundItems}
-                      scrollRequest={backgroundScrollRequest}
-                      onScrollRequestSettled={onScrollRequestSettled}
-                      surfaceVisible={view.surfaceVisible}
-                      systemOverlayActive={systemOverlayActive}
-                      getMessageActions={view.getMessageActions}
-                      nextStepActions={view.nextStepActions}
-                      planActions={view.planActions}
-                      composerOverlayHeight={
-                        lowerSurfacesElement === null ? 0 : lowerSurfacesHeight
-                      }
-                      subagentDrillIn={subagentDrillIn}
-                    />
+                    <CourierJudgingApprovalsContext value={judgingApprovalIds}>
+                      <ChatSessionMessagesSurface
+                        snapshotLoaded={view.snapshotLoaded}
+                        thinkingTokensSource={view.handle.store}
+                        connectionStatus={view.connectionStatus}
+                        fatalClose={view.fatalClose}
+                        preSnapshotRetries={view.preSnapshotRetries}
+                        preSnapshotReloadStartedAt={
+                          view.preSnapshotReloadStartedAt
+                        }
+                        onRetry={view.onChatRetryFromUser}
+                        preContent={view.preContent}
+                        restoreContext={view.restoreContext}
+                        node={view.node}
+                        taskTitle={view.taskTitle}
+                        epicId={view.currentEpicId}
+                        viewTabId={view.viewTabId}
+                        tabHostId={view.tabHostId}
+                        workspaceRoots={view.linkResolutionRoots}
+                        messages={view.messages}
+                        activeTurnId={view.activeTurnId}
+                        transcriptWindow={view.transcriptWindow}
+                        onVisibleOrdinalRangeChange={
+                          onVisibleOrdinalRangeChange
+                        }
+                        onFindReadOrdinalChange={onFindReadOrdinalChange}
+                        baselineEpoch={view.transcriptBaselineEpoch}
+                        hydrationSequence={view.transcriptHydrationSequence}
+                        coldRewrittenMessageIds={view.coldRewrittenMessageIds}
+                        backgroundItems={view.lower.backgroundItems}
+                        scrollRequest={backgroundScrollRequest}
+                        onScrollRequestSettled={onScrollRequestSettled}
+                        surfaceVisible={view.surfaceVisible}
+                        systemOverlayActive={systemOverlayActive}
+                        getMessageActions={view.getMessageActions}
+                        nextStepActions={view.nextStepActions}
+                        planActions={view.planActions}
+                        composerOverlayHeight={
+                          lowerSurfacesElement === null
+                            ? 0
+                            : lowerSurfacesHeight
+                        }
+                        subagentDrillIn={subagentDrillIn}
+                      />
+                    </CourierJudgingApprovalsContext>
                   </TranscriptQueuePauseReasonSupportContext>
                   {/*
                    * SurfaceActivityProvider narrows catalog/provider query subscriptions
@@ -5163,7 +5203,9 @@ export function ChatSessionMessagesSurface(
                     taskId={props.epicId}
                     chatId={props.node.id}
                     sessionHostId={props.tabHostId}
+                    loaded={props.fatalClose === null}
                     messages={props.messages}
+                    transcriptWindow={props.transcriptWindow}
                   >
                     {messagesView}
                   </CourierConversationScope>

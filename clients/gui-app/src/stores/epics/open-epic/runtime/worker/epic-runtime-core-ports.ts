@@ -23,6 +23,10 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  createChatThreadSchema,
+  type CreateChatThread,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type {
@@ -206,7 +210,28 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
   // the registry drops that registration itself. Anything else is a foreign
   // payload rather than an absent one.
   if (ownerUserId !== null && typeof ownerUserId !== "string") return null;
-  return { chatId, hostId, parentChatId, title, ownerUserId };
+  const thread = readPendingThread(Reflect.get(value, "thread"));
+  if (thread === null) return null;
+  return {
+    chatId,
+    hostId,
+    parentChatId,
+    title,
+    ownerUserId,
+    ...(thread === undefined ? {} : { thread }),
+  };
+}
+
+/**
+ * A pending creation's thread: absent for every chat but a thread, and a
+ * malformed one (`null`) drops the payload like any other foreign field.
+ */
+function readPendingThread(
+  value: unknown,
+): CreateChatThread | undefined | null {
+  if (value === undefined) return undefined;
+  const parsed = createChatThreadSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /**

@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/context-menu";
 import { HoverCard } from "@/components/ui/hover-card";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
+import { useMakeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
@@ -31,6 +33,7 @@ export function TaskListRow(props: {
   readonly card: ReactNode;
 }): ReactNode {
   const mark = rowMark(props.needsYouCount, props.workingCount);
+  const makeFactory = useMakeTaskAFactoryAction(props.row);
   const body = (
     <div
       data-testid="task-list-row"
@@ -46,6 +49,9 @@ export function TaskListRow(props: {
         className="flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         onClick={props.onOpen}
       >
+        {props.row.kind === "factory" ? (
+          <FactoryBadge color={props.row.badgeColor} className={undefined} />
+        ) : null}
         <span className={cn(SIDE_TAB_TITLE_CLASS, "min-w-0 flex-1 truncate")}>
           {props.row.title}
         </span>
@@ -73,7 +79,7 @@ export function TaskListRow(props: {
       ) : null}
     </div>
   );
-  if (props.onClose === null) {
+  if (props.onClose === null && makeFactory === null) {
     return <TaskRowHoverCard trigger={body} card={props.card} />;
   }
   return (
@@ -83,7 +89,14 @@ export function TaskListRow(props: {
         card={props.card}
       />
       <ContextMenuContent>
-        <ContextMenuItem onSelect={props.onClose}>Close</ContextMenuItem>
+        {makeFactory === null ? null : (
+          <ContextMenuItem onSelect={makeFactory}>
+            Make this task a factory
+          </ContextMenuItem>
+        )}
+        {props.onClose === null ? null : (
+          <ContextMenuItem onSelect={props.onClose}>Close</ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

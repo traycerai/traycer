@@ -3,6 +3,8 @@ import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide"
 import { useRouterState } from "@tanstack/react-router";
 import { v4 as uuidv4 } from "uuid";
 import { HomeHero } from "@/components/home/home-hero";
+import { IntroDraftHero } from "@/components/task-bots/intro-conversation";
+import { useIntroDraft } from "@/components/task-bots/intro-drafts";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
@@ -46,7 +48,12 @@ export function LandingDraftSurface() {
     (state) => state.showRecentHistory,
   );
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
-  const layout = startPageLayout(showGreeting, showRecentHistory);
+  // A new task or factory from the task list opens on the bot's greeting,
+  // whatever the Start Page settings, with nothing listed under it.
+  const intro = useIntroDraft(draftId);
+  const heroShown = showGreeting || intro !== null;
+  const listShown = showRecentHistory && intro === null;
+  const layout = startPageLayout(heroShown, listShown);
 
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
@@ -183,11 +190,15 @@ export function LandingDraftSurface() {
         <section
           className={cn(
             "relative mx-auto flex w-full max-w-3xl items-end justify-center px-6 pb-10 pt-3 max-md:px-4 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0",
-            !showGreeting && "invisible",
+            !heroShown && "invisible",
             layout.hero,
           )}
         >
-          <HomeHero workspaceFolders={workspaceFolders} />
+          {intro === null ? (
+            <HomeHero workspaceFolders={workspaceFolders} />
+          ) : (
+            <IntroDraftHero intro={intro} />
+          )}
         </section>
 
         {/* Composer and Current tasks share this row, so adding a folder grows
@@ -217,7 +228,7 @@ export function LandingDraftSurface() {
             workspaceFolders={workspaceFolders}
           />
 
-          {showRecentHistory && isMobile ? (
+          {listShown && isMobile ? (
             /* Recent tasks live in the hamburger drawer at this width, which is
                not discoverable from a landing page that is otherwise empty
                below the composer. `mt-auto` drops this into that dead space at
@@ -236,7 +247,7 @@ export function LandingDraftSurface() {
               View history
             </button>
           ) : null}
-          {showRecentHistory && !isMobile ? (
+          {listShown && !isMobile ? (
             <div className="flex min-h-0 flex-1 flex-col pb-6">
               {!systemModalOpen && activity.visible ? (
                 <CurrentTasksSection />

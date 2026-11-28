@@ -1,4 +1,8 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  assistantRowTurnKey,
+  chatTranscriptEventRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatMessage,
   InterviewSegment,
@@ -10,6 +14,12 @@ import type {
 export interface CourierTranscriptInput {
   /** The rendered rows the transcript would otherwise draw. */
   readonly messages: ReadonlyArray<ChatMessage>;
+  /**
+   * The approvals an automatic judge is still deciding, by approval id (an
+   * approval segment's id). Not the person's to answer, so the bot is still
+   * working, not waiting on them.
+   */
+  readonly judgingApprovalIds: ReadonlySet<string>;
 }
 
 /**
@@ -23,9 +33,9 @@ export interface CourierTranscriptInput {
  * - in a settled turn with no such send, the turn's last plain text, so a
  *   chat whose agent never addressed the person still reads as a
  *   conversation;
- * - in a turn waiting on the person, the last plain text before what it
- *   waits on, when nothing since the person last answered it was a send to
- *   them;
+ * - before each question or approval the person sees, waiting or settled,
+ *   the last plain text since the one before it, when nothing in between was
+ *   a send to them: the bot's reason stays with the card and the answer;
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
  *   under their own ids;
@@ -37,13 +47,13 @@ export interface CourierTranscriptInput {
  *   text segment under its own id that {@link isCourierPersonSegment} names
  *   as the person's;
  * - the running turn's row, even when nothing else on it is kept, because it
- *   carries the working indicator; a turn waiting on an open question or an
- *   approval is drawn as not running, so it carries none.
+ *   carries the working indicator; a turn waiting on the person's answer to
+ *   a question or an approval is drawn as not running, so it carries none.
  *
  * Dropped: everything else, including reasoning, every other plain text,
  * subagent cards, every other tool call, a question or an approval still
- * open, messages other agents sent this chat, and an assistant row left
- * with nothing. A dropped row is simply absent from the result, which the
+ * open, an approval still with the judge, messages other agents sent this
+ * chat, and an assistant row left with nothing. A dropped row is simply absent from the result, which the
  * list's withheld-row rule turns into an empty ordinal, so window and ordinal
  * hydration do not move. A kept row is the source row itself when nothing on
  * it changed, and otherwise a copy carrying the same id and segment ids, so
@@ -56,13 +66,18 @@ export type CourierTranscriptProjection = (
 export const projectCourierTranscript: CourierTranscriptProjection = (
   input,
 ) => {
-  const fallbackByTurn = fallbackTextIdsByTurn(input.messages);
+  const judging = input.judgingApprovalIds;
+  const keptByTurn = keptTextsByTurn(input.messages, judging);
   const projected: ChatMessage[] = [];
   for (const row of input.messages) {
-    const fallbackTextId = fallbackByTurn.get(turnKeyOf(row)) ?? null;
+    const kept = keptByTurn.get(turnKeyOf(row)) ?? NO_KEPT_TEXTS;
+    const decisionKey = rowDecisionKey(row, kept, judging);
     let entry = projectedRows.get(row);
-    if (entry === undefined || entry.fallbackTextId !== fallbackTextId) {
-      entry = { row: projectRow(row, fallbackTextId), fallbackTextId };
+    if (entry === undefined || entry.decisionKey !== decisionKey) {
+      entry = {
+        row: projectRow(row, { keptTextIds: kept.ids, judging }),
+        decisionKey,
+      };
       projectedRows.set(row, entry);
     }
     if (entry.row !== null) projected.push(entry.row);
@@ -70,30 +85,59 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   return projected;
 };
 
+/** The plain texts a turn keeps, with a key that changes when they do. */
+interface KeptTexts {
+  readonly ids: ReadonlySet<string>;
+  readonly key: string;
+}
+
+const NO_KEPT_TEXTS: KeptTexts = { ids: new Set(), key: "" };
+
+/** What a row's projection reads beyond the row itself. */
+interface RowDecision {
+  readonly keptTextIds: ReadonlySet<string>;
+  readonly judging: ReadonlySet<string>;
+}
+
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
- * renders. A row's projection reads that row and its turn's fallback text, so
- * it is decided once per pair. A streamed token then re-projects only the row
- * it changed, and every other kept row keeps the identity the list compares.
+ * renders. A row's projection reads that row, the texts its turn keeps and
+ * which of its approvals the judge holds, so it is decided once per row and
+ * decision. A streamed token then re-projects only the row it changed, and
+ * every other kept row keeps the identity the list compares.
  */
 interface ProjectedRowEntry {
   readonly row: ChatMessage | null;
-  readonly fallbackTextId: string | null;
+  readonly decisionKey: string;
 }
 const projectedRows = new WeakMap<ChatMessage, ProjectedRowEntry>();
 
-/**
- * A steer splits one turn into several assistant rows that share its
- * `turnId`, so the turn is what has a send to the person or a last text.
- */
-function turnKeyOf(row: ChatMessage): string {
-  return row.turnId ?? row.id;
+function rowDecisionKey(
+  row: ChatMessage,
+  kept: KeptTexts,
+  judging: ReadonlySet<string>,
+): string {
+  if (judging.size === 0 || row.role !== "assistant") return kept.key;
+  const held = row.segments
+    .filter((segment) => segment.kind === "approval" && judging.has(segment.id))
+    .map((segment) => segment.id);
+  return held.length === 0 ? kept.key : JSON.stringify([kept.key, held]);
 }
 
-/** Each assistant turn's fallback text, by {@link turnKeyOf}. */
-function fallbackTextIdsByTurn(
+/**
+ * A steer splits one turn into several assistant rows, so the turn is what
+ * has a send to the person or a last text. Its rows share a `turnId`, or,
+ * where history recorded none, the turn key in their row ids.
+ */
+function turnKeyOf(row: ChatMessage): string {
+  return row.turnId ?? assistantRowTurnKey(row.id) ?? row.id;
+}
+
+/** The plain texts each assistant turn keeps, by {@link turnKeyOf}. */
+function keptTextsByTurn(
   messages: ReadonlyArray<ChatMessage>,
-): ReadonlyMap<string, string | null> {
+  judging: ReadonlySet<string>,
+): ReadonlyMap<string, KeptTexts> {
   const turns = new Map<string, ChatMessage[]>();
   for (const row of messages) {
     if (row.role !== "assistant") continue;
@@ -102,9 +146,17 @@ function fallbackTextIdsByTurn(
     if (rows === undefined) turns.set(key, [row]);
     else rows.push(row);
   }
-  const fallback = new Map<string, string | null>();
-  for (const [key, rows] of turns) fallback.set(key, fallbackTextIdOf(rows));
-  return fallback;
+  const kept = new Map<string, KeptTexts>();
+  for (const [key, rows] of turns) {
+    const ids = keptTextIdsOf(rows, judging);
+    kept.set(
+      key,
+      ids.length === 0
+        ? NO_KEPT_TEXTS
+        : { ids: new Set(ids), key: ids.join("\n") },
+    );
+  }
+  return kept;
 }
 
 /** Top-level only: a subagent's send never reaches the person. */
@@ -127,14 +179,18 @@ function finishedCleanly(segment: ToolSegment): boolean {
 
 function projectRow(
   row: ChatMessage,
-  fallbackTextId: string | null,
+  decision: RowDecision,
 ): ChatMessage | null {
   if (row.role === "user") return row.agentSenderInfo === null ? row : null;
   if (row.role !== "assistant") return null;
   const segments = row.segments.flatMap((segment) =>
-    projectSegment(segment, row, fallbackTextId),
+    projectSegment(segment, row, decision.keptTextIds),
   );
-  const runState = row.segments.some(isOpenRequest) ? null : row.runState;
+  const runState = row.segments.some((segment) =>
+    waitsOnPerson(segment, decision.judging),
+  )
+    ? null
+    : row.runState;
   if (segments.length === 0 && runState === null) return null;
   const unchanged =
     runState === row.runState &&
@@ -144,41 +200,61 @@ function projectRow(
 }
 
 /**
- * The text that speaks for a turn: its last plain text across all its rows,
- * once the turn has settled with no clean send to the person. A turn waiting
- * on the person speaks too, with the last plain text before what it waits on,
- * so the card comes with the bot's reason for it. A turn still working has
- * none, so its working notes never flash up as a reply that a later send
- * replaces.
+ * The texts that speak for a turn, in order:
+ *
+ * - before each question or approval the person sees, the bot's reason for
+ *   it: the last plain text since the request before it, unless the turn
+ *   sent the person a message in between, which already says why. It stays
+ *   once the person has answered, so the settled card and the answer keep
+ *   their context;
+ * - once the turn has settled with no clean send to the person, its last
+ *   plain text across all its rows.
+ *
+ * A turn still working has no last text, so its working notes never flash up
+ * as a reply that a later send replaces. An approval still with the judge is
+ * not a request to the person and is passed over.
  */
-function fallbackTextIdOf(rows: ReadonlyArray<ChatMessage>): string | null {
+function keptTextIdsOf(
+  rows: ReadonlyArray<ChatMessage>,
+  judging: ReadonlySet<string>,
+): ReadonlyArray<string> {
   const segments = rows.flatMap((row) => row.segments);
-  const openAt = segments.findIndex(isOpenRequest);
-  if (openAt !== -1) return pausedTextId(segments.slice(0, openAt));
-  if (rows.some((row) => row.runState !== null)) return null;
-  if (segments.some(isCleanPersonSend)) return null;
-  const last = segments.findLast(isPlainText);
+  const kept: string[] = [];
+  let since = 0;
+  for (let index = 0; index < segments.length; index += 1) {
+    if (!isPersonRequest(segments[index], judging)) continue;
+    const reason = reasonIn(segments.slice(since, index));
+    if (reason !== null) kept.push(reason);
+    since = index + 1;
+  }
+  const settled =
+    !segments.some((segment) => waitsOnPerson(segment, judging)) &&
+    rows.every((row) => row.runState === null) &&
+    !segments.some(isCleanPersonSend);
+  const last = settled ? segments.findLast(isPlainText) : undefined;
+  if (last !== undefined && !kept.includes(last.id)) kept.push(last.id);
+  return kept;
+}
+
+/** The last plain text of `between`, unless a send to the person is there. */
+function reasonIn(between: ReadonlyArray<MessageSegment>): string | null {
+  if (between.some(isCleanPersonSend)) return null;
+  const last = between.findLast(isPlainText);
   return last === undefined ? null : last.id;
 }
 
 /**
- * The last plain text since the person last answered this turn, unless the
- * turn has sent the person a message since then, which already says why it
- * waits. What came before that answer was read when the turn last waited.
+ * A question or an approval the person sees: waiting on them, answered or
+ * skipped, or decided. An approval the judge still holds is not, nor a
+ * question that failed or was forked away without an answer.
  */
-function pausedTextId(before: ReadonlyArray<MessageSegment>): string | null {
-  const since = before.slice(before.findLastIndex(isSettledRequest) + 1);
-  if (since.some(isCleanPersonSend)) return null;
-  const last = since.findLast(isPlainText);
-  return last === undefined ? null : last.id;
-}
-
-/** A question or an approval no longer waiting on the person. */
-function isSettledRequest(segment: MessageSegment): boolean {
-  return (
-    (segment.kind === "interview" || segment.kind === "approval") &&
-    !isOpenRequest(segment)
-  );
+function isPersonRequest(
+  segment: MessageSegment,
+  judging: ReadonlySet<string>,
+): boolean {
+  if (waitsOnPerson(segment, judging)) return true;
+  if (segment.kind === "interview") return interviewLine(segment) !== null;
+  return segment.kind === "approval" && segment.decision !== null;
 }
 
 /** The main agent's own prose, not a subagent's and not a browser reference. */
@@ -192,20 +268,28 @@ function isPlainText(segment: MessageSegment): boolean {
 }
 
 /**
- * A question or an approval still waiting on the person. While one is open
- * the bot is waiting, not typing, so its turn is drawn as not running.
+ * A question or an approval waiting on the person's answer. While one is
+ * open the bot is waiting, not typing, so its turn is drawn as not running.
+ * An approval the judge still holds is the bot's own wait.
  */
-function isOpenRequest(segment: MessageSegment): boolean {
+function waitsOnPerson(
+  segment: MessageSegment,
+  judging: ReadonlySet<string>,
+): boolean {
   if (segment.kind === "interview") {
     return segment.status === "streaming" && !segment.forkedWithoutAnswer;
   }
-  return segment.kind === "approval" && segment.decision === null;
+  return (
+    segment.kind === "approval" &&
+    segment.decision === null &&
+    !judging.has(segment.id)
+  );
 }
 
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
-  fallbackTextId: string | null,
+  keptTextIds: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
   switch (segment.kind) {
     case "tool":
@@ -215,7 +299,7 @@ function projectSegment(
     case "subagent":
       return nestedArtifactCalls(segment.children);
     case "text":
-      return segment.id === fallbackTextId ? [segment] : [];
+      return keptTextIds.has(segment.id) ? [segment] : [];
     case "interview":
       return personLine(segment.id, interviewLine(segment), null);
     case "approval":
@@ -287,12 +371,17 @@ function nestedArtifactCalls(
 
 /**
  * An error the person has to see: the one a failed turn ended on (its
- * recovery anchor), and the error of a row no turn produced, which a failed
- * send's notification points at.
+ * recovery anchor), and the error on a chat event's own row, which a failed
+ * send's notification points at because no turn took the send.
  */
 function isShownError(row: ChatMessage, segmentId: string): boolean {
-  return segmentId === row.manualRungAnchorId || row.turnId === undefined;
+  return (
+    segmentId === row.manualRungAnchorId || row.id.startsWith(EVENT_ROW_PREFIX)
+  );
 }
+
+/** What every chat event's row id starts with. */
+const EVENT_ROW_PREFIX = chatTranscriptEventRowId("");
 
 /** The settled card is the row's anchor error with the notice it absorbs. */
 function isSettledCardPart(row: ChatMessage, segmentId: string): boolean {

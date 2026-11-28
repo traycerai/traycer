@@ -13,10 +13,19 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { openThread } from "./open-task-pane";
+import {
+  openCreatedThread,
+  openInSidePane,
+  openThread,
+} from "./open-task-pane";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -59,10 +68,44 @@ export function threadTitleFromText(text: string): string {
   return `${line.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}…`;
 }
 
+const NEW_THREAD_TITLE = "New thread";
+
 /**
- * Create a thread of `botChatId` in `taskId` on the bot's own host and open
- * it in the task's side pane. `anchor` is the bot message it branches from,
- * or `null` for a fresh thread.
+ * What a thread is called: its title, or until its first message titles it,
+ * the first line of the message it branched from.
+ */
+export function threadDisplayTitle(
+  title: string,
+  anchorText: string | null,
+): string {
+  if (title.length > 0) return title;
+  const provisional =
+    anchorText === null ? "" : threadTitleFromText(anchorText);
+  return provisional.length === 0 ? NEW_THREAD_TITLE : provisional;
+}
+
+/**
+ * Threads being created, by task, bot and anchor, from the click until the
+ * created thread is in the task's rows or the create fails. A second click in
+ * that window would make a second thread the person did not ask for.
+ */
+const creating = new Set<string>();
+
+function creationKey(
+  taskId: string,
+  botChatId: string,
+  anchorMessageId: string | null,
+): string {
+  return JSON.stringify([taskId, botChatId, anchorMessageId]);
+}
+
+/**
+ * Open the thread of `botChatId` that branches from `anchor`, creating it on
+ * the bot's own host when the message has none yet: one thread per bot
+ * message. `null` makes a fresh thread.
+ *
+ * The thread is created untitled, so its first message titles it; until then
+ * it shows the anchor's first line.
  *
  * Not a hook: it runs from a click on a bubble or a bot's row, and reads the
  * app-wide binding and query client the providers hand the rest of the app.
@@ -78,6 +121,16 @@ export function createBotThread(
   if (handle === null) return;
   const chats = handle.store.getState().chats.byId;
   if (!Object.hasOwn(chats, botChatId)) return;
+  const anchorMessageId = anchor === null ? null : anchor.messageId;
+  if (anchorMessageId !== null) {
+    const existing = viewersThreadAt(chats, botChatId, anchorMessageId);
+    if (existing !== null) {
+      openThread(taskId, existing.id);
+      return;
+    }
+  }
+  const key = creationKey(taskId, botChatId, anchorMessageId);
+  if (creating.has(key)) return;
   const hostId = chats[botChatId].hostId ?? handle.hostId;
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return;
@@ -86,7 +139,7 @@ export function createBotThread(
   const chatId = uuidv4();
   const thread = {
     botChatId,
-    anchorMessageId: anchor === null ? null : anchor.messageId,
+    anchorMessageId,
     anchorAt:
       anchor === null || anchor.at === null ? null : Math.round(anchor.at),
   };
@@ -96,15 +149,20 @@ export function createBotThread(
     // keeps a host that reads `parentId` from filing it at the top level.
     parentId: botChatId,
     hostId,
-    title: anchor === null ? "" : threadTitleFromText(anchor.text),
+    title: "",
     chatId,
     thread,
   };
   const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
+  creating.add(key);
+  const release = (): void => {
+    creating.delete(key);
+  };
   client
     .request("epic.createChat", request)
     .then((response) => {
       if (response.refusal !== undefined) {
+        release();
         reportEpicCreateRefusal(response.refusal, hostId);
         return;
       }
@@ -116,10 +174,19 @@ export function createBotThread(
         ownerUserId,
         thread,
       });
+      releaseOnceProjected(handle, response.chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
-      openThread(taskId, response.chatId);
+      openCreatedThread({
+        taskId,
+        chatId: response.chatId,
+        name: anchor === null ? "" : threadTitleFromText(anchor.text),
+        ownerHostId: hostId,
+        ownerUserId,
+        sessionHostId: handle.hostId,
+      });
     })
     .catch((error: unknown) => {
+      release();
       clearPendingChatCreation(taskId, chatId);
       toastFromHostErrorWithDetail(
         toHostRpcError(error, "epic.createChat"),
@@ -128,36 +195,98 @@ export function createBotThread(
     });
 }
 
+function releaseOnceProjected(
+  handle: OpenEpicStoreHandle,
+  chatId: string,
+  release: () => void,
+): void {
+  if (Object.hasOwn(handle.store.getState().chats.byId, chatId)) {
+    release();
+    return;
+  }
+  const unsubscribe = handle.store.subscribe((state) => {
+    if (!Object.hasOwn(state.chats.byId, chatId)) return;
+    unsubscribe();
+    release();
+  });
+}
+
 /**
  * Open a thread of `botChatId` with no anchor. A fresh thread of the same bot
- * that has not been written in yet is opened instead of making another.
+ * whose tab is open and still has nothing written in it is focused instead of
+ * making another; once its tab is closed, the plus makes a new one.
  */
 export function startFreshThread(taskId: string, botChatId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const reusable = Object.values(handle.store.getState().chats.byId).find(
-    (chat) => isUnwrittenFreshThread(chat, botChatId),
-  );
-  if (reusable !== undefined) {
-    openThread(taskId, reusable.id);
+  const reusable = openUnwrittenFreshThread(handle, taskId, botChatId);
+  if (reusable !== null) {
+    openInSidePane(taskId, reusable);
     return;
   }
   createBotThread(taskId, botChatId, null);
 }
 
+function openUnwrittenFreshThread(
+  handle: OpenEpicStoreHandle,
+  taskId: string,
+  botChatId: string,
+): EpicCanvasTileRef | null {
+  const canvasStore = useEpicCanvasStore.getState();
+  const tabId = canvasStore.resolveTabIdForEpic(taskId);
+  if (tabId === null) return null;
+  const canvas = canvasStore.canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const chats = handle.store.getState().chats.byId;
+  const sessions = getChatSessionRegistry();
+  for (const ref of Object.values(canvas.tilesByInstanceId)) {
+    if (ref?.type !== "chat" || !Object.hasOwn(chats, ref.id)) continue;
+    if (!isViewersThread(chats[ref.id], botChatId, null)) continue;
+    const session = sessions.peek(taskId, ref.id, ref.hostId);
+    if (session !== null && isUnwritten(session.store.getState())) {
+      return ref;
+    }
+  }
+  return null;
+}
+
 /**
- * A fresh thread nobody has written in yet. A chat created without a title is
- * titled from its first message, so one still untitled has none.
+ * The viewer's thread of `botChatId` from the bot message `anchorMessageId`:
+ * the oldest, should an earlier client have made more than one.
  */
-function isUnwrittenFreshThread(
+export function viewersThreadAt(
+  chats: Readonly<Record<string, ChatProjection>>,
+  botChatId: string,
+  anchorMessageId: string,
+): ChatProjection | null {
+  let oldest: ChatProjection | null = null;
+  for (const chat of Object.values(chats)) {
+    if (!isViewersThread(chat, botChatId, anchorMessageId)) continue;
+    if (oldest === null || chat.createdAt < oldest.createdAt) oldest = chat;
+  }
+  return oldest;
+}
+
+/** The viewer's own live thread of `botChatId` from `anchorMessageId` (`null` for a fresh one). */
+function isViewersThread(
   chat: ChatProjection,
   botChatId: string,
+  anchorMessageId: string | null,
 ): boolean {
   return (
     chat.threadOf === botChatId &&
-    chat.anchorMessageId === undefined &&
+    (chat.anchorMessageId ?? null) === anchorMessageId &&
     chat.ownedByViewer &&
-    chat.archivedAt === null &&
-    chat.title.length === 0
+    chat.archivedAt === null
+  );
+}
+
+/** A loaded conversation with nothing in it and nothing waiting to be sent. */
+function isUnwritten(state: ChatSessionState): boolean {
+  return (
+    state.snapshotLoaded &&
+    state.messages.length === 0 &&
+    state.transcriptWindow.rowCount === 0 &&
+    state.queue.items.length === 0
   );
 }

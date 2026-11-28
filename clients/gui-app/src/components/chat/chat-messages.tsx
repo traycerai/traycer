@@ -194,7 +194,10 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { LegendListRef } from "@legendapp/list/react";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  useCourierJudgingApprovals,
+  useCourierSkin,
+} from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
@@ -2260,13 +2263,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A bot's conversation draws its projection: a dropped row leaves an empty
   // ordinal, so the window and its hydration do not move.
   const courierSkin = useCourierSkin();
+  const judgingApprovalIds = useCourierJudgingApprovals();
   const listRows = useMemo(
     () =>
       collateExchangeLines(
         transcriptListRows({
           window: transcriptWindow,
           rendered: courierSkin
-            ? projectCourierTranscript({ messages })
+            ? projectCourierTranscript({ messages, judgingApprovalIds })
             : messages,
           splitLongTurns,
         }),
@@ -2276,6 +2280,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       collateExchangeLines,
       courierSkin,
       exchanges,
+      judgingApprovalIds,
       splitLongTurns,
       transcriptWindow,
       messages,

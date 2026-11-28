@@ -1,15 +1,19 @@
 import { use } from "react";
 import { BotAvatar } from "@/components/bots/bot-avatars";
+import { NewBotIntro } from "@/components/task-bots/intro-conversation";
+import { useNewBotGreeting } from "@/components/task-bots/new-bot-conversation";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import { ChatBotPresentationContext } from "./chat-bot-presentation-context";
 
 export function ChatEmptyState() {
   const ChatIcon = EPIC_NODE_ICONS.chat;
   const bot = use(ChatBotPresentationContext);
+  const newBot = useNewBotGreeting();
   if (bot !== null)
     return (
       <BotEmptyState channel={bot.threadLine !== null} title={bot.botTitle} />
     );
+  if (newBot !== null) return <NewBotIntro greeting={newBot} />;
 
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">

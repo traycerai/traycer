@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { SquareTerminal, Wrench } from "lucide-react";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
@@ -213,10 +215,15 @@ export function CourierQuestionCard(
     highlightGeneration,
     containerRef,
   );
+  // A jump can land while the tile is kept mounted but hidden; focus waits
+  // until it is shown, as the pulse does.
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const shown = paneVisible && tabSelected;
   useEffect(() => {
-    if (!navigationHighlighted) return;
+    if (!navigationHighlighted || !shown) return;
     containerRef.current?.focus({ preventScroll: true });
-  }, [highlightGeneration, navigationHighlighted]);
+  }, [highlightGeneration, navigationHighlighted, shown]);
   return (
     <section
       ref={containerRef}
@@ -388,7 +395,8 @@ function asChips(options: ReadonlyArray<InterviewQuestionOption>): boolean {
   );
 }
 
-function OptionKey(props: { readonly index: number }) {
+/** A choice's letter, A for the first. */
+export function OptionKey(props: { readonly index: number }) {
   return (
     <span
       aria-hidden

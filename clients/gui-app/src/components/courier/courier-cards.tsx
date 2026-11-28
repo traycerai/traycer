@@ -67,8 +67,13 @@ export function CourierBotBubble(props: {
   readonly actions: ReactNode;
   readonly children: ReactNode;
 }) {
+  // Focusable by a click or tap, not by Tab: holding focus is what shows the
+  // actions where there is no hover.
   return (
-    <div className="group/courier-bubble relative w-fit min-w-0 max-w-[86%] rounded-2xl border border-border bg-card px-3.75 py-2.5 [overflow-wrap:anywhere]">
+    <div
+      tabIndex={props.actions === null ? undefined : -1}
+      className="group/courier-bubble relative w-fit min-w-0 max-w-[86%] rounded-2xl border border-border bg-card px-3.75 py-2.5 outline-none [overflow-wrap:anywhere]"
+    >
       {props.children}
       {props.actions}
     </div>
