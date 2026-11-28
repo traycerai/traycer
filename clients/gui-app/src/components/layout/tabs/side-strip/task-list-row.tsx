@@ -10,7 +10,10 @@ import {
 import { HoverCard } from "@/components/ui/hover-card";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
+import {
+  changeFactoryContactAction,
+  makeTaskAFactoryAction,
+} from "@/components/task-bots/new-conversation-actions";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
@@ -34,6 +37,7 @@ export function TaskListRow(props: {
 }): ReactNode {
   const mark = rowMark(props.needsYouCount, props.workingCount);
   const makeFactory = makeTaskAFactoryAction(props.row);
+  const changeContact = changeFactoryContactAction(props.row);
   const body = (
     <div
       data-testid="task-list-row"
@@ -79,7 +83,11 @@ export function TaskListRow(props: {
       ) : null}
     </div>
   );
-  if (props.onClose === null && makeFactory === null) {
+  if (
+    props.onClose === null &&
+    makeFactory === null &&
+    changeContact === null
+  ) {
     return <TaskRowHoverCard trigger={body} card={props.card} />;
   }
   return (
@@ -92,6 +100,11 @@ export function TaskListRow(props: {
         {makeFactory === null ? null : (
           <ContextMenuItem onSelect={makeFactory}>
             Make this task a factory
+          </ContextMenuItem>
+        )}
+        {changeContact === null ? null : (
+          <ContextMenuItem onSelect={changeContact}>
+            Change contact
           </ContextMenuItem>
         )}
         {props.onClose === null ? null : (
