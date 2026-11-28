@@ -1,16 +1,36 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
+import { hashKey, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import type { DeletedArtifactEntry } from "@traycer/protocol/host/epic/artifact-versions";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  ARTIFACT_RESTORE_PRECONDITION_PREFIX,
+  ARTIFACT_RESTORE_PRECONDITION_REASONS,
+  ARTIFACT_REVIVE_RETRYABLE_PREFIX,
+  deletedArtifactsReviveRequestSchema,
+  type ArtifactRestorePreconditionReason,
+  type DeletedArtifactEntry,
+  type DeletedArtifactsReadResponse,
+} from "@traycer/protocol/host/epic/artifact-versions";
+import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
+import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { Button } from "@/components/ui/button";
+import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
+import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import { cn } from "@/lib/utils";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
@@ -26,16 +46,178 @@ function formatDeletedAt(timestamp: number): string {
   return DELETED_AT_FORMATTER.format(new Date(timestamp));
 }
 
+const NO_ENTRIES: DeletedArtifactEntry[] = [];
+const RESTORE_FAILED_COPY = "Couldn't restore this artifact";
+const MISSING_SCALARS_COPY =
+  "Cannot restore: the artifact's title, kind, or tree position is missing.";
+const MISSING_BLOB_COPY = "Cannot restore: the saved artifact body is missing.";
+const CANVAS_UNRESTORABLE_COPY = "Canvases can't be restored.";
+const NO_SAVED_COPY_COPY = "No saved copy is available to preview.";
+
 function deletedArtifactUnavailableCopy(
   reason: DeletedArtifactEntry["unrestorable"],
 ): string | null {
-  if (reason === "missing_scalars") {
-    return "Cannot restore: the artifact's title, kind, or tree position is missing.";
-  }
-  if (reason === "missing_blob") {
-    return "Cannot restore: the saved artifact body is missing.";
-  }
+  if (reason === "missing_scalars") return MISSING_SCALARS_COPY;
+  if (reason === "missing_blob") return MISSING_BLOB_COPY;
   return null;
+}
+
+type DeletedObjectKind = "html" | "file" | "canvas";
+
+/**
+ * The kinds whose body is the objects their tombstone names, which the host
+ * lists without versions. `null` for a markdown entry, and for every entry of
+ * a host that names no kinds: those keep the version-backed behaviour.
+ */
+function deletedObjectKind(
+  entry: DeletedArtifactEntry,
+  namesKinds: boolean,
+): DeletedObjectKind | null {
+  if (!namesKinds) return null;
+  if (entry.kind === "html" || entry.kind === "file" || entry.kind === "canvas")
+    return entry.kind;
+  return null;
+}
+
+/**
+ * A revive of an HTML or file artifact the host declined, worded for the
+ * person. `final` when no later attempt on the same deletion can succeed, so
+ * Restore is withdrawn for it.
+ */
+interface RestoreRefusal {
+  readonly final: boolean;
+  readonly copy: string;
+}
+
+function restoreRefusalOf(error: HostRpcError): RestoreRefusal | null {
+  if (error.code !== "RPC_ERROR") return null;
+  if (error.message.startsWith(ARTIFACT_REVIVE_RETRYABLE_PREFIX))
+    return {
+      final: false,
+      copy: "Couldn't restore this artifact right now. Try again.",
+    };
+  if (!error.message.startsWith(ARTIFACT_RESTORE_PRECONDITION_PREFIX))
+    return null;
+  const reason = ARTIFACT_RESTORE_PRECONDITION_REASONS.find(
+    (known) =>
+      error.message === `${ARTIFACT_RESTORE_PRECONDITION_PREFIX}${known}`,
+  );
+  return reason === undefined
+    ? { final: false, copy: RESTORE_FAILED_COPY }
+    : preconditionRefusal(reason);
+}
+
+function preconditionRefusal(
+  reason: ArtifactRestorePreconditionReason,
+): RestoreRefusal {
+  switch (reason) {
+    // The host lists by pointer and the cloud decides at revive, so bytes
+    // still uploading make a later attempt succeed.
+    case "missing-blob":
+      return { final: false, copy: MISSING_BLOB_COPY };
+    case "missing-scalars":
+      return { final: true, copy: MISSING_SCALARS_COPY };
+    case "kind-mismatch":
+      return { final: true, copy: "Cannot restore this artifact." };
+    case "artifact-already-live":
+    case "artifact-not-deleted":
+      return {
+        final: true,
+        copy: "This artifact has already been restored.",
+      };
+    // Refusals of a version restore, which a revive does not give.
+    case "target-not-found":
+    case "artifact-not-live":
+    case "body-unavailable":
+    case "missing-images":
+      return { final: false, copy: RESTORE_FAILED_COPY };
+  }
+}
+
+/**
+ * Tiles whose body is on screen (the front tab of the shown pane), counted by
+ * the key their HTML and file restores run under. A refusal one of them
+ * shows beside its entry needs no toast. With none on screen, a closed tile
+ * or one kept mounted in a hidden tab alike, the refusal is toasted in the
+ * words the row would show.
+ */
+const refusalSurfaces = new Map<string, number>();
+
+function useRefusalSurface(surface: string): void {
+  const visible = useTileBodyVisible();
+  useEffect(() => {
+    if (!visible) return;
+    refusalSurfaces.set(surface, (refusalSurfaces.get(surface) ?? 0) + 1);
+    return () => {
+      const left = (refusalSurfaces.get(surface) ?? 1) - 1;
+      if (left === 0) refusalSurfaces.delete(surface);
+      else refusalSurfaces.set(surface, left);
+    };
+  }, [surface, visible]);
+}
+
+interface ObjectRestoreAttempt {
+  readonly artifactId: string;
+  /** The `deletedAt` of the entry it was made on, captured as it was sent. */
+  readonly deletedAt: number | null;
+  readonly pending: boolean;
+  readonly refusal: RestoreRefusal | null;
+}
+
+function selectObjectRestoreAttempt(
+  mutation: Mutation,
+): ObjectRestoreAttempt | null {
+  const { variables, status, error, context } = mutation.state;
+  const request = deletedArtifactsReviveRequestSchema.safeParse(variables);
+  if (!request.success) return null;
+  return {
+    artifactId: request.data.artifactId,
+    deletedAt: capturedDeletedAt(context),
+    pending: status === "pending",
+    refusal:
+      status === "error" && error instanceof HostRpcError
+        ? restoreRefusalOf(error)
+        : null,
+  };
+}
+
+/** The `captured` value of a host-scoped mutation's context. */
+function capturedDeletedAt(context: unknown): number | null {
+  if (typeof context !== "object" || context === null) return null;
+  if (!("captured" in context)) return null;
+  return typeof context.captured === "number" ? context.captured : null;
+}
+
+/**
+ * Each entry's latest attempt decides it, in the order the attempts began. A
+ * refusal answers only for the deletion it was made on: an artifact restored
+ * and deleted again is a new entry under the same id.
+ */
+function objectRestoreStates(
+  attempts: readonly (ObjectRestoreAttempt | null)[],
+  entries: readonly DeletedArtifactEntry[],
+): {
+  readonly restoring: ReadonlySet<string>;
+  readonly refusals: ReadonlyMap<string, RestoreRefusal>;
+} {
+  const deletedAt = new Map(
+    entries.map((entry) => [entry.artifactId, entry.deletedAt]),
+  );
+  const latest = new Map<string, ObjectRestoreAttempt>();
+  for (const attempt of attempts) {
+    if (attempt !== null) latest.set(attempt.artifactId, attempt);
+  }
+  const restoring = new Set<string>();
+  const refusals = new Map<string, RestoreRefusal>();
+  for (const [artifactId, attempt] of latest) {
+    if (attempt.pending) restoring.add(artifactId);
+    if (
+      attempt.refusal !== null &&
+      attempt.deletedAt === deletedAt.get(artifactId)
+    )
+      refusals.set(artifactId, attempt.refusal);
+  }
+  return { restoring, refusals };
 }
 
 export function DeletedArtifactsTile(props: {
@@ -66,6 +248,8 @@ function DeletedArtifactsTileContent(props: {
   readonly node: DeletedArtifactsTileRef;
 }): ReactNode {
   const client = useTabHostClient();
+  const hostId = useTabHostId();
+  const support = useDeletedArtifactKindSupport(hostId);
   const canRestore = isEditableRole(useEpicPermissionRole());
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     null,
@@ -80,14 +264,48 @@ function DeletedArtifactsTileContent(props: {
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: epicMutationKeys.reviveDeletedArtifact(),
-    errorMessage: "Couldn't restore this artifact",
+    errorMessage: RESTORE_FAILED_COPY,
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
-  const entries = deleted.data?.entries ?? [];
+  const entries = deleted.data?.entries ?? NO_ENTRIES;
+  // An HTML or file restore reports the host's refusals beside its entry
+  // while a tile is open to show them; every other failure toasts.
+  const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
+    hostId,
+    props.node.epicId,
+  );
+  const surface = hashKey(objectReviveKey);
+  useRefusalSurface(surface);
+  const reviveObject = useHostScopedMutationForClient(client, {
+    method: "epic.deletedArtifacts.revive",
+    mutationKey: objectReviveKey,
+    errorMessage: (error) => {
+      const refusal = restoreRefusalOf(error);
+      if (refusal === null) return RESTORE_FAILED_COPY;
+      return refusalSurfaces.has(surface) ? null : refusal.copy;
+    },
+    invalidateMethods: ["epic.deletedArtifacts.list"],
+    captureContext: (variables) =>
+      entries.find((entry) => entry.artifactId === variables.artifactId)
+        ?.deletedAt ?? null,
+  });
+  // Every attempt, not only the latest one the hook reports: each entry keeps
+  // its own pending state and refusal while another is restored.
+  const objectAttempts = useMutationStateOf(
+    { mutationKey: objectReviveKey },
+    selectObjectRestoreAttempt,
+  );
+  const objectRestores = useMemo(
+    () => objectRestoreStates(objectAttempts, entries),
+    [objectAttempts, entries],
+  );
   const selected =
     entries.find((entry) => entry.artifactId === selectedArtifactId) ??
     entries.at(0) ??
     null;
+  const restoringArtifactIds = revive.isPending
+    ? new Set([...objectRestores.restoring, revive.variables.artifactId])
+    : objectRestores.restoring;
   return (
     <section
       aria-label="Deleted artifacts"
@@ -98,13 +316,13 @@ function DeletedArtifactsTileContent(props: {
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-1">
         <DeletedArtifactList
           entries={entries}
+          namesKinds={support.namesKinds}
           selectedArtifactId={selected?.artifactId ?? null}
           loading={deleted.isLoading}
           failed={deleted.isError}
           canRestore={canRestore}
-          restoringArtifactId={
-            revive.isPending ? revive.variables.artifactId : null
-          }
+          restoringArtifactIds={restoringArtifactIds}
+          refusals={objectRestores.refusals}
           onRetry={() => {
             if (
               showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null)
@@ -119,14 +337,28 @@ function DeletedArtifactsTileContent(props: {
               return;
             setSelectedArtifactId(artifactId);
           }}
-          onRestore={(artifactId) => {
+          onRestore={(entry) => {
             if (!canRestore) return;
-            revive.mutate({ epicId: props.node.epicId, artifactId });
+            const variables = {
+              epicId: props.node.epicId,
+              artifactId: entry.artifactId,
+            };
+            if (deletedObjectKind(entry, support.namesKinds) === null) {
+              revive.mutate(variables);
+              return;
+            }
+            reviveObject.mutate(variables);
           }}
         />
         <DeletedArtifactPreviewPane
           epicId={props.node.epicId}
           entry={selected}
+          objectKind={
+            selected === null
+              ? null
+              : deletedObjectKind(selected, support.namesKinds)
+          }
+          readsContent={support.readsContent}
         />
       </div>
     </section>
@@ -142,7 +374,7 @@ function DeletedArtifactsHeader(): ReactNode {
       <div className="min-w-0">
         <h1 className="font-semibold">Deleted artifacts</h1>
         <p className="text-ui-sm text-muted-foreground">
-          Restore artifacts retained in this epic&apos;s version history.
+          Restore deleted artifacts.
         </p>
       </div>
     </header>
@@ -150,6 +382,30 @@ function DeletedArtifactsHeader(): ReactNode {
 }
 
 function DeletedArtifactPreviewPane(props: {
+  readonly epicId: string;
+  readonly entry: DeletedArtifactEntry | null;
+  readonly objectKind: DeletedObjectKind | null;
+  readonly readsContent: boolean;
+}): ReactNode {
+  if (props.entry === null || props.objectKind === null)
+    return (
+      <DeletedArtifactVersionPreviewPane
+        epicId={props.epicId}
+        entry={props.entry}
+      />
+    );
+  return (
+    <DeletedObjectPreviewPane
+      key={`${props.entry.artifactId}:${props.entry.deletedAt}`}
+      epicId={props.epicId}
+      entry={props.entry}
+      kind={props.objectKind}
+      readsContent={props.readsContent}
+    />
+  );
+}
+
+function DeletedArtifactVersionPreviewPane(props: {
   readonly epicId: string;
   readonly entry: DeletedArtifactEntry | null;
 }): ReactNode {
@@ -192,14 +448,16 @@ function DeletedArtifactPreviewPane(props: {
 
 function DeletedArtifactList(props: {
   readonly entries: DeletedArtifactEntry[];
+  readonly namesKinds: boolean;
   readonly selectedArtifactId: string | null;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly canRestore: boolean;
-  readonly restoringArtifactId: string | null;
+  readonly restoringArtifactIds: ReadonlySet<string>;
+  readonly refusals: ReadonlyMap<string, RestoreRefusal>;
   readonly onRetry: () => void;
   readonly onSelect: (artifactId: string) => void;
-  readonly onRestore: (artifactId: string) => void;
+  readonly onRestore: (entry: DeletedArtifactEntry) => void;
 }): ReactNode {
   const empty = !props.loading && !props.failed && props.entries.length === 0;
 
@@ -236,8 +494,10 @@ function DeletedArtifactList(props: {
           <DeletedArtifactListEntry
             key={entry.artifactId}
             entry={entry}
+            objectKind={deletedObjectKind(entry, props.namesKinds)}
             selected={props.selectedArtifactId === entry.artifactId}
-            restoring={props.restoringArtifactId === entry.artifactId}
+            restoring={props.restoringArtifactIds.has(entry.artifactId)}
+            refusal={props.refusals.get(entry.artifactId) ?? null}
             canRestore={props.canRestore}
             onSelect={props.onSelect}
             onRestore={props.onRestore}
@@ -250,13 +510,18 @@ function DeletedArtifactList(props: {
 
 function DeletedArtifactListEntry(props: {
   readonly entry: DeletedArtifactEntry;
+  readonly objectKind: DeletedObjectKind | null;
   readonly selected: boolean;
   readonly restoring: boolean;
+  readonly refusal: RestoreRefusal | null;
   readonly canRestore: boolean;
   readonly onSelect: (artifactId: string) => void;
-  readonly onRestore: (artifactId: string) => void;
+  readonly onRestore: (entry: DeletedArtifactEntry) => void;
 }): ReactNode {
-  const reason = deletedArtifactUnavailableCopy(props.entry.unrestorable);
+  const reason =
+    props.objectKind === "canvas"
+      ? CANVAS_UNRESTORABLE_COPY
+      : deletedArtifactUnavailableCopy(props.entry.unrestorable);
   const title = props.entry.title ?? "Untitled artifact";
 
   return (
@@ -274,25 +539,76 @@ function DeletedArtifactListEntry(props: {
         onClick={() => props.onSelect(props.entry.artifactId)}
       >
         <p className="truncate font-medium">{title}</p>
-        <p className="text-ui-xs text-muted-foreground">
-          Deleted {formatDeletedAt(props.entry.deletedAt)} ·{" "}
-          {props.entry.versionCount}{" "}
-          {props.entry.versionCount === 1 ? "version" : "versions"}
-        </p>
+        {props.objectKind === null ? (
+          <p className="text-ui-xs text-muted-foreground">
+            Deleted {formatDeletedAt(props.entry.deletedAt)} ·{" "}
+            {props.entry.versionCount}{" "}
+            {props.entry.versionCount === 1 ? "version" : "versions"}
+          </p>
+        ) : (
+          <p className="text-ui-xs text-muted-foreground">
+            Deleted {formatDeletedAt(props.entry.deletedAt)}
+          </p>
+        )}
         {reason === null ? null : (
           <p className="mt-1 text-ui-xs text-warning-foreground">{reason}</p>
         )}
+        {props.refusal === null ? null : (
+          <p role="status" className="mt-1 text-ui-xs text-warning-foreground">
+            {props.refusal.copy}
+          </p>
+        )}
       </button>
-      <div className="flex shrink-0 items-center p-4 pl-0">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!props.canRestore || reason !== null || props.restoring}
-          onClick={() => props.onRestore(props.entry.artifactId)}
-        >
-          Restore artifact
-        </Button>
-      </div>
+      {props.objectKind === "canvas" ? null : (
+        <div className="flex shrink-0 items-center p-4 pl-0">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={
+              !props.canRestore ||
+              reason !== null ||
+              props.restoring ||
+              props.refusal?.final === true
+            }
+            onClick={() => props.onRestore(props.entry)}
+          >
+            Restore artifact
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DeletedArtifactPreviewHeader(props: {
+  readonly title: string;
+  readonly caption: string | null;
+}): ReactNode {
+  return (
+    <header className="shrink-0 border-b px-5 py-3">
+      <p className="truncate font-medium">{props.title}</p>
+      {props.caption === null ? null : (
+        <p className="text-ui-xs text-muted-foreground">{props.caption}</p>
+      )}
+    </header>
+  );
+}
+
+function PreviewFailed(props: {
+  readonly copy: string;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <div className="p-5">
+      <p className="text-muted-foreground">{props.copy}</p>
+      <Button
+        variant="outline"
+        size="sm"
+        className="mt-2"
+        onClick={props.onRetry}
+      >
+        Retry
+      </Button>
     </div>
   );
 }
@@ -315,30 +631,19 @@ function DeletedArtifactPreview(props: {
       aria-label="Deleted artifact preview"
       className="flex min-h-0 flex-col"
     >
-      <header className="shrink-0 border-b px-5 py-3">
-        <p className="truncate font-medium">
-          {props.entry === null ? "Preview" : title}
-        </p>
-        <p className="text-ui-xs text-muted-foreground">Latest saved version</p>
-      </header>
+      <DeletedArtifactPreviewHeader
+        title={props.entry === null ? "Preview" : title}
+        caption="Latest saved version"
+      />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {props.loading ? (
           <p className="p-5 text-muted-foreground">Loading preview…</p>
         ) : null}
         {props.failed ? (
-          <div className="p-5">
-            <p className="text-muted-foreground">
-              Couldn&apos;t load this artifact&apos;s saved body.
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-2"
-              onClick={props.onRetry}
-            >
-              Retry
-            </Button>
-          </div>
+          <PreviewFailed
+            copy="Couldn't load this artifact's saved body."
+            onRetry={props.onRetry}
+          />
         ) : null}
         {!props.loading && !props.failed && previewUnavailable ? (
           <p className="p-5 text-muted-foreground">
@@ -361,4 +666,193 @@ function DeletedArtifactPreview(props: {
       </div>
     </section>
   );
+}
+
+/** An HTML, file or canvas entry: what it held when deleted, from its tombstone. */
+function DeletedObjectPreviewPane(props: {
+  readonly epicId: string;
+  readonly entry: DeletedArtifactEntry;
+  readonly kind: DeletedObjectKind;
+  readonly readsContent: boolean;
+}): ReactNode {
+  const title = props.entry.title ?? "Untitled artifact";
+  return (
+    <section
+      aria-label="Deleted artifact preview"
+      className="flex min-h-0 flex-col"
+    >
+      <DeletedArtifactPreviewHeader
+        title={title}
+        caption={props.kind === "canvas" ? null : "Latest saved version"}
+      />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {props.kind === "canvas" ? (
+          <PreviewNote copy="Canvases can't be previewed." />
+        ) : null}
+        {props.kind !== "canvas" && !props.readsContent ? (
+          <PreviewNote copy={NO_SAVED_COPY_COPY} />
+        ) : null}
+        {props.kind !== "canvas" && props.readsContent ? (
+          <DeletedObjectContent
+            epicId={props.epicId}
+            artifactId={props.entry.artifactId}
+            deletedAt={props.entry.deletedAt}
+            title={title}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function PreviewNote(props: { readonly copy: string }): ReactNode {
+  return <p className="p-5 text-muted-foreground">{props.copy}</p>;
+}
+
+function DeletedObjectContent(props: {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly deletedAt: number;
+  readonly title: string;
+}): ReactNode {
+  const client = useTabHostClient();
+  const read = useHostQuery({
+    client,
+    method: "epic.deletedArtifacts.read",
+    params: { epicId: props.epicId, artifactId: props.artifactId },
+    // An artifact restored, changed and deleted again is a new deletion under
+    // the same id, with content of its own.
+    cacheKeyIdentity: [props.deletedAt],
+    options: { enabled: true },
+  });
+  const readSpan = useMemo(
+    () =>
+      createHostObjectReader({
+        epicId: props.epicId,
+        request: (method, params, signal) =>
+          client === null
+            ? Promise.resolve({ kind: "unavailable", reason: "missing" })
+            : client.requestWithSignal(method, params, signal),
+      }),
+    [client, props.epicId],
+  );
+  if (read.data !== undefined)
+    return (
+      <DeletedObjectView
+        epicId={props.epicId}
+        artifactId={props.artifactId}
+        title={props.title}
+        content={read.data}
+        readSpan={readSpan}
+      />
+    );
+  if (read.isError)
+    return (
+      <PreviewFailed
+        copy="Couldn't load this preview."
+        onRetry={() => {
+          if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
+            return;
+          void read.refetch();
+        }}
+      />
+    );
+  return <PreviewNote copy="Loading preview…" />;
+}
+
+function DeletedObjectView(props: {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly title: string;
+  readonly content: DeletedArtifactsReadResponse;
+  readonly readSpan: ArtifactReadSpan;
+}): ReactNode {
+  const hostId = useTabHostId();
+  const { content } = props;
+  if (content.kind === "unavailable")
+    return <PreviewNote copy={NO_SAVED_COPY_COPY} />;
+  if (content.kind === "file")
+    return (
+      <ReachableDeletedObject
+        key={content.object.sha256}
+        epicId={props.epicId}
+        sha256={content.object.sha256}
+        want={{ kind: "url" }}
+      >
+        <FileArtifactViewer
+          epicId={props.epicId}
+          hostId={hostId}
+          name={content.name}
+          // The bytes a deleted file can be read from are the cloud's.
+          object={{ ...content.object, status: "published" }}
+          readSpan={props.readSpan}
+        />
+      </ReachableDeletedObject>
+    );
+  const { manifest, entryPath } = content.version;
+  if (!Object.hasOwn(manifest.files, entryPath))
+    return <PreviewNote copy={NO_SAVED_COPY_COPY} />;
+  const source: Extract<SandboxSource, { kind: "artifact" }> = {
+    kind: "artifact",
+    artifactId: props.artifactId,
+    treePath: "",
+    entryPath,
+    manifest,
+    readSpan: props.readSpan,
+    resolveOutsideReference: NO_OUTSIDE_REFERENCE,
+  };
+  return (
+    <ReachableDeletedObject
+      key={manifest.files[entryPath].sha256}
+      epicId={props.epicId}
+      sha256={manifest.files[entryPath].sha256}
+      want={{ kind: "range", offset: 0, length: 1 }}
+    >
+      <HtmlArtifactFrame source={source} title={props.title} />
+    </ReachableDeletedObject>
+  );
+}
+
+/**
+ * Shows `children` only once the host can read the object they open: a
+ * deleted artifact's bytes come from the cloud, which a task kept on this
+ * machine does not use, so its viewer would open onto nothing. A file asks
+ * for a URL, which starts no download of its own; an HTML page asks for its
+ * entry page's first byte.
+ */
+function ReachableDeletedObject(props: {
+  readonly epicId: string;
+  readonly sha256: string;
+  readonly want: EpicReadArtifactObjectWant;
+  readonly children: ReactNode;
+}): ReactNode {
+  const client = useTabHostClient();
+  const reach = useHostQuery({
+    client,
+    method: "epic.readArtifactObject",
+    params: { epicId: props.epicId, sha256: props.sha256, want: props.want },
+    // Kept apart from the viewer's own reads of this object, which poll and
+    // renew on their own terms. The first answer decides, so it never polls
+    // beside the viewer it mounts.
+    cacheKeyIdentity: ["deleted-artifact-preview"],
+    options: { enabled: true, poll: false },
+  });
+  const retry = (): void => {
+    if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
+      return;
+    void reach.refetch();
+  };
+  if (reach.data !== undefined) {
+    if (reach.data.kind !== "unavailable") return props.children;
+    // A download that failed may succeed when asked again; the others say
+    // the host has no copy it can read.
+    return reach.data.reason === "failed" ? (
+      <PreviewFailed copy="Couldn't load this preview." onRetry={retry} />
+    ) : (
+      <PreviewNote copy={NO_SAVED_COPY_COPY} />
+    );
+  }
+  if (reach.isError)
+    return <PreviewFailed copy="Couldn't load this preview." onRetry={retry} />;
+  return <PreviewNote copy="Loading preview…" />;
 }

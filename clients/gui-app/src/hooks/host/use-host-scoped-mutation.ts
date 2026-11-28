@@ -53,9 +53,14 @@ interface UseHostScopedMutationArgs<
   /**
    * The failure toast's words. Null when they name what the call was for,
    * which the request does not carry: the caller toasts in its own
-   * `mutate(…, { onError })`.
+   * `mutate(…, { onError })`. A function decides per error, for a caller
+   * that shows some failures inline while it is on screen; it answers null
+   * to skip the toast.
    */
-  readonly errorMessage: string | null;
+  readonly errorMessage:
+    | string
+    | ((error: HostRpcError) => string | null)
+    | null;
   /**
    * Method prefixes to invalidate once the mutation SETTLES. Each entry
    * expands to `["host", servingHostId, method]` (the pool for a pool-only
@@ -249,8 +254,12 @@ export function useHostScopedMutationForClient<
       },
       onError: (error) => {
         if (args.silentCodes?.includes(error.code) === true) return;
-        if (args.errorMessage === null) return;
-        toastFromHostError(error, args.errorMessage);
+        const message =
+          typeof args.errorMessage === "function"
+            ? args.errorMessage(error)
+            : args.errorMessage;
+        if (message === null) return;
+        toastFromHostError(error, message);
       },
     },
   });

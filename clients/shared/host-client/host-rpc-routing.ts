@@ -567,6 +567,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.deleteCommentThread": "target-host",
   "epic.deleteTuiAgent": "target-host",
   "epic.deletedArtifacts.list": "target-host",
+  "epic.deletedArtifacts.read": "target-host",
   "epic.deletedArtifacts.revive": "target-host",
   "epic.editArtboard": "target-host",
   "epic.editComment": "target-host",

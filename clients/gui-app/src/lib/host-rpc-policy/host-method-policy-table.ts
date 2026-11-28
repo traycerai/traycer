@@ -1292,6 +1292,7 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "epic.deletedArtifacts.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.deletedArtifacts.read": { ...LATEST_SCHEDULING, poll: null },
   "epic.deletedArtifacts.revive": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

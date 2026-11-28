@@ -1096,6 +1096,9 @@ import {
   epicArtifactVersionsGetBlobV10,
   epicArtifactVersionsRestoreV10,
   epicDeletedArtifactsListV10,
+  epicDeletedArtifactsListV11,
+  epicDeletedArtifactsListUpgradeV10ToV11,
+  epicDeletedArtifactsReadV10,
   epicDeletedArtifactsReviveV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
@@ -10950,10 +10953,27 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.deletedArtifacts.list": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeletedArtifactsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicDeletedArtifactsListV11,
+          upgradeFromPreviousVersion: epicDeletedArtifactsListUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.deletedArtifacts.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicDeletedArtifactsReadV10,
           upgradeFromPreviousVersion: null,
         },
       },
