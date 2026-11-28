@@ -930,15 +930,18 @@ export function chatMascot(
 }
 
 /**
- * The colour a bot is drawn in: the saved one, else the one its chat id
- * gives it. The settings' colour row presses this one.
+ * The colour a bot is drawn in: the saved one, else the colour it was
+ * created with, else the one its chat id gives it. The settings' colour row
+ * presses this one.
  */
 export function chatMascotColor(
   chatId: string,
   appearance: ChatAppearance | null,
 ): string {
   const color = appearance?.color ?? null;
-  return isMascotColorHex(color) ? color : ownMascotColor(chatId);
+  if (isMascotColorHex(color)) return color;
+  const createdColor = appearance?.createdColor ?? null;
+  return isMascotColorHex(createdColor) ? createdColor : ownMascotColor(chatId);
 }
 
 /**
