@@ -9,38 +9,57 @@ export interface CourierReply {
 }
 
 /**
- * The reply each chat's message box is holding, by chat id. Kept for this
- * window's life only: a reply is part of a message being written.
+ * A chat as one tab holds it. A cross-host clone carries the source's chat id,
+ * so the id alone would arm the clone's message box too.
+ */
+export interface CourierReplyKey {
+  readonly hostId: string | null;
+  readonly chatId: string;
+}
+
+/**
+ * The reply each chat's message box is holding. Kept for this window's life
+ * only: a reply is part of a message being written.
  */
 interface CourierReplyState {
-  readonly byChatId: Readonly<Record<string, CourierReply>>;
+  readonly byKey: Readonly<Record<string, CourierReply>>;
 }
 
 const useCourierReplyStore = create<CourierReplyState>()(() => ({
-  byChatId: {},
+  byKey: {},
 }));
 
-export function useCourierReply(chatId: string): CourierReply | null {
+function storeKey(key: CourierReplyKey): string {
+  return JSON.stringify([key.hostId, key.chatId]);
+}
+
+export function useCourierReply(key: CourierReplyKey): CourierReply | null {
+  const id = storeKey(key);
   return useCourierReplyStore((state) =>
-    Object.hasOwn(state.byChatId, chatId) ? state.byChatId[chatId] : null,
+    Object.hasOwn(state.byKey, id) ? state.byKey[id] : null,
   );
 }
 
-export function readCourierReply(chatId: string): CourierReply | null {
-  const byChatId = useCourierReplyStore.getState().byChatId;
-  return Object.hasOwn(byChatId, chatId) ? byChatId[chatId] : null;
+export function readCourierReply(key: CourierReplyKey): CourierReply | null {
+  const byKey = useCourierReplyStore.getState().byKey;
+  const id = storeKey(key);
+  return Object.hasOwn(byKey, id) ? byKey[id] : null;
 }
 
-export function setCourierReply(chatId: string, reply: CourierReply): void {
+export function setCourierReply(
+  key: CourierReplyKey,
+  reply: CourierReply,
+): void {
   useCourierReplyStore.setState((state) => ({
-    byChatId: { ...state.byChatId, [chatId]: reply },
+    byKey: { ...state.byKey, [storeKey(key)]: reply },
   }));
 }
 
-export function clearCourierReply(chatId: string): void {
+export function clearCourierReply(key: CourierReplyKey): void {
+  const id = storeKey(key);
   useCourierReplyStore.setState((state) => ({
-    byChatId: Object.fromEntries(
-      Object.entries(state.byChatId).filter(([id]) => id !== chatId),
+    byKey: Object.fromEntries(
+      Object.entries(state.byKey).filter(([entry]) => entry !== id),
     ),
   }));
 }

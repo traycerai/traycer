@@ -7,108 +7,112 @@ import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
-import { threadTitleFromText } from "@/lib/bots-in-tasks/start-thread";
-import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-
-const NEW_THREAD_TITLE = "New thread";
+import {
+  threadDisplayTitle,
+  threadTitleFromText,
+  viewersThreadAt,
+} from "@/lib/bots-in-tasks/start-thread";
+import {
+  useCourierThreadSummary,
+  type CourierThreadSummary,
+} from "@/stores/courier/courier-thread-summary-store";
 
 /**
- * The person's threads opened from one bot message, under its bubble, oldest
- * first. Each opens its thread on the right.
+ * The person's thread opened from one bot message, under its bubble. It
+ * opens the thread on the right.
  */
-export function CourierThreadChips(props: {
+export function CourierThreadChip(props: {
   readonly scope: CourierChatScope;
   readonly anchorId: string;
+  /** The bubble's text, which names the thread until its first message does. */
+  readonly anchorText: string;
 }): ReactNode {
   const { scope, anchorId } = props;
-  const threadIds = useEpicStore(
-    useShallow((s) => threadsAnchoredAt(s, scope.botChatId, anchorId)),
+  const thread = useEpicStore(
+    useShallow((s) => {
+      const chat = viewersThreadAt(s.chats.byId, scope.botChatId, anchorId);
+      return chat === null
+        ? null
+        : {
+            id: chat.id,
+            title: chat.title,
+            createdAt: chat.createdAt,
+            hostId: chat.hostId ?? scope.hostId,
+          };
+    }),
   );
-  if (threadIds.length === 0) return null;
+  const summary = useCourierThreadSummary({
+    hostId: thread?.hostId ?? null,
+    chatId: thread?.id ?? "",
+  });
+  if (thread === null) return null;
   return (
-    <div className="flex w-full max-w-lg flex-col gap-1.5">
-      {threadIds.map((threadId) => (
-        <CourierThreadChip key={threadId} scope={scope} threadId={threadId} />
-      ))}
+    <div className="flex w-full max-w-lg">
+      <Button
+        type="button"
+        variant="card-row"
+        size="card-row"
+        className="w-full"
+        data-testid="courier-thread-chip"
+        onClick={() => {
+          openThread(scope.taskId, thread.id);
+        }}
+      >
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
+              {threadDisplayTitle(thread.title, props.anchorText)}
+            </span>
+            <span className="flex shrink-0 items-center text-ui-xs text-muted-foreground">
+              {summary === null || summary.count === null
+                ? null
+                : messageCountLabel(summary.count)}
+              <ChevronRight className="size-3.5" aria-hidden />
+            </span>
+          </span>
+          {summary === null ? null : (
+            <ThreadChipNewest
+              scope={scope}
+              summary={summary}
+              createdAt={thread.createdAt}
+            />
+          )}
+        </span>
+      </Button>
     </div>
   );
 }
 
-function threadsAnchoredAt(
-  s: OpenEpicState,
-  botChatId: string,
-  anchorId: string,
-): string[] {
-  return Object.values(s.chats.byId)
-    .filter(
-      (chat) =>
-        chat.threadOf === botChatId &&
-        chat.anchorMessageId === anchorId &&
-        chat.ownedByViewer &&
-        chat.archivedAt === null,
-    )
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .map((chat) => chat.id);
-}
-
-function CourierThreadChip(props: {
+/** Who wrote last in the thread, and what; or that nobody has replied yet. */
+function ThreadChipNewest(props: {
   readonly scope: CourierChatScope;
-  readonly threadId: string;
+  readonly summary: CourierThreadSummary;
+  readonly createdAt: number;
 }): ReactNode {
-  const { scope, threadId } = props;
-  const thread = useEpicStore(
-    useShallow((s) =>
-      Object.hasOwn(s.chats.byId, threadId)
-        ? {
-            title: s.chats.byId[threadId].title,
-            createdAt: s.chats.byId[threadId].createdAt,
-          }
-        : null,
-    ),
-  );
-  const summary = useCourierThreadSummary(threadId);
-  if (thread === null) return null;
-  const newest = summary?.newest ?? null;
+  const newest = props.summary.newest;
   return (
-    <Button
-      type="button"
-      variant="card-row"
-      size="card-row"
-      className="w-full"
-      data-testid="courier-thread-chip"
-      onClick={() => {
-        openThread(scope.taskId, threadId);
-      }}
-    >
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
-            {thread.title.length === 0 ? NEW_THREAD_TITLE : thread.title}
-          </span>
-          <span className="flex shrink-0 items-center text-ui-xs text-muted-foreground">
-            {summary === null ? null : messageCountLabel(summary.count)}
-            <ChevronRight className="size-3.5" aria-hidden />
-          </span>
+    <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+      {newest === null ? (
+        <span className="min-w-0 flex-1 truncate">
+          Started by you. No replies yet.
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
-          {newest === null || newest.mine ? null : (
-            <TaskChatTabMascot chatId={scope.botChatId} />
+      ) : (
+        <>
+          {newest.mine ? null : (
+            <TaskChatTabMascot chatId={props.scope.botChatId} />
           )}
           <b className="shrink-0 font-semibold text-foreground">
-            {newest === null || newest.mine ? "You" : scope.botName}
+            {newest.mine ? "You" : props.scope.botName}
           </b>
           <span className="min-w-0 flex-1 truncate">
-            {newest === null
-              ? "Started this thread"
-              : threadTitleFromText(newest.text)}
+            {threadTitleFromText(newest.text)}
           </span>
-          <span className="shrink-0 tabular-nums">
-            {courierClockLabel(newest?.at ?? thread.createdAt)}
-          </span>
-        </span>
+        </>
+      )}
+      <span className="shrink-0 tabular-nums">
+        {courierClockLabel(newest?.at ?? props.createdAt)}
       </span>
-    </Button>
+    </span>
   );
 }
 

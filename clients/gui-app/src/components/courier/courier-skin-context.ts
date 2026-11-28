@@ -13,3 +13,17 @@ export const CourierSkinContext = createContext(false);
 export function useCourierSkin(): boolean {
   return useContext(CourierSkinContext);
 }
+
+const NO_APPROVALS: ReadonlySet<string> = new Set();
+
+/**
+ * The approvals of the conversation below that an automatic judge is still
+ * deciding, by approval id. The bot is not waiting on the person for these:
+ * there is nothing for them to answer until the judge hands one over.
+ */
+export const CourierJudgingApprovalsContext =
+  createContext<ReadonlySet<string>>(NO_APPROVALS);
+
+export function useCourierJudgingApprovals(): ReadonlySet<string> {
+  return useContext(CourierJudgingApprovalsContext);
+}

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
@@ -7,6 +7,11 @@ import {
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  isTailHydrated,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
@@ -42,6 +47,17 @@ export function useIsCourierChat(chatId: string): boolean {
 }
 
 /**
+ * Whether this task's GUI chat is a thread of one of its bots; `false` for a
+ * message box drawn with no task open.
+ */
+export function useIsCourierThread(chatId: string): boolean {
+  return useMaybeEpicStore(
+    (s) => taskChatRoleOf(s, chatId) === "thread",
+    false,
+  );
+}
+
+/**
  * Whether this chat draws as a conversation: a bot's chat this device does
  * not keep in Detailed view.
  */
@@ -52,16 +68,59 @@ export function useCourierChatSkin(chatId: string): boolean {
 }
 
 /**
- * While a bot's chat is on screen, in either view, the person has seen it up
- * to its newest change. A thread's header records its own.
+ * While a bot's chat or a thread is on screen, in either view, with its
+ * transcript loaded through its newest rows, the person has seen it: a live
+ * conversation up to its newest change, a copy up to the newest message it
+ * holds, which can lag the chat. Nothing is marked while it is loading or
+ * failed to load.
  */
-export function useMarkCourierBotSeen(chatId: string, visible: boolean): void {
-  const updatedAt = useEpicStore((s) =>
-    taskChatRoleOf(s, chatId) === "bot" ? s.chats.byId[chatId].updatedAt : null,
-  );
+export function useMarkCourierChatSeen(input: {
+  readonly chatId: string;
+  readonly visible: boolean;
+  readonly snapshotLoaded: boolean;
+  readonly failed: boolean;
+  readonly isLiveSession: boolean;
+  readonly messages: ReadonlyArray<ChatMessage>;
+  /** `null` off the windowed line, where `messages` is the whole transcript. */
+  readonly transcriptWindow: TranscriptWindow | null;
+}): void {
+  const { chatId, visible, transcriptWindow } = input;
+  const loaded =
+    input.snapshotLoaded &&
+    !input.failed &&
+    (transcriptWindow === null || isTailHydrated(transcriptWindow));
+  const copyShowsUpTo = input.isLiveSession
+    ? null
+    : newestMessageAt(input.messages);
+  const updatedAt = useEpicStore((s) => {
+    const role = taskChatRoleOf(s, chatId);
+    return role === "bot" || role === "thread"
+      ? s.chats.byId[chatId].updatedAt
+      : null;
+  });
   const markThreadSeen = useThreadReadStore((state) => state.markThreadSeen);
   useEffect(() => {
-    if (!visible || updatedAt === null) return;
-    markThreadSeen(chatId, updatedAt);
-  }, [chatId, markThreadSeen, updatedAt, visible]);
+    if (!visible || !loaded || updatedAt === null) return;
+    markThreadSeen(
+      chatId,
+      copyShowsUpTo === null ? updatedAt : Math.min(copyShowsUpTo, updatedAt),
+    );
+  }, [chatId, copyShowsUpTo, loaded, markThreadSeen, updatedAt, visible]);
+}
+
+/** When the newest of `messages` was written, or `null` for none. */
+function newestMessageAt(messages: ReadonlyArray<ChatMessage>): number | null {
+  if (messages.length === 0) return null;
+  const last = messages[messages.length - 1];
+  return last.role === "user"
+    ? (last.sentAt ?? last.createdAt)
+    : (last.completedAt ?? last.createdAt);
+}
+
+/** Whether a conversation has anything in it, loaded here or not. */
+export function courierHasMessages(
+  messages: ReadonlyArray<ChatMessage>,
+  transcriptWindow: TranscriptWindow | null,
+): boolean {
+  return messages.length > 0 || (transcriptWindow?.rowCount ?? 0) > 0;
 }

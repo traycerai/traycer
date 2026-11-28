@@ -37,6 +37,7 @@ export function useCourierChatScopeValue(
     return {
       taskId,
       chatId,
+      hostId: sessionHostId,
       botChatId: facts.botChatId,
       botName: facts.botName,
       canCreateThread:
@@ -44,7 +45,7 @@ export function useCourierChatScopeValue(
         facts.botHostId !== null &&
         createsThreads(versions.get(facts.botHostId) ?? null),
     };
-  }, [chatId, facts, taskId, versions]);
+  }, [chatId, facts, sessionHostId, taskId, versions]);
 }
 
 function botFactsOf(
