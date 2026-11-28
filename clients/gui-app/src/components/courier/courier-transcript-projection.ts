@@ -46,7 +46,8 @@ export interface CourierTranscriptInput {
  *   turn Traycer's own message started answers Traycer, not the person;
  * - before each question or approval the person sees, waiting or settled,
  *   the last plain text since the one before it, when nothing in between was
- *   a send to them: the bot's reason stays with the card and the answer;
+ *   a send to them: the bot's reason stays with the card and the answer,
+ *   until a send to them follows it in the exchange;
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
  *   under their own ids;
@@ -162,12 +163,15 @@ function keptTextsByTurn(
     if (rows === undefined) turns.set(key, [row]);
     else rows.push(row);
   }
+  const { exchanges, startedByTraycer } = exchangesOf(messages);
+  const answered = textsBeforeLastSend(exchanges);
   const ids = new Map<string, string[]>();
   for (const [key, rows] of turns) {
-    const reasons = reasonTextIdsOf(rows, judging);
+    const reasons = reasonTextIdsOf(rows, judging).filter(
+      (id) => !answered.has(id),
+    );
     if (reasons.length > 0) ids.set(key, reasons);
   }
-  const { exchanges, startedByTraycer } = exchangesOf(messages);
   const lastTurns = new Set((exchanges.at(-1) ?? []).map(turnKeyOf));
   exchanges.forEach((rows, index) => {
     // The bot works on the last exchange, and on one a steer ended while its
@@ -226,6 +230,25 @@ function exchangesOf(messages: ReadonlyArray<ChatMessage>): {
     exchanges[exchanges.length - 1].push(row);
   }
   return { exchanges, startedByTraycer };
+}
+
+/**
+ * The plain texts a clean send to the person follows in their exchange. That
+ * send is what the person reads, and it may repeat them, so a text kept as a
+ * card's reason goes once one comes.
+ */
+function textsBeforeLastSend(
+  exchanges: ReadonlyArray<ReadonlyArray<ChatMessage>>,
+): ReadonlySet<string> {
+  const before = new Set<string>();
+  for (const rows of exchanges) {
+    const segments = rows.flatMap((row) => row.segments);
+    const lastSend = segments.findLastIndex(isCleanPersonSend);
+    for (const segment of segments.slice(0, Math.max(lastSend, 0))) {
+      if (isPlainText(segment)) before.add(segment.id);
+    }
+  }
+  return before;
 }
 
 /**
@@ -307,7 +330,7 @@ function projectRow(
  * sees, the last plain text since the request before it, unless the turn
  * sent the person a message in between, which already says why. It stays
  * once the person has answered, so the settled card and the answer keep
- * their context. An approval still with the judge is not a request to the
+ * their context, until a send follows it (`textsBeforeLastSend`). An approval still with the judge is not a request to the
  * person and is passed over.
  */
 function reasonTextIdsOf(
