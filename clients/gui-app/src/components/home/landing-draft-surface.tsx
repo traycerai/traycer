@@ -190,7 +190,7 @@ export function LandingDraftSurface() {
 
         <section
           className={cn(
-            "relative mx-auto flex w-full max-w-3xl items-end justify-center px-6 pb-10 pt-3 max-md:px-4 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0",
+            "relative mx-auto flex w-full max-w-3xl items-end justify-center px-6 pb-10 pt-3 max-md:px-4 max-md:pb-6",
             !heroShown && "invisible",
             layout.hero,
           )}
@@ -296,6 +296,13 @@ interface StartPageLayout {
 }
 
 /**
+ * Below md in short landscape the Start Page's greeting collapses and the
+ * composer takes the height.
+ */
+const SHORT_LANDSCAPE_HERO_COLLAPSE =
+  "max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
+
+/**
  * Where the composer sits, and the classes that put it there. With neither the
  * greeting nor the recent list there is no pair to balance above and below it,
  * so the hero row collapses outright (the hero stays MOUNTED - unmounting it
@@ -317,7 +324,7 @@ function startPageLayout(
           "md:grid-rows-[auto_minmax(0,1fr)_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
-        hero: "",
+        hero: SHORT_LANDSCAPE_HERO_COLLAPSE,
         composer: "md:min-h-0",
         placement: "top",
       }
@@ -326,7 +333,7 @@ function startPageLayout(
           "md:grid-rows-[auto_minmax(0,0fr)_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_0_minmax(min-content,1fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
-        hero: "h-0 overflow-hidden",
+        hero: cn("h-0 overflow-hidden", SHORT_LANDSCAPE_HERO_COLLAPSE),
         composer: "justify-center",
         placement: "centered",
       };
@@ -335,12 +342,14 @@ function startPageLayout(
 /**
  * A new task's or factory's greeting takes every row above the composer, as
  * a conversation does, so its choices fit; the composer keeps its own height
- * at the bottom. Below md it is the Start Page's own split.
+ * at the bottom. Below md it is the Start Page's own split, except in short
+ * landscape, where the greeting keeps its full height above the composer and
+ * the page scrolls to its choices.
  */
 const INTRO_DRAFT_LAYOUT: StartPageLayout = {
   rows: cn(
     "md:grid-rows-[auto_minmax(0,1fr)_auto]",
-    "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
+    "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_auto_auto]",
   ),
   hero: "",
   composer: "md:pb-6",
