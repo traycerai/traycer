@@ -199,9 +199,9 @@ export function createWindowsController(
         standDown: { intent: "shutdown", operation: "stop" },
         onHostAddressed: options.onHostAddressed ?? null,
       }),
-    start: (label) => startService(label, run, false),
+    start: (label) => startService(label, run, null),
     startForWindowsRecovery: (label, canRun) =>
-      startService(label, createRunner(canRun), true),
+      startService(label, run, createRunner(canRun)),
     restart: (label) => restartService(label, run, deps),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
     // No Desktop/SMAppService split on Windows, so the restart halves are the
@@ -223,7 +223,7 @@ export function createWindowsController(
         run,
         relaunchRefusedReport(label),
         taskOwnershipDeps(label),
-        false,
+        null,
       ),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
@@ -387,7 +387,7 @@ async function installService(
     // No grant was published above and nothing was stopped in here, so this is
     // the install's first and only edge and a refusal at it propagates as
     // itself - exactly as a plain `traycer host service start` does.
-    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, false);
+    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
     return;
   }
   if (
@@ -594,7 +594,7 @@ async function installService(
   // it cannot refuse here unless the gate's first read found the task
   // disabled and the write found it enabled. Its gate read uses this
   // install's SID, like every other read after the edge.
-  await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, false);
+  await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
 }
 
 async function prepareUnattendedHostSwap(
@@ -646,7 +646,7 @@ async function prepareUnattendedHostSwap(
       run,
       null,
       taskOwnershipDeps(label),
-      false,
+      null,
     );
   };
 }
@@ -759,7 +759,7 @@ async function refreshWindowsUnattendedLauncher(
     return;
   }
   try {
-    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, false);
+    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
   } catch (cause) {
     throw actionStale ? markRegistrationCommitted(cause) : cause;
   }
@@ -2156,7 +2156,7 @@ class WindowsRecoveryActuatorRefused extends Error {}
 async function startService(
   label: ServiceLabel,
   run: ProcessRunner,
-  requireEnabledTask: boolean,
+  runDemand: ProcessRunner | null,
 ): Promise<void> {
   // Writes nothing before its edge - the task is already registered - so a
   // refused publication has nothing to roll back.
@@ -2165,7 +2165,7 @@ async function startService(
     run,
     null,
     taskOwnershipDeps(label),
-    requireEnabledTask,
+    runDemand,
   );
 }
 
@@ -2180,7 +2180,7 @@ async function runTaskAndVerifyStart(
   // The gate's seams: an install passes its own, with the SID it read in
   // front of its install edge, since this read then runs after that edge.
   ownershipDeps: WindowsTaskOwnershipDeps,
-  requireEnabledTask: boolean,
+  runDemand: ProcessRunner | null,
 ): Promise<void> {
   const taskName = windowsTaskName(label);
   // The ownership gate, in front of the baseline and the edge: a task another
@@ -2192,7 +2192,7 @@ async function runTaskAndVerifyStart(
   const start = await gateWindowsTaskRun(label, ownershipDeps);
   if (start.kind === "not-owned") throw start.error;
   if (
-    requireEnabledTask &&
+    runDemand !== null &&
     (start.task.kind !== "caller" ||
       taskXmlEnabledState(start.task.xml).kind !== "enabled")
   ) {
@@ -2212,7 +2212,7 @@ async function runTaskAndVerifyStart(
     await atServiceSpawnEdgeReporting(edgeRefusal);
   }
   try {
-    await start.exec(run, {
+    await start.exec(runDemand ?? run, {
       env: undefined,
       cwd: undefined,
       timeoutMs: WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
@@ -2431,7 +2431,7 @@ async function restartService(
     run,
     relaunchRefusedReport(label),
     taskOwnershipDeps(label),
-    false,
+    null,
   );
 }
 

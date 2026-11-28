@@ -720,7 +720,10 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         JSON.stringify({ supervisor: null, runtime: null }),
       ).toString("base64url");
       const now = Math.floor(uptime() * 1000);
-      mocks.workerInput = `start ${now + 30_000} ${now} ${incumbent}`;
+      const { writeStopIntent } = await import("../../host/stop-intent");
+      const intent = await writeStopIntent("production", "restart");
+      if (intent === null) throw new Error("Missing restart intent");
+      mocks.workerInput = `start ${now + 30_000} ${now} ${incumbent} ${intent.requestedAt} ${intent.requestedByPid}`;
       mocks.serviceStartThrows = new Error("fixture guarded refusal");
       const result = await detached(fakeCtx());
 

@@ -229,7 +229,7 @@ export interface WindowsRestartHandoff {
 
 export interface WindowsRestartControl {
   begin(): Promise<void>;
-  stopped(monotonicStopMs: number): Promise<boolean>;
+  stopped(monotonicStopMs: number, stopRequestedAt: string): Promise<boolean>;
   close(): void;
 }
 
@@ -283,12 +283,12 @@ export async function connectWindowsRestartControl(
         }
         clearTimeout(connectDeadline);
       },
-      stopped: async (monotonicStopMs) => {
+      stopped: async (monotonicStopMs, stopRequestedAt) => {
         if (socket.destroyed || !socket.writable) return false;
         const takingUntil = performance.now() + HELPER_ARM_WAIT_MS;
         takingDeadline = setTimeout(close, HELPER_ARM_WAIT_MS);
         try {
-          socket.write(`stopped ${monotonicStopMs}\n`);
+          socket.write(`stopped ${monotonicStopMs} ${stopRequestedAt}\n`);
           const acknowledged = await iterator.next();
           return (
             !acknowledged.done &&
@@ -1109,7 +1109,7 @@ function Read-Remaining([long]$Until) {
 function Read-StopFrame([IO.StreamReader]$Reader, [long]$Until) {
   $character = [char[]]::new(1)
   $line = [Text.StringBuilder]::new()
-  while ($line.Length -lt 32 -and (Read-Remaining $Until) -gt 0) {
+  while ($line.Length -lt 64 -and (Read-Remaining $Until) -gt 0) {
     $read = $Reader.ReadAsync($character, 0, 1)
     if (-not $read.Wait((Read-Remaining $Until)) -or $read.Result -ne 1) { return $null }
     if ($character[0] -eq [char]10 -and (Read-Remaining $Until) -gt 0) { return $line.ToString() }
@@ -1179,7 +1179,7 @@ try {
   $ownedUntil = (Get-BootMilliseconds) + ${WINDOWS_RESTART_STOP_WAIT_MS}
   try {
     $frame = Read-StopFrame $controlReader $ownedUntil
-    if ($frame -cmatch '^stopped ([0-9]{1,16})$') {
+    if ($frame -cmatch '^stopped ([0-9]{1,16}) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z)$') {
       try { $controlWriter.WriteLine('taking') } catch {}
     } else {
       exit 0
@@ -1189,6 +1189,7 @@ try {
   }
   # Node's Windows uptime and this clock both read GetTickCount64.
   $stopMs = [Math]::Min((Get-BootMilliseconds), [long]$Matches[1])
+  $stopRequestedAt = $Matches[2]
   $swapLaunchUntil = $stopMs + ${HELPER_ARM_WAIT_MS}
   $swapUntil = $swapLaunchUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
   $startAdmitUntil = $ownedUntil + ${WINDOWS_RESTART_RECOVERY_ADMISSION_MS}
@@ -1217,7 +1218,7 @@ try {
 
   $observation = @{ status = 'not-observed' }
   try {
-    $admission = "start $startAdmitUntil $ownedUntil ${carriedIncumbent}"
+    $admission = "start $startAdmitUntil $ownedUntil ${carriedIncumbent} $stopRequestedAt $ParentPid"
     $start = Invoke-Worker $admission $startAdmitUntil $startUntil
     if ($null -ne $start.serviceObservation) { $observation = $start.serviceObservation }
   } catch {}
@@ -1405,7 +1406,8 @@ export type WindowsServiceObservation =
       readonly status:
         | "incumbent-not-proven-gone"
         | "not-observed"
-        | "not-ready";
+        | "not-ready"
+        | "superseded-by-later-stop";
     };
 
 export interface PostFinalizeMarker {

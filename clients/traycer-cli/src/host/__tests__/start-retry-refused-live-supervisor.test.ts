@@ -572,7 +572,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     await writeLiveServiceSupervisorRecord();
     scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150);
 
-    await expect(outcome).resolves.toBeUndefined();
+    await expect(outcome).resolves.toEqual({ kind: "started" });
     expect(calls.relaunch).toBe(2);
     expect(grants.count).toBe(1);
   });
@@ -596,7 +596,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     await writeLiveServiceSupervisorRecord();
     scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150);
 
-    await expect(outcome).resolves.toBeUndefined();
+    await expect(outcome).resolves.toEqual({ kind: "started" });
     expect(calls.relaunch).toBe(2);
     expect(grants.count).toBe(1);
   });

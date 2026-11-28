@@ -1,8 +1,5 @@
-import {
-  readWindowsRestartIncumbent,
-  windowsRestartSlotIsEmpty,
-  type WindowsRestartIncumbent,
-} from "../host/windows-restart-incumbent";
+import type { ServiceStartOutcome } from "../service/start-confirmation";
+import { readWindowsRestartIncumbent } from "../host/windows-restart-incumbent";
 import {
   credentialProvisionForResult,
   formatCredentialProvisionNote,
@@ -50,7 +47,6 @@ import {
 import { withCliUpdateContenderContext } from "../host/update-contender";
 import {
   relaunchHostAfterRestartWithAttempt,
-  startHostServiceWithAttempt,
   stopHostServiceWithAttempt,
   stopHostForRestartWithAttempt,
 } from "../host/update-mutation";
@@ -374,7 +370,13 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
     const locked = await Promise.race([restart, stopTimeout.promise]).finally(
       () => clearTimeout(parentTimer),
     );
-    const restarted = locked.kind === "restarted";
+    const supervisorRelaunchingPid =
+      locked.kind === "restarted" &&
+      locked.result.relaunchOutcome?.kind === "supervisor-relaunching"
+        ? locked.result.relaunchOutcome.supervisorPid
+        : null;
+    const restarted =
+      locked.kind === "restarted" && supervisorRelaunchingPid === null;
     // A distinct fact from `restarted:false`. Both mean "no relaunch", but a
     // safe-stop STOPPED the service and this one deliberately did not touch
     // it, and a caller that cannot tell them apart cannot tell "your host is
@@ -394,27 +396,35 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
             locked.parkMatchesInstall,
           );
     const credentialProvision =
-      restarted && !locked.result.helperArmed
+      locked.kind === "restarted" && restarted && !locked.result.helperArmed
         ? await maybeProvisionCredential(ctx, "start", null)
         : null;
     const note = formatCredentialProvisionNote(credentialProvision);
-    const human = restarted
-      ? humanForRestart(locked.jobId, locked.result)
-      : deferredForParkedActivation
-        ? `left service '${locked.jobId}' untouched because a packaged update is waiting for its explicit activation${recovery === null ? "" : `: ${recovery}`}`
-        : `stopped service '${locked.jobId}' without relaunch because a packaged update is waiting for its explicit activation; the host is now down${recovery === null ? "" : `: ${recovery}`}`;
+    const human =
+      locked.kind === "restarted"
+        ? humanForRestart(locked.jobId, locked.result)
+        : deferredForParkedActivation
+          ? `left service '${locked.jobId}' untouched because a packaged update is waiting for its explicit activation${recovery === null ? "" : `: ${recovery}`}`
+          : `stopped service '${locked.jobId}' without relaunch because a packaged update is waiting for its explicit activation; the host is now down${recovery === null ? "" : `: ${recovery}`}`;
     return {
       data: {
         credentialProvision: credentialProvisionForResult(credentialProvision),
         restarted,
+        ...(supervisorRelaunchingPid === null
+          ? {}
+          : { supervisorRelaunchingPid }),
         deferredForParkedActivation,
         label: label.id,
-        ...(restarted && osPlatform() === "win32"
+        ...(locked.kind === "restarted" && osPlatform() === "win32"
           ? windowsRestartUpgradeResult(locked.result)
           : {
-              cliUpgrade: restarted ? locked.result.finalize : null,
-              helper: restarted ? locked.result.helper : null,
-              markerReconcile: restarted ? locked.result.markerReconcile : null,
+              cliUpgrade:
+                locked.kind === "restarted" ? locked.result.finalize : null,
+              helper: locked.kind === "restarted" ? locked.result.helper : null,
+              markerReconcile:
+                locked.kind === "restarted"
+                  ? locked.result.markerReconcile
+                  : null,
             }),
         installGeneration: locked.attestation.installGeneration,
         runtimeVersion: locked.attestation.runtimeVersion,
@@ -452,6 +462,7 @@ export interface RestartFinalizeResult {
   // command consumed at the top of this run.
   readonly markerReconcile: ReconcileOutcome | null;
   readonly helperFallback?: true;
+  readonly relaunchOutcome?: ServiceStartOutcome;
   // The helper acknowledged the completed stop and took the relaunch.
   readonly helperArmed: boolean;
   readonly swapCommitted?: boolean | null;
@@ -490,43 +501,22 @@ async function restartWithPendingCliUpgradeFinalizeWithAttempt(
         noteStopTargetProgress("stop-ran");
         return stopped;
       },
-      relaunch: async (stopped, incumbent) => {
-        if (incumbent !== null) {
-          await startHostServiceWithAttempt(
-            capability,
-            contenderOptions,
-            "maintenance",
-            {
-              ...args.controller,
-              canRunWindowsRecovery: () =>
-                windowsRestartSlotIsEmpty(args.environment, incumbent),
-            },
-            args.label,
-            () => noteStopTargetProgress("stop-ran"),
-          );
-          return;
-        }
-        await relaunchHostAfterRestartWithAttempt(
+      relaunch: (stopped) =>
+        relaunchHostAfterRestartWithAttempt(
           capability,
           contenderOptions,
-          // The restart's relaunch leg: `maintenance` whoever asked for the
-          // restart, desktop or terminal (`host/lifecycle-origin.ts`).
           "maintenance",
           args.controller,
           args.label,
           stopped,
-        );
-      },
+        ),
     }),
   );
 }
 
 export interface RestartActuators {
   stop(): Promise<RestartStop>;
-  relaunch(
-    stopped: RestartStop,
-    incumbent: WindowsRestartIncumbent | null,
-  ): Promise<void>;
+  relaunch(stopped: RestartStop): Promise<ServiceStartOutcome | void>;
   readonly connectWindowsRestart?: typeof connectWindowsRestartControl;
 }
 
@@ -572,7 +562,7 @@ async function restartWithActuators(
       );
     }
     const stopped = await actuators.stop();
-    await actuators.relaunch(stopped, null);
+    await actuators.relaunch(stopped);
     return {
       finalize: { status: manifest === null ? "no-manifest" : "no-pending" },
       helper: null,
@@ -603,7 +593,6 @@ async function restartWindowsWithPendingUpgrade(
   stagedSha256: string | null,
 ): Promise<RestartFinalizeResult> {
   await args.prepareWindowsStop?.();
-  const incumbent = await readWindowsRestartIncumbent(args.environment);
   const deadline = performance.now() + HELPER_ARM_WAIT_MS;
   const runner = windowsCliEntryImage();
   const arm = async (): Promise<ScheduleHelperResult | null> => {
@@ -614,6 +603,8 @@ async function restartWindowsWithPendingUpgrade(
       performance.now() >= deadline
     )
       return null;
+    const incumbent = await readWindowsRestartIncumbent(args.environment);
+    if (performance.now() >= deadline) return null;
     return scheduleFinalizationHelper({
       environment: args.environment,
       stagedBinaryPath: upgrade.pending.stagedBinaryPath,
@@ -662,8 +653,11 @@ async function restartWindowsWithPendingUpgrade(
       `windows-restart-helper-refused-${helper.refusalReason}`,
     );
     const stopped = await actuators.stop();
-    await actuators.relaunch(stopped, incumbent);
-    return result;
+    const relaunchOutcome = await actuators.relaunch(stopped);
+    return {
+      ...result,
+      ...(relaunchOutcome === undefined ? {} : { relaunchOutcome }),
+    };
   }
 
   const armFailed = (): Error => {
@@ -707,15 +701,18 @@ async function restartWindowsWithPendingUpgrade(
   // taking it, that is the same gap as a foreground restart dying between
   // its stop and start.
   const stopConfirmedAt = performance.now();
-  const taking = await control
-    .stopped(Math.floor(uptime() * 1000))
-    .catch(() => false);
+  const taking =
+    stopped.stopIntent !== undefined &&
+    (await control
+      .stopped(Math.floor(uptime() * 1000), stopped.stopIntent.requestedAt)
+      .catch(() => false));
   control.close();
   if (!taking) {
     args.reportWindowsHelper?.("windows-restart-helper-handoff-unconfirmed");
-    await actuators.relaunch(stopped, incumbent);
+    const relaunchOutcome = await actuators.relaunch(stopped);
     return {
       ...result,
+      ...(relaunchOutcome === undefined ? {} : { relaunchOutcome }),
       helperFallback: true,
       helper: {
         ...helper,
@@ -760,7 +757,7 @@ async function restartAfterStop(
   if (finalize.status === "manifest-update-failed") {
     let relaunchError: unknown = null;
     try {
-      await actuators.relaunch(stop, null);
+      await actuators.relaunch(stop);
     } catch (error) {
       relaunchError = error;
     }
@@ -788,7 +785,7 @@ async function restartAfterStop(
     if (relaunchError !== null) throw relaunchError;
     if (markerWriteError !== null) throw markerWriteError;
   } else {
-    await actuators.relaunch(stop, null);
+    await actuators.relaunch(stop);
   }
   return {
     finalize,
@@ -875,6 +872,10 @@ function humanForRestart(jobId: string, result: RestartFinalizeResult): string {
     !result.helperFallback
   )
     return humanForWindowsRestart(jobId, result);
+  if (result.relaunchOutcome?.kind === "supervisor-relaunching") {
+    const pid = String(result.relaunchOutcome.supervisorPid);
+    return `service '${jobId}' is already running: its supervisor (pid ${pid}) is relaunching the host; run 'traycer host status' to confirm the host came back`;
+  }
   const base = `requested restart for service '${jobId}'`;
   const reconcilePrefix = describeMarkerReconcile(result.markerReconcile);
   if (result.helper !== null && result.helper.status === "armed") {

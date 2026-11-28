@@ -13,6 +13,15 @@ async function main() {
   const preflight = join(__dirname, "__tests__", "check-commands.ts");
   if (legacyCheckout === "--check-commands") {
     execFileSync("bun", [preflight], { stdio: "inherit" });
+    if (process.platform !== "win32") {
+      execFileSync(
+        "bun",
+        [join(__dirname, "__tests__", "preflight-in-job.ts")],
+        {
+          stdio: "inherit",
+        },
+      );
+    }
     return;
   }
   if (

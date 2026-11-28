@@ -22,7 +22,13 @@ import {
   type WindowsServiceController,
 } from "./platforms/windows";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
-import { clearStopIntent, writeStopIntent } from "../host/stop-intent";
+import {
+  clearStopIntent,
+  stopIntentIdentity,
+  writeStopIntent,
+  type StopIntent,
+  type StopIntentIdentity,
+} from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
@@ -204,6 +210,7 @@ export type DesktopRegistrationTakeover =
 // Carried from `stopForRestart` to `relaunchAfterRestart` so the relaunch
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
+  readonly stopIntent?: StopIntentIdentity;
   // True when the host could not be asked to stand down - its RPC endpoint
   // was unreachable, or it acknowledged the claim and then outlived its own
   // force-exit watchdog. The old process may still be running, so the
@@ -402,10 +409,10 @@ async function announceStop(
   // means the kill lands, the supervisor reads a crash, and the host comes
   // back while `--force` reports success - the win32 failure mode, imported.
   force: boolean,
-): Promise<void> {
+): Promise<StopIntent | null> {
   const persisted = await writeStopIntent(environment, reason);
-  if (persisted) return;
-  if (!force && osPlatform() !== "win32") return;
+  if (persisted) return persisted;
+  if (!force && osPlatform() !== "win32") return null;
   const why = force
     ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
     : "on Windows that record is the only thing that stops the supervisor bringing the host back";
@@ -594,9 +601,16 @@ export function withStopIntent(
     },
     stopForRestart: async (label, options) => {
       await assertNotInsideHostUnit();
-      await announceStop(label.environment, "restart", options.force);
+      const intent = await announceStop(
+        label.environment,
+        "restart",
+        options.force,
+      );
       try {
-        return await controller.stopForRestart(label, options);
+        const stopped = await controller.stopForRestart(label, options);
+        return intent === null || osPlatform() !== "win32"
+          ? stopped
+          : { ...stopped, stopIntent: stopIntentIdentity(intent) };
       } catch (error) {
         await retireIntentIfHostSurvived(label.environment);
         throw error;

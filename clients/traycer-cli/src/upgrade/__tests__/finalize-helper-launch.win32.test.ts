@@ -1068,11 +1068,11 @@ describe.skipIf(process.platform !== "win32")(
             '  createInterface({ input: socket }).on("line", line => {',
             '    if (line === "armed") socket.write("stop\\n");',
             '    if (line !== "owned") return;',
-            '    const stopped = "stopped " + Math.floor(uptime() * 1000);',
-            '    if (frame === "pipe-end") socket.end();',
-            '    if (frame === "partial") socket.end(stopped);',
+            '    const stopped = "stopped " + Math.floor(uptime() * 1000) + " " + new Date().toISOString();',
+            '    if (frame === "pipe-end") socket.end(() => process.send("frame-attempted"));',
+            '    if (frame === "partial") socket.end(stopped, () => process.send("frame-attempted"));',
             '    if (frame === "complete") socket.write(stopped + "\\n");',
-            '    if (frame === "late") setTimeout(() => socket.write(stopped + "\\n"), 1000);',
+            '    if (frame === "late") setTimeout(() => { socket.write(stopped + "\\n"); process.send("frame-attempted"); }, 1000);',
             "  });",
             '  socket.on("error", () => {});',
             "});",
@@ -1083,6 +1083,12 @@ describe.skipIf(process.platform !== "win32")(
           });
           const exited = new Promise<void>((resolve) => {
             parent.once("exit", () => resolve());
+          });
+          const attempted = new Promise<void>((resolve) => {
+            parent.once("message", (message) => {
+              expect(message).toBe("frame-attempted");
+              resolve();
+            });
           });
           try {
             if (parent.pid === undefined)
@@ -1131,7 +1137,7 @@ describe.skipIf(process.platform !== "win32")(
             if (frame === "complete") {
               expect(await waitForFile(receipt.markerPath, 20_000)).toBe(true);
               expect(readFileSync(startPath, "utf8").trim()).toMatch(
-                /^start [0-9]+ [0-9]+ [A-Za-z0-9_-]+ parentExited=False$/u,
+                /^start [0-9]+ [0-9]+ [A-Za-z0-9_-]+ \S+ [0-9]+ parentExited=False$/u,
               );
               expect(
                 JSON.parse(readFileSync(receipt.markerPath, "utf8")),
@@ -1140,12 +1146,29 @@ describe.skipIf(process.platform !== "win32")(
                 serviceObservation: { status: "not-observed" },
               });
             } else {
-              expect(await waitForFile(startPath, 2_000)).toBe(false);
-              expect(existsSync(receipt.markerPath)).toBe(false);
+              await attempted;
             }
             expect(parent.exitCode).toBeNull();
             parent.send({ name: "exit" });
             await exited;
+            if (frame !== "complete") {
+              const helperPid = receipt.helperPid;
+              if (helperPid === null)
+                throw new Error("Missing armed helper PID");
+              const wait = spawnSync(
+                "powershell.exe",
+                [
+                  "-NoProfile",
+                  "-NonInteractive",
+                  "-Command",
+                  `try { $helper = [Diagnostics.Process]::GetProcessById(${helperPid}) } catch [ArgumentException] { exit 0 }; if ($helper.WaitForExit(20000)) { exit 0 }; exit 1`,
+                ],
+                { timeout: 25_000, windowsHide: true, encoding: "utf8" },
+              );
+              expect(wait.status, wait.stderr).toBe(0);
+              expect(existsSync(startPath)).toBe(false);
+              expect(existsSync(receipt.markerPath)).toBe(false);
+            }
           } finally {
             if (parent.exitCode === null) parent.kill();
           }
@@ -1211,10 +1234,9 @@ describe.skipIf(process.platform !== "win32")(
             refusalReason: "in-job",
           });
           expect(stop).toHaveBeenCalledOnce();
-          expect(relaunch).toHaveBeenCalledExactlyOnceWith(
-            { forcedRecycle: false },
-            { supervisor: null, runtime: null },
-          );
+          expect(relaunch).toHaveBeenCalledExactlyOnceWith({
+            forcedRecycle: false,
+          });
         },
         TEST_TIMEOUT_MS,
       );

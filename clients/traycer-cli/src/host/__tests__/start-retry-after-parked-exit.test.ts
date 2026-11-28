@@ -906,7 +906,7 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
   return admitted.result;
 }
 
-describe("the restart/update relaunch leg has no retry at all", () => {
+describe("the restart/update relaunch leg", () => {
   it("(r1) an unacknowledged relaunch whose service is positively stopped is relaunched once more with a fresh proof", async () => {
     await runParkingSupervisor();
     const { controller, calls, grants, service, noOpDecided } =
@@ -917,7 +917,7 @@ describe("the restart/update relaunch leg has no retry at all", () => {
     await noOpDecided;
     service.active = false;
 
-    await expect(relaunchOutcome).resolves.toBeUndefined();
+    await expect(relaunchOutcome).resolves.toEqual({ kind: "started" });
     expect(calls.relaunch).toBe(2);
     expect(grants.count).toBe(1);
   });
@@ -962,7 +962,7 @@ describe("the restart/update relaunch leg has no retry at all", () => {
     await noOpDecided;
     service.active = false;
 
-    await expect(relaunchOutcome).resolves.toBeUndefined();
+    await expect(relaunchOutcome).resolves.toEqual({ kind: "started" });
     expect(calls.relaunch).toBe(1);
   });
 });

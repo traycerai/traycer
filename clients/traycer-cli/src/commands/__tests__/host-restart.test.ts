@@ -42,6 +42,8 @@ const mocks = vi.hoisted(() => ({
   afterStop: null as (() => Promise<void>) | null,
   realWindowsControl: false,
   schedulerFixturePid: null as number | null,
+  fallbackSupervisorPid: null as number | null,
+  shortRecoveryReadinessWait: false,
   ownerAcknowledged: true,
   // When set, the stub's relaunch issues a launch through the same edges a
   // platform controller does (spawn edge, authority check, the stop-target's
@@ -103,12 +105,38 @@ vi.mock("../../store/process-identity", async (importOriginal) => {
   };
 });
 
+vi.mock("../../host/service-supervisor-relaunch", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../host/service-supervisor-relaunch")
+    >();
+  return {
+    ...actual,
+    waitForSupervisorRelaunch: (
+      environment: import("../../runner/environment").Environment,
+      deps: import("../../host/service-supervisor-relaunch").SupervisorRelaunchWaitDeps,
+    ) =>
+      actual.waitForSupervisorRelaunch(
+        environment,
+        mocks.shortRecoveryReadinessWait
+          ? { ...deps, waitMs: Math.min(deps.waitMs, 100), pollIntervalMs: 10 }
+          : deps,
+      ),
+    findLiveServiceSupervisor: (
+      environment: import("../../runner/environment").Environment,
+    ) =>
+      mocks.fallbackSupervisorPid === null
+        ? actual.findLiveServiceSupervisor(environment)
+        : Promise.resolve({ supervisorPid: mocks.fallbackSupervisorPid }),
+  };
+});
+
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   return {
     ...actual,
-    createServiceController: () =>
-      mocks.realController ?? {
+    createServiceController: () => {
+      const controller = mocks.realController ?? {
         install: async () => undefined,
         uninstall: async () => undefined,
         status: async () => ({
@@ -119,9 +147,6 @@ vi.mock("../../service", async (importOriginal) => {
         }),
         stop: async () => {
           mocks.controllerCalls.push("stop");
-        },
-        startForWindowsRecovery: async () => {
-          mocks.controllerCalls.push("guarded-start");
         },
         start: async () => {
           mocks.controllerCalls.push("start");
@@ -165,7 +190,17 @@ vi.mock("../../service", async (importOriginal) => {
           }
         },
         hostStartAdoptionLabel: async (label: { id: string }) => label.id,
-      },
+        takeoverDesktopRegistration: async () => ({
+          kind: "not-applicable" as const,
+        }),
+        retireCompetingRegistration: async () => ({
+          kind: "not-applicable" as const,
+        }),
+      };
+      return mocks.platform === "win32"
+        ? actual.withStopIntent(controller)
+        : controller;
+    },
   };
 });
 
@@ -370,6 +405,8 @@ describe("buildHostRestartCommand", () => {
     mocks.afterAdmission = null;
     mocks.afterStop = null;
     mocks.realWindowsControl = false;
+    mocks.fallbackSupervisorPid = null;
+    mocks.shortRecoveryReadinessWait = false;
     mocks.ownerAcknowledged = true;
     mocks.busyOverride = null;
     mocks.busyCalls = [];
@@ -590,6 +627,8 @@ describe("buildHostRestartCommand", () => {
     "replaced-entry",
     "arm-failed",
     "in-job",
+    "in-job-empty-retry",
+    "in-job-supervisor",
     "no-owner",
     "stop-failed",
     "stop-watchdog",
@@ -617,7 +656,8 @@ describe("buildHostRestartCommand", () => {
           renameSync(next, entryPath);
         };
       }
-      if (state === "arm-failed" || state === "in-job") {
+      const inJob = state.startsWith("in-job");
+      if (state === "arm-failed" || inJob) {
         mocks.scheduleOutcome = {
           status: "failed",
           platform: "win32",
@@ -625,11 +665,10 @@ describe("buildHostRestartCommand", () => {
           armedPath: null,
           markerPath: join(workHome, "post-finalize.json"),
           helperPid: null,
-          errorMessage:
-            state === "in-job"
-              ? "the finalize helper did not arm (in-job)"
-              : `launcher failed at ${entryPath}`,
-          ...(state === "in-job" && { refusalReason: "in-job" as const }),
+          errorMessage: inJob
+            ? "the finalize helper did not arm (in-job)"
+            : `launcher failed at ${entryPath}`,
+          ...(inJob && { refusalReason: "in-job" as const }),
         };
       }
       mocks.commitFails = state === "commit-failed";
@@ -707,24 +746,39 @@ describe("buildHostRestartCommand", () => {
         return;
       }
 
-      if (state === "in-job") {
+      if (inJob) {
+        if (state !== "in-job") {
+          const { SpawnAcknowledgementTimeoutError } =
+            await import("../../service/spawn-edge");
+          mocks.crossSpawnEdge = true;
+          mocks.spawnWaitFor = async (publication) => async () => {
+            if (publication === 1) throw new SpawnAcknowledgementTimeoutError();
+          };
+          if (state === "in-job-supervisor")
+            mocks.fallbackSupervisorPid = 99005;
+        }
         mocks.credentialProvisionMock.mockResolvedValueOnce({
           kind: "active",
           minted: false,
         });
         const result = await command(fakeCtx());
+        const supervisor = state === "in-job-supervisor";
         expect(result.data).toMatchObject({
-          restarted: true,
+          restarted: !supervisor,
           label: expect.any(String),
           helper: { status: "failed", refusalReason: "in-job" },
+          ...(supervisor ? { supervisorRelaunchingPid: 99005 } : {}),
         });
         expect(result.human).toBe(
-          `requested restart for service 'ai.traycer.host'; cli upgrade helper did not arm (the finalize helper did not arm (in-job)) - service relaunched, pending state retained`,
+          supervisor
+            ? "service 'ai.traycer.host' is already running: its supervisor (pid 99005) is relaunching the host; run 'traycer host status' to confirm the host came back"
+            : "requested restart for service 'ai.traycer.host'; cli upgrade helper did not arm (the finalize helper did not arm (in-job)) - service relaunched, pending state retained",
         );
         expect(result.exitCode).toBe(0);
         expect(mocks.controllerCalls).toEqual([
           "stopForRestart",
-          "guarded-start",
+          "relaunchAfterRestart",
+          ...(state === "in-job-empty-retry" ? ["relaunchAfterRestart"] : []),
         ]);
         expect(mocks.helperEvents).toEqual([]);
         const { readCliManifest } = await import("../../manifest/cli-manifest");
@@ -802,7 +856,12 @@ describe("buildHostRestartCommand", () => {
     },
   );
 
-  async function lateTakingSchedulerFixture() {
+  type LateHelperFault =
+    | "taking arrived late"
+    | "later Stop"
+    | "successor during diagnostic";
+
+  async function lateTakingSchedulerFixture(fault: LateHelperFault) {
     const windows = await import("../../service/platforms/windows");
     const { serviceLabelFor } = await import("../../service");
     const { captureSpawnEvidenceBaseline } =
@@ -826,20 +885,23 @@ describe("buildHostRestartCommand", () => {
       resolveCli: async () => cli,
       predictCli: async () => cli,
     });
-    windows.setWindowsStartEvidenceDepsForTests({
-      captureBaseline: captureSpawnEvidenceBaseline,
-      createEvidenceReader: () => ({
-        collect: async () => ({
-          kind: "starting-marker",
-          reason: "fixture task started",
-          marker: null,
-          pid: null,
+    const evidence: import("../../service/platforms/windows").WindowsStartEvidenceDeps =
+      {
+        captureBaseline: captureSpawnEvidenceBaseline,
+        createEvidenceReader: () => ({
+          collect: async () => ({
+            kind: "starting-marker",
+            reason: "fixture task started",
+            marker: null,
+            pid: null,
+          }),
         }),
-      }),
-      sleep: async () => undefined,
-      verifyTimeoutMs: 500,
-      verifyPollMs: 1,
-    });
+        sleep: async () => undefined,
+        verifyTimeoutMs: 500,
+        verifyPollMs: 1,
+      };
+    windows.setWindowsStartEvidenceDepsForTests(evidence);
+    mocks.shortRecoveryReadinessWait = true;
 
     const firstDemand = Promise.withResolvers<void>();
     const finishFirstDemand = Promise.withResolvers<void>();
@@ -849,9 +911,19 @@ describe("buildHostRestartCommand", () => {
     });
     let demands = 0;
     let instances = 0;
+    let diagnostics = 0;
+    const path = hostPidMetadataPath("production");
     const controller = windows.createWindowsController(
       async (command, argv) => {
         expect(command).toBe("schtasks");
+        if (argv[0] === "/Query") {
+          expect(fault).toBe("successor during diagnostic");
+          expect(demands).toBe(2);
+          diagnostics += 1;
+          rmSync(path);
+          mocks.schedulerFixturePid = null;
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
         expect(argv[0]).toBe("/Run");
         demands += 1;
         if (instances === 0) {
@@ -866,7 +938,13 @@ describe("buildHostRestartCommand", () => {
           const address = binding.address();
           if (address === null || typeof address === "string")
             throw new Error("The scheduled fixture runtime did not bind");
-          const path = hostPidMetadataPath("production");
+          // A transient PID record appears after this demand, before the
+          // no-spawn-evidence diagnostic. The diagnostic sees it disappear.
+          if (fault === "successor during diagnostic")
+            windows.setWindowsStartEvidenceDepsForTests({
+              ...evidence,
+              verifyTimeoutMs: 0,
+            });
           mkdirSync(dirname(path), { recursive: true });
           mocks.schedulerFixturePid = process.pid;
           writeFileSync(
@@ -877,7 +955,10 @@ describe("buildHostRestartCommand", () => {
               version: "1.4.0",
               websocketUrl: `ws://127.0.0.1:${address.port}/rpc`,
               startedAt: new Date().toISOString(),
-              processStartIdentity: "win32:2026-01-01T00:00:00.0000000Z",
+              processStartIdentity:
+                fault === "successor during diagnostic"
+                  ? null
+                  : "win32:2026-01-01T00:00:00.0000000Z",
             }),
           );
         }
@@ -887,6 +968,10 @@ describe("buildHostRestartCommand", () => {
     );
     mocks.realController = {
       ...controller,
+      stop: async () => {
+        await new Promise<void>((resolve) => binding.close(() => resolve()));
+        rmSync(path, { force: true });
+      },
       stopForRestart: async () => {
         mocks.controllerCalls.push("stopForRestart");
         return { forcedRecycle: false };
@@ -895,7 +980,7 @@ describe("buildHostRestartCommand", () => {
     return {
       firstDemand: firstDemand.promise,
       allowParentToFinish: finishFirstDemand.resolve,
-      counts: () => ({ demands, instances }),
+      counts: () => ({ demands, instances, diagnostics }),
       close: async () => {
         finishFirstDemand.resolve();
         windows.setWindowsTaskUserSidReaderForTests(null);
@@ -908,7 +993,13 @@ describe("buildHostRestartCommand", () => {
     };
   }
 
-  it.each(["destroyed", "read expired", "taking arrived late"] as const)(
+  it.each([
+    "destroyed",
+    "read expired",
+    "taking arrived late",
+    "later Stop",
+    "successor during diagnostic",
+  ] as const)(
     "starts through the guarded parent path when the helper pipe is %s",
     async (fault) => {
       mocks.platform = "win32";
@@ -925,7 +1016,7 @@ describe("buildHostRestartCommand", () => {
       rmSync(stagedBinaryPath);
       const pipe = `traycer-restart-test-${randomUUID()}`;
       setArmedWindowsHelper(pipe);
-      const frameReceived = Promise.withResolvers<void>();
+      const frameReceived = Promise.withResolvers<string>();
       const readClosed = Promise.withResolvers<void>();
       let taking: () => void = () => {
         throw new Error("The helper never received the frame");
@@ -939,11 +1030,14 @@ describe("buildHostRestartCommand", () => {
           if (line === "stop") {
             socket.write("owned\n");
             if (fault === "destroyed") socket.end();
-          } else if (/^stopped [0-9]+$/u.test(line)) {
+          } else if (line.startsWith("stopped ")) {
+            const requestedAt = line.split(" ")[2];
+            if (requestedAt === undefined)
+              throw new Error("Missing stop identity");
             taking = () => {
               socket.write("taking\n");
             };
-            frameReceived.resolve();
+            frameReceived.resolve(requestedAt);
             if (fault === "read expired") socket.end();
           }
         });
@@ -954,9 +1048,9 @@ describe("buildHostRestartCommand", () => {
       });
       if (fault === "destroyed") mocks.afterStop = () => readClosed.promise;
       const fixture =
-        fault === "taking arrived late"
-          ? await lateTakingSchedulerFixture()
-          : null;
+        fault === "destroyed" || fault === "read expired"
+          ? null
+          : await lateTakingSchedulerFixture(fault);
       if (fixture !== null)
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -971,16 +1065,34 @@ describe("buildHostRestartCommand", () => {
           lifecycleOrigin: "terminal",
         })(fakeCtx());
         if (fixture !== null) {
-          await Promise.race([frameReceived.promise, restart]);
+          const requestedAt = await Promise.race([
+            frameReceived.promise,
+            restart.then(() => {
+              throw new Error("Restart exited before sending the frame");
+            }),
+          ]);
           await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
           vi.useRealTimers();
           await Promise.race([fixture.firstDemand, restart]);
-          expect(fixture.counts()).toEqual({ demands: 1, instances: 1 });
+          expect(fixture.counts()).toEqual({
+            demands: 1,
+            instances: 1,
+            diagnostics: 0,
+          });
           // The helper consumed the complete frame. Its taking response is now
           // too late for the foreground, which has begun its one demand start.
           taking();
           fixture.allowParentToFinish();
           await restart;
+          if (fault === "later Stop") {
+            const { buildHostStopCommand } = await import("../host-stop");
+            const stop = await buildHostStopCommand({
+              force: true,
+              ifIdle: false,
+              lifecycleOrigin: "terminal",
+            })(fakeCtx());
+            expect(stop.data).toMatchObject({ stopped: true });
+          }
           const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
           const platform = Object.getOwnPropertyDescriptor(process, "platform");
           if (stdin === undefined || platform === undefined)
@@ -1003,7 +1115,7 @@ describe("buildHostRestartCommand", () => {
           });
           Object.defineProperty(process, "stdin", {
             value: Readable.from([
-              `start ${bootMs + 10_000} ${bootMs + 10_000} ${incumbent}\n`,
+              `start ${bootMs + 10_000} ${bootMs + 10_000} ${incumbent} ${requestedAt} ${process.pid}\n`,
             ]),
           });
           try {
@@ -1012,14 +1124,27 @@ describe("buildHostRestartCommand", () => {
               windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
             })(fakeCtx());
             const result = await recovery;
+            const status =
+              fault === "later Stop"
+                ? "superseded-by-later-stop"
+                : fault === "successor during diagnostic"
+                  ? "not-ready"
+                  : "endpoint-ready";
             expect(result.data).toEqual({
-              serviceObservation: {
-                status: "endpoint-ready",
-                metadataRuntimeVersion: "1.4.0",
-                pidRecordCurrentBeforeAndAfter: true,
-              },
+              serviceObservation:
+                status === "endpoint-ready"
+                  ? {
+                      status,
+                      metadataRuntimeVersion: "1.4.0",
+                      pidRecordCurrentBeforeAndAfter: true,
+                    }
+                  : { status },
             });
-            expect(fixture.counts()).toEqual({ demands: 2, instances: 1 });
+            expect(fixture.counts()).toEqual({
+              demands: fault === "later Stop" ? 1 : 2,
+              instances: 1,
+              diagnostics: fault === "successor during diagnostic" ? 1 : 0,
+            });
           } finally {
             Object.defineProperty(process, "stdin", stdin);
             Object.defineProperty(process, "platform", platform);
@@ -1037,7 +1162,7 @@ describe("buildHostRestartCommand", () => {
         );
         expect(mocks.controllerCalls).toEqual(
           fixture === null
-            ? ["stopForRestart", "guarded-start"]
+            ? ["stopForRestart", "relaunchAfterRestart"]
             : ["stopForRestart"],
         );
         expect(mocks.helperEvents).not.toContain("commit");

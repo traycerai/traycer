@@ -37,6 +37,7 @@ import {
 } from "./first-start-fixture";
 import { writeCliManifest } from "../../../src/manifest/cli-manifest";
 import { readHostPidMetadata } from "../../../src/host/pid-metadata";
+import { getPublishedProcessIdentityVerdict } from "../../../src/store/process-identity";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { acquireUpdateAttemptLock } from "@traycer-clients/shared/host-update";
 import {
@@ -115,10 +116,7 @@ if (!task.endsWith(id) || task !== flag("--task"))
 const version = proofHostVersion;
 const installedExe = join(hostInstallDir("dev"), "traycer-host.exe");
 const hostPath = join(hostHomeDir("dev"), "pid.json");
-const proofHost = join(
-  dirname(process.execPath),
-  "traycer-win-restore-test-host.exe",
-);
+const proofHost = join(dirname(cli), "traycer-win-restore-test-host.exe");
 const liveCli = join(root, "traycer.exe");
 const scratch = join(root, "scratch");
 const supervisorStderr = join(root, "supervisor.stderr");
@@ -158,7 +156,7 @@ function changeFixtureTask(action: "register" | "disable" | "remove"): void {
     "-ExecutionPolicy",
     "Bypass",
     "-File",
-    join(dirname(process.execPath), "Set-ProofTask.ps1"),
+    join(dirname(cli), "Set-ProofTask.ps1"),
     "-Action",
     action,
     "-Root",
@@ -286,7 +284,7 @@ function helperControl(action: "suspend" | "resume", parentPid: number): void {
     "-ExecutionPolicy",
     "Bypass",
     "-File",
-    join(dirname(process.execPath), "Set-ProofTask.ps1"),
+    join(dirname(cli), "Set-ProofTask.ps1"),
     "-Action",
     action,
     "-Root",
@@ -322,7 +320,7 @@ async function writePendingUpgrade(): Promise<void> {
   if (oldCli !== undefined) {
     if (
       resolve(oldCli) !==
-      join(dirname(process.execPath), "traycer-win-restore-legacy-writer.exe")
+      join(dirname(cli), "traycer-win-restore-legacy-writer.exe")
     )
       throw new Error("The legacy writer does not belong to this proof kit");
     command(oldCli, [root, liveCli, stagedCli]);
@@ -657,7 +655,7 @@ function runtimePids(): string[] {
   );
 }
 
-void run()
+export const proofRun = run()
   .catch((error: unknown) => {
     console.error(
       error instanceof Error ? error.message : "The restoration fixture failed",

@@ -614,7 +614,19 @@ function testActuators(
   events: string[] | undefined,
 ) {
   return {
-    stop: () => args.controller.stopForRestart(args.label as ServiceLabel),
+    stop: async () => {
+      const stopped = await args.controller.stopForRestart(
+        args.label as ServiceLabel,
+      );
+      if (args.platform !== "win32") return stopped;
+      return {
+        ...stopped,
+        stopIntent: {
+          requestedAt: new Date().toISOString(),
+          requestedByPid: args.parentPid,
+        },
+      };
+    },
     relaunch: (stopped: RestartStop) =>
       args.controller.relaunchAfterRestart(args.label as ServiceLabel, stopped),
     connectWindowsRestart: async () => ({
@@ -1060,12 +1072,17 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           runtime: { pid: 99001, identity },
         }),
       ).toString("base64url");
+      const { writeStopIntent } = await import("../../host/stop-intent");
+      const intent = await writeStopIntent("production", "restart");
+      if (intent === null) throw new Error("Missing restart intent");
       const now = Math.floor(uptime() * 1000);
       const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin");
       if (originalStdin === undefined)
         throw new Error("The stdin property is missing");
       Object.defineProperty(process, "stdin", {
-        value: Readable.from([`start ${now + 10_000} ${now} ${frame}\n`]),
+        value: Readable.from([
+          `start ${now + 10_000} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
+        ]),
       });
       try {
         const outcome = await buildCliFinalizeUpgradeCommand({

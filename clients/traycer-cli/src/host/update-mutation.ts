@@ -555,7 +555,7 @@ export async function relaunchHostAfterRestartWithAttempt(
   >,
   label: ServiceLabel,
   stopped: RestartStop,
-): Promise<void> {
+): Promise<ServiceStartOutcome> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
   const relaunchOnce = (): Promise<void> =>
@@ -576,7 +576,7 @@ export async function relaunchHostAfterRestartWithAttempt(
         undefined,
       ),
     );
-  await startRetryingUnacknowledged(
+  return startRetryingUnacknowledged(
     capability,
     controller,
     label,
