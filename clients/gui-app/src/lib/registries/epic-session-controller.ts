@@ -1919,7 +1919,14 @@ function createEpicSessionController(): EpicSessionController {
           (entry.presentation.kind === "failed" ||
             needsPoolReplacement(entry))))
     ) {
-      startRepoint({ entry, run, current, inputs, createHandle });
+      startRepoint({
+        entry,
+        run,
+        current,
+        inputs,
+        createHandle,
+        poolRecovery: current !== null && needsPoolReplacement(entry),
+      });
       return;
     }
     if (current === null || (wantsDemand(entry) && !entry.demandHeld)) {
@@ -1944,7 +1951,14 @@ function createEpicSessionController(): EpicSessionController {
     // every hidden session's transport, and it never was: an unmounted
     // provider re-pointed nothing.
     if (!inputs.mounted) return;
-    startRepoint({ entry, run, current, inputs, createHandle });
+    startRepoint({
+      entry,
+      run,
+      current,
+      inputs,
+      createHandle,
+      poolRecovery: false,
+    });
   }
 
   /**
@@ -1967,8 +1981,9 @@ function createEpicSessionController(): EpicSessionController {
     readonly current: MountedSessionState | null;
     readonly inputs: RunInputs;
     readonly createHandle: () => OpenEpicStoreHandle;
+    readonly poolRecovery: boolean;
   }): void {
-    const { entry, run, current, inputs, createHandle } = args;
+    const { entry, run, current, inputs, createHandle, poolRecovery } = args;
     const { epicId } = entry;
     const { targetHostId, ownerIdentityKey, ownerIdentityKeyHostId } = inputs;
     const poolRetry = targetHostId === POOL_HOST_ID ? entry.poolRetry : null;
@@ -2263,6 +2278,7 @@ function createEpicSessionController(): EpicSessionController {
         hostStamp: getEpicSessionHandleHostId(outgoing.handle),
         ownerIdentityKey: outgoing.ownerIdentityKey,
         editsTransferredToReplacement,
+        ...(poolRecovery ? { poolRecovery: true } : {}),
       });
     }
 

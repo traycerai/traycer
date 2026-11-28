@@ -81,6 +81,7 @@ import type {
   EpicControlProjection,
   EpicRecordsProjection,
   EpicRoomsProjection,
+  PoolReplacementWriteEvidence,
 } from "./epic-runtime-projection";
 import {
   EMPTY_RECORDS_PROJECTION,
@@ -817,12 +818,22 @@ export function createEpicReplicaRuntime(
   }
 
   const attemptedHostByCommandId = new Map<string, string>();
+  // Only the originating worker can prove that an admitted command has
+  // never passed its send gate. A subsequent retry does not restore proof.
+  const unsentPoolCommands = new Set<string>();
+  let poolReplacementWriteEvidence:
+    | readonly PoolReplacementWriteEvidence[]
+    | null = null;
   const commandQueue: CommandQueue<EpicWriteCommandIntent> =
     createCommandQueue<EpicWriteCommandIntent>({
       environment,
       idFactory: commandIdFactory,
-      accept: () => !disposed,
-      onEnqueued: (command) => records.stampWriteCommand(command),
+      accept: () => !disposed && poolReplacementWriteEvidence === null,
+      onEnqueued: (command) => {
+        if (!records.stampWriteCommand(command)) return false;
+        if (onPool) unsentPoolCommands.add(command.commandId);
+        return true;
+      },
       onUnknownOutcome: (command) => {
         records.overlay.markUnknownOutcome(command.commandId);
       },
@@ -833,6 +844,7 @@ export function createEpicReplicaRuntime(
           command.state === "committed" ? "landed" : "failed",
         );
         attemptedHostByCommandId.delete(command.commandId);
+        unsentPoolCommands.delete(command.commandId);
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
@@ -849,6 +861,7 @@ export function createEpicReplicaRuntime(
           throw new EpicWriteCommandTransportUnavailableError();
         }
         attemptedHostByCommandId.set(command.commandId, hostId);
+        unsentPoolCommands.delete(command.commandId);
         const { intent } = command;
         const sentTitle =
           intent.kind === "update-epic-title" ||
@@ -1163,10 +1176,23 @@ export function createEpicReplicaRuntime(
   function fencePoolTask(outcome: "replace" | "failed"): void {
     if (poolTaskFenced) return;
     poolTaskFenced = true;
-    records.overlay.interruptWriteSend();
-    // A lane may be reporting this from inside its own callback.
-    environment.scheduler.scheduleMicrotask(detachTransport);
-    delivery.publish({ poolTaskStatus: outcome });
+    if (outcome === "replace") {
+      poolReplacementWriteEvidence = commandQueue.pending().map((command) => ({
+        commandId: command.commandId,
+        dispatch: unsentPoolCommands.has(command.commandId)
+          ? "not-sent"
+          : "sent-or-possibly-sent",
+      }));
+    }
+    delivery.batch(() => {
+      records.overlay.interruptWriteSend();
+      // A lane may be reporting this from inside its own callback.
+      environment.scheduler.scheduleMicrotask(detachTransport);
+      delivery.publish({
+        poolTaskStatus: outcome,
+        poolReplacementWriteEvidence,
+      });
+    });
   }
 
   function attachArm(arm: EpicAdapterArm): void {
@@ -2032,6 +2058,7 @@ export function createEpicReplicaRuntime(
       unsubscribeCommandQueue();
       commandQueue.dispose();
       attemptedHostByCommandId.clear();
+      unsentPoolCommands.clear();
       accounting.settleCommandOverlayBytes(0);
       records.dispose();
       control.dispose();

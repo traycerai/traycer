@@ -53,6 +53,11 @@ import {
   EMPTY_TERMINAL_AGENTS_SLICE,
 } from "../types";
 
+export interface PoolReplacementWriteEvidence {
+  readonly commandId: string;
+  readonly dispatch: "not-sent" | "sent-or-possibly-sent";
+}
+
 export interface SnapshotFetchError {
   readonly code: FatalErrorDetails["code"];
   readonly message: string;
@@ -473,6 +478,9 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
   readonly poolTaskStatus: "status-ready" | "failed" | "replace" | null;
+  readonly poolReplacementWriteEvidence:
+    | readonly PoolReplacementWriteEvidence[]
+    | null;
   /**
    * Every content-addressed attachment hash the root replica currently holds.
    *

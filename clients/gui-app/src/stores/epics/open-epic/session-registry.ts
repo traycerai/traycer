@@ -1,7 +1,11 @@
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
+  PoolReplacementWriteSettlements,
 } from "@/stores/epics/open-epic/store";
+import type { PoolReplacementWriteEvidence } from "./runtime/epic-runtime-projection";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import type { EpicWriteCommandIntent } from "./runtime/epic-write-command";
 import {
   createSessionRegistry,
   type SessionRegistry,
@@ -15,6 +19,7 @@ import {
   type RendererRuntimeEnvironment,
 } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { appLogger } from "@/lib/logger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
 import { useSyncExternalStore } from "react";
@@ -226,6 +231,20 @@ export function isEpicSessionHandleDead(handle: OpenEpicStoreHandle): boolean {
  */
 const EPIC_SESSION_SCOPE = "epic";
 
+/**
+ * Called inside the winning swap, before disposing the old handle. Return a
+ * terminal promise for each fenced command whose outcome the disposition owns.
+ * A local failure can reject that promise without becoming a wire refusal.
+ */
+export type PoolReplacementWriteDisposition = (replacement: {
+  readonly outgoing: OpenEpicStoreHandle;
+  readonly successor: OpenEpicStoreHandle;
+  readonly writes: readonly {
+    readonly command: CommandRecord<EpicWriteCommandIntent>;
+    readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
+  }[];
+}) => PoolReplacementWriteSettlements;
+
 export interface OpenEpicSessionRegistryOptions {
   /**
    * The resident cap. A function is resolved on every cap walk, which is how
@@ -233,6 +252,7 @@ export interface OpenEpicSessionRegistryOptions {
    * having to be constructed after the shell selected it.
    */
   readonly maxLive: number | (() => number);
+  readonly onPoolReplacementWrites?: PoolReplacementWriteDisposition;
 }
 
 /**
@@ -276,6 +296,7 @@ interface EpicRegistrySession {
    * it, so it can never be read by a later, unrelated teardown.
    */
   pendingRetention: RetainedHandleIdentity | null;
+  poolRecoverySuccessor: OpenEpicStoreHandle | null;
   /**
    * Whether the teardown about to happen is a PARK - the epic went unwatched
    * for the park window and is releasing its subscriptions with its tabs still
@@ -651,6 +672,7 @@ export interface RetainedHandleIdentity {
  */
 export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
   readonly editsTransferredToReplacement: boolean;
+  readonly poolRecovery?: true;
 }
 
 /**
@@ -842,6 +864,19 @@ export class OpenEpicSessionRegistry {
           session.pendingPark = false;
           if (cause !== "replaced" && !parking) {
             this.releaseListener?.(session.epicId);
+          }
+          const successor = session.poolRecoverySuccessor;
+          session.poolRecoverySuccessor = null;
+          if (
+            cause === "replaced" &&
+            successor !== null &&
+            this.peek(session.epicId) === successor
+          ) {
+            this.followPoolReplacementWrites(
+              session.handle,
+              successor,
+              options.onPoolReplacementWrites,
+            );
           }
           const retention = session.pendingRetention;
           session.pendingRetention = null;
@@ -1342,6 +1377,8 @@ export class OpenEpicSessionRegistry {
         replacementSession.unknownActivitySinceMs =
           entry.session.unknownActivitySinceMs;
       }
+      entry.session.poolRecoverySuccessor =
+        previousDisposition.poolRecovery === true ? nextHandle : null;
       const replaced = this.sessions.replace(
         epicId,
         entry.session,
@@ -1349,12 +1386,61 @@ export class OpenEpicSessionRegistry {
       );
       if (!replaced) {
         entry.session.pendingRetention = null;
+        entry.session.poolRecoverySuccessor = null;
         return false;
       }
       this.sessions.pruneWarm();
       this.sessions.notify();
       return true;
     });
+  }
+
+  private followPoolReplacementWrites(
+    outgoing: OpenEpicStoreHandle,
+    successor: OpenEpicStoreHandle,
+    disposition: PoolReplacementWriteDisposition | undefined,
+  ): void {
+    if (
+      disposition === undefined ||
+      outgoing.hostId !== POOL_HOST_ID ||
+      successor.hostId !== POOL_HOST_ID ||
+      outgoing.epicId !== successor.epicId ||
+      outgoing.userId === null ||
+      outgoing.userId !== successor.userId
+    ) {
+      return;
+    }
+    const state = outgoing.store.getState();
+    const evidence = state.poolReplacementWriteEvidence;
+    if (
+      state.poolTaskStatus !== "replace" ||
+      evidence === null ||
+      state.writeSessionEnded ||
+      state.accessLost ||
+      state.epicDeleted !== null
+    ) {
+      return;
+    }
+    const commands = new Map(
+      state.writeCommands.map((command) => [command.commandId, command]),
+    );
+    const writes = evidence.flatMap(({ commandId, dispatch }) => {
+      const command = commands.get(commandId);
+      return command?.state === "pending" ? [{ command, dispatch }] : [];
+    });
+    if (writes.length === 0) return;
+    // The successor now owns the registry entry, but subscribers have not
+    // seen the swap and disposal has not rejected the outgoing waiters.
+    const settlements = disposition({ outgoing, successor, writes });
+    const claimed = new Map<
+      string,
+      Promise<CommandRecord<EpicWriteCommandIntent>>
+    >();
+    for (const { command } of writes) {
+      const settlement = settlements.get(command.commandId);
+      if (settlement !== undefined) claimed.set(command.commandId, settlement);
+    }
+    state.followReplacementWrites(claimed);
   }
 
   /**
@@ -1579,6 +1665,7 @@ export class OpenEpicSessionRegistry {
       unsubscribeActivity: null,
       lastEligibilityKey: eligibilityKeyFor(epicId, handle),
       pendingRetention: null,
+      poolRecoverySuccessor: null,
       pendingPark: false,
     };
     const handleEligibilityChange = (): void => {

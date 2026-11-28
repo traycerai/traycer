@@ -448,6 +448,7 @@ export interface OpenEpicState {
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
+  readonly poolReplacementWriteEvidence: EpicRuntimeProjection["poolReplacementWriteEvidence"];
   /**
    * Every attachment hash the root replica holds, projected.
    *
@@ -732,6 +733,10 @@ export interface OpenEpicState {
   waitForWriteCommand: (
     commandId: string,
   ) => Promise<CommandRecord<EpicWriteCommandIntent>>;
+  /** Follows outcomes claimed at the winning pool replacement. */
+  followReplacementWrites: (
+    settlements: PoolReplacementWriteSettlements,
+  ) => void;
   retryWriteCommand: (commandId: string) => void;
   discardWriteCommand: (commandId: string) => void;
   /**
@@ -1176,6 +1181,11 @@ export interface OpenEpicState {
   readArtifactTitle: (artifactId: string) => string | null;
 }
 
+export type PoolReplacementWriteSettlements = ReadonlyMap<
+  string,
+  Promise<CommandRecord<EpicWriteCommandIntent>>
+>;
+
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
   readonly userId: string | null;
@@ -1515,6 +1525,10 @@ export function createOpenEpicStore(
    * of registering into a set nothing will drain again.
    */
   let sessionEndedReason: string | null = null;
+  const replacementWriteSettlements = new Map<
+    string,
+    Promise<CommandRecord<EpicWriteCommandIntent>>
+  >();
   let projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
   const writeReservations = new Map<
     string,
@@ -2184,6 +2198,7 @@ export function createOpenEpicStore(
           // yet", which is what every reader already treats it as.
           installedArm: null,
           poolTaskStatus: null,
+          poolReplacementWriteEvidence: null,
           poolCommentWrites: new Set(),
           beginPoolCommentWrite: () => {
             if (sessionEndedReason !== null) return null;
@@ -2306,6 +2321,15 @@ export function createOpenEpicStore(
                 },
               );
           },
+          followReplacementWrites: (settlements) => {
+            if (sessionEndedReason !== null) return;
+            for (const [commandId, settlement] of settlements) {
+              // A waiter can reach this store after the worker's enqueue
+              // reply. Observe rejection even if no waiter has arrived yet.
+              void settlement.catch(() => undefined);
+              replacementWriteSettlements.set(commandId, settlement);
+            }
+          },
           waitForWriteCommand: (commandId) => {
             const current = get().writeCommands.find(
               (command) => command.commandId === commandId,
@@ -2321,8 +2345,9 @@ export function createOpenEpicStore(
             // whose `.finally` clears `deletePending`, so ONE unanswerable
             // command disabled bulk delete for the life of the tab.
             if (sessionEndedReason !== null) {
-              return Promise.reject(
-                new EpicSessionEndedError(sessionEndedReason),
+              return (
+                replacementWriteSettlements.get(commandId) ??
+                Promise.reject(new EpicSessionEndedError(sessionEndedReason))
               );
             }
             return new Promise((resolve, reject) => {
@@ -2334,7 +2359,12 @@ export function createOpenEpicStore(
               // never publish again - so nothing else can wake this waiter.
               const abandon = (reason: string): void => {
                 unsubscribe?.();
-                reject(new EpicSessionEndedError(reason));
+                const replacement = replacementWriteSettlements.get(commandId);
+                if (replacement !== undefined) {
+                  resolve(replacement);
+                } else {
+                  reject(new EpicSessionEndedError(reason));
+                }
               };
               sessionEndedSettlers.add(abandon);
               unsubscribe = api.subscribe((state) => {

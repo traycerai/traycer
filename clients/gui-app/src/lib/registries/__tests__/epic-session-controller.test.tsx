@@ -65,6 +65,7 @@ import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/runtime/legacy-epic-stream-adapter";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   mockLocalHostEntry,
   mockRemoteHostEntry,
@@ -82,6 +83,14 @@ import {
 } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type {
+  OpenEpicSessionRegistryOptions,
+  PoolReplacementWriteDisposition,
+} from "@/stores/epics/open-epic/session-registry";
+import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   fakeDurableStreamTransports,
   resetFakeDurableStreamTransports,
@@ -96,6 +105,32 @@ import {
   notifyTestSelectionSubscribers,
   setTestEffectiveHost,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+
+const { poolReplacementDisposition } = vi.hoisted(() => ({
+  poolReplacementDisposition: {
+    current: null as PoolReplacementWriteDisposition | null,
+  },
+}));
+
+vi.mock("@/stores/epics/open-epic/session-registry", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/stores/epics/open-epic/session-registry")
+    >();
+  class TestDispositionSessionRegistry extends actual.OpenEpicSessionRegistry {
+    constructor(options: OpenEpicSessionRegistryOptions) {
+      super({
+        ...options,
+        onPoolReplacementWrites: (replacement) =>
+          poolReplacementDisposition.current?.(replacement) ?? new Map(),
+      });
+    }
+  }
+  return {
+    ...actual,
+    OpenEpicSessionRegistry: TestDispositionSessionRegistry,
+  };
+});
 import {
   assertPoolTaskLanes,
   assertTestFixture,
@@ -203,20 +238,35 @@ function resetAuth(
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
 }
 
+interface TestHostClientOptions {
+  readonly hostId: string;
+  readonly taskCalls: string[];
+  readonly writeCalls: string[] | undefined;
+  readonly writeHandlers: MockHandlerMap<HostRpcRegistry> | undefined;
+}
+
 function createTestHostClient(
-  hostId: string,
-  taskCalls: string[],
+  options: TestHostClientOptions,
 ): HostClient<HostRpcRegistry> {
+  const { hostId, taskCalls, writeCalls, writeHandlers } = options;
   const hostEntry = { ...mockLocalHostEntry, hostId };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `request-${hostId}`,
     handlers: {
+      ...writeHandlers,
       "epic.listTasks": () => {
         taskCalls.push(hostId);
         return { tasks: [], hasMore: false };
       },
     },
+  });
+  messenger.subscribe((event) => {
+    if (event.kind === "request" && event.method !== "epic.listTasks") {
+      if (writeCalls !== undefined) {
+        writeCalls.push(event.method);
+      }
+    }
   });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -283,11 +333,46 @@ function permissionChangedLaneFrame(
   return frame;
 }
 
+interface PoolStateSnapshotWithArtifactOptions {
+  readonly authorityEpoch: string;
+  readonly title: string;
+  readonly artifactId: string;
+  readonly artifactKind: "spec" | "ticket" | undefined;
+  readonly includeParent: boolean | undefined;
+}
+
 function poolStateSnapshotWithArtifact(
-  authorityEpoch: string,
-  title: string,
-  artifactId: string,
+  options: PoolStateSnapshotWithArtifactOptions,
 ) {
+  const { authorityEpoch, title, artifactId } = options;
+  const artifactKind = options.artifactKind ?? "spec";
+  const includeParent = options.includeParent ?? false;
+  const artifactRecord =
+    artifactKind === "ticket"
+      ? {
+          kind: "ticket",
+          id: artifactId,
+          folderName: `${artifactId}-folder`,
+          title: "Synthetic ticket",
+          assignee: "",
+          status: 0,
+          createdAt: 1000,
+          updatedAt: 1000,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        }
+      : {
+          kind: "spec",
+          id: artifactId,
+          folderName: `${artifactId}-folder`,
+          title: "Synthetic artifact",
+          createdAt: 1000,
+          updatedAt: 1000,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        };
   const frame = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -296,19 +381,22 @@ function poolStateSnapshotWithArtifact(
     position: 0,
     reconciledWithCloud: false,
     epicMeta: { revision: 0, meta: { title, updatedAt: 1000 } },
-    artifactRecords: [
-      {
-        kind: "spec",
-        id: artifactId,
-        folderName: `${artifactId}-folder`,
-        title: "Task body",
-        createdAt: 1000,
-        updatedAt: 1000,
-        createdManually: true,
-        parentId: null,
-        revision: 1,
-      },
-    ],
+    artifactRecords: includeParent
+      ? [
+          artifactRecord,
+          {
+            kind: "spec",
+            id: "synthetic-parent",
+            folderName: "synthetic-parent-folder",
+            title: "Synthetic parent",
+            createdAt: 1000,
+            updatedAt: 1000,
+            createdManually: true,
+            parentId: null,
+            revision: 1,
+          },
+        ]
+      : [artifactRecord],
     deletedArtifacts: [],
     roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
@@ -705,6 +793,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   let constructionCount = 0;
 
   beforeEach(() => {
+    poolReplacementDisposition.current = null;
     window.localStorage.clear();
     __getOpenEpicRegistryForTests().disposeAll();
     __resetEpicParkingForTests();
@@ -725,6 +814,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   });
 
   afterEach(() => {
+    poolReplacementDisposition.current = null;
     cleanup();
     __getOpenEpicRegistryForTests().disposeAll();
     resetCanvasStore();
@@ -1240,11 +1330,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       source.state.onConnectionStatus("open", null, null, null);
       source.status.onSnapshot(statusLaneSnapshot("computer-epoch"), true);
       source.state.onSnapshot(
-        poolStateSnapshotWithArtifact(
-          "computer-epoch",
-          "Held computer task",
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "computer-epoch",
+          title: "Held computer task",
           artifactId,
-        ),
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
       );
     });
     await waitFor(() =>
@@ -1359,7 +1451,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
     const computerStreams: ControlledEpicStream[] = [];
-    const originalHostClient = createTestHostClient("host-a", []);
+    const originalHostClient = createTestHostClient({
+      hostId: "host-a",
+      taskCalls: [],
+      writeCalls: undefined,
+      writeHandlers: undefined,
+    });
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
       resolveHostClient: (hostId) =>
@@ -1570,7 +1667,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const registry = __getOpenEpicRegistryForTests();
       const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
       const taskCalls: string[] = [];
-      const originalHostClient = createTestHostClient("host-a", taskCalls);
+      const originalHostClient = createTestHostClient({
+        hostId: "host-a",
+        taskCalls,
+        writeCalls: undefined,
+        writeHandlers: undefined,
+      });
       installTestEpicSessionEnvironment({
         ...defaultTestEpicSessionEnvironment(),
         resolveHostClient: (hostId) =>
@@ -1594,11 +1696,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           source.state.onConnectionStatus("open", null, null, null);
           source.status.onSnapshot(statusLaneSnapshot("source-epoch"), true);
           source.state.onSnapshot(
-            poolStateSnapshotWithArtifact(
-              "source-epoch",
-              "Held task",
-              ARTIFACT_ID,
-            ),
+            poolStateSnapshotWithArtifact({
+              authorityEpoch: "source-epoch",
+              title: "Held task",
+              artifactId: ARTIFACT_ID,
+              artifactKind: undefined,
+              includeParent: undefined,
+            }),
           );
         });
         await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
@@ -2169,11 +2273,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         outgoing.state.onConnectionStatus("open", null, null, null);
         outgoing.status.onSnapshot(statusLaneSnapshot("authority-1"), true);
         outgoing.state.onSnapshot(
-          poolStateSnapshotWithArtifact(
-            "authority-1",
-            "Pool authority task",
-            ARTIFACT_ID,
-          ),
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: "authority-1",
+            title: "Pool authority task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
         );
       });
       await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
@@ -2240,11 +2346,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       act(() => {
         candidate.state.onConnectionStatus("open", null, null, null);
         candidate.state.onSnapshot(
-          poolStateSnapshotWithArtifact(
-            "authority-2",
-            "Pool authority task",
-            ARTIFACT_ID,
-          ),
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: "authority-2",
+            title: "Pool authority task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
         );
       });
       await waitFor(() => {
@@ -2260,6 +2368,232 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ),
       ).toEqual([candidate]);
       expect(spy.legacyOpenEpicIds).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      name: "task title",
+      intent: {
+        kind: "update-epic-title",
+        title: "Synthetic title intent",
+        updatedAt: 2000,
+      },
+    },
+    {
+      name: "artifact rename",
+      intent: {
+        kind: "rename-artifact",
+        artifactId: "synthetic-artifact",
+        title: "Synthetic artifact title",
+      },
+    },
+    {
+      name: "ticket status",
+      intent: {
+        kind: "update-artifact-status",
+        artifactId: "synthetic-artifact",
+        artifactType: "ticket",
+        status: 2,
+      },
+    },
+    {
+      name: "artifact reparent",
+      intent: {
+        kind: "reparent-artifact",
+        artifactId: "synthetic-artifact",
+        parentId: "synthetic-parent",
+      },
+    },
+    {
+      name: "artifact delete",
+      intent: {
+        kind: "delete-artifact",
+        artifactId: "synthetic-artifact",
+      },
+    },
+    {
+      name: "task title after one safe dispatch",
+      intent: {
+        kind: "update-epic-title",
+        title: "Synthetic requeued title",
+        updatedAt: 3000,
+      },
+      safeRequeue: true,
+      expectedDispatch: "sent-or-possibly-sent",
+    },
+  ] satisfies ReadonlyArray<{
+    name: string;
+    intent: EpicWriteCommandIntent;
+    safeRequeue?: boolean;
+    expectedDispatch?: "not-sent" | "sent-or-possibly-sent";
+  }>)(
+    "keeps the original $name operation distinguishable from session end across a real pool replacement",
+    async ({ intent, safeRequeue = false, expectedDispatch = "not-sent" }) => {
+      const EPIC_ID = `epic-pool-queued-${intent.kind}`;
+      const TAB_ID = `tab-pool-queued-${intent.kind}`;
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      const unaryCalls: string[] = [];
+      const artifactKind =
+        intent.kind === "update-artifact-status" ? "ticket" : "spec";
+      const stateSnapshot = (authorityEpoch: string) =>
+        intent.kind === "update-epic-title"
+          ? stateLaneSnapshot(authorityEpoch, "Synthetic task title")
+          : poolStateSnapshotWithArtifact({
+              authorityEpoch,
+              title: "Synthetic task title",
+              artifactId: "synthetic-artifact",
+              artifactKind,
+              includeParent: intent.kind === "reparent-artifact",
+            });
+      const poolClient = createTestHostClient({
+        hostId: POOL_HOST_ID,
+        taskCalls: [],
+        writeCalls: unaryCalls,
+        writeHandlers: safeRequeue
+          ? {
+              "epic.updateTitle": () => {
+                const refusal = new HostRpcError({
+                  code: "E_IDEMPOTENCY_CACHE_SATURATED",
+                  message: "Synthetic safe requeue",
+                  requestId: "synthetic-write-request",
+                  method: "epic.updateTitle",
+                  fatalDetails: null,
+                });
+                markTargetAnswer(refusal);
+                throw refusal;
+              },
+            }
+          : {},
+      });
+      installTestEpicSessionEnvironment({
+        ...defaultTestEpicSessionEnvironment(),
+        resolveHostClient: (hostId) =>
+          hostId === POOL_HOST_ID ? poolClient : null,
+      });
+      resetAuth("signed-in", "synthetic-user");
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task title");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const outgoing = spy.sessions.at(0);
+      assertPoolTaskLanes(outgoing, "expected the outgoing pool task lanes");
+      act(() => {
+        outgoing.status.onConnectionStatus("open", null, null, null);
+        outgoing.state.onConnectionStatus("open", null, null, null);
+        outgoing.status.onSnapshot(statusLaneSnapshot("queued-epoch-1"), true);
+        outgoing.state.onSnapshot(stateSnapshot("queued-epoch-1"));
+      });
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      const originalHandle = registry.peek(EPIC_ID);
+      assertTestFixture(originalHandle, "expected the original pool handle");
+
+      let dispositionCalls = 0;
+      let expectedCommandId: string | null = null;
+      poolReplacementDisposition.current = (replacement) => {
+        dispositionCalls += 1;
+        expect(replacement.outgoing).toBe(originalHandle);
+        expect(replacement.successor).toBe(registry.peek(EPIC_ID));
+        expect(expectedCommandId).not.toBeNull();
+        expect(
+          replacement.writes.map(({ command, dispatch }) => ({
+            commandId: command.commandId,
+            intent: command.intent,
+            dispatch,
+          })),
+        ).toEqual([
+          { commandId: expectedCommandId, intent, dispatch: expectedDispatch },
+        ]);
+        const settlements = new Map<
+          string,
+          Promise<CommandRecord<EpicWriteCommandIntent>>
+        >();
+        for (const { command } of replacement.writes) {
+          settlements.set(
+            command.commandId,
+            Promise.reject(new Error("Synthetic replacement terminal result")),
+          );
+        }
+        return settlements;
+      };
+
+      if (!safeRequeue) {
+        act(() => {
+          outgoing.status.onConnectionStatus("connecting", null, null, null);
+        });
+      }
+      const commandId = await originalHandle.store
+        .getState()
+        .enqueueWriteCommand(intent);
+      expect(commandId).not.toBeNull();
+      assertTestFixture(commandId, "expected the original command id");
+      expectedCommandId = commandId;
+      const originalOutcome = originalHandle.store
+        .getState()
+        .waitForWriteCommand(commandId)
+        .then(
+          (command) => ({ kind: "resolved" as const, command }),
+          (cause: unknown) => ({
+            kind: "rejected" as const,
+            name: cause instanceof Error ? cause.name : "non-error",
+          }),
+        );
+      const outgoingWorker = spy.workers.at(0);
+      assertTestFixture(outgoingWorker, "expected the outgoing worker");
+      await outgoingWorker.flush();
+      await waitFor(() => {
+        const queued = originalHandle.store
+          .getState()
+          .writeCommands.find((command) => command.commandId === commandId);
+        expect(queued).toMatchObject({
+          commandId,
+          intent,
+          state: "pending",
+          delivery: "queued",
+          attempts: 1,
+        });
+        expect(unaryCalls).toEqual(safeRequeue ? ["epic.updateTitle"] : []);
+      });
+      expect(dispositionCalls).toBe(0);
+
+      act(() => {
+        outgoing.status.onSnapshot(statusLaneSnapshot("queued-epoch-2"), true);
+      });
+      await waitFor(() => expect(spy.sessions).toHaveLength(2));
+      expect(dispositionCalls).toBe(0);
+      const successor = spy.sessions.at(1);
+      assertPoolTaskLanes(successor, "expected the successor pool task lanes");
+      act(() => {
+        successor.status.onConnectionStatus("open", null, null, null);
+        successor.state.onConnectionStatus("open", null, null, null);
+        successor.status.onSnapshot(statusLaneSnapshot("queued-epoch-2"), true);
+        successor.state.onSnapshot(stateSnapshot("queued-epoch-2"));
+      });
+      await waitFor(() => {
+        const current = registry.peek(EPIC_ID);
+        expect(current).not.toBeNull();
+        expect(current).not.toBe(originalHandle);
+      });
+      expect(dispositionCalls).toBe(1);
+      const outcome = await originalOutcome;
+      expect(outcome).not.toMatchObject({
+        kind: "rejected",
+        name: "EpicSessionEndedError",
+      });
+      expect(unaryCalls).toEqual(safeRequeue ? ["epic.updateTitle"] : []);
+      expect(
+        originalHandle.store.getState().poolReplacementWriteEvidence,
+      ).toContainEqual({ commandId, dispatch: expectedDispatch });
+      const replacementHandle = registry.peek(EPIC_ID);
+      assertTestFixture(replacementHandle, "expected the successor handle");
+      expect(
+        replacementHandle.store
+          .getState()
+          .writeCommands.some((command) => command.commandId === commandId),
+      ).toBe(false);
     },
   );
 
@@ -2283,7 +2617,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       outgoing.state.onConnectionStatus("open", null, null, null);
       outgoing.status.onSnapshot(statusLaneSnapshot(EPOCH), true);
       outgoing.state.onSnapshot(
-        poolStateSnapshotWithArtifact(EPOCH, "Same epoch task", ARTIFACT_ID),
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: EPOCH,
+          title: "Same epoch task",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
       );
     });
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
@@ -2371,11 +2711,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       retrySession.state.onConnectionStatus("open", null, null, null);
       retrySession.status.onSnapshot(statusLaneSnapshot(EPOCH), true);
       retrySession.state.onSnapshot(
-        poolStateSnapshotWithArtifact(
-          EPOCH,
-          "Same epoch replacement",
-          ARTIFACT_ID,
-        ),
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: EPOCH,
+          title: "Same epoch replacement",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
       );
     });
     await waitFor(() => {
@@ -2440,7 +2782,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const registry = __getOpenEpicRegistryForTests();
     const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
     const taskCalls: string[] = [];
-    const originalHostClient = createTestHostClient("host-a", taskCalls);
+    const originalHostClient = createTestHostClient({
+      hostId: "host-a",
+      taskCalls,
+      writeCalls: undefined,
+      writeHandlers: undefined,
+    });
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
       resolveHostClient: (hostId) =>
@@ -2464,11 +2811,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       session.state.onConnectionStatus("open", null, null, null);
       session.status.onSnapshot(statusLaneSnapshot("pinned-epoch"), true);
       session.state.onSnapshot(
-        poolStateSnapshotWithArtifact(
-          "pinned-epoch",
-          "Pinned task",
-          ARTIFACT_ID,
-        ),
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "pinned-epoch",
+          title: "Pinned task",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
       );
     });
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
@@ -2534,7 +2883,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
     const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-    const originalHostClient = createTestHostClient("host-a", []);
+    const originalHostClient = createTestHostClient({
+      hostId: "host-a",
+      taskCalls: [],
+      writeCalls: undefined,
+      writeHandlers: undefined,
+    });
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
       resolveHostClient: (hostId) =>
@@ -2694,7 +3048,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         firstSession.state.onConnectionStatus("open", null, null, null);
         firstSession.status.onSnapshot(statusLaneSnapshot(EPOCH), true);
         firstSession.state.onSnapshot(
-          poolStateSnapshotWithArtifact(EPOCH, "Pool body task", ARTIFACT_ID),
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: EPOCH,
+            title: "Pool body task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
         );
       });
       await waitFor(() => {
@@ -2823,7 +3183,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           candidate.state.onConnectionStatus("open", null, null, null);
           candidate.status.onSnapshot(statusLaneSnapshot(EPOCH), true);
           candidate.state.onSnapshot(
-            poolStateSnapshotWithArtifact(EPOCH, "Pool body task", ARTIFACT_ID),
+            poolStateSnapshotWithArtifact({
+              authorityEpoch: EPOCH,
+              title: "Pool body task",
+              artifactId: ARTIFACT_ID,
+              artifactKind: undefined,
+              includeParent: undefined,
+            }),
           );
         });
         await waitFor(() => {
@@ -2881,7 +3247,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         outgoing.state.onConnectionStatus("open", null, null, null);
         outgoing.status.onSnapshot(statusLaneSnapshot(EPOCH), true);
         outgoing.state.onSnapshot(
-          poolStateSnapshotWithArtifact(EPOCH, "Publication task", ARTIFACT_ID),
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: EPOCH,
+            title: "Publication task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
         );
       });
       await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
@@ -2963,11 +3335,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           true,
         );
         candidate.state.onSnapshot(
-          poolStateSnapshotWithArtifact(
-            "replacement-epoch",
-            "Publication task",
-            ARTIFACT_ID,
-          ),
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: "replacement-epoch",
+            title: "Publication task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
         );
       });
       await waitFor(() => {
