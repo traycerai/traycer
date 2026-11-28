@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
@@ -40,6 +41,8 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
   const terminalAgents = useEpicStore((state) => state.tuiAgents);
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
   const needsYouItems = useNeedsYouItems();
   const bots = useMemo(() => {
@@ -52,10 +55,19 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
     return summarizeTaskBots({
       chats: rows,
       terminalAgents: links,
+      artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       activity,
       needsYou: needsYouByChat(needsYouItems, epicId),
     });
-  }, [activity, epicId, needsYouItems, rows, terminalAgents]);
+  }, [
+    activity,
+    artifacts,
+    deletedArtifacts,
+    epicId,
+    needsYouItems,
+    rows,
+    terminalAgents,
+  ]);
   useMeetThreads(bots);
   return bots;
 }

@@ -99,12 +99,15 @@ export function needsYouByChat(
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
+  /** `null` for a task whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
   readonly activity: EpicAgentActivity;
   readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
 }): ReadonlyArray<TaskBotSummary> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
+    artifactIds: input.artifactIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const threadIds = new Set(

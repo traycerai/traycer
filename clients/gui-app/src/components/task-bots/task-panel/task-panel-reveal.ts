@@ -42,11 +42,11 @@ export function revealChatInTaskPanel(
   tabId: string,
   chatId: string,
 ): void {
-  const { chats, tuiAgents } = handle.store.getState();
-  const list = taskPanelChatList(chats, tuiAgents, chatId);
+  const state = handle.store.getState();
+  const list = taskPanelChatList(state, chatId);
   if (list === null) return;
   if (list === "threads") {
-    const chat = chats.byId[chatId];
+    const chat = state.chats.byId[chatId];
     if (
       !isThreadFollowed(useThreadReadStore.getState(), chat, chat.ownedByViewer)
     ) {

@@ -22,7 +22,12 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
-import { botsForPane, censusOf, classifiableChat } from "@/lib/bots-in-tasks";
+import {
+  botsForPane,
+  censusOf,
+  classifiableChat,
+  taskArtifactIds,
+} from "@/lib/bots-in-tasks";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -293,6 +298,7 @@ function contactSnapshot(state: OpenEpicState): string {
   const census = censusOf({
     chatIds: state.chats.allIds,
     terminalAgentIds: state.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(state),
   });
   const records = state.chats.allIds
     .filter((id) => Object.hasOwn(state.chats.byId, id))

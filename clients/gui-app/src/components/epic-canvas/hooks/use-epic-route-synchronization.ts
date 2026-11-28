@@ -82,6 +82,7 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
@@ -918,6 +919,7 @@ function autoOpenCandidates(
   const census = censusOf({
     chatIds: epicState.chats.allIds,
     terminalAgentIds: epicState.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(epicState),
   });
   return records.filter((record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
@@ -956,6 +958,7 @@ function holdForLandingBotTabs(args: {
     taskId: args.epicId,
     chats: epicState.chats,
     terminalAgentIds: epicState.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(epicState),
     sessionHostId: args.handle.hostId,
   });
   if (nodes.length === 0) return false;

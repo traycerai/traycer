@@ -49,7 +49,12 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { botsForPane, censusOf, classifiableChat } from "@/lib/bots-in-tasks";
+import {
+  botsForPane,
+  censusOf,
+  classifiableChat,
+  taskArtifactIds,
+} from "@/lib/bots-in-tasks";
 import { persistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
 import { authoritativeOrFallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -753,13 +758,19 @@ function useBotChatIds(botChatId: string): ReadonlyArray<string> {
 function useTaskBots(): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
   const terminalAgentIds = useEpicStore((state) => state.tuiAgents.allIds);
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   return useMemo(() => {
-    const census = censusOf({ chatIds: chats.allIds, terminalAgentIds });
+    const census = censusOf({
+      chatIds: chats.allIds,
+      terminalAgentIds,
+      artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+    });
     const records = chats.allIds
       .filter((id) => Object.hasOwn(chats.byId, id))
       .map((id) => classifiableChat(chats.byId[id]));
     return botsForPane(records, census).map((bot) => chats.byId[bot.id]);
-  }, [chats, terminalAgentIds]);
+  }, [artifacts, chats, deletedArtifacts, terminalAgentIds]);
 }
 
 /**
