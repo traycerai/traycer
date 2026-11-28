@@ -113,6 +113,8 @@ interface TestState {
   openEpicState: {
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
+    readonly chats: { readonly byId: object; readonly allIds: string[] };
+    readonly tuiAgents: { readonly byId: object; readonly allIds: string[] };
   };
 }
 
@@ -149,6 +151,8 @@ const testState = vi.hoisted<TestState>(() => ({
   openEpicState: {
     setLastFocusedArtifactId: vi.fn(),
     setLastFocusedThreadId: vi.fn(),
+    chats: { byId: {}, allIds: [] },
+    tuiAgents: { byId: {}, allIds: [] },
   },
 }));
 
@@ -266,6 +270,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     testState.chatRecordListAuthoritative,
   useEpicTuiAgentRecordListAuthoritative: () =>
     testState.tuiAgentRecordListAuthoritative,
+  useEpicChatRecordListFailed: () => false,
   useEpicTuiAgentRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => true,
