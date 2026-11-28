@@ -45,6 +45,9 @@ import {
   sandboxSetupOutOfDateVersionFrames,
   sandboxSetupPickerSettings,
   sandboxSetupBaseVersionId,
+  sandboxSetupOfferCardSchemaPreOriginChat,
+  sandboxSetupOfferStartRequestSchemaPreOriginChat,
+  sandboxSetupOriginChatFixtures,
   sandboxSetupReviewViews,
 } from "./__fixtures__/sandbox-setup";
 
@@ -278,6 +281,78 @@ describe("sandbox setup frames", () => {
 });
 
 describe("sandbox setup actions and return branches", () => {
+  it("round-trips optional origin chat links with the prior unlinked contract", () => {
+    const linkedOffer = sandboxSetupOriginChatFixtures.linkedOffer;
+    const linkedStartRequest =
+      sandboxSetupOriginChatFixtures.linkedStartRequest;
+    const unlinkedOffer = sandboxSetupOriginChatFixtures.unlinkedOffer;
+    const unlinkedSettingsStartRequest =
+      sandboxSetupOriginChatFixtures.unlinkedSettingsStartRequest;
+    const taskFrame = (card: typeof linkedOffer | typeof unlinkedOffer) => ({
+      kind: "task" as const,
+      hasBinaryPayload: false as const,
+      state: { setupChat: null, cards: [card], toolSwitches: [] },
+    });
+
+    expect(
+      sandboxSetupSubscribeServerFrameSchema.parse(taskFrame(linkedOffer)),
+    ).toEqual({
+      kind: "task",
+      hasBinaryPayload: false,
+      state: { setupChat: null, cards: [linkedOffer], toolSwitches: [] },
+    });
+    expect(sandboxSetupStartRequestSchema.parse(linkedStartRequest)).toEqual(
+      linkedStartRequest,
+    );
+
+    const previousOffer =
+      sandboxSetupOfferCardSchemaPreOriginChat.parse(linkedOffer);
+    const previousStartRequest =
+      sandboxSetupOfferStartRequestSchemaPreOriginChat.parse(
+        linkedStartRequest,
+      );
+    expect(previousOffer).toEqual(unlinkedOffer);
+    expect(previousStartRequest).toEqual(sandboxSetupStartRequests.offer);
+
+    expect(
+      sandboxSetupSubscribeServerFrameSchema.parse(taskFrame(previousOffer)),
+    ).toEqual({
+      kind: "task",
+      hasBinaryPayload: false,
+      state: { setupChat: null, cards: [unlinkedOffer], toolSwitches: [] },
+    });
+    expect(sandboxSetupStartRequestSchema.parse(previousStartRequest)).toEqual(
+      previousStartRequest,
+    );
+    expect(
+      sandboxSetupStartRequestSchema.parse(unlinkedSettingsStartRequest),
+    ).toEqual(unlinkedSettingsStartRequest);
+  });
+
+  it("rejects empty origin chat IDs on otherwise-valid linked offers and starts", () => {
+    const linkedOffer = sandboxSetupOriginChatFixtures.linkedOffer;
+    const linkedStartRequest =
+      sandboxSetupOriginChatFixtures.linkedStartRequest;
+
+    expect(
+      sandboxSetupSubscribeServerFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          setupChat: null,
+          cards: [{ ...linkedOffer, originChatId: "" }],
+          toolSwitches: [],
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      sandboxSetupStartRequestSchema.safeParse({
+        ...linkedStartRequest,
+        originChatId: "",
+      }).success,
+    ).toBe(false);
+  });
+
   it("parses each start source including Continue context and Fix handover", () => {
     for (const request of Object.values(sandboxSetupStartRequests)) {
       expect(sandboxSetupStartRequestSchema.parse(request)).toEqual(request);
