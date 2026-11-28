@@ -34,6 +34,11 @@ export interface ThreadReadState {
   /** Never moves `lastSeenAt` backwards. */
   readonly markThreadSeen: (chatId: string, at: number) => void;
   readonly setThreadFollowing: (chatId: string, following: boolean) => void;
+  /**
+   * Seen up to now, for each thread the person has no entry for yet: a
+   * thread starts read from the moment this device first meets it.
+   */
+  readonly meetThreads: (threads: ReadonlyArray<ThreadReadSubject>) => void;
 }
 
 const THREAD_READ_PERSIST_KEY = persistKey(STORE_KEYS.taskThreadReads);
@@ -103,6 +108,29 @@ export const useThreadReadStore = create<ThreadReadState>()(
           ),
         );
       },
+      meetThreads: (threads) => {
+        set((state) => {
+          const viewerId = state.viewerId;
+          if (viewerId === null) return state;
+          const met = threads.filter(
+            (thread) => entryOf(state.byChatId, thread.id) === null,
+          );
+          if (met.length === 0) return state;
+          const byChatId: Record<string, ThreadReadEntry> = {
+            ...state.byChatId,
+          };
+          for (const thread of met) {
+            byChatId[thread.id] = {
+              following: undefined,
+              lastSeenAt: thread.updatedAt,
+            };
+          }
+          return {
+            byChatId,
+            byViewer: { ...state.byViewer, [viewerId]: byChatId },
+          };
+        });
+      },
     }),
     {
       ...basePersistOptions(THREAD_READ_PERSIST_KEY),
@@ -169,13 +197,16 @@ useAuthStore.subscribe((next, previous) => {
   }));
 });
 
-/** A thread this device never saw is unread. */
+/**
+ * Whether a thread moved since the person last saw it. A thread this device
+ * has not met yet is read: `meetThreads` gives it its starting point.
+ */
 export function isThreadUnread(
   state: Pick<ThreadReadState, "byChatId">,
   chat: ThreadReadSubject,
 ): boolean {
   const entry = entryOf(state.byChatId, chat.id);
-  return chat.updatedAt > (entry?.lastSeenAt ?? 0);
+  return entry !== null && chat.updatedAt > entry.lastSeenAt;
 }
 
 /** The person follows their own threads until they unfollow; others' only once they follow. */

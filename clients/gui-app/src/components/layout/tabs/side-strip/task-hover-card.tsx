@@ -23,6 +23,7 @@ import {
   showTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
+import { useMeetThreads } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -221,6 +222,7 @@ function TaskCardView(props: {
       }),
     [activity, needsYouItems, props.chats, props.terminalAgents, task.id],
   );
+  useMeetThreads(bots);
   const shown =
     bots.length > CARD_BOT_LIMIT
       ? [...bots]

@@ -1,9 +1,10 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   needsYouByChat,
   summarizeTaskBots,
@@ -11,6 +12,7 @@ import {
   type TaskAgentLink,
   type TaskBotSummary,
   type TaskChatRow,
+  threadsOf,
 } from "./task-bots-model";
 
 /** The open task's chats, as rows. */
@@ -26,13 +28,21 @@ export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   }, [chats]);
 }
 
+/** Starts each thread among `bots` this device has not met yet as read. */
+export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
+  const meetThreads = useThreadReadStore((state) => state.meetThreads);
+  useEffect(() => {
+    meetThreads(threadsOf(bots).map((thread) => thread.chat));
+  }, [bots, meetThreads]);
+}
+
 /** The open task's bots, with their states and threads. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
   const terminalAgents = useEpicStore((state) => state.tuiAgents);
   const activity = useEpicAgentActivity(epicId);
   const needsYouItems = useNeedsYouItems();
-  return useMemo(() => {
+  const bots = useMemo(() => {
     const links: TaskAgentLink[] = [];
     for (const id of terminalAgents.allIds) {
       if (!Object.hasOwn(terminalAgents.byId, id)) continue;
@@ -46,6 +56,8 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       needsYou: needsYouByChat(needsYouItems, epicId),
     });
   }, [activity, epicId, needsYouItems, rows, terminalAgents]);
+  useMeetThreads(bots);
+  return bots;
 }
 
 /** The chat whose tab is showing in the task's bots pane, if any. */
