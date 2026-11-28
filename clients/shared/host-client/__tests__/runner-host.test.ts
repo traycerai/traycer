@@ -118,19 +118,18 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
   });
 
   it("distinguishes a missing setup route from a missing build", async () => {
-    const responses = [
-      { status: 404, body: { code: "ROUTE_NOT_FOUND" } },
-      { status: 404, body: { code: "SANDBOX_SETUP_BUILD_NOT_FOUND" } },
+    const bodies = [
+      JSON.stringify({ code: "ROUTE_NOT_FOUND" }),
+      JSON.stringify({ statusCode: 404 }),
+      "<html>404</html>",
+      JSON.stringify({ code: "SANDBOX_SETUP_BUILD_NOT_FOUND" }),
     ];
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
-        const response = responses.shift();
-        if (response === undefined) throw new Error("unexpected request");
-        return new Response(JSON.stringify(response.body), {
-          status: response.status,
-          headers: { "Content-Type": "application/json" },
-        });
+        const body = bodies.shift();
+        if (body === undefined) throw new Error("unexpected request");
+        return new Response(body, { status: 404 });
       }),
     );
     const host = new MockRunnerHost({
@@ -145,6 +144,16 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
 
     await expect(
       host.listSandboxSetupBuilds("bearer", "env-1"),
+    ).resolves.toEqual({ kind: "route-missing" });
+    await expect(
+      host.rebuildSandboxSetup("bearer", "env-1", {
+        os: "linux",
+        turnOnCount: 7,
+        approvalNumber: 3,
+      }),
+    ).resolves.toEqual({ kind: "route-missing" });
+    await expect(
+      host.useSandboxSetupBuild("bearer", "env-1", "older", 7),
     ).resolves.toEqual({ kind: "route-missing" });
     await expect(
       host.readSandboxSetupBuildLog("bearer", "env-1", "gone"),

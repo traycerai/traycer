@@ -19,6 +19,58 @@ type Repository = SandboxSetupTaskCard["repository"];
 type RunningCard = Extract<SandboxSetupTaskCard, { kind: "running" }>;
 type Progress = RunningCard["progress"];
 
+const setupErrorText = {
+  load: "Could not load setup.",
+  start: "Could not set up this sandbox.",
+  save: "Could not save setup.",
+} as const;
+
+export function SandboxSetupError(props: {
+  readonly operation: keyof typeof setupErrorText;
+}) {
+  return (
+    <p role="alert" className="text-ui-sm text-destructive">
+      {setupErrorText[props.operation]}
+    </p>
+  );
+}
+
+export function SandboxSetupQuestionCard(props: {
+  readonly title: string;
+  readonly prompt: string | null;
+  readonly actions: ReactNode;
+}) {
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <CardTitle>{props.title}</CardTitle>
+      </CardHeader>
+      {props.prompt === null ? null : <CardContent>{props.prompt}</CardContent>}
+      <CardFooter>
+        <div className="flex flex-wrap items-center gap-2">{props.actions}</div>
+      </CardFooter>
+    </Card>
+  );
+}
+
+export function SandboxSetupWaitingNotice(props: {
+  readonly repository: Repository;
+}) {
+  const { owner, repo } = props.repository;
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <CardTitle>
+            Setup for {owner}/{repo}
+          </CardTitle>
+          <Badge variant="warning">Waiting for an editor</Badge>
+        </div>
+      </CardHeader>
+    </Card>
+  );
+}
+
 interface OfferCardProps {
   readonly repository: Repository;
   readonly picker: ReactNode;

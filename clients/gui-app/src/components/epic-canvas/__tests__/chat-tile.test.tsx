@@ -220,6 +220,78 @@ const MOCK_HOST_DIRECTORY = {
     hostId === MOCK_HOST_ENTRY.hostId ? MOCK_HOST_ENTRY : null,
 };
 
+function installSandboxSetupAccess(input: {
+  readonly userId: string;
+  readonly supportsSetup: boolean;
+}): void {
+  const cloud = {
+    authnBaseUrl: "https://auth.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "sandbox-setup-test-token" },
+    onOriginSignIn: () => true,
+    transport: async (request: { readonly url: string; readonly body: unknown }) => {
+      sandboxSetupAccessTestState.accountCalls.push(request);
+      const operation = new URL(request.url).pathname.split("/").at(-1);
+      const settings = {
+        setup: { enabled: true, turnOnCount: 4 },
+        canEdit: true,
+        waiting: [],
+        approved: null,
+        running: null,
+        history: [],
+      };
+      if (operation === "settings")
+        return { status: 200, text: JSON.stringify(settings) };
+      if (operation === "read-decline")
+        return { status: 200, text: JSON.stringify({ setup: settings.setup, declined: false }) };
+      if (operation === "continue")
+        return { status: 200, text: JSON.stringify({ setup: settings.setup, version: null }) };
+      return { status: 404, text: "{}" };
+    },
+  };
+  const auth = {
+    environmentCloud: () => cloud,
+    listSandboxes: async () => ({
+      kind: "ok" as const,
+      response: {
+        sandboxes: [
+          sandboxSummaryFixture({
+            hostId: HOST_ID,
+            environmentId: "environment-setup",
+            os: "linux",
+          }),
+        ],
+      },
+    }),
+    listSandboxSetupBuilds: async () => ({
+      kind: "ok" as const,
+      value: { builds: [] },
+    }),
+  };
+  sandboxSetupAccessTestState.binding = {
+    runtime: {},
+    hostClient: MOCK_HOST_CLIENT,
+    directory: MOCK_HOST_DIRECTORY,
+    auth,
+    hostId: HOST_ID,
+  };
+  sandboxSetupAccessTestState.accountCalls.length = 0;
+  useAuthStore.setState({
+    status: "unverified",
+    profile: {
+      userId: input.userId,
+      userName: input.userId,
+      email: "sandbox-setup@example.test",
+    },
+    contextMetadata: { userId: input.userId, username: input.userId },
+  });
+  recordNegotiatedHostManifest(
+    HOST_ID,
+    input.supportsSetup
+      ? { "sandboxSetup.start": sandboxSetupStartV10.schemaVersion }
+      : {},
+  );
+}
+
 // The directory list the reachability hook reads. `null` leaves the real hook
 // in charge (this file mounts no host binding, so it answers nothing); a case
 // that needs the directory to name a host sets it and `afterEach` clears it.
@@ -236,6 +308,11 @@ const taskSandboxTestState = vi.hoisted(
     personalEnvironmentId: null,
   }),
 );
+const sandboxSetupAccessTestState = vi.hoisted(() => ({
+  binding: null as unknown,
+  taskFrame: null as unknown,
+  accountCalls: [] as Array<{ readonly url: string; readonly body: unknown }>,
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -252,6 +329,19 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
+  useSandboxSetupSubscription: (
+    _hostId: string,
+    _epicId: string,
+    chatId: string | null,
+    enabled: boolean,
+  ) => ({
+    lastEvent:
+      enabled && chatId === null ? sandboxSetupAccessTestState.taskFrame : null,
+    originatingVersion: null,
+    sendRefresh: () => undefined,
+  }),
+}));
 vi.mock("@/hooks/epic/use-task-sandbox-end", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/epic/use-task-sandbox-end")>();
@@ -368,7 +458,7 @@ vi.mock("lucide-react", async (importOriginal) => {
 });
 
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+  useHostBinding: () => sandboxSetupAccessTestState.binding,
   useOptionalHostClient: () => null,
   useHostDirectory: () => MOCK_HOST_DIRECTORY,
   useAuthService: () => ({
@@ -648,6 +738,11 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { TooltipProvider } from "@/components/ui/tooltip";
 import * as Y from "yjs";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { sandboxSetupStartV10 } from "@traycer/protocol/host/sandbox-setup";
+import {
+  sandboxSetupTaskCards,
+  sandboxSetupTaskFrames,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -2130,6 +2225,9 @@ describe("<ChatTile />", () => {
     harnessCatalogTestState.harnesses = [];
     harnessCatalogTestState.toolbarModelsReady = false;
     resetNegotiatedManifests();
+    sandboxSetupAccessTestState.binding = null;
+    sandboxSetupAccessTestState.taskFrame = null;
+    sandboxSetupAccessTestState.accountCalls.length = 0;
   });
 
   afterEach(() => {
@@ -2149,6 +2247,9 @@ describe("<ChatTile />", () => {
     taskSandboxTestState.task = null;
     taskSandboxTestState.sandboxes = null;
     taskSandboxTestState.personalEnvironmentId = null;
+    sandboxSetupAccessTestState.binding = null;
+    sandboxSetupAccessTestState.taskFrame = null;
+    sandboxSetupAccessTestState.accountCalls.length = 0;
     useInitialChatHandoffStore.getState().resetForTests();
     useComposerDraftStore.setState({
       drafts: {},
@@ -2161,6 +2262,61 @@ describe("<ChatTile />", () => {
       profile: null,
       contextMetadata: null,
     });
+  });
+
+  it("shows a task-linked setup offer to its creator and hides it from another chat member", async () => {
+    installSandboxSetupAccess({ userId: "owner-1", supportsSetup: true });
+    const offer = {
+      ...sandboxSetupTaskCards.offer,
+      originChatId: CHAT_ARTIFACT.id,
+    };
+    sandboxSetupAccessTestState.taskFrame = {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: { setupChat: null, cards: [offer], toolSwitches: [] },
+    };
+    chatHarness.teardown();
+    chatHarness.install("owner", []);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    await screen.findByRole("button", { name: "Set up" });
+
+    cleanup();
+    sandboxSetupAccessTestState.accountCalls.length = 0;
+    useAuthStore.setState({
+      status: "unverified",
+      profile: {
+        userId: "viewer-1",
+        userName: "Viewer",
+        email: "viewer@example.test",
+      },
+      contextMetadata: { userId: "viewer-1", username: "Viewer" },
+    });
+    chatHarness.teardown();
+    chatHarness.install("viewer", []);
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+    expect(screen.queryByText("New sandboxes start with its tools installed.")).toBeNull();
+    expect(sandboxSetupAccessTestState.accountCalls).toEqual([]);
+  });
+
+  it("keeps an old-host chat free of setup surfaces and account calls", async () => {
+    installSandboxSetupAccess({ userId: "owner-1", supportsSetup: false });
+    sandboxSetupAccessTestState.taskFrame = {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: sandboxSetupTaskFrames.offerWithoutSetupChat.state,
+    };
+    chatHarness.teardown();
+    chatHarness.install("owner", []);
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+    expect(screen.queryByText("New sandboxes start with its tools installed.")).toBeNull();
+    expect(sandboxSetupAccessTestState.accountCalls).toEqual([]);
   });
 
   it("does not open chat.subscribe until the chat record is in the projection", async () => {

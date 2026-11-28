@@ -119,11 +119,16 @@ import {
   configurationStageShape,
   defaultStageShape,
   stageProviderFor,
+  stageProviderForShape,
   type StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SandboxDefaultsSection } from "@/components/settings/panels/sandbox-defaults-section";
@@ -215,25 +220,11 @@ function EnvironmentSandboxSetup(props: {
   const list = useSandboxList();
   const { close } = useSystemTabModalActions();
   const navigate = useNavigate();
-  const surfaceKey = useComposerSurfaceHostKey();
   const { catalogue, shape } = useConfigurationStageShape(configuration);
   const openNewTask = useCallback(
-    (os: SandboxSetupOs, agent: ChatRunSettings): void => {
-      if (catalogue === null || shape === null) return;
-      const provider = stageProviderFor(catalogue, os);
-      if (provider === null) return;
-      const stagedShape =
-        shape.os === os
-          ? shape
-          : defaultStageShape({
-              ...catalogue,
-              providers: catalogue.providers.filter((candidate) =>
-                candidate.os.includes(os),
-              ),
-            });
-      if (stagedShape === null) return;
+    (stage: StagedSandboxTarget, agent: ChatRunSettings): void => {
       const draftId = mintDraftId();
-      useLandingDraftStore.getState().installLandingDraft({
+      const installed = useLandingDraftStore.getState().installLandingDraft({
         id: draftId,
         content: EMPTY_LANDING_DRAFT_CONTENT,
         selection: null,
@@ -246,54 +237,65 @@ function EnvironmentSandboxSetup(props: {
         namedHostId: null,
         durability: "in-memory",
       });
-      useStagedSandboxStore.getState().stage(surfaceKey, {
-        kind: "new",
-        configuration:
-          configuration.kind === "team"
-            ? {
-                kind: "team",
-                teamId: configuration.teamId,
-                teamName: configuration.teamName,
-              }
-            : { kind: "personal" },
-        shape: stagedShape,
-        name: "",
-        wakeString: wakeString(provider.suspendFidelity),
-      });
+      if (!installed) return;
+      useStagedSandboxStore
+        .getState()
+        .stage(landingDraftOwnSurfaceKey(draftId), stage);
       close();
       openLandingDraft(navigate, draftId);
     },
-    [catalogue, close, configuration, navigate, shape, surfaceKey],
+    [close, navigate],
   );
 
   if (environmentId === null) return null;
 
-  const platforms: readonly SandboxSetupOs[] = ["linux", "windows"];
-  return platforms.map((os) => {
-    const hasAwakeSandbox = list.data?.sandboxes.some(
+  const onNewTaskFor = (os: SandboxSetupOs) => {
+    if (!list.isSuccess || catalogue === null || shape === null) return null;
+    const hasAwakeSandbox = list.data.sandboxes.some(
       (sandbox) =>
         sandbox.environmentId === environmentId &&
         sandbox.os === os &&
         sandbox.state === "awake",
     );
-    return (
-      <SandboxSetupSettingsSection
-        key={os}
-        target={{ environmentId, os }}
-        payerName={
-          configuration.kind === "team" ? configuration.teamName : "You"
-        }
-        onNewTask={
-          list.isSuccess &&
-          hasAwakeSandbox === false &&
-          catalogue !== null &&
-          shape !== null
-            ? (agent) => openNewTask(os, agent)
-            : null
-        }
-      />
-    );
-  });
+    if (hasAwakeSandbox) return null;
+    const stagedShape =
+      shape.os === os
+        ? shape
+        : defaultStageShape({
+            ...catalogue,
+            providers: catalogue.providers.filter((candidate) =>
+              candidate.os.includes(os),
+            ),
+          });
+    if (stagedShape === null) return null;
+    const provider = stageProviderForShape(catalogue, stagedShape);
+    if (provider === null) return null;
+    const stage: StagedSandboxTarget = {
+      kind: "new",
+      configuration:
+        configuration.kind === "team"
+          ? {
+              kind: "team",
+              teamId: configuration.teamId,
+              teamName: configuration.teamName,
+            }
+          : { kind: "personal" },
+      shape: stagedShape,
+      name: "",
+      wakeString: wakeString(provider.suspendFidelity),
+    };
+    return (agent: ChatRunSettings) => openNewTask(stage, agent);
+  };
+  return (
+    <SandboxSetupSettingsSection
+      environmentId={environmentId}
+      payerName={configuration.kind === "team" ? configuration.teamName : "You"}
+      onNewTask={{
+        linux: onNewTaskFor("linux"),
+        windows: onNewTaskFor("windows"),
+      }}
+    />
+  );
 }
 
 function sandboxesPageDescription(

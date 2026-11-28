@@ -123,7 +123,7 @@ import {
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
-import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
@@ -149,10 +149,7 @@ import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
-import {
-  landingDraftSurfaceKey,
-  subscribeFollowingSurfaceReset,
-} from "@/stores/host/surface-host-selection-store";
+import { subscribeFollowingSurfaceReset } from "@/stores/host/surface-host-selection-store";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -441,8 +438,7 @@ export function LandingComposer(props: LandingComposerProps) {
   // The window's pin key, which a staged sandbox is staged under; a draft
   // opened for one machine stages under its own, so no sandbox picked for the
   // window's other drafts takes its Send.
-  const composerSurfaceKey = landingDraftSurfaceKey(
-    useComposerSurfaceHostKey(),
+  const composerSurfaceKey = useLandingDraftSandboxSurfaceKey(
     props.draftId,
     namedHostId,
   );

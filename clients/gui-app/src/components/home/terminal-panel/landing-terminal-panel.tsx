@@ -134,9 +134,8 @@ import {
   openLandingStagedTerminal,
   useStagedSandboxRunner,
 } from "@/components/composer/use-staged-sandbox-send";
-import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import { useLandingDraftNamedHostId } from "@/stores/home/landing-draft-store";
-import { landingDraftSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { type LandingTerminalAvailability } from "./landing-terminal-availability";
 import {
   useLandingTerminalGesture,
@@ -972,8 +971,7 @@ export function LandingTerminalPanel(): ReactNode {
   // The staging surface of the draft this panel targets: a draft opened for
   // one machine stages under its own, so `+` never takes a sandbox staged for
   // the window's other drafts.
-  const composerSurfaceKey = landingDraftSurfaceKey(
-    useComposerSurfaceHostKey(),
+  const composerSurfaceKey = useLandingDraftSandboxSurfaceKey(
     target.draftId,
     useLandingDraftNamedHostId(target.draftId),
   );

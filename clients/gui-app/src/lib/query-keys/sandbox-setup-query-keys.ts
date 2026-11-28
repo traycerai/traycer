@@ -59,4 +59,18 @@ export const sandboxSetupQueryKeys = {
     ] as const,
   action: (environmentId: string, action: string) =>
     ["mutation", "sandbox-setup", environmentId, action] as const,
+  targetAction: (
+    environmentId: string,
+    userId: string | null,
+    action: "start" | "version",
+    target: readonly (string | number | null)[],
+  ) =>
+    [
+      "mutation",
+      "sandbox-setup",
+      environmentId,
+      action,
+      userId,
+      ...target,
+    ] as const,
 };

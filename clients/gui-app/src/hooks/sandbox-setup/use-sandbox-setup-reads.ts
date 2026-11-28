@@ -60,7 +60,7 @@ export function useSandboxSetupBuilds(
   );
 }
 
-type SandboxSetupData =
+export type SandboxSetupData =
   | { readonly kind: "idle" | "error" }
   | {
       readonly kind: "active";
@@ -79,13 +79,11 @@ export function useSandboxSetupData(
     settings?.setup.enabled === true,
   );
   return useMemo(() => {
-    if (settingsFailed || buildsFailed) return { kind: "error" };
-    if (
-      target === null ||
-      settings?.setup.enabled !== true ||
-      !Array.isArray(builds)
-    )
+    if (settingsFailed) return { kind: "error" };
+    if (target === null || settings?.setup.enabled !== true)
       return { kind: "idle" };
+    if (buildsFailed) return { kind: "error" };
+    if (!Array.isArray(builds)) return { kind: "idle" };
     return { kind: "active", target, settings, builds };
   }, [builds, buildsFailed, settings, settingsFailed, target]);
 }
