@@ -427,7 +427,10 @@ describe("EpicRoute with the real session controller", () => {
         rejectReply = reject;
       },
     );
-    const harness = createRouteRuntimeHarness([computerEntry()], () => pendingReply);
+    const harness = createRouteRuntimeHarness(
+      [computerEntry()],
+      () => pendingReply,
+    );
     harnesses.push(harness);
     await harness.directory.refresh();
     installDirectoryRegistry(harness.directory);
