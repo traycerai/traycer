@@ -26,7 +26,10 @@ export function CourierWorkingLine(props: {
   const { doing } = useEpicAgentActivity(epicId);
   const count = agents.length;
   return (
-    <div className="flex flex-col gap-2 pb-2" data-testid="courier-working-line">
+    <div
+      className="flex flex-col gap-2 pb-2"
+      data-testid="courier-working-line"
+    >
       <div className="flex items-center pl-1">
         <Button
           type="button"

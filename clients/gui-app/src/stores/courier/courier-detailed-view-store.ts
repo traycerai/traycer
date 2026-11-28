@@ -77,8 +77,8 @@ installCrossWindowRehydrate(
 
 /** Whether this chat shows Detailed view on this device. */
 export function useCourierDetailedView(chatId: string): boolean {
-  return useCourierDetailedViewStore(
-    (state) => Object.hasOwn(state.detailedChatIds, chatId),
+  return useCourierDetailedViewStore((state) =>
+    Object.hasOwn(state.detailedChatIds, chatId),
   );
 }
 

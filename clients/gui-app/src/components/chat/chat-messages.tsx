@@ -5137,15 +5137,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isFollowCorrectionSuppressed={isFollowCorrectionSuppressed}
       resolveSuppressedEndLanding={resolveSuppressedEndLanding}
       isReattachSuppressed={isReattachSuppressed}
-      isTranscriptWindowInvalidated={
-        transcriptWindow?.invalidated === true
-      }
-      navigationHighlightedMessageId={
-        navigationHighlight?.messageId ?? null
-      }
-      navigationHighlightedBlockId={
-        navigationHighlight?.blockId ?? null
-      }
+      isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
+      navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
+      navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
       rowHeightMemory={rowHeightMemory}
       onItemSizeChanged={onChatTimelineItemSizeChanged}
       onRowMount={onChatTimelineRowMount}

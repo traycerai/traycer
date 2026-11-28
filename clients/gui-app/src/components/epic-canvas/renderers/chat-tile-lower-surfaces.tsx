@@ -853,9 +853,7 @@ function RuntimeGatedApprovalSurface(props: {
     return null;
   }
   if (courierSkin) {
-    return (
-      <CourierApprovalSurface model={model} layout={layout} />
-    );
+    return <CourierApprovalSurface model={model} layout={layout} />;
   }
   return (
     <ComposerSlotShell
@@ -979,9 +977,9 @@ function CourierWorkingSlot(props: {
  */
 function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
   const courierSkin = useCourierSkin();
-  const [fullQuestionBlockId, setFullQuestionBlockId] = useState<
-    string | null
-  >(null);
+  const [fullQuestionBlockId, setFullQuestionBlockId] = useState<string | null>(
+    null,
+  );
   const pending = model.interview.pending;
   if (
     pending === null ||

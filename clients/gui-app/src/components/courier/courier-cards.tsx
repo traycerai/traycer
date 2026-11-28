@@ -53,8 +53,7 @@ export function CourierCardRow(props: {
 /** The command a card is about, on one line. */
 export function CourierCardCommand(props: { readonly command: string }) {
   return (
-    <div className="mx-3 mb-2.5 truncate rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground/85"
-    >
+    <div className="mx-3 mb-2.5 truncate rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground/85">
       {props.command}
     </div>
   );
@@ -89,7 +88,9 @@ export function CourierSettledApprovalCard(props: {
   if (segment.decision === null) return null;
   const approved = segment.decision.approved;
   const command =
-    segment.inputDetail?.kind === "command" ? segment.inputDetail.command : null;
+    segment.inputDetail?.kind === "command"
+      ? segment.inputDetail.command
+      : null;
   return (
     <CourierCard tone="plain" testId="courier-settled-approval">
       <CourierCardRow

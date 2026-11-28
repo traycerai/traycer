@@ -142,9 +142,7 @@ export function mergeEpicAgentActivity(
   const working = unionIdSets(left.working, right.working);
   const turn = unionIdSets(left.turn, right.turn);
   const doing = unionDoing(left.doing, right.doing);
-  return working === left.working &&
-    turn === left.turn &&
-    doing === left.doing
+  return working === left.working && turn === left.turn && doing === left.doing
     ? left
     : { working, turn, doing };
 }
