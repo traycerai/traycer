@@ -41,6 +41,7 @@ function formatDeletedAt(timestamp: number): string {
   return DELETED_AT_FORMATTER.format(new Date(timestamp));
 }
 
+const NO_ENTRIES: DeletedArtifactEntry[] = [];
 const RESTORE_FAILED_COPY = "Couldn't restore this artifact";
 const MISSING_SCALARS_COPY =
   "Cannot restore: the artifact's title, kind, or tree position is missing.";
@@ -117,6 +118,8 @@ function isRestoreRefusal(error: HostRpcError): boolean {
 
 interface ObjectRestoreAttempt {
   readonly artifactId: string;
+  /** The `deletedAt` of the entry it was made on, captured as it was sent. */
+  readonly deletedAt: number | null;
   readonly pending: boolean;
   readonly refusal: RestoreRefusal | null;
 }
@@ -124,11 +127,12 @@ interface ObjectRestoreAttempt {
 function selectObjectRestoreAttempt(
   mutation: Mutation,
 ): ObjectRestoreAttempt | null {
-  const { variables, status, error } = mutation.state;
+  const { variables, status, error, context } = mutation.state;
   const request = deletedArtifactsReviveRequestSchema.safeParse(variables);
   if (!request.success) return null;
   return {
     artifactId: request.data.artifactId,
+    deletedAt: capturedDeletedAt(context),
     pending: status === "pending",
     refusal:
       status === "error" && error instanceof HostRpcError
@@ -137,13 +141,28 @@ function selectObjectRestoreAttempt(
   };
 }
 
-/** Each entry's latest attempt decides it, in the order the attempts began. */
+/** The `captured` value of a host-scoped mutation's context. */
+function capturedDeletedAt(context: unknown): number | null {
+  if (typeof context !== "object" || context === null) return null;
+  if (!("captured" in context)) return null;
+  return typeof context.captured === "number" ? context.captured : null;
+}
+
+/**
+ * Each entry's latest attempt decides it, in the order the attempts began. A
+ * refusal answers only for the deletion it was made on: an artifact restored
+ * and deleted again is a new entry under the same id.
+ */
 function objectRestoreStates(
   attempts: readonly (ObjectRestoreAttempt | null)[],
+  entries: readonly DeletedArtifactEntry[],
 ): {
   readonly restoring: ReadonlySet<string>;
   readonly refusals: ReadonlyMap<string, RestoreRefusal>;
 } {
+  const deletedAt = new Map(
+    entries.map((entry) => [entry.artifactId, entry.deletedAt]),
+  );
   const latest = new Map<string, ObjectRestoreAttempt>();
   for (const attempt of attempts) {
     if (attempt !== null) latest.set(attempt.artifactId, attempt);
@@ -152,7 +171,11 @@ function objectRestoreStates(
   const refusals = new Map<string, RestoreRefusal>();
   for (const [artifactId, attempt] of latest) {
     if (attempt.pending) restoring.add(artifactId);
-    if (attempt.refusal !== null) refusals.set(artifactId, attempt.refusal);
+    if (
+      attempt.refusal !== null &&
+      attempt.deletedAt === deletedAt.get(artifactId)
+    )
+      refusals.set(artifactId, attempt.refusal);
   }
   return { restoring, refusals };
 }
@@ -204,6 +227,7 @@ function DeletedArtifactsTileContent(props: {
     errorMessage: RESTORE_FAILED_COPY,
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
+  const entries = deleted.data?.entries ?? NO_ENTRIES;
   // An HTML or file restore reports the host's refusals beside its entry, so
   // only a failure that is not one of them toasts.
   const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
@@ -216,6 +240,9 @@ function DeletedArtifactsTileContent(props: {
     errorMessage: RESTORE_FAILED_COPY,
     silentWhen: isRestoreRefusal,
     invalidateMethods: ["epic.deletedArtifacts.list"],
+    captureContext: (variables) =>
+      entries.find((entry) => entry.artifactId === variables.artifactId)
+        ?.deletedAt ?? null,
   });
   // Every attempt, not only the latest one the hook reports: each entry keeps
   // its own pending state and refusal while another is restored.
@@ -224,10 +251,9 @@ function DeletedArtifactsTileContent(props: {
     selectObjectRestoreAttempt,
   );
   const objectRestores = useMemo(
-    () => objectRestoreStates(objectAttempts),
-    [objectAttempts],
+    () => objectRestoreStates(objectAttempts, entries),
+    [objectAttempts, entries],
   );
-  const entries = deleted.data?.entries ?? [];
   const selected =
     entries.find((entry) => entry.artifactId === selectedArtifactId) ??
     entries.at(0) ??
