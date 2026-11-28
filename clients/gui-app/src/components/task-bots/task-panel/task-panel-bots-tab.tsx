@@ -18,7 +18,11 @@ import { useSampledNow } from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
-import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
+import type {
+  TaskBotSummary,
+  TaskChatRow,
+  TaskThreadSummary,
+} from "./task-bots-model";
 import { openBotAgents, openBotTab } from "./task-panel-open";
 import {
   PanelEmpty,
@@ -32,6 +36,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /** Each bot with the threads the person follows nested under it. */
 export function TaskPanelBotsTab(props: {
@@ -198,6 +203,8 @@ function TaskBotBlock(props: {
             <TaskThreadRow
               key={thread.chat.id}
               epicId={epicId}
+              sessionHostId={props.sessionHostId}
+              bot={bot.chat}
               thread={thread}
               unread={threadUnread(readState, thread)}
             />
@@ -210,10 +217,18 @@ function TaskBotBlock(props: {
 
 function TaskThreadRow(props: {
   readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bot: TaskChatRow;
   readonly thread: TaskThreadSummary;
   readonly unread: boolean;
 }): ReactNode {
   const { thread } = props;
+  const title = useThreadDisplayTitle({
+    epicId: props.epicId,
+    thread: thread.chat,
+    bot: props.bot,
+    sessionHostId: props.sessionHostId,
+  });
   return (
     <button
       type="button"
@@ -229,7 +244,7 @@ function TaskThreadRow(props: {
           props.unread && "font-semibold",
         )}
       >
-        {thread.chat.title.length > 0 ? thread.chat.title : "Untitled thread"}
+        {title}
       </span>
       {thread.working ? <WorkingDots /> : null}
       {thread.needsYou ? <NeedsYouDot /> : null}

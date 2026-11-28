@@ -16,8 +16,6 @@ export interface SetTaskKindVariables extends SetTaskKindRequest {
   readonly hostId: string;
 }
 
-const SET_TASK_KIND_FAILED = "Couldn't make this task a factory.";
-
 /**
  * Refetch every task list the person holds, and every read of `epicId` on
  * its own. A task's kind decides which category it is listed under, and a
@@ -50,8 +48,11 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
   );
 }
 
-/** `epic.setTaskKind`, sent to the host that serves the task. */
-export function useEpicSetTaskKind() {
+/**
+ * `epic.setTaskKind`, sent to the host that serves the task. `failure` is the
+ * toast a refused write shows.
+ */
+export function useEpicSetTaskKind(failure: string) {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const clientForVariables = useCallback(
@@ -78,7 +79,7 @@ export function useEpicSetTaskKind() {
         invalidateTaskListsAfterKindChange(queryClient, variables.epicId);
       },
       onError: (error) => {
-        toastFromHostError(error, SET_TASK_KIND_FAILED);
+        toastFromHostError(error, failure);
       },
     },
   });

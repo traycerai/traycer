@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
@@ -43,7 +44,7 @@ import { useListedTask, useNextFactoryBadgeColor } from "./listed-task";
 import {
   closeFactoryOffer,
   factoryOfferApplies,
-  makeTaskAFactory,
+  openFactoryOffer,
   useFactoryOfferStore,
   useListedTaskFactoryBadgeColor,
 } from "./new-conversation-actions";
@@ -77,23 +78,25 @@ export function FactoryOfferDialogMount(props: {
 }
 
 /**
- * The task panel's "Make this task a factory", for the task whose session it
- * is in, or nothing where the task cannot become one or its computer cannot
- * make one.
+ * The task panel's "Make this task a factory", or "Change contact" for a
+ * factory, for the task whose session it is in; nothing where neither applies
+ * or the task's computer cannot write either.
  */
-export function MakeFactoryMenuItem(): ReactNode {
+export function FactoryMenuItem(): ReactNode {
   const handle = useOpenEpicHandle();
   const row = useListedTask(handle.epicId);
   const hostCanMake = useHostSupportsMethod(handle.hostId, "epic.setTaskKind");
-  if (row === null || !hostCanMake || !factoryOfferApplies(row)) return null;
+  if (row === null || !hostCanMake) return null;
+  const factory = row.kind === "factory";
+  if (!factory && !factoryOfferApplies(row)) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
-        makeTaskAFactory(handle.epicId);
+        openFactoryOffer(handle.epicId);
       }}
     >
-      <Factory />
-      Make this task a factory
+      {factory ? <MessagesSquare /> : <Factory />}
+      {factory ? "Change contact" : "Make this task a factory"}
     </DropdownMenuItem>
   );
 }
@@ -101,24 +104,27 @@ export function MakeFactoryMenuItem(): ReactNode {
 /**
  * What a factory is, offered for one open task, with the bot people will
  * reach it through. Confirming makes the task a factory in place: it keeps
- * its title and its bots, moves under Factories and stays open.
+ * its title and its bots, moves under Factories and stays open. For a task
+ * that is already a factory it picks another bot to be the contact, keeping
+ * the factory's colour.
  */
 function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
+  const row = useListedTask(props.taskId);
+  const factory = row !== null && row.kind === "factory" ? row : null;
+  const copy = factory === null ? OFFER_COPY : CHANGE_CONTACT_COPY;
   const environmentBadgeColor = useListedTaskFactoryBadgeColor(props.taskId);
   const loadedBadgeColor = useNextFactoryBadgeColor();
-  const badgeColor = environmentBadgeColor ?? loadedBadgeColor;
+  const badgeColor =
+    factory?.badgeColor ?? environmentBadgeColor ?? loadedBadgeColor;
   const session = useTaskSession(props.taskId);
   const contacts = useContactOptions(session);
   const taskHostId =
     session === null ? null : getEpicSessionHandleHostId(session);
   const hostCanMake = useHostSupportsMethod(taskHostId, "epic.setTaskKind");
   const [picked, setPicked] = useState<string | null>(null);
-  const soleContact = contacts.length === 1 ? contacts[0].chatId : null;
-  const contactId =
-    picked !== null && contacts.some((option) => option.chatId === picked)
-      ? picked
-      : soleContact;
-  const setTaskKind = useEpicSetTaskKind();
+  const currentContact = factory === null ? null : factory.contactChatId;
+  const contactId = chosenContact(contacts, picked, currentContact);
+  const setTaskKind = useEpicSetTaskKind(copy.failure);
   const blocker = offerBlocker(session !== null, hostCanMake, contacts.length);
   return (
     <Dialog
@@ -128,29 +134,11 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
       }}
     >
       <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <div className="flex items-start gap-3">
-            <FactoryBadge color={badgeColor} className="size-8" />
-            <div className="flex min-w-0 flex-col gap-1">
-              <DialogTitle>Make this task a factory?</DialogTitle>
-              <DialogDescription>
-                It keeps its title, its bots and who can open it.
-              </DialogDescription>
-            </div>
-          </div>
-        </DialogHeader>
-        <ul className="flex flex-col gap-3 text-ui-sm">
-          <OfferPoint
-            icon={<Factory className="size-4" />}
-            title="It moves under Factories"
-            detail="With this colour."
-          />
-          <OfferPoint
-            icon={<MessagesSquare className="size-4" />}
-            title="One bot is who people talk to"
-            detail={null}
-          />
-        </ul>
+        <OfferIntro
+          copy={copy}
+          badgeColor={badgeColor}
+          explains={factory === null}
+        />
         {contacts.length === 0 ? null : (
           <div className="flex flex-col gap-2 text-ui-sm">
             <span className="font-medium text-foreground">
@@ -181,12 +169,15 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
         )}
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={closeFactoryOffer}>
-            Not now
+            {copy.cancel}
           </Button>
           <Button
             type="button"
             disabled={
-              blocker !== null || contactId === null || setTaskKind.isPending
+              blocker !== null ||
+              contactId === null ||
+              contactId === currentContact ||
+              setTaskKind.isPending
             }
             onClick={() => {
               if (contactId === null || taskHostId === null) return;
@@ -202,7 +193,7 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
               );
             }}
           >
-            Make it a factory
+            {copy.confirm}
             {setTaskKind.isPending ? (
               <AgentSpinningDots
                 className={undefined}
@@ -214,6 +205,81 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+interface OfferCopy {
+  readonly title: string;
+  readonly description: string;
+  readonly cancel: string;
+  readonly confirm: string;
+  readonly failure: string;
+}
+
+const OFFER_COPY: OfferCopy = {
+  title: "Make this task a factory?",
+  description: "It keeps its title, its bots and who can open it.",
+  cancel: "Not now",
+  confirm: "Make it a factory",
+  failure: "Couldn't make this task a factory.",
+};
+
+const CHANGE_CONTACT_COPY: OfferCopy = {
+  title: "Change contact",
+  description: "The bot people talk to in this factory.",
+  cancel: "Cancel",
+  confirm: "Save",
+  failure: "Couldn't change the contact.",
+};
+
+/**
+ * The bot the radio shows picked: the person's pick, else the factory's
+ * contact, else the only bot; `null` while none of them is a listed bot.
+ */
+function chosenContact(
+  contacts: readonly ContactOption[],
+  picked: string | null,
+  currentContact: string | null,
+): string | null {
+  const listed = (chatId: string | null): chatId is string =>
+    chatId !== null && contacts.some((option) => option.chatId === chatId);
+  if (listed(picked)) return picked;
+  if (listed(currentContact)) return currentContact;
+  return contacts.length === 1 ? contacts[0].chatId : null;
+}
+
+/** The dialog's badge, title and description; what a factory is, when `explains`. */
+function OfferIntro(props: {
+  readonly copy: OfferCopy;
+  readonly badgeColor: TaskListBadgeColor;
+  readonly explains: boolean;
+}): ReactNode {
+  return (
+    <>
+      <DialogHeader>
+        <div className="flex items-start gap-3">
+          <FactoryBadge color={props.badgeColor} className="size-8" />
+          <div className="flex min-w-0 flex-col gap-1">
+            <DialogTitle>{props.copy.title}</DialogTitle>
+            <DialogDescription>{props.copy.description}</DialogDescription>
+          </div>
+        </div>
+      </DialogHeader>
+      {props.explains ? (
+        <ul className="flex flex-col gap-3 text-ui-sm">
+          <OfferPoint
+            icon={<Factory className="size-4" />}
+            title="It moves under Factories"
+            detail="With this colour."
+          />
+          <OfferPoint
+            icon={<MessagesSquare className="size-4" />}
+            title="One bot is who people talk to"
+            detail={null}
+          />
+        </ul>
+      ) : null}
+    </>
   );
 }
 

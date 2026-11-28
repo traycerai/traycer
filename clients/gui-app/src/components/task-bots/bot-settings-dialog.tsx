@@ -7,6 +7,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import { CHAT_MEMORY_MAX_BYTES } from "@traycer/protocol/host/epic/chat-memory";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import { useListedTask } from "@/components/task-bots/listed-task";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -29,6 +30,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
@@ -41,6 +49,7 @@ import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutati
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatMemory } from "@/hooks/epic/use-epic-set-chat-memory-mutation";
+import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import {
   useHostClientForHostId,
   useHostDirectoryEntryForHostId,
@@ -826,13 +835,45 @@ function RemoveConfirm(props: {
 }): ReactNode {
   const { epicId, chat, hostId } = props;
   const chatIds = useBotChatIds(chat.id);
-  const last = useTaskBots().length < 2;
+  const bots = useTaskBots();
+  const last = bots.length < 2;
   const archiveChats = useEpicArchiveChats();
+  const listed = useListedTask(epicId);
+  // A factory's contact goes only once another bot is its contact.
+  const contactOf =
+    listed !== null &&
+    listed.kind === "factory" &&
+    listed.contactChatId === chat.id
+      ? listed
+      : null;
+  const isContact = contactOf !== null;
+  const others = bots.filter((bot) => bot.id !== chat.id);
+  const [picked, setPicked] = useState<string | null>(null);
+  const replacement = others.some((bot) => bot.id === picked) ? picked : null;
+  const sessionHostId = useEpicSessionHostId();
+  const hostCanSetContact = useHostSupportsMethod(
+    sessionHostId,
+    "epic.setTaskKind",
+  );
+  const setTaskKind = useEpicSetTaskKind("Couldn't change the contact.");
+  const blocked =
+    isContact &&
+    (replacement === null || !hostCanSetContact || sessionHostId === null);
   // Threads first, and the bot only once every thread is archived: a thread
   // whose archive is refused keeps its bot, and with it this Remove.
   const removeBot = useMutation<boolean>({
     mutationKey: epicMutationKeys.removeBot(),
     mutationFn: async () => {
+      if (contactOf !== null) {
+        if (replacement === null || sessionHostId === null) return false;
+        await setTaskKind.mutateAsync({
+          hostId: sessionHostId,
+          epicId,
+          kind: "factory",
+          badgeColor: contactOf.badgeColor,
+          contactChatId: replacement,
+        });
+      }
       const threadIds = chatIds.filter((chatId) => chatId !== chat.id);
       const archived = new Set<string>();
       const archive = async (ids: ReadonlyArray<string>): Promise<void> => {
@@ -866,7 +907,26 @@ function RemoveConfirm(props: {
         {removeBot.data === false
           ? `Couldn't remove ${chat.title}. Try again.`
           : `Remove ${chat.title}? Its threads go with it.`}
+        {isContact ? " Who do people talk to instead?" : null}
       </span>
+      {isContact ? (
+        <Select
+          value={replacement ?? ""}
+          onValueChange={setPicked}
+          disabled={removeBot.isPending}
+        >
+          <SelectTrigger size="sm" aria-label="Who people talk to instead">
+            <SelectValue placeholder="Pick a bot" />
+          </SelectTrigger>
+          <SelectContent>
+            {others.map((bot) => (
+              <SelectItem key={bot.id} value={bot.id}>
+                {bot.title.length > 0 ? bot.title : "Untitled bot"}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
       <Button
         type="button"
         variant="ghost"
@@ -880,7 +940,7 @@ function RemoveConfirm(props: {
         type="button"
         variant="destructive"
         size="sm"
-        disabled={last || removeBot.isPending}
+        disabled={last || blocked || removeBot.isPending}
         onClick={() => removeBot.mutate()}
       >
         Remove

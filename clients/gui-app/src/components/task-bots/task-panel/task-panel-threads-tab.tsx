@@ -24,6 +24,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   mine: "My threads",
@@ -120,6 +121,12 @@ function ThreadRow(props: {
   const { bot, thread } = props;
   // A row that names no owner is the session's, as its conversation keys it.
   const sessionHostId = useOpenEpicHandle().hostId;
+  const title = useThreadDisplayTitle({
+    epicId: props.epicId,
+    thread: thread.chat,
+    bot: bot.chat,
+    sessionHostId,
+  });
   // Known only for a thread drawn in this window; nothing shows until then.
   const newest =
     useCourierThreadSummary({
@@ -137,9 +144,7 @@ function ThreadRow(props: {
           size="xs"
         />
       }
-      title={
-        thread.chat.title.length > 0 ? thread.chat.title : "Untitled thread"
-      }
+      title={title}
       bold={props.unread}
       subtitle={
         newest === null ? null : (
