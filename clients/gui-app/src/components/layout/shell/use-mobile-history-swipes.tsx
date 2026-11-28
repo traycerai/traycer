@@ -31,7 +31,7 @@ export function useMobileHistorySwipes(): ReactElement | null {
     const captureTarget = () => {
       const focused = selectHostFocusedRef(useTabsStore.getState());
       swipeTarget.current =
-        focused?.kind === "epic" || focused?.kind === "tracy"
+        focused?.kind === "epic"
           ? useMobileSwitcherStore.getState().swipeOpenByTabId[focused.id]
           : undefined;
     };
@@ -72,7 +72,7 @@ export function useMobileHistorySwipes(): ReactElement | null {
       if (direction === "back") return true;
       const focused = selectHostFocusedRef(useTabsStore.getState());
       return (
-        (focused?.kind === "epic" || focused?.kind === "tracy") &&
+        focused?.kind === "epic" &&
         useMobileSwitcherStore.getState().swipeOpenByTabId[focused.id] !==
           undefined
       );

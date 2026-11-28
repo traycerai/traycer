@@ -47,12 +47,9 @@ const PROVIDER_SCORE_BOOSTS: Readonly<
   issues: 0.9,
   epic: 0.9,
   chat: 0.9,
-  bots: 0.9,
   "browser-tab": 0.9,
   terminals: 0.9,
   artifacts: 0.9,
-  // A bot channel's people: a member's name is deliberate.
-  members: 0.9,
   hosts: 0.9,
 };
 

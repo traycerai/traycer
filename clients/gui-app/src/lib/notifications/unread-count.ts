@@ -7,19 +7,6 @@ export function formatUnreadCount(count: number): string {
 }
 
 /**
- * An accessible name with how many of its notifications are unread, when
- * there are any: "Tracy, 3 unread".
- */
-export function labelWithUnreadCount(
-  label: string,
-  unreadCount: number | null,
-): string {
-  return unreadCount === null || unreadCount <= 0
-    ? label
-    : `${label}, ${formatUnreadCount(unreadCount)} unread`;
-}
-
-/**
  * Whether a row counts toward its entity's unread count: unread, and of a
  * severity that reading the entity marks, so looking at it always clears the
  * count. An informational row is neither marked nor counted.

@@ -18,7 +18,6 @@ import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useMobileHeaderRightActions } from "@/stores/layout/mobile-header-right-actions";
-import { useMobileBotHeaderSlot } from "@/components/layout/header/mobile-bot-header-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
@@ -55,7 +54,6 @@ export function MobileAppHeader(): ReactNode {
   const showGlobalResourceMonitor = !footerShown && resourceMonitorShown;
   const showUsageLimits = !footerShown && usageLimitsShown;
   const surface = useMobileHeaderSurface();
-  const botHeaderSlot = useMobileBotHeaderSlot();
   const epicTabId = surface.kind === "epic" ? surface.tabId : null;
   const epicId = useMobileHeaderEpicId(epicTabId);
   const title = useMobileHeaderTitle(surface, epicId, epicTabId);
@@ -96,19 +94,11 @@ export function MobileAppHeader(): ReactNode {
           <Menu className="size-4" />
         </Button>
       )}
-      {surface.kind === "bot" ? (
-        <div
-          ref={botHeaderSlot?.setTarget}
-          className="flex h-full min-w-0 flex-1 items-center"
-          data-testid="mobile-bot-header-slot"
-        />
-      ) : (
-        <MobileHeaderTitleSlot
-          title={title}
-          settingsSection={settingsSection}
-          epicId={epicId}
-        />
-      )}
+      <MobileHeaderTitleSlot
+        title={title}
+        settingsSection={settingsSection}
+        epicId={epicId}
+      />
       {/* Right cluster: global status controls sit parallel to the hamburger,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the
@@ -219,13 +209,9 @@ type MobileHeaderSurface =
   | { readonly kind: "history" }
   | { readonly kind: "home" }
   | { readonly kind: "settings"; readonly path: string | null }
-  | { readonly kind: "composer" }
-  // Tracy supplies its own title to the header slot when the installed
-  // layout uses a compact picker.
-  | { readonly kind: "bot" };
+  | { readonly kind: "composer" };
 
 const COMPOSER_SURFACE: MobileHeaderSurface = { kind: "composer" };
-const BOT_SURFACE: MobileHeaderSurface = { kind: "bot" };
 const HISTORY_SURFACE: MobileHeaderSurface = { kind: "history" };
 const HOME_SURFACE: MobileHeaderSurface = { kind: "home" };
 
@@ -269,8 +255,6 @@ function useMobileHeaderSurface(): MobileHeaderSurface {
             kind: "settings",
             path: state.systemTabs.settings?.lastPath ?? null,
           };
-        case "tracy":
-          return BOT_SURFACE;
         case "sample-workspace":
         case "draft":
           return COMPOSER_SURFACE;

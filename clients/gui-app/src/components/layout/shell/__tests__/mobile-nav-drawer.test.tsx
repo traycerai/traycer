@@ -164,12 +164,6 @@ vi.mock("@/lib/host", () => ({
   useAuthService: () => ({ signOut: () => testState.signOut() }),
 }));
 
-// The fixed Tracy row asks for this window's host and the hosts this client
-// can dial; the directory behind them needs a host runtime this suite does
-// not mount. It draws no row here: no bot tab is the entry.
-vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => null,
-}));
 // The Notifications row's mark and open path read the notification center's
 // host state, which needs a host runtime this suite does not mount.
 vi.mock(
@@ -196,20 +190,6 @@ vi.mock("@/providers/use-runner-host", () => ({
     // The platform origin comes from `signInUrl`, which every shell already
     // composes from its configured cloud-UI base.
     signInUrl: "https://platform.test/sign-in",
-  }),
-}));
-
-// The Tracy row's bold, count and timer come from the bot's host streams; the
-// order of the rows is what these cases read.
-vi.mock("@/components/layout/tabs/use-tracy-entry-signals", () => ({
-  useTracyEntrySignals: () => ({
-    unread: false,
-    unreadCount: null,
-    working: false,
-    workingSince: null,
-    step: null,
-    idle: true,
-    muted: false,
   }),
 }));
 
@@ -265,13 +245,10 @@ import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -448,7 +425,6 @@ describe("MobileNavDrawer", () => {
   });
   afterEach(() => {
     cleanup();
-    useTracySurfaceStore.setState(useTracySurfaceStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     vi.useRealTimers();
@@ -464,17 +440,6 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-in" });
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
       useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const ref = TRACY_TAB_REF;
-      useTracySurfaceStore.setState({
-        open: true,
-        hostId: "host-a",
-        botId: "bot-tracy",
-        visitedBotIds: [],
-      });
-      useTabsStore.setState({
-        items: [{ kind: "tab", id: tabItemId(ref), ref }],
-        activeItemId: null,
-      });
       testState.items = [
         historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
       ];
@@ -483,14 +448,13 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("lists Notifications, All tasks, Home, Tracy, New task, then the task list", async () => {
+    it("lists Notifications, All tasks, Home, New task, then the task list", async () => {
       renderDrawer();
 
       const rows = [
         await screen.findByTestId("mobile-nav-notifications"),
         screen.getByTestId("mobile-nav-all-tasks"),
         screen.getByTestId("mobile-nav-home"),
-        screen.getByTestId("mobile-nav-tracy"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
       ];
@@ -1542,7 +1506,7 @@ describe("MobileNavDrawer", () => {
       expect(rows[1]?.textContent).not.toContain("about 1 month ago");
     });
 
-    it("opens a row's task as a manual list open, with no way back to Tracy", async () => {
+    it("opens a row's task as a manual list open", async () => {
       testState.items = [
         historyItem({ id: "a", title: "hello", updatedAtMs: NOW_MS - DAY_MS }),
       ];
@@ -1554,7 +1518,6 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({
         kind: "open-epic",
         epicId: "a",
-        tracyOrigin: null,
       });
     });
 

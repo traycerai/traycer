@@ -15,7 +15,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,14 +24,6 @@ import type {
   ListTasksResponse,
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { TracyTranscriptOriginScope } from "@/components/bots/tracy-transcript-origin-scope";
-import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
-import {
-  ChatBotPresentationContext,
-  type ChatBotPresentation,
-} from "@/components/chat/chat-bot-presentation-context";
-import { ChatMessage } from "@/components/chat/chat-message";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TabActivationIntent } from "@/lib/tab-navigation";
@@ -57,7 +48,6 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   EpicStreamClientFactory,
   OpenEpicStoreHandle,
@@ -386,32 +376,6 @@ describe("a task id in a message", () => {
       kind: "open-epic",
       epicId: TASK_ID,
       name: "Ship the release",
-      tracyOrigin: null,
-    });
-  });
-
-  it("hands the controller the transcript's bot when the chip is drawn inside a Tracy transcript", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    render(
-      <TracyTranscriptOriginScope botId="bot-1">
-        <TextSegment
-          findUnitId={null}
-          markdown={`In flight: ${TASK_ID} today.`}
-          isStreaming={false}
-          nextStepActions={null}
-        />
-      </TracyTranscriptOriginScope>,
-      { wrapper: Providers },
-    );
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Ship the release" }),
-    );
-
-    expect(mocks.activateTabIntent.mock.calls[0]?.[1]).toMatchObject({
-      kind: "open-epic",
-      epicId: TASK_ID,
-      tracyOrigin: { botId: "bot-1" },
     });
   });
 
@@ -1145,90 +1109,6 @@ describe("a task id prefix in a message", () => {
     });
     await lookupsCompleted();
     expect(screen.queryByRole("button")).toBeNull();
-    expect(lookedUpIds()).toEqual([]);
-  });
-});
-
-describe("a task id in a bot's row", () => {
-  const PRESENTATION: ChatBotPresentation = {
-    botTitle: "Tracy",
-    threadLine: null,
-    openThread: null,
-    openAnnouncementThread: null,
-    threadAnchorKinds: [],
-    chooseOption: null,
-    reply: null,
-    questions: null,
-    failedRequest: null,
-    failedRecovery: null,
-    replyReceipt: null,
-    requestReceipt: null,
-  };
-
-  function botRow(markdown: string): ChatMessageModel {
-    return {
-      ...makeMessage(1, "assistant"),
-      segments: [
-        { id: "message-1:text", kind: "text", markdown, isStreaming: false },
-      ],
-    };
-  }
-
-  it("draws `**<id>** Title: detail` as the chip followed by the text, with no bold id", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    render(
-      <ChatExpansionTestProviders tileInstanceId="tile-1">
-        <ChatBotPresentationContext.Provider value={PRESENTATION}>
-          <ChatMessage
-            message={botRow(`- **${TASK_ID}** Ship the release: CI is green`)}
-            actions={null}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-          />
-        </ChatBotPresentationContext.Provider>
-      </ChatExpansionTestProviders>,
-      { wrapper: Providers },
-    );
-
-    const row = screen.getByTestId("bot-reply-row");
-    const chip = await within(row).findByRole("button", {
-      name: "Ship the release",
-    });
-    const item = row.querySelector("li");
-    expect(item?.textContent).toBe(
-      "Ship the release Ship the release: CI is green",
-    );
-    expect(item?.contains(chip)).toBe(true);
-    expect(row.textContent).not.toContain(TASK_ID);
-  });
-
-  it("draws `**<prefix>** Title: detail` as the chip followed by the text, with no bold prefix", async () => {
-    answerLookups({ [TASK_ID]: "Ship the release" });
-    holdTasksInList([listTaskLight(TASK_ID, "Ship the release")]);
-    const prefix = TASK_ID.slice(0, 8);
-    render(
-      <ChatExpansionTestProviders tileInstanceId="tile-1">
-        <ChatBotPresentationContext.Provider value={PRESENTATION}>
-          <ChatMessage
-            message={botRow(`- **${prefix}** Ship the release: CI is green`)}
-            actions={null}
-            backgroundToolBlockIds={new Set()}
-            nextStepActions={null}
-          />
-        </ChatBotPresentationContext.Provider>
-      </ChatExpansionTestProviders>,
-      { wrapper: Providers },
-    );
-
-    const row = screen.getByTestId("bot-reply-row");
-    const chip = within(row).getByRole("button", { name: "Ship the release" });
-    const item = row.querySelector("li");
-    expect(item?.textContent).toBe(
-      "Ship the release Ship the release: CI is green",
-    );
-    expect(item?.contains(chip)).toBe(true);
-    expect(row.textContent).not.toContain(prefix);
-    await lookupsCompleted();
     expect(lookedUpIds()).toEqual([]);
   });
 });

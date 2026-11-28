@@ -102,11 +102,6 @@ vi.mock(
       >(),
     ),
 );
-vi.mock("@/hooks/bots/use-bot-mutations", async (importOriginal) =>
-  (await import("./routing-picker-kit")).botMutationsModule(
-    await importOriginal<typeof import("@/hooks/bots/use-bot-mutations")>(),
-  ),
-);
 vi.mock("@/stores/tabs/use-system-tab-modal", async () =>
   (await import("./routing-picker-kit")).systemTabModalModule(),
 );

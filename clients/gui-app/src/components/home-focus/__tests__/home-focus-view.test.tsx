@@ -50,10 +50,6 @@ vi.mock("@/hooks/home-focus/use-focus-actions", () => ({
   useFocusActions: () => actionsMock,
 }));
 
-vi.mock("@/components/home/bots/home-bots-section", () => ({
-  HomeBotsSection: () => null,
-}));
-
 vi.mock("@/components/home-focus/home-getting-started-section", () => ({
   HomeGettingStartedSection: () => null,
 }));

@@ -17,14 +17,12 @@ import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
-import type { TracyStripEntry } from "../tab-strip-controller";
 import { SideHomeRow } from "./side-home-row";
 import {
   SideStripNavRows,
   SideStripNewTask,
   SideStripTasksLabel,
 } from "./side-strip-nav-rows";
-import { SideTracyRow } from "./side-tracy-row";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { useLiveAgentsInStrip, useSectionedStrip } from "./strip-agents-mode";
 import { TaskListEnvironmentSwitcher } from "./task-list-environment-switcher";
@@ -44,8 +42,6 @@ export interface SideStripTopBlockProps {
   readonly homeTabDrawn: boolean;
   readonly homeIsActive: boolean;
   readonly onHomeTab: () => void;
-  /** The fixed Tracy entry, drawn after Home over the open tabs; `null` with none. */
-  readonly tracy: TracyStripEntry | null;
   readonly onNewTab: () => void;
   /**
    * Collapses the strip to the rail or expands it, easing the width; `null`
@@ -56,7 +52,7 @@ export interface SideStripTopBlockProps {
   readonly taskCount: number;
   /**
    * The phone shell lists the open tabs instead of every task, under the
-   * controls they had: the nav rows, Home, Tracy, New Task and the label.
+   * controls they had: the nav rows, Home, New Task and the label.
    */
   readonly openTabRows: boolean;
 }
@@ -228,22 +224,15 @@ function OpenTabsControls(
   );
 }
 
-/** The fixed rows: Home and the Tracy entry, or `null` with neither drawn. */
+/** The fixed row: Home, or `null` when it is not drawn. */
 function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
-  if (!props.homeTabDrawn && props.tracy === null) return null;
+  if (!props.homeTabDrawn) return null;
   return (
-    <>
-      {props.homeTabDrawn ? (
-        <SideHomeRow
-          variant={props.variant}
-          isActive={props.homeIsActive}
-          onActivate={props.onHomeTab}
-        />
-      ) : null}
-      {props.tracy === null ? null : (
-        <SideTracyRow variant={props.variant} entry={props.tracy} />
-      )}
-    </>
+    <SideHomeRow
+      variant={props.variant}
+      isActive={props.homeIsActive}
+      onActivate={props.onHomeTab}
+    />
   );
 }
 

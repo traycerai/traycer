@@ -1,12 +1,9 @@
-import { BotReadObservedRow } from "@/components/bots/bot-transcript-reading";
-import { memo, useContext, type ReactElement } from "react";
+import { memo, type ReactElement } from "react";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
-import { ChatBotMessage } from "./chat-bot-message";
-import { ChatBotPresentationContext } from "./chat-bot-presentation-context";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { AssistantMessageBody } from "./chat-message-assistant-body";
@@ -19,7 +16,6 @@ import { ImportedChatMarkerSegment } from "./segments/imported-chat-marker-segme
 import { AutoJudgeUnattendedDenialSegment } from "./segments/auto-judge-unattended-denial-segment";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { SetupCardSegment } from "./segments/setup-card-segment";
-import { BotExchangeLineSegment } from "./segments/bot-exchange-line-segment";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { NextStepActionHandler } from "./segments/next-steps-action-group";
@@ -180,15 +176,6 @@ function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
       </div>
     );
   }
-  if (segment.kind === "bot-exchanges") {
-    return (
-      <BotExchangeLineSegment
-        id={segment.id}
-        pairs={segment.pairs}
-        lastAt={segment.lastAt}
-      />
-    );
-  }
   if (segment.kind === "auto-judge-unattended-denial") {
     return (
       <div data-chat-find-unit={chatFindSegmentUnitId(segment.id)}>
@@ -259,7 +246,6 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
 
 function ChatMessageImpl(props: ChatMessageProps) {
   const { actions, message } = props;
-  const botPresentation = useContext(ChatBotPresentationContext);
   // A bot's conversation draws the person's messages with no sender line.
   const courierSkin = useCourierSkin();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
@@ -270,21 +256,6 @@ function ChatMessageImpl(props: ChatMessageProps) {
   const specialSegment = singleSpecialSegment(message.segments);
   if (specialSegment !== null) {
     return renderSpecialSegment(specialSegment);
-  }
-  // A bot's channel or thread draws its rows in Slack's layout; the bot's
-  // own sessions (trunk, thread forks) provide no presentation and keep the
-  // transcript's.
-  if (botPresentation !== null && message.role !== "system") {
-    return (
-      <BotReadObservedRow message={message}>
-        <ChatBotMessage
-          message={message}
-          presentation={botPresentation}
-          hoverActions
-          timeLink={null}
-        />
-      </BotReadObservedRow>
-    );
   }
   if (message.role === "assistant") {
     return renderAssistantMessage(props);

@@ -1,7 +1,6 @@
 /**
- * A legacy stash entry's conversion while the image roots cannot be read
- * (Tracy Bots T186): its images go through the importer, whose reservation
- * needs the roots. It rejects, so its caller leaves the source where it is;
+ * A legacy stash entry's conversion while the image roots cannot be read: its
+ * images go through the importer, whose reservation needs the roots. It rejects, so its caller leaves the source where it is;
  * nothing is installed or written, and no reservation is left.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -20,10 +19,12 @@ import {
   resetStashMigrationForTests,
   stashEntryIsConverted,
 } from "@/lib/drafts/stash-migration";
-import { IMAGE_B64 } from "@/stores/bots/__tests__/bot-box-draft-persist-support";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
-/** Set while the image roots cannot be read, as the bot drafts' are when storage fails. */
+const IMAGE_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/** Set while the image roots cannot be read, as a source's are when storage fails. */
 const unreadableRoots = { on: false };
 registerExtraImageRootSource({
   hashes: () => {

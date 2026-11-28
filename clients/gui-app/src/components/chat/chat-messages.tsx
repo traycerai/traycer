@@ -1,4 +1,3 @@
-import { BotUnreadBoundaryContext } from "@/components/bots/bot-unread-boundary";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
@@ -80,10 +79,6 @@ import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR,
   shouldMountChatTurnMinimap,
 } from "@/components/chat/chat-turn-minimap-logic";
-import { ChatBotPresentationContext } from "@/components/chat/chat-bot-presentation-context";
-import { BotExchangeLinesContext } from "@/components/chat/bot-exchange-lines-context";
-import { createBotExchangeLineCollator } from "@/stores/chats/transcript-exchange-lines";
-import type { BotExchange } from "@/lib/bots/bot-exchanges";
 import { useStopReadingOnNewReply } from "@/hooks/ui/use-read-aloud";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
@@ -394,7 +389,6 @@ export const CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS = 2_600;
  *  undershoot, not float/rounding noise. */
 const CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX = 1;
 
-const NO_EXCHANGES: ReadonlyArray<BotExchange> = [];
 /** Bounded retry count for the settle/re-issue loop (at most 2-3) - the
  *  upper end, since the field bug this fixes needed
  *  multiple manual pill re-clicks to converge and the goal is to absorb that
@@ -2239,47 +2233,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // identity mapping over `messages`, so nothing below behaves differently
   // there. Computed before the mount-time restore initializers because they
   // resolve saved anchors against LIST indexes, which are row indexes.
-  // Slack's layout, for a bot's channel or thread. Read here because it also
-  // decides how a long turn is drawn. A bot row draws its text blocks and
-  // nothing else (`ChatBotMessage` -> `BotMessageText`): no activity groups,
-  // no tool cards - so the DOM that makes a long turn expensive to mount does
-  // not exist there, and the layout it does draw is one framed, sender-lined
-  // message per row, which a part cannot be half of. It also puts the sender
-  // first in the minimap's labels, since several people post there.
-  const botChannel = use(ChatBotPresentationContext) !== null;
-  const unreadBoundary = use(BotUnreadBoundaryContext);
-  const cancelBoundaryNavigation = unreadBoundary?.cancelNavigation;
   // ONE decision, read by all three things that derive a part key: the rows
   // below, find's projection and `chatTimelineRowKeyForBlock`. A reader that
   // split differently from the list would name rows the list never built.
-  const splitLongTurns = !botChannel;
+  const splitLongTurns = true;
 
-  // A bot's channel or thread draws its bot's messages with other bots as
-  // lines between its rows (Tracy Bots, decision 174).
-  // The collator remembers its last placement, so a streamed token re-reads
-  // no message and rebuilds no line.
-  const exchanges = use(BotExchangeLinesContext)?.exchanges ?? NO_EXCHANGES;
-  const [collateExchangeLines] = useState(createBotExchangeLineCollator);
   // A bot's conversation draws its projection: a dropped row leaves an empty
   // ordinal, so the window and its hydration do not move.
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
   const listRows = useMemo(
     () =>
-      collateExchangeLines(
-        transcriptListRows({
-          window: transcriptWindow,
-          rendered: courierSkin
-            ? projectCourierTranscript({ messages, judgingApprovalIds })
-            : messages,
-          splitLongTurns,
-        }),
-        exchanges,
-      ),
+      transcriptListRows({
+        window: transcriptWindow,
+        rendered: courierSkin
+          ? projectCourierTranscript({ messages, judgingApprovalIds })
+          : messages,
+        splitLongTurns,
+      }),
     [
-      collateExchangeLines,
       courierSkin,
-      exchanges,
       judgingApprovalIds,
       splitLongTurns,
       transcriptWindow,
@@ -4549,7 +4522,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
-    cancelBoundaryNavigation?.();
     forgetPendingHydrationRestore(identity);
     pendingHydrationRestoreAnchorIdRef.current = null;
     cancelTimelineLiveFollowForUserNavigation({
@@ -4557,11 +4529,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       freezeInFlightScroll: false,
       publishesReaderPosition: false,
     });
-  }, [
-    cancelBoundaryNavigation,
-    cancelTimelineLiveFollowForUserNavigation,
-    identity,
-  ]);
+  }, [cancelTimelineLiveFollowForUserNavigation, identity]);
 
   const navigateToMessage = useCallback(
     (
@@ -5212,7 +5180,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       ref={minimapHotspotRef}
                       rows={listRows}
                       transcriptWindow={transcriptWindow}
-                      senderFirst={botChannel}
+                      senderFirst={false}
                       inViewRefreshRef={minimapInViewRefreshRef}
                       listRef={chatTimelineRef}
                       atEndRef={isAtEndRef}

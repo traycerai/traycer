@@ -146,7 +146,6 @@ export function SideTabStrip(props: {
               homeTabDrawn={controller.homeTabDrawn}
               homeIsActive={controller.homeIsActive}
               onHomeTab={controller.onHomeTab}
-              tracy={controller.tracy}
               onNewTab={controller.onNewTab}
               onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
               taskCount={controller.tabs.length}

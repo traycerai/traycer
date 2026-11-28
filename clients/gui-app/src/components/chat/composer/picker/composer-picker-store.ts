@@ -338,11 +338,7 @@ const INITIAL_STATE: ComposerPickerState = {
  */
 function isMentionPick(entry: MentionMenuEntry): boolean {
   const kind = entry.action.kind;
-  return (
-    kind === "complete" ||
-    kind === "attach-tab-preview" ||
-    kind === "complete-token"
-  );
+  return kind === "complete" || kind === "attach-tab-preview";
 }
 
 function stepIdOf(step: MentionFlowStep): string {

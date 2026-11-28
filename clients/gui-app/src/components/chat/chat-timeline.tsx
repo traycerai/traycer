@@ -18,7 +18,6 @@ import {
 import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
-import { ChatBotPresentationContext } from "@/components/chat/chat-bot-presentation-context";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
@@ -734,11 +733,10 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  * items of one part.
  */
 function chatTimelineRowBottomPaddingClassName(
-  compact: boolean,
   part: TranscriptRowPart | null,
 ): string {
   if (part !== null && part.index < part.count - 1) return "pb-0";
-  return compact ? "pb-0.5" : "pb-6";
+  return "pb-6";
 }
 
 /** The assistant estimate (14rem) is tuned for
@@ -901,9 +899,6 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   part: TranscriptRowPart | null;
 }) {
   const ctx = use(ChatTimelineRowCtx);
-  // A bot's channel or thread stacks its rows as tightly as Slack does; each
-  // row's own frame carries its padding.
-  const compact = use(ChatBotPresentationContext) !== null;
   const readingWidth = useReadingWidthStyle();
   const marks = useCourierThreadMarks();
   const highlightStore = use(NavigationHighlightStoreContext);
@@ -943,11 +938,11 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto w-full rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        compact ? "px-4" : "px-6",
+        "px-6",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
-        chatTimelineRowBottomPaddingClassName(compact, part),
+        chatTimelineRowBottomPaddingClassName(part),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),

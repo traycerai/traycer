@@ -60,7 +60,6 @@ import {
   omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useStandaloneBotName } from "@/hooks/bots/use-standalone-bot-name";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
@@ -285,8 +284,6 @@ function AgentMessageDisplayView({
     agentMessage?.senderTitle ??
     agentSenderInfo.senderTitle ??
     `${agentSenderInfo.agentId.slice(0, 8)}…`;
-  const senderBotId = sender?.bot?.botId ?? null;
-  const senderChipName = useStandaloneBotName(senderBotId, senderName);
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
@@ -298,10 +295,9 @@ function AgentMessageDisplayView({
     // tile, which picks it up whether it is already mounted or is being
     // opened by the call above. This row's own id IS the receipt the sender's
     // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A terminal-agent sender has no transcript, a bot's
-    // session opens the bot's channel, which has no such card, and a send
+    // message" card. A terminal-agent sender has no transcript, and a send
     // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui" || sender.bot !== null) return;
+    if (sender.surface !== "gui") return;
     requestJump(sender.hostId, sender.agentId, {
       kind: "receipt",
       messageId,
@@ -311,8 +307,7 @@ function AgentMessageDisplayView({
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
   // for assistive tech only and reply-expected is an icon. "from" carries
-  // the direction for sighted users, and the picture after it says whether
-  // the sender is a bot or an agent.
+  // the direction for sighted users.
   //
   // The arrival stamp trails the row, past the `flex-1` name cell, so it lands
   // at the header's right edge. Agent-to-agent traffic is where a timeline is
@@ -323,10 +318,11 @@ function AgentMessageDisplayView({
       <span className="sr-only">Received message</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
-        <A2APeerPicture botId={senderBotId} glyphClassName="text-primary" />
+        <A2APeerPicture glyphClassName="text-primary" />
         <AgentHeaderLink
-          name={senderChipName}
-          onOpen={sender !== null ? openSenderTab : null}
+          name={senderName}
+          // A bot's session belongs to no task, so it has nothing to open.
+          onOpen={sender !== null && sender.bot === null ? openSenderTab : null}
         />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>

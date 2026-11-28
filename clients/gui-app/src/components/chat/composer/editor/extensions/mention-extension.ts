@@ -4,9 +4,8 @@ import { PluginKey } from "@tiptap/pm/state";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 
 import {
-  BOT_TOKEN_CONTEXT_TYPE,
   mentionAttrsFromAttachment,
-  mentionChipText,
+  mentionPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 import type {
   BrowserTabMentionEntry,
@@ -63,14 +62,14 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
     },
 
     renderText({ node }) {
-      return mentionChipText(node.attrs);
+      return mentionPlainTextFromAttrs(node.attrs);
     },
 
     renderHTML({ node, HTMLAttributes }) {
       return [
         "span",
         mergeAttributes(HTMLAttributes, { "data-composer-mention": "" }),
-        mentionChipText(node.attrs),
+        mentionPlainTextFromAttrs(node.attrs),
       ];
     },
 
@@ -122,14 +121,6 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
           commitBrowserTabPreviewInsertion(editor, range, action.entry);
           return;
         }
-        if (action.kind === "complete-token") {
-          commitMentionNode(editor, range, {
-            contextType: BOT_TOKEN_CONTEXT_TYPE,
-            id: action.token,
-            label: action.label,
-          });
-          return;
-        }
         commitMentionInsertion(editor, range, action.mention);
       },
     },
@@ -176,14 +167,6 @@ function commitMentionInsertion(
   range: { from: number; to: number },
   mention: MentionAttachment,
 ): boolean {
-  return commitMentionNode(editor, range, mentionAttrsFromAttachment(mention));
-}
-
-function commitMentionNode(
-  editor: Editor,
-  range: { from: number; to: number },
-  attrs: Record<string, unknown>,
-): boolean {
   const overrideSpace =
     editor.state.doc.textBetween(range.to, range.to + 1) === " ";
   return editor
@@ -192,7 +175,7 @@ function commitMentionNode(
     .insertContentAt(
       { from: range.from, to: overrideSpace ? range.to + 1 : range.to },
       [
-        { type: "mention", attrs },
+        { type: "mention", attrs: mentionAttrsFromAttachment(mention) },
         { type: "text", text: " " },
       ],
     )

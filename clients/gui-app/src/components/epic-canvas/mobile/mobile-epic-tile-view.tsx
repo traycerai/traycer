@@ -17,7 +17,6 @@ import { MobileTileChooserPane } from "@/components/epic-canvas/mobile/mobile-ti
 import {
   MobilePrimaryTileClose,
   MobileSecondaryTileClose,
-  MobileTileOriginCrumb,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
 import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -324,8 +323,8 @@ function SplitChooserPane(props: {
 
 /**
  * What ends the first tile's header: the Split while a second tile would fit
- * and none shows, the way back to Tracy, and, while a second tile shows, the
- * close that leaves the second alone on screen.
+ * and none shows and, while a second tile shows, the close that leaves the
+ * second alone on screen.
  */
 function PrimaryTileTrailing(props: {
   readonly epicId: string;
@@ -337,7 +336,6 @@ function PrimaryTileTrailing(props: {
   return (
     <>
       {onSplit === null ? null : <MobileTileSplitButton onSplit={onSplit} />}
-      <MobileTileOriginCrumb tabId={tabId} />
       {secondary === null ? null : (
         <MobilePrimaryTileClose
           epicId={epicId}

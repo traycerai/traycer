@@ -11,25 +11,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
-import {
-  drawsRobotGlyph,
-  mascotPathsAt,
-  renderedMascotPaths,
-} from "@/components/bots/__tests__/mascot-drawing";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
-import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
-import { ChatContainerContext } from "@/components/chat/chat-container-context";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
-import {
-  EMPTY_DIRECTORY_STATE,
-  ONE_TEAM_MAIN_BOT_DIRECTORY,
-  TEAM_MAIN_BOT_ID,
-  TWO_MAIN_BOTS_DIRECTORY,
-} from "@/lib/home-bots/__tests__/standalone-bots-fixtures";
-import type { StandaloneBotsDirectory } from "@/lib/home-bots/standalone-bot-name";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
   useComposerDropScope,
@@ -40,8 +24,6 @@ import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
-import { useBotTabLandingStore } from "@/stores/bots/bot-tab-landing-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   buildComposerClipboardHtml,
@@ -242,23 +224,8 @@ function expectCrossTaskActivation(node: {
   expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
 }
 
-// The one host read the real `useA2AMessagePeer` makes for a cross-task sender.
-const peerRpc = vi.hoisted(() => ({
-  peer: null as AgentMessagePeer | null,
-}));
-
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: (input: {
-    readonly method: string;
-    readonly options: { readonly enabled: boolean };
-  }) => ({
-    data:
-      input.method === "agent.resolveMessagePeer" &&
-      input.options.enabled &&
-      peerRpc.peer !== null
-        ? { peer: peerRpc.peer }
-        : undefined,
-  }),
+  useHostQuery: () => ({ data: undefined }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -1527,26 +1494,13 @@ describe("<UserMessageBody /> agent messages", () => {
     const CROSS_ID = "agent-sender-cross";
 
     beforeEach(() => {
-      // The controller acknowledges a Tracy intent and commits its channel.
-      navigationMocks.activateTabIntent.mockImplementation((_nav, intent) => {
-        if (intent.kind === "tracy") {
-          useTracySurfaceStore.getState().selectChannel(intent.botId);
-        }
-        return true;
-      });
+      navigationMocks.activateTabIntent.mockImplementation(() => true);
       useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST_ID });
     });
 
     afterEach(() => {
       navigationMocks.activateTabIntent.mockReset();
       navigationMocks.navigateToTabIntent.mockClear();
-      useTracySurfaceStore.setState({
-        open: false,
-        hostId: null,
-        botId: null,
-        visitedBotIds: [],
-      });
-      useBotTabLandingStore.setState({ byBotId: {} });
       peerMocks.byId = {};
       peerMocks.origins = [];
     });
@@ -1604,52 +1558,6 @@ describe("<UserMessageBody /> agent messages", () => {
       ).toEqual({ kind: "receipt", messageId: message.id });
     });
 
-    describe("a bot sender resolved by the host", () => {
-      afterEach(() => {
-        peerRpc.peer = null;
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-      });
-
-      function renderTeamBotSender(directory: StandaloneBotsDirectory): void {
-        peerRpc.peer = {
-          epicId: TEAM_MAIN_BOT_ID,
-          agentId: CROSS_ID,
-          hostId: "host-2",
-          title: "Tracy",
-          surface: "gui",
-          bot: { botId: TEAM_MAIN_BOT_ID, title: "Tracy" },
-        };
-        useStandaloneBotsStore.setState({ directory, settled: true });
-        render(
-          <ChatContainerContext value="epic-1">
-            <ChatTranscriptProvider
-              value={{
-                chatId: "chat-1",
-                hostId: "host-1",
-                payerHostId: "host-1",
-              }}
-            >
-              <UserMessageBody actions={null} message={crossMessage(null)} />
-            </ChatTranscriptProvider>
-          </ChatContainerContext>,
-        );
-      }
-
-      it("places a team's bot by its environment when two main bots are visible", () => {
-        renderTeamBotSender(TWO_MAIN_BOTS_DIRECTORY);
-
-        expect(
-          screen.getByRole("button", { name: "Tracy · traycerai" }),
-        ).toBeTruthy();
-      });
-
-      it("keeps a team's bot to its name when it is the only main bot", () => {
-        renderTeamBotSender(ONE_TEAM_MAIN_BOT_DIRECTORY);
-
-        expect(screen.getByRole("button", { name: "Tracy" })).toBeTruthy();
-      });
-    });
-
     describe("the sender's picture in the card's header", () => {
       function senderHeader(): HTMLElement {
         const header = screen.getByText("Received message").parentElement;
@@ -1657,40 +1565,27 @@ describe("<UserMessageBody /> agent messages", () => {
         return header;
       }
 
-      function resolveSender(bot: { botId: string; title: string } | null) {
+      function resolveSender() {
         peerMocks.byId[CROSS_ID] = {
           epicId: "epic-2",
           agentId: CROSS_ID,
           hostId: "host-2",
           title: "Cross Task Sender",
           surface: "gui",
-          bot,
+          bot: null,
         };
         render(<UserMessageBody actions={null} message={crossMessage(null)} />);
       }
 
       it("is the robot glyph for an agent sender", () => {
-        resolveSender(null);
+        resolveSender();
 
         const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.getAttribute("data-peer")).toBe("agent");
         expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
-        expect(renderedMascotPaths(picture)).toEqual([]);
-      });
-
-      it("is the bot's own 16px mascot for a bot sender, not the robot glyph", () => {
-        resolveSender({ botId: "bot-1", title: "Release bot" });
-
-        const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.getAttribute("data-peer")).toBe("bot");
-        expect(renderedMascotPaths(picture)).toEqual(
-          mascotPathsAt("bot-1", false, 16),
-        );
-        expect(drawsRobotGlyph(picture)).toBe(false);
       });
 
       it("replaces the inbox icon the header carried", () => {
-        resolveSender(null);
+        resolveSender();
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });
@@ -1717,41 +1612,6 @@ describe("<UserMessageBody /> agent messages", () => {
       expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
         {},
       );
-    });
-
-    it("opens a bot sender's channel on the window host, landing on the session, and parks no transcript jump", () => {
-      peerMocks.byId[CROSS_ID] = {
-        epicId: "bot-1",
-        agentId: CROSS_ID,
-        hostId: "host-2",
-        title: "Release bot",
-        surface: "gui",
-        bot: { botId: "bot-1", title: "Release bot" },
-      };
-      render(<UserMessageBody actions={null} message={crossMessage(null)} />);
-
-      fireEvent.click(screen.getByRole("button", { name: "Release bot" }));
-
-      expect(useTracySurfaceStore.getState()).toMatchObject({
-        open: true,
-        hostId: TAB_HOST_ID,
-        botId: "bot-1",
-      });
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledTimes(1);
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledWith(
-        navigationMocks.navigate,
-        { kind: "tracy", botId: "bot-1" },
-        expect.anything(),
-      );
-      expect(navigationMocks.navigateToTabIntent).not.toHaveBeenCalled();
-      expect(useBotTabLandingStore.getState().byBotId["bot-1"]).toEqual({
-        kind: "sender",
-        chatId: CROSS_ID,
-      });
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
-      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
     });
 
     it("renders the stamped title as plain text when the peer cannot be resolved", () => {

@@ -84,7 +84,6 @@ import {
   buildAttachmentsFromJSONContent,
   extractPlainTextFromComposerJSONContent,
 } from "@/lib/composer/tiptap-json-content";
-import { botMemberText } from "@/lib/bots/bot-member-text";
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
@@ -4097,10 +4096,7 @@ function renderUserMessage(
   ctx: RenderedMessagesDisplayContext,
   steerBadge: ChatMessageSteerBadge | null,
 ): ChatMessageModel {
-  const text =
-    message.conversationRequest === undefined
-      ? extractPlainTextFromComposerJSONContent(message.message.content)
-      : botMemberText(message.message.content);
+  const text = extractPlainTextFromComposerJSONContent(message.message.content);
   return {
     id: message.messageId,
     role: "user",

@@ -21,8 +21,7 @@ export function singleSpecialSegment(
     segment.kind === "forked-chat-link" ||
     segment.kind === "imported-chat-marker" ||
     segment.kind === "auto-judge-unattended-denial" ||
-    segment.kind === "auto-judge-notice" ||
-    segment.kind === "bot-exchanges"
+    segment.kind === "auto-judge-notice"
   ) {
     return segment;
   }

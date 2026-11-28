@@ -14,7 +14,6 @@ import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migratio
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
-import { MobileBotHeaderSlotProvider } from "@/components/layout/header/mobile-bot-header-slot";
 import {
   appColumnChrome,
   PHONE_SHELL_STRIP_CHROME,
@@ -42,9 +41,6 @@ import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { MigrationRunController } from "@/components/migration/migration-run-controller";
-import { TracyEntryController } from "@/components/layout/tabs/tracy-entry-controller";
-import { CallController } from "@/components/layout/voice/call-controller";
-import { VoiceSessionChrome } from "@/components/layout/voice/voice-session-chrome";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
 import { OpenFolderDialog } from "@/components/open-folder-dialog";
 import { RemoteFolderPickerDialog } from "@/components/remote-folder-picker-dialog";
@@ -66,13 +62,11 @@ interface AppShellProps {
  */
 export function AppShell(props: AppShellProps) {
   return (
-    <MobileBotHeaderSlotProvider>
-      <MobileDrawerHistoryGateProvider>
-        <SoundtrackPageControlsScope>
-          <AppShellBody>{props.children}</AppShellBody>
-        </SoundtrackPageControlsScope>
-      </MobileDrawerHistoryGateProvider>
-    </MobileBotHeaderSlotProvider>
+    <MobileDrawerHistoryGateProvider>
+      <SoundtrackPageControlsScope>
+        <AppShellBody>{props.children}</AppShellBody>
+      </SoundtrackPageControlsScope>
+    </MobileDrawerHistoryGateProvider>
   );
 }
 
@@ -176,10 +170,6 @@ function AppShellBody(props: AppShellProps) {
                   <SessionConnectivityStrip
                     connectivity={sessionConnectivity}
                   />
-                  {/* The phone's full-screen view, and its bar while that
-                    view is down (V5). Desktop's call bar is in the bot's
-                    message box. */}
-                  <VoiceSessionChrome />
                 </>
               }
               surface={
@@ -243,13 +233,6 @@ function AppShellBody(props: AppShellProps) {
                     the task list has to exist whether or not the list is on
                     screen. Mounted once. */}
                   <TabStripKeybindingBridge />
-                  {/* Once per window, for every strip placement: the fixed
-                    Tracy entry's tab, its lock and its place first. */}
-                  <TracyEntryController />
-                  {/* Once per window: the call's owner (the microphone, the
-                    engine, the scheduler), which the Call controls, the strip
-                    and the phone's call view drive through the store. */}
-                  <CallController />
                   <SoundtrackShortcutBridge />
                   <MigrationRunController />
                   <MigrationBlockingModalHost />

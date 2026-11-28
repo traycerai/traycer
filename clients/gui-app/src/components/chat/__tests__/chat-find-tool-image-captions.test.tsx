@@ -128,7 +128,6 @@ function unitsFor(segment: ToolSegment): ReadonlyArray<ChatFindUnit> {
     hideReasoning: false,
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
-    botSendQuestionStates: null,
   })[0].units;
 }
 

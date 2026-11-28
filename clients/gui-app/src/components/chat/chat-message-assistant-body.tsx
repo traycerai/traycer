@@ -1733,7 +1733,6 @@ export function AssistantSegment({
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
-          botSendReceipt={segment.botSendReceipt}
           isStreaming={segment.isStreaming || isBackgroundRunning}
           endState={isBackgroundRunning ? null : segment.endState}
           stopped={segment.stopped}
@@ -1923,10 +1922,6 @@ export function AssistantSegment({
       return null;
     case "auto-judge-notice":
       // A judge notice: synthesized system row only, like the refusal above.
-      return null;
-    case "bot-exchanges":
-      // A bot channel's line of bot-to-bot messages: synthesized system row
-      // only, like the two above.
       return null;
     default: {
       const _exhaustive: never = segment;

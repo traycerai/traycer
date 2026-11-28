@@ -7,7 +7,6 @@ import type {
   AgentMessageReceipt,
   AgentMessageSend,
   BackgroundTaskOutput,
-  BotSendReceipt,
   ImageGenerationResult,
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
@@ -38,7 +37,6 @@ import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { A2APeerPicture } from "./a2a-peer-picture";
 import { AgentHeaderLink } from "./agent-header-link";
-import { useStandaloneBotName } from "@/hooks/bots/use-standalone-bot-name";
 import { a2aSendRefusalSentence } from "./a2a-send-refusal";
 import { AgentMessageBody } from "./agent-message-body";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
@@ -70,8 +68,6 @@ import { McpAppRow } from "./mcp-app-row";
 import { FeedbackDraftCard } from "./feedback-draft-card";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
-import { BotSendCard } from "@/components/bots/bot-send-card";
-import { paintedBotSendOf } from "@/lib/bots/bot-send-tool";
 
 interface ToolSegmentProps {
   id: string;
@@ -91,9 +87,6 @@ interface ToolSegmentProps {
   // Where a cross-host send stands. Non-null adds the offline note or turns
   // the card to not-delivered for the receiving host (`a2aSendDeliveryView`).
   agentMessageDelivery: AgentMessageDelivery | null;
-  // The post a bot's send wrote, stamped at completion. Non-null lets the
-  // send's card read the post's state.
-  botSendReceipt: BotSendReceipt | null;
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-call (else null): drives a neutral
   // "stopped"/"superseded" badge instead of a spinner.
@@ -295,16 +288,6 @@ export function ToolSegment(props: ToolSegmentProps) {
   }
   if (props.agentMessageSend !== null) {
     return <A2ASendToolSegment {...props} send={props.agentMessageSend} />;
-  }
-  const botSend = props.variant === "card" ? paintedBotSendOf(props) : null;
-  if (botSend !== null) {
-    return (
-      <BotSendCard
-        id={props.id}
-        send={botSend}
-        findUnitId={props.headerFindUnitId}
-      />
-    );
   }
   if (props.feedbackDraft !== null) {
     return (
@@ -750,9 +733,9 @@ function BackgroundOutputPanels(props: {
 
 /**
  * The send's receiver in the card's header, named and linked as the open
- * epic resolves it. A turn read outside an open epic - a bot's session, in
- * the bot's rail - has no epic to resolve the receiver in or open it into:
- * the card names it by its id, with nothing to open.
+ * epic resolves it. A turn read outside an open epic has no epic to resolve
+ * the receiver in or open it into: the card names it by its id, with nothing
+ * to open.
  */
 function A2ASendReceiverLink(props: {
   readonly send: AgentMessageSend;
@@ -764,7 +747,7 @@ function A2ASendReceiverLink(props: {
   if (useMaybeOpenEpicHandle() === null) {
     return (
       <>
-        <A2APeerPicture botId={null} glyphClassName={glyphClassName} />
+        <A2APeerPicture glyphClassName={glyphClassName} />
         <AgentHeaderLink
           name={shortAgentName(send.receiverAgentId)}
           onOpen={null}
@@ -786,12 +769,11 @@ function EpicA2ASendReceiverLink(props: {
   readonly receipt: AgentMessageReceipt | null;
   readonly glyphClassName: string;
 }): ReactNode {
-  const { name, botId, onOpen } = useA2ASendReceiver(props.send, props.receipt);
-  const shownName = useStandaloneBotName(botId, name);
+  const { name, onOpen } = useA2ASendReceiver(props.send, props.receipt);
   return (
     <>
-      <A2APeerPicture botId={botId} glyphClassName={props.glyphClassName} />
-      <AgentHeaderLink name={shownName} onOpen={onOpen} />
+      <A2APeerPicture glyphClassName={props.glyphClassName} />
+      <AgentHeaderLink name={name} onOpen={onOpen} />
     </>
   );
 }
@@ -805,8 +787,6 @@ function useA2ASendReceiver(
   receipt: AgentMessageReceipt | null,
 ): {
   readonly name: string;
-  /** The receiver's bot, where it is a bot's session; `null` for an agent. */
-  readonly botId: string | null;
   readonly onOpen: (() => void) | null;
 } {
   const receiver = useA2AMessagePeer(
@@ -824,12 +804,10 @@ function useA2ASendReceiver(
     // it is already mounted or is being opened by the call above. The receipt
     // is the receiver's own transcript message id, so this lands on the exact
     // row the message was delivered as. A send without one (TUI receiver, or
-    // a block persisted before the host carried receipts) just opens the tile,
-    // and a bot's session opens the bot's channel, which lands no jump.
+    // a block persisted before the host carried receipts) just opens the tile.
     if (
       receipt === null ||
       receiver.surface !== "gui" ||
-      receiver.bot !== null ||
       receipt.receiverAgentId !== receiver.agentId
     ) {
       return;
@@ -842,8 +820,8 @@ function useA2ASendReceiver(
 
   return {
     name: receiverName,
-    botId: receiver?.bot?.botId ?? null,
-    onOpen: receiver === null ? null : openReceiverTab,
+    // A bot's session belongs to no task, so it has nothing to open.
+    onOpen: receiver === null || receiver.bot !== null ? null : openReceiverTab,
   };
 }
 
@@ -895,9 +873,8 @@ function A2ASendToolSegment(
   // The header is one row and the receiver name is the only element allowed
   // to shrink, so every fixed-width neighbour costs name characters on a
   // phone card or a narrow desktop tile. "Sent message" is spoken, not
-  // painted: "to" already says it, and the picture after it says whether the
-  // receiver is a bot or an agent. The reply-expected marker is
-  // an icon for the same reason (see `ReplyExpectedIcon`).
+  // painted: "to" already says it. The reply-expected marker is an icon for
+  // the same reason (see `ReplyExpectedIcon`).
   const header = (
     <>
       <span className="sr-only">{delivery.srLabel}</span>
