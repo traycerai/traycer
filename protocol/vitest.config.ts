@@ -34,6 +34,7 @@ const FRESH_MODULE_FILES = [
   "**/src/config/__tests__/data-root-consumers.test.ts",
   "**/src/config/__tests__/data-root-target-transient.test.ts",
   "**/src/config/__tests__/detect-shells.test.ts",
+  "**/src/config/__tests__/host-update-attempt-fs-bounded.test.ts",
   "**/src/config/__tests__/store.test.ts",
   "**/src/config/__tests__/store-windows-rename-retry.test.ts",
   "**/src/config/__tests__/store-concurrent-writes.test.ts",
@@ -62,9 +63,9 @@ const freshIsolateFiles = FRESH_MODULE_FILES.filter(
 const lockClockFiles = FRESH_MODULE_FILES.filter((file) =>
   LOCK_CLOCK_FILES.has(file),
 );
-if (freshIsolateFiles.length !== 17 || lockClockFiles.length !== 3) {
+if (freshIsolateFiles.length !== 18 || lockClockFiles.length !== 3) {
   throw new Error(
-    `protocol vitest projects expected 17 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
+    `protocol vitest projects expected 18 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
   );
 }
 

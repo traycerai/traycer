@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { appendFileSync, renameSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -13,7 +12,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   __setBeforeRecordOpenHookForTest,
   __setRecordOpenPlatformForTest,
@@ -21,28 +20,6 @@ import {
   readRegularFileBytesNoFollowSync,
   type RegularFileBytesRead,
 } from "../host-update-attempt-fs";
-
-const fileRead = vi.hoisted(() => ({
-  beforeRead: null as (() => void) | null,
-}));
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return {
-    ...actual,
-    readSync: (
-      fd: number,
-      buffer: Uint8Array,
-      offset: number,
-      length: number,
-      position: number | null,
-    ) => {
-      const beforeRead = fileRead.beforeRead;
-      fileRead.beforeRead = null;
-      beforeRead?.();
-      return actual.readSync(fd, buffer, offset, length, position);
-    },
-  };
-});
 
 const execFileAsync = promisify(execFile);
 
@@ -71,47 +48,11 @@ async function freshDir(): Promise<string> {
 }
 
 afterEach(async () => {
-  fileRead.beforeRead = null;
   __setBeforeRecordOpenHookForTest(null);
   __setRecordOpenPlatformForTest(null);
   await Promise.all(
     dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
-});
-
-describe("bounded synchronous descriptor reads", () => {
-  it("reads the opened record when its path is replaced before the read", async () => {
-    __setRecordOpenPlatformForTest({ noFollow: 0, nonBlock: 0 });
-    const dir = await freshDir();
-    const path = join(dir, "record");
-    const replacement = join(dir, "replacement");
-    const bytes = Buffer.from("original");
-    await writeFile(path, bytes);
-    await writeFile(replacement, "replacement");
-    fileRead.beforeRead = () => {
-      renameSync(path, join(dir, "opened"));
-      renameSync(replacement, path);
-    };
-
-    expect(readRegularFileBytesNoFollowSync(path, bytes.length)).toEqual({
-      kind: "bytes",
-      bytes,
-    });
-    expect(await readRegularFileBytesNoFollow(path)).toEqual({
-      kind: "bytes",
-      bytes: Buffer.from("replacement"),
-    });
-  });
-
-  it("rejects a record that grows past the size limit after opening", async () => {
-    const path = join(await freshDir(), "record");
-    await writeFile(path, "{}");
-    fileRead.beforeRead = () => appendFileSync(path, " ");
-
-    expect(() => readRegularFileBytesNoFollowSync(path, 2)).toThrow(
-      "Record exceeds its byte limit",
-    );
-  });
 });
 
 describe.each(variants)("readRegularFileBytesNoFollow ($name)", ({ read }) => {
