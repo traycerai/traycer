@@ -1,4 +1,7 @@
-import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import type {
+  NavigateNestedFocus,
+  NestedFocusProvenance,
+} from "@/lib/epic-nested-focus-navigation";
 import { useEffect, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { displayTitle } from "@/lib/display-title";
@@ -13,6 +16,7 @@ import {
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
+import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -91,6 +95,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   // pending-create so it survives until this projection catches up.
   const chatRecords = useEpicChatRecords();
   const { openTile } = useEpicTileNavigation();
+  const navigateNested = useEpicNestedFocusNavigation();
   const markArtifactPendingCreate = useEpicCanvasStore(
     (s) => s.markArtifactPendingCreate,
   );
@@ -230,6 +235,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
       handoffPlacement,
       markArtifactPendingCreate,
       openTile,
+      navigateNested,
       openedChatIdRef,
       markedChatIdRef,
       projectedChatId,
@@ -245,6 +251,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     handoffPlacement,
     markArtifactPendingCreate,
     openTile,
+    navigateNested,
     projectedChatId,
     projectedChatTitle,
     scope,
@@ -301,6 +308,7 @@ interface CanvasHandoffTransitionInput {
     intent: TileOpenIntent,
     provenance: NestedFocusProvenance,
   ) => void;
+  readonly navigateNested: NavigateNestedFocus;
   readonly openedChatIdRef: { current: string | null };
   readonly markedChatIdRef: { current: string | null };
   readonly projectedChatId: string | null;
@@ -354,7 +362,6 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     name: displayTitle(input.projectedChatTitle ?? "", "agent"),
     hostId: input.tileHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   };
-  const placement = input.handoffPlacement;
   // Latch every placement kind once per handoffChatId. The ref guards
   // re-fires within a session; `tabContainsTile` also guards a reload, where
   // the canvas layout persists the tile but the ref does not (without it
@@ -364,32 +371,7 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     !tabContainsTile(input.tabId, input.handoffChatId)
   ) {
     input.openedChatIdRef.current = input.handoffChatId;
-    // If the opener's target pane is gone (closed mid-compose, or a stale id
-    // rehydrated on reload), drop the explicit placement so the configured
-    // conversation placement decides and the chat always surfaces instead of
-    // vanishing.
-    const effectivePlacement =
-      placement === null || tabContainsPane(input.tabId, placement.paneId)
-        ? placement
-        : null;
-    input.openTile(
-      {
-        node,
-        target: { tabId: input.tabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement: effectivePlacement,
-        dedupe: true,
-        source: "direct_ui",
-      },
-      // Automatic, though it surfaces a chat the person created: this effect
-      // re-runs on a RELOAD, where the ref that suppresses a duplicate starts
-      // empty and nobody has just acted. The person's gesture was the compose;
-      // by the time this surfaces the chat it is no longer evidence that they
-      // are acting now, and treating a reload as a gesture would retire an
-      // artifact request they are still waiting on.
-      "automatic",
-    );
+    openHandoffTile(input, node);
   }
   if (input.projectedChatId === null) {
     input.markArtifactPendingCreate(input.handoffChatId);
@@ -403,6 +385,74 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
   if (input.handoffStatus === "waitingProjection") {
     useInitialChatHandoffStore.getState().markWaitingChat(input.scope);
   }
+}
+
+/**
+ * Surface the handoff's chat: in the opener's pane while it is still there,
+ * else as a new task's bots pane while the canvas holds no tile, else where
+ * the conversation placement setting puts it.
+ */
+function openHandoffTile(
+  input: CanvasHandoffTransitionInput,
+  node: EpicCanvasTileRef,
+): void {
+  const placement = input.handoffPlacement;
+  // If the opener's target pane is gone (closed mid-compose, or a stale id
+  // rehydrated on reload), drop the explicit placement so the configured
+  // conversation placement decides and the chat always surfaces instead of
+  // vanishing.
+  const effectivePlacement =
+    placement === null || tabContainsPane(input.tabId, placement.paneId)
+      ? placement
+      : null;
+  if (effectivePlacement === null && seededAsBotsPane(input, node)) {
+    return;
+  }
+  input.openTile(
+    {
+      node,
+      target: { tabId: input.tabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement: effectivePlacement,
+      dedupe: true,
+      source: "direct_ui",
+    },
+    // Automatic, though it surfaces a chat the person created: this effect
+    // re-runs on a RELOAD, where the ref that suppresses a duplicate starts
+    // empty and nobody has just acted. The person's gesture was the compose;
+    // by the time this surfaces the chat it is no longer evidence that they
+    // are acting now, and treating a reload as a gesture would retire an
+    // artifact request they are still waiting on.
+    "automatic",
+  );
+}
+
+/**
+ * Open a new task's first chat as its bots pane, as a landing's bot tabs are:
+ * only into a canvas that holds no tile yet, so a chat created beside others
+ * keeps the placement setting. `false` when it did not seed.
+ */
+function seededAsBotsPane(
+  input: CanvasHandoffTransitionInput,
+  node: EpicCanvasTileRef,
+): boolean {
+  const store = useEpicCanvasStore.getState();
+  const canvas = store.canvasByTabId[input.tabId];
+  const root = canvas?.root ?? null;
+  if (root !== null && (root.kind !== "pane" || root.tabInstanceIds.length > 0))
+    return false;
+  // Automatic, for the reason `openHandoffTile` gives.
+  input.navigateNested(
+    input.scope.epicId,
+    input.tabId,
+    () =>
+      store.prepareSeedBotTabsFocusTarget(input.tabId, root?.id ?? null, [
+        node,
+      ]),
+    "automatic",
+  );
+  return useEpicCanvasStore.getState().canvasByTabId[input.tabId] !== canvas;
 }
 
 /** Whether `tabId`'s canvas currently holds a pane with `paneId`. */
