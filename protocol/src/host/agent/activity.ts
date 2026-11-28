@@ -104,7 +104,9 @@ export const agentActivityEpicBucketSchema = lazySchema(() =>
     doing: z.record(z.string(), z.string().max(120)).optional(),
   }),
 );
-export type AgentActivityEpicBucket = z.infer<typeof agentActivityEpicBucketSchema>;
+export type AgentActivityEpicBucket = z.infer<
+  typeof agentActivityEpicBucketSchema
+>;
 
 export const agentActivityByEpicSchemaPre14 = lazySchema(() =>
   z.record(z.string(), agentActivityEpicBucketSchemaPre14),
@@ -178,9 +180,15 @@ export type AgentActivitySubscribeServerFrame = z.infer<
 
 export const agentActivitySubscribeServerFrameSchemaV14 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("state"), servedBy: agentActivityServedBySchema,
-      byEpic: agentActivityByEpicSchema, cloudSyncStatus: agentActivityCloudSyncStatusSchema.nullable().default(null),
-      hasBinaryPayload: z.literal(false) }),
+    z.object({
+      kind: z.literal("state"),
+      servedBy: agentActivityServedBySchema,
+      byEpic: agentActivityByEpicSchema,
+      cloudSyncStatus: agentActivityCloudSyncStatusSchema
+        .nullable()
+        .default(null),
+      hasBinaryPayload: z.literal(false),
+    }),
     z.object({ kind: z.literal("pong"), hasBinaryPayload: z.literal(false) }),
   ]),
 );
