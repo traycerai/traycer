@@ -94,7 +94,11 @@ import { isTileRefRecordBacked } from "@/stores/epics/canvas/tile-schema";
 import { isWorkspaceFileRef } from "@/stores/epics/canvas/types";
 import { requestFileTreeReveal } from "@/stores/file-tree/file-tree-reveal-store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
-import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
+import {
+  canvasHasFreePane,
+  paneLeadsTaskChrome,
+  resolveActivePaneTab,
+} from "@/stores/epics/canvas/tile-tree";
 import { surfaceOwnerFor } from "@/components/epic-canvas/surface-host/surface-owner";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { reportChatRemoteDeletionState } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
@@ -211,6 +215,9 @@ export const TabGroupView = memo(function TabGroupView(
   const prepareCloseCanvasPaneFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseCanvasPaneFocusTarget,
   );
+  const prepareCloseFreePanesFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareCloseFreePanesFocusTarget,
+  );
   const prepareCloseOtherCanvasTabsFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseOtherCanvasTabsFocusTarget,
   );
@@ -244,6 +251,13 @@ export const TabGroupView = memo(function TabGroupView(
   // Whether the canvas root is a group - i.e. more than one pane exists.
   const canvasIsSplit = useEpicCanvasStore(
     (s) => s.canvasByTabId[tabId]?.root?.kind === "group",
+  );
+  const taskPane = pane.role === "bots" || pane.role === "threads";
+  const taskTools = useEpicCanvasStore((s) =>
+    paneLeadsTaskChrome(s.canvasByTabId[tabId]?.root ?? null, pane.id),
+  );
+  const canCloseOtherTiles = useEpicCanvasStore((s) =>
+    canvasHasFreePane(s.canvasByTabId[tabId]?.root ?? null),
   );
   // Hide the strip only for a lone, empty root pane - there is nothing to
   // act on. Every other pane keeps its strip with the split + close
@@ -306,6 +320,15 @@ export const TabGroupView = memo(function TabGroupView(
     },
     [epicId, navigateNested, prepareCloseCanvasPaneFocusTarget, tabId],
   );
+
+  const handleCloseOtherTiles = useCallback(() => {
+    navigateNested(
+      epicId,
+      tabId,
+      () => prepareCloseFreePanesFocusTarget(tabId),
+      "user",
+    );
+  }, [epicId, navigateNested, prepareCloseFreePanesFocusTarget, tabId]);
 
   const handleOpenBlankTab = useCallback(
     (groupId: string) => {
@@ -499,6 +522,10 @@ export const TabGroupView = memo(function TabGroupView(
                 onCloseGroup={handleCloseGroup}
                 onOpenBlankTab={handleOpenBlankTab}
                 canRenameTabs={canRenameTabs}
+                taskPane={taskPane}
+                taskTools={taskTools}
+                canCloseOtherTiles={canCloseOtherTiles}
+                onCloseOtherTiles={handleCloseOtherTiles}
                 menuHandlers={{
                   onClose: handleCloseTab,
                   onCloseOthers: (gid, tid) =>

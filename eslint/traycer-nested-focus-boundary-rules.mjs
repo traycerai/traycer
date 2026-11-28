@@ -47,6 +47,7 @@
 export const NESTED_FOCUS_BOUNDARY_ACTION_NAMES = [
   "openTileInTab",
   "openSidePaneTileInTab",
+  "seedBotTabsInTab",
   "openTilePreviewInTab",
   "openTileInBackgroundTab",
   "openTileInPane",
@@ -64,6 +65,7 @@ export const NESTED_FOCUS_BOUNDARY_ACTION_NAMES = [
   "closeRightCanvasTabs",
   "closeAllCanvasTabs",
   "closeCanvasPane",
+  "closeFreePanesInTab",
   "applyNestedRouteFocus",
 ];
 

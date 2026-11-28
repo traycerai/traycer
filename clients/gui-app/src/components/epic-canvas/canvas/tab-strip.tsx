@@ -19,6 +19,7 @@ import {
   FilePlus,
   GitPullRequest,
   Lock,
+  MoreHorizontal,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -33,6 +34,13 @@ import { useRegionValue } from "@/lib/layout-overrides";
 import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -167,6 +175,18 @@ export interface TabStripProps {
   readonly onCloseGroup: (groupId: string) => void;
   readonly onOpenBlankTab: (groupId: string) => void;
   readonly canRenameTabs: boolean;
+  /**
+   * Chat tabs in a bots or threads pane draw a mascot and keep the close
+   * button on the active tab. Absent on every other strip.
+   */
+  readonly taskPane?: boolean;
+  /**
+   * The leading task pane replaces split and close-group with "Split into
+   * tiles" and More. A task pane that does not lead shows neither.
+   */
+  readonly taskTools?: boolean;
+  readonly canCloseOtherTiles?: boolean;
+  readonly onCloseOtherTiles?: () => void;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -230,6 +250,9 @@ export function TabStrip(props: TabStripProps) {
     canRenameTabs,
     menuHandlers,
   } = props;
+  const taskPane = props.taskPane === true;
+  const taskTools = props.taskTools === true;
+  const canCloseOtherTiles = props.canCloseOtherTiles === true;
 
   const stripRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -364,6 +387,7 @@ export function TabStrip(props: TabStripProps) {
                     onClose={onCloseTab}
                     onPromotePreview={onPromotePreview}
                     canRenameTabs={canRenameTabs}
+                    taskPane={taskPane}
                     menuProps={{
                       groupId,
                       tabId: tab.instanceId,
@@ -390,26 +414,68 @@ export function TabStrip(props: TabStripProps) {
             tabs.length === 0 && "border-l border-canvas-border/70",
           )}
         >
-          <SplitGroupButton groupId={groupId} onSplit={onSplit} />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => onCloseGroup(groupId)}
-            aria-label="Close group"
-            data-testid="tab-strip-close-group"
-          >
-            <X className="size-4" />
-          </Button>
+          <TabStripTools
+            taskTools={taskTools}
+            taskPane={taskPane}
+            groupId={groupId}
+            onSplit={onSplit}
+            onCloseGroup={onCloseGroup}
+            canCloseOtherTiles={canCloseOtherTiles}
+            onCloseOtherTiles={props.onCloseOtherTiles}
+          />
         </div>
       </div>
     </ChatIndicatorHostScopes>
   );
 }
 
+function TabStripTools(props: {
+  readonly taskTools: boolean;
+  readonly taskPane: boolean;
+  readonly groupId: string;
+  readonly onSplit: (groupId: string, direction: SplitDirection) => void;
+  readonly onCloseGroup: (groupId: string) => void;
+  readonly canCloseOtherTiles: boolean;
+  readonly onCloseOtherTiles: (() => void) | undefined;
+}): ReactNode {
+  if (props.taskPane && !props.taskTools) return null;
+  if (props.taskTools) {
+    return (
+      <>
+        <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} tiles />
+        <TaskPaneMoreMenu
+          canCloseOtherTiles={props.canCloseOtherTiles}
+          onCloseOtherTiles={props.onCloseOtherTiles}
+        />
+      </>
+    );
+  }
+  return (
+    <>
+      <SplitGroupButton
+        groupId={props.groupId}
+        onSplit={props.onSplit}
+        tiles={false}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => props.onCloseGroup(props.groupId)}
+        aria-label="Close group"
+        data-testid="tab-strip-close-group"
+      >
+        <X className="size-4" />
+      </Button>
+    </>
+  );
+}
+
 interface SplitGroupButtonProps {
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
+  /** Task panes name the same split "Split into tiles". */
+  readonly tiles: boolean;
 }
 
 function SplitGroupButton(props: SplitGroupButtonProps) {
@@ -420,7 +486,7 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   const splitVerticalBinding = useBindingForAction("group.split.vertical");
   const splitsDown = shiftHeld && (hovered || focused);
   const direction = splitsDown ? "vertical" : "horizontal";
-  const actionLabel = splitsDown ? "Split group down" : "Split group right";
+  const actionLabel = splitActionLabel(splitsDown, props.tiles);
   const shortcut = splitsDown ? splitVerticalBinding : splitHorizontalBinding;
 
   return (
@@ -477,6 +543,76 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   );
 }
 
+function shortenedTitleClass(
+  pinClose: boolean,
+  leaderBadge: CanvasLeaderBadge | null,
+): string {
+  if (pinClose) return "right-5 flex";
+  if (leaderBadge === null) {
+    return "right-5 hidden group-focus-within:flex group-hover:flex";
+  }
+  return "right-0";
+}
+
+function TabItemIcon(props: {
+  readonly taskPane: boolean;
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly titleGenerationPending: boolean;
+  readonly browserPresentation: BrowserTabPresentation | null;
+}): ReactNode {
+  if (props.taskPane && props.tab.type === "chat") {
+    return <TaskChatTabMascot chatId={props.tab.id} />;
+  }
+  return (
+    <TabIcon
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={props.browserPresentation}
+    />
+  );
+}
+
+function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
+  if (splitsDown) return "Split group down";
+  if (tiles) return "Split into tiles";
+  return "Split group right";
+}
+
+function TaskPaneMoreMenu(props: {
+  readonly canCloseOtherTiles: boolean;
+  readonly onCloseOtherTiles: (() => void) | undefined;
+}): ReactNode {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="More"
+          data-testid="tab-strip-more"
+        >
+          <MoreHorizontal className="size-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          disabled={!props.canCloseOtherTiles}
+          onSelect={() => {
+            const closeOtherTiles = props.onCloseOtherTiles;
+            if (closeOtherTiles === undefined) return;
+            closeOtherTiles();
+          }}
+        >
+          Close the other tiles
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 interface TabItemProps {
   readonly tab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -490,6 +626,8 @@ interface TabItemProps {
   readonly onClose: (groupId: string, tabId: string) => void;
   readonly onPromotePreview: (groupId: string) => void;
   readonly canRenameTabs: boolean;
+  /** Chat tabs draw a mascot, and the active tab keeps its close button. */
+  readonly taskPane: boolean;
   readonly menuProps: Omit<
     TabStripContextMenuProps,
     | "canRename"
@@ -725,6 +863,7 @@ function TabItemBody(
     onClose,
     onPromotePreview,
     canRenameTabs,
+    taskPane,
     menuProps,
     domRef,
   } = props;
@@ -941,7 +1080,8 @@ function TabItemBody(
                 testId="tab-active-accent"
               />
             ) : null}
-            <TabIcon
+            <TabItemIcon
+              taskPane={taskPane}
               epicId={epicId}
               tab={tab}
               titleGenerationPending={titleGenerationPending}
@@ -956,6 +1096,7 @@ function TabItemBody(
               isEditing={rename.isEditing}
               isPreview={isPreview}
               leaderBadge={leaderBadge}
+              pinClose={taskPane ? isActive : null}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -996,6 +1137,8 @@ interface TabItemLabelSlotProps {
   readonly isEditing: boolean;
   readonly isPreview: boolean;
   readonly leaderBadge: CanvasLeaderBadge | null;
+  /** The active task-pane tab keeps its close button visible. */
+  readonly pinClose: boolean;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1011,6 +1154,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     isEditing,
     isPreview,
     leaderBadge,
+    pinClose,
     onClose,
     tabInstanceId,
     tabIndex,
@@ -1038,7 +1182,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
               data-testid={`tab-title-${tabInstanceId}`}
               className={cn(
                 "inline-flex max-w-full min-w-0 items-center gap-1 pr-1 align-bottom group-focus-within:opacity-0 group-hover:opacity-0",
-                leaderBadge !== null && "opacity-0",
+                (leaderBadge !== null || pinClose) && "opacity-0",
                 isPreview && "italic",
                 isActive ? "font-medium" : "font-normal",
               )}
@@ -1054,9 +1198,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
         <span
           className={cn(
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
-            leaderBadge === null
-              ? "right-5 hidden group-focus-within:flex group-hover:flex"
-              : "right-0",
+            shortenedTitleClass(pinClose, leaderBadge),
             isPreview && "italic",
             isActive ? "font-medium" : "font-normal",
           )}
@@ -1093,6 +1235,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             "pointer-events-none absolute right-2 inline-flex size-4 items-center justify-center rounded-sm opacity-0 transition-[background-color,color,opacity] focus-visible:opacity-100",
             "hover:bg-foreground/5",
             "group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100",
+            pinClose && "pointer-events-auto opacity-100",
           )}
         >
           <X className="size-3" />

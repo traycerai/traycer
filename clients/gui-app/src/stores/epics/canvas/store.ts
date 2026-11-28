@@ -83,6 +83,7 @@ import {
   ensureEmptyCanvasPane,
   openTile,
   openTileInSidePane,
+  seedBotTabs,
   evictTileWithoutClosing,
   promotePreviewTile,
   openTileInBackgroundTab as openTileInBackgroundTabCanvas,
@@ -496,6 +497,20 @@ export interface EpicCanvasStore {
     tabId: string,
     node: EpicCanvasTileRef,
   ) => NestedFocusTarget | null;
+  /**
+   * Fill `paneId` (or a new root pane) with bot tabs. No-op when that pane
+   * already holds tabs, so a saved layout is not rewritten.
+   */
+  seedBotTabsInTab: (
+    tabId: string,
+    paneId: string | null,
+    nodes: ReadonlyArray<EpicCanvasTileRef>,
+  ) => void;
+  prepareSeedBotTabsFocusTarget: (
+    tabId: string,
+    paneId: string | null,
+    nodes: ReadonlyArray<EpicCanvasTileRef>,
+  ) => NestedFocusTarget | null;
   prepareOpenTileInTabFocusTarget: (
     tabId: string,
     node: EpicCanvasTileRef,
@@ -801,6 +816,14 @@ export interface EpicCanvasStore {
   prepareCloseCanvasPaneFocusTarget: (
     tabId: string,
     paneId: string,
+  ) => NestedFocusTarget | null;
+  /**
+   * Close every pane that is neither bots nor threads. Each close goes
+   * through `closeCanvasPane`, so a terminal still waits for the host.
+   */
+  closeFreePanesInTab: (tabId: string) => void;
+  prepareCloseFreePanesFocusTarget: (
+    tabId: string,
   ) => NestedFocusTarget | null;
   /** Commit a group's child fractions (clamped + normalized) on pointer-up. */
   resizeSplitInTab: (
@@ -2088,6 +2111,19 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           return currentNestedFocusTargetForTab(get(), tabId);
         },
 
+        seedBotTabsInTab: (tabId, paneId, nodes) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              seedBotTabs(canvas, paneId, nodes),
+            ),
+          );
+        },
+
+        prepareSeedBotTabsFocusTarget: (tabId, paneId, nodes) => {
+          get().seedBotTabsInTab(tabId, paneId, nodes);
+          return currentNestedFocusTargetForTab(get(), tabId);
+        },
+
         prepareOpenTileInTabFocusTarget: (tabId, node) => {
           get().openTileInTab(tabId, node);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -3121,6 +3157,27 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const after = currentNestedFocusTargetForTab(get(), tabId);
           const target = changedNestedFocusTarget(before, after);
           return target;
+        },
+
+        closeFreePanesInTab: (tabId) => {
+          const canvas = get().canvasByTabId[tabId];
+          if (canvas === undefined || canvas.root === null) return;
+          const freeIds = collectPanes(canvas.root)
+            .filter((pane) => pane.role === undefined)
+            .map((pane) => pane.id);
+          for (const paneId of freeIds) {
+            const current = get().canvasByTabId[tabId];
+            if (current === undefined || current.root === null) return;
+            if (findPaneById(current.root, paneId) === null) continue;
+            get().closeCanvasPane(tabId, paneId);
+          }
+        },
+
+        prepareCloseFreePanesFocusTarget: (tabId) => {
+          const before = currentNestedFocusTargetForTab(get(), tabId);
+          get().closeFreePanesInTab(tabId);
+          const after = currentNestedFocusTargetForTab(get(), tabId);
+          return changedNestedFocusTarget(before, after);
         },
 
         resizeSplitInTab: (tabId, groupId, sizes) => {

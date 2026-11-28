@@ -261,6 +261,31 @@ export function findPaneByRole(
   return null;
 }
 
+/**
+ * Whether `paneId` is the pane whose tab bar carries the task controls.
+ *
+ * That is the bots pane while it has a tab. A threads pane leads only once
+ * every bots tab is gone, so the controls follow the pane that remains.
+ */
+export function paneLeadsTaskChrome(
+  root: TileLayoutNode | null,
+  paneId: string,
+): boolean {
+  const pane = findPaneById(root, paneId);
+  if (pane === null || pane.role === undefined) return false;
+  if (pane.role === "bots") return true;
+  const bots = findPaneByRole(root, "bots");
+  return bots === null || bots.tabInstanceIds.length === 0;
+}
+
+/** Whether the canvas has a pane that is neither bots nor threads. */
+export function canvasHasFreePane(root: TileLayoutNode | null): boolean {
+  for (const pane of collectPanes(root)) {
+    if (pane.role === undefined) return true;
+  }
+  return false;
+}
+
 export function firstPaneId(root: TileLayoutNode): string {
   if (root.kind === "pane") return root.id;
   return firstPaneId(root.children[0]);

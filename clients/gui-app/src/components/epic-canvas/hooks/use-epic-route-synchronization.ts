@@ -14,6 +14,7 @@ import {
 } from "@tanstack/react-router";
 import { v4 as uuidv4 } from "uuid";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useActiveEpicArtifactId,
   useEpicCanvas,
@@ -75,6 +76,7 @@ import {
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -543,9 +545,31 @@ export function useEpicRouteSynchronization(
       keyAlreadySpent: lastAutoOpenKey.current === key,
       anyKeySpent: lastAutoOpenKey.current !== null,
     });
-    if (gate === "skip") return;
-    if (gate === "spend-key") {
-      lastAutoOpenKey.current = key;
+    if (
+      autoOpenGateStops(gate, () => {
+        lastAutoOpenKey.current = key;
+      })
+    ) {
+      return;
+    }
+
+    // A task with no saved layout opens one tab per bot chat, before the
+    // single-target opener, so the two cannot both fire. `true` means this
+    // run must stop: either the records have not answered yet (the key stays
+    // unspent) or the bots pane was just seeded.
+    if (
+      holdForLandingBotTabs({
+        hasExplicitFocus,
+        landingAwaitsFirstRecords,
+        agentRecordsAnswered,
+        epicId,
+        tabId,
+        handle,
+        spendKey: () => {
+          lastAutoOpenKey.current = key;
+        },
+      })
+    ) {
       return;
     }
 
@@ -870,6 +894,47 @@ function replaceNestedFocusRoute(
 }
 
 /**
+ * Seed bot tabs on a landing that has no saved layout.
+ *
+ * Returns whether the auto-open effect must stop. A landing whose agent
+ * records have not answered yet stops without spending its key. A seed that
+ * changed the canvas spends the key and stops, so the single-target opener
+ * does not also run. Anything else falls through.
+ */
+function holdForLandingBotTabs(args: {
+  readonly hasExplicitFocus: boolean;
+  readonly landingAwaitsFirstRecords: boolean;
+  readonly agentRecordsAnswered: boolean;
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly handle: OpenEpicStoreHandle;
+  readonly spendKey: () => void;
+}): boolean {
+  if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
+  if (!args.agentRecordsAnswered) return true;
+  const epicState = args.handle.store.getState();
+  const nodes = landingBotTiles({
+    taskId: args.epicId,
+    chats: epicState.chats,
+    terminalAgentIds: epicState.tuiAgents.allIds,
+    sessionHostId: args.handle.hostId,
+  });
+  if (nodes.length === 0) return false;
+  const canvasStore = useEpicCanvasStore.getState();
+  const seededPaneId = canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null;
+  const before = canvasStore.canvasByTabId[args.tabId];
+  canvasStore.prepareSeedBotTabsFocusTarget(
+    args.tabId,
+    seededPaneId,
+    nodes,
+  );
+  const after = useEpicCanvasStore.getState().canvasByTabId[args.tabId];
+  if (before === after) return false;
+  args.spendKey();
+  return true;
+}
+
+/**
  * Whether the canvas has no layout, or still exactly the empty opener pane
  * this session seeded in place of one: a task opened for the first time on
  * this machine, whose chat records come later from the polled record list.
@@ -916,6 +981,19 @@ function useCanvasAwaitsLanding(
  * effect itself about what to open.
  */
 type LegacyAutoOpenGate = "skip" | "spend-key" | "resolve";
+
+/** Whether this gate ends the effect before a target is resolved. */
+function autoOpenGateStops(
+  gate: LegacyAutoOpenGate,
+  spendKey: () => void,
+): boolean {
+  if (gate === "skip") return true;
+  if (gate === "spend-key") {
+    spendKey();
+    return true;
+  }
+  return false;
+}
 
 function gateLegacyAutoOpen(args: {
   readonly hasExplicitFocus: boolean;

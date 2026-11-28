@@ -705,6 +705,62 @@ export function openTileInSidePane(
   return withPaneRole(split, split.activePaneId, "threads");
 }
 
+/**
+ * Fill one empty pane with `nodes` and stamp it `bots`.
+ *
+ * `nodes` is already ordered most-recent first; the first becomes the
+ * active, leftmost tab. A pane that already has tabs is left untouched, so
+ * a saved layout is never rewritten. An empty canvas grows that one pane.
+ * No-op when `nodes` is empty.
+ */
+export function seedBotTabs(
+  state: EpicCanvasState,
+  paneId: string | null,
+  nodes: ReadonlyArray<EpicCanvasTileRef>,
+): EpicCanvasState {
+  if (nodes.length === 0) return state;
+  if (state.root === null) {
+    return canvasWithBotPane(state, paneId ?? uuidv4(), nodes);
+  }
+  if (paneId === null) return state;
+  const pane = findPaneById(state.root, paneId);
+  if (pane === null || pane.tabInstanceIds.length > 0) return state;
+  return canvasWithBotPane(state, paneId, nodes);
+}
+
+function canvasWithBotPane(
+  state: EpicCanvasState,
+  paneId: string,
+  nodes: ReadonlyArray<EpicCanvasTileRef>,
+): EpicCanvasState {
+  const activeId = nodes[0].instanceId;
+  const pane: TilePane = {
+    kind: "pane",
+    id: paneId,
+    tabInstanceIds: nodes.map((node) => node.instanceId),
+    activeTabId: activeId,
+    previewTabId: null,
+    activationHistory: [activeId],
+    role: "bots",
+  };
+  const root =
+    state.root === null ? pane : replacePane(state.root, paneId, () => pane);
+  let tiles = state.tilesByInstanceId;
+  for (const node of nodes) {
+    tiles = withTile(tiles, node);
+  }
+  const keepActive =
+    state.activePaneId !== null &&
+    state.activePaneId !== paneId &&
+    findPaneById(root, state.activePaneId) !== null;
+  return {
+    ...state,
+    root,
+    activePaneId: keepActive ? state.activePaneId : paneId,
+    tilesByInstanceId: tiles,
+  };
+}
+
 function insertTileInPane(
   state: EpicCanvasState,
   target: TilePane,
