@@ -85,6 +85,7 @@ import {
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
@@ -95,6 +96,8 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
  */
 export interface LandingDraftTab {
   readonly id: string;
+  /** Present only on the app's projection of a whole cloud draft, even if empty. */
+  readonly wholeDraftAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   /**
    * Full editor JSON - the persisted source of truth for the draft. Replaces
    * the former lossy `prompt: string`; the tab title is derived from it and the
@@ -194,6 +197,7 @@ export type LandingDraftDurability = "saved" | "in-memory";
 /** The row {@link LandingDraftStoreState.installLandingDraft} writes. */
 export interface InstallLandingDraftInput {
   readonly id: string;
+  readonly wholeDraftAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly lastTouchedAt: number;
@@ -271,6 +275,7 @@ interface LandingDraftStoreState {
    * empty content and the real content.
    */
   installLandingDraft: (input: InstallLandingDraftInput) => boolean;
+  removeWholeDraftAnnotation: (draftId: string, annotationId: string) => void;
   /**
    * Put a start-task draft away. A non-empty draft is retained (`closed:
    * true`) and leaves the tab strip; an empty one is deleted so stray Cmd-N
@@ -391,9 +396,15 @@ export function setLandingDraftDesktopProjectionBridge(
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
-  const drafts = uniqueLandingDrafts(readProjectedDrafts(snapshot));
-  const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
   const currentState = useLandingDraftStore.getState();
+  const projected = readProjectedDrafts(snapshot);
+  const whole = currentState.drafts.filter(
+    (draft) => draft.wholeDraftAnnotations !== undefined,
+  );
+  const drafts = uniqueLandingDrafts([...projected, ...whole]);
+  const activeDraftId = whole.some((draft) => draft.id === currentState.activeDraftId)
+    ? currentState.activeDraftId
+    : readProjectedActiveDraftId(snapshot, drafts);
   // [B1] Empty-inbound clobber guard. The FIRST desktop projection is always
   // authoritative, even when empty: pre-hydration in-memory drafts may be stale
   // localStorage state from an earlier web-mode run. After that hydrate, landing
@@ -406,8 +417,8 @@ export function applyLandingDraftDesktopProjection(
   // roots are wrong).
   if (
     hasAppliedDesktopProjection &&
-    drafts.length === 0 &&
-    currentState.drafts.length > 0
+    projected.length === 0 &&
+    currentState.drafts.some((draft) => draft.wholeDraftAnnotations === undefined)
   ) {
     projectLandingDraftsToDesktop(currentState);
     return;
@@ -441,7 +452,7 @@ export function applyLandingDraftDesktopProjection(
   // IndexedDB read that lost to a transient error must be retried on the next
   // projection, otherwise a moved draft's images stay unavailable for the rest
   // of the session even though the handoff is still sitting there.
-  for (const draft of drafts) {
+  for (const draft of projected) {
     if (imageAdoptionAttemptedDraftIds.has(draft.id)) continue;
     imageAdoptionAttemptedDraftIds.add(draft.id);
     void adoptDraftImageHandoff(
@@ -672,7 +683,7 @@ function destroyLandingDraft(
  * draft is real content - discarding or replacing it would drop the image.
  */
 export function isLandingDraftEmpty(draft: LandingDraftTab): boolean {
-  return isEmptyLandingDraftContent(draft.content);
+  return !draft.wholeDraftAnnotations?.length && isEmptyLandingDraftContent(draft.content);
 }
 
 /**
@@ -849,6 +860,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         if (get().drafts.some((draft) => draft.id === input.id)) return false;
         const next: LandingDraftTab = {
           id: input.id,
+          ...(input.wholeDraftAnnotations === undefined
+            ? {}
+            : { wholeDraftAnnotations: input.wholeDraftAnnotations }),
           content: input.content,
           selection: input.selection,
           lastTouchedAt: input.lastTouchedAt,
@@ -888,9 +902,28 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           }
           throw error;
         }
-        notifyDraftLocalEdit(input.id);
+        if (input.wholeDraftAnnotations === undefined) notifyDraftLocalEdit(input.id);
         scheduleLandingImageReconcile();
         return true;
+      },
+
+      removeWholeDraftAnnotation: (draftId, annotationId) => {
+        const draft = get().drafts.find((entry) => entry.id === draftId);
+        const records = draft?.wholeDraftAnnotations;
+        if (records === undefined || !records.some((record) => record.annotationId === annotationId)) return;
+        set((state) => ({
+          drafts: state.drafts.map((entry) =>
+            entry.id === draftId
+              ? {
+                  ...entry,
+                  wholeDraftAnnotations: records.filter((record) => record.annotationId !== annotationId),
+                  lastTouchedAt: Date.now(),
+                  generation: entry.generation + 1,
+                }
+              : entry,
+          ),
+        }));
+        scheduleLandingImageReconcile();
       },
 
       closeDraft: (id) => {
@@ -900,7 +933,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         draftRuntimeRegistry.close(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
-        if (isEmptyLandingDraftContent(closing.content)) {
+        if (isLandingDraftEmpty(closing)) {
           // An empty foreign row is dropped locally only: the owner's row
           // is the owner's to keep, and nothing here was edited (an edit
           // would have forked it first).
@@ -1189,7 +1222,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map((draft) => ({
+        drafts: state.drafts.filter((draft) => draft.wholeDraftAnnotations === undefined).map((draft) => ({
           ...draft,
           settings:
             draft.settings === null
@@ -1210,13 +1243,15 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ? persistedState
           : {};
         const drafts = parsePersistedLandingDrafts(persisted.drafts);
+        const whole = currentState.drafts.filter(
+          (draft) => draft.wholeDraftAnnotations !== undefined,
+        );
         return {
           ...currentState,
-          drafts,
-          activeDraftId: parsePersistedActiveDraftId(
-            persisted.activeDraftId,
-            drafts,
-          ),
+          drafts: uniqueLandingDrafts([...drafts, ...whole]),
+          activeDraftId: whole.some((draft) => draft.id === currentState.activeDraftId)
+            ? currentState.activeDraftId
+            : parsePersistedActiveDraftId(persisted.activeDraftId, drafts),
           resumeDraftId:
             typeof persisted.resumeDraftId === "string"
               ? persisted.resumeDraftId
@@ -1377,8 +1412,10 @@ function uniqueLandingDrafts(
 function projectLandingDraftsToDesktop(state: LandingDraftStoreState): void {
   if (desktopProjectionBridge === null) return;
   void desktopProjectionBridge.update({
-    landingDrafts: state.drafts.map(projectLandingDraftForDesktop),
-    activeLandingDraftId: state.activeDraftId,
+    landingDrafts: state.drafts.filter((draft) => draft.wholeDraftAnnotations === undefined).map(projectLandingDraftForDesktop),
+    activeLandingDraftId: state.drafts.some((draft) => draft.id === state.activeDraftId && draft.wholeDraftAnnotations !== undefined)
+      ? null
+      : state.activeDraftId,
   });
 }
 
@@ -2323,6 +2360,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
   return useLandingDraftStore
     .getState()
     .drafts.filter((draft) => {
+      if (draft.wholeDraftAnnotations !== undefined) return false;
       if (draft.generation <= draft.syncedGeneration) return false;
       if (draft.adoption.state === "unadopted") return false;
       // A replica is never written through the owner's session: an edit
@@ -2337,6 +2375,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
   return useLandingDraftStore.getState().drafts.filter(
     (draft) =>
       draft.adoption.state === "unadopted" &&
+      draft.wholeDraftAnnotations === undefined &&
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&

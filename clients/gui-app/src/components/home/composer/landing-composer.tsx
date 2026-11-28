@@ -20,6 +20,8 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 
 import { v4 as uuidv4 } from "uuid";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
+import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import {
@@ -272,6 +274,9 @@ export function LandingComposer(props: LandingComposerProps) {
     () => runtimeState.selection,
   );
   const draftId = props.draftId;
+  const wholeDraftAnnotations = useLandingDraftStore((state) =>
+    state.drafts.find((draft) => draft.id === draftId)?.wholeDraftAnnotations,
+  );
   const globalComposerMode = useSettingsStore((state) => state.composerMode);
   const setGlobalComposerMode = useSettingsStore(
     (state) => state.setComposerMode,
@@ -549,7 +554,9 @@ export function LandingComposer(props: LandingComposerProps) {
   const isSubmitting = runtimeState.isSubmitting || actions.isPending;
   const mutationsDisabled = isSubmitting;
 
-  const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  const hasSubmittableContent =
+    contentIsSubmittable(runtimeState.content) ||
+    (wholeDraftAnnotations?.length ?? 0) > 0;
   const draftWorkspace = useLandingDraftStore((state) => {
     if (draftId === null) return null;
     return (
@@ -1374,6 +1381,13 @@ export function LandingComposer(props: LandingComposerProps) {
         attachmentsStrip={
           <LandingComposerAttachmentStrip
             content={runtimeState.content}
+            annotations={wholeDraftAnnotations}
+            onRemoveAnnotation={
+              draftId === null || mutationsDisabled
+                ? null
+                : (annotationId) =>
+                    useLandingDraftStore.getState().removeWholeDraftAnnotation(draftId, annotationId)
+            }
             onRemoveImage={handleRemoveImage}
             hostId={resolvedHostId}
           />
@@ -1487,6 +1501,8 @@ function noopSwitchProfileForTask(): void {}
  */
 export function LandingComposerAttachmentStrip(props: {
   readonly content: JsonContent;
+  readonly annotations?: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly onRemoveAnnotation?: ((id: string) => void) | null;
   readonly onRemoveImage: (id: string) => void;
   readonly hostId: string | null;
 }): ReactNode {
@@ -1509,6 +1525,15 @@ export function LandingComposerAttachmentStrip(props: {
       onRemoveImage={props.onRemoveImage}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
+      leadingAttachments={props.annotations?.map((record) => (
+        <BrowserAnnotationCard
+          key={record.annotationId}
+          record={record}
+          onRemove={props.onRemoveAnnotation ?? null}
+          imageFetcher={fetcher}
+          sessionObjectUrl={sessionObjectUrl}
+        />
+      ))}
     />
   );
 }
