@@ -88,14 +88,10 @@ export function TaskPanel(props: {
           className="min-h-0 flex-1 gap-0"
         >
           <div className="px-2 pb-1.5">
-            <TabsList
-              size="sm"
-              aria-label="In this task"
-              className="h-auto w-full max-w-full flex-wrap justify-start"
-            >
+            <TabsList size="fit" aria-label="In this task" className="w-full">
               {TASK_PANEL_TABS.map((tab) => (
                 <TabsTrigger key={tab} value={tab}>
-                  {TAB_LABELS[tab]}
+                  <span className="truncate">{TAB_LABELS[tab]}</span>
                 </TabsTrigger>
               ))}
             </TabsList>

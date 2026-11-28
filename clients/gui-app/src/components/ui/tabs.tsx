@@ -45,6 +45,9 @@ const tabsListVariants = cva(
         scope: "h-8",
         default: "group-data-[orientation=horizontal]/tabs:h-8",
         sm: "group-data-[orientation=horizontal]/tabs:h-7",
+        // The compact strip in a narrow column: every tab stays on one row,
+        // sharing the width, and a label shortens before a tab wraps.
+        fit: "group-data-[orientation=horizontal]/tabs:h-7",
       },
     },
     defaultVariants: {
@@ -113,6 +116,7 @@ function TabsTrigger({
               // size and half the other. Five triggers across three surfaces wrote
               // `text-ui-xs`, two of them with `px-2.5 py-0` beside it.
               "group-data-[size=sm]/tabs-list:px-2.5 group-data-[size=sm]/tabs-list:py-0 group-data-[size=sm]/tabs-list:text-ui-xs",
+              "group-data-[size=fit]/tabs-list:min-w-0 group-data-[size=fit]/tabs-list:flex-auto group-data-[size=fit]/tabs-list:px-1 group-data-[size=fit]/tabs-list:py-0 group-data-[size=fit]/tabs-list:text-ui-xs",
             ),
         className,
       )}
