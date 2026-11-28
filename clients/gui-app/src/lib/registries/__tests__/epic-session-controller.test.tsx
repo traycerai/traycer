@@ -33,7 +33,10 @@ import * as Y from "yjs";
 import { QueryClient } from "@tanstack/react-query";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
@@ -393,6 +396,7 @@ function expectPoolReplacementResult(options: {
 function poolWriteEchoDelta(
   authorityEpoch: string,
   intent: EpicWriteCommandIntent,
+  sequence: number,
 ) {
   let epicMeta: unknown = null;
   const artifactUpserts: unknown[] = [];
@@ -459,7 +463,7 @@ function poolWriteEchoDelta(
     kind: "delta",
     hasBinaryPayload: false,
     authorityEpoch,
-    seq: 1,
+    seq: sequence,
     artifactUpserts,
     artifactTombstones,
     commentThreadUpserts: [],
@@ -471,14 +475,52 @@ function poolWriteEchoDelta(
   return frame;
 }
 
+function poolWritePrefixEchoDelta(authorityEpoch: string) {
+  const frame = epicStateSubscribeServerFrameSchemaV11.parse({
+    kind: "delta",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    seq: 1,
+    artifactUpserts: [
+      {
+        kind: "ticket",
+        id: "synthetic-ticket",
+        folderName: "synthetic-ticket-folder",
+        title: "Synthetic carried rename",
+        assignee: "",
+        status: 2,
+        createdAt: 1000,
+        updatedAt: 2000,
+        createdManually: true,
+        parentId: null,
+        revision: 2,
+      },
+    ],
+    artifactTombstones: [],
+    commentThreadUpserts: [],
+    commentThreadRemovals: [],
+    epicMeta: {
+      revision: 2,
+      meta: { title: "Synthetic abandoned title", updatedAt: 2000 },
+    },
+    roleClaims: null,
+  });
+  if (frame.kind !== "delta") {
+    throw new Error("expected a carried-prefix records delta");
+  }
+  return frame;
+}
+
 async function expectAdoptedWriteCommitted(options: {
   readonly handle: OpenEpicStoreHandle;
   readonly intent: EpicWriteCommandIntent;
   readonly commandId: string;
   readonly state: EpicStateStreamCallbacks;
   readonly authorityEpoch: string;
+  readonly sequence: number;
 }): Promise<void> {
-  const { handle, intent, commandId, state, authorityEpoch } = options;
+  const { handle, intent, commandId, state, authorityEpoch, sequence } =
+    options;
   const fieldKey = writeFieldKeyForIntent(intent);
   if (fieldKey !== null) {
     expect(handle.store.getState().occupiedWriteFields[fieldKey]).toBeDefined();
@@ -495,7 +537,9 @@ async function expectAdoptedWriteCommitted(options: {
       .writeCommands.find((command) => command.commandId === commandId),
   ).toMatchObject({ commandId, intent, state: "committed" });
   expect(handle.store.getState().poolReplacementReparentFailures).toEqual([]);
-  act(() => state.onDelta(poolWriteEchoDelta(authorityEpoch, intent)));
+  act(() =>
+    state.onDelta(poolWriteEchoDelta(authorityEpoch, intent, sequence)),
+  );
   if (fieldKey !== null) {
     await waitFor(() => {
       expect(
@@ -532,20 +576,41 @@ function expectOriginalCommandRequest(
   ]);
 }
 
-function assertAdoptedTitleKeepsItsBusyReservation(
-  successor: OpenEpicStoreHandle,
-): void {
-  const followup: EpicWriteCommandIntent = {
-    kind: "update-epic-title",
-    title: "Synthetic follow-up title",
-    updatedAt: 4000,
-  };
-  const fieldKey = writeFieldKeyForIntent(followup);
+type ObservedWriteOutcome =
+  | { readonly kind: "resolved" }
+  | { readonly kind: "rejected"; readonly cause: unknown };
+
+function observeWriteOutcome(
+  handle: OpenEpicStoreHandle,
+  commandId: string,
+): Promise<ObservedWriteOutcome> {
+  return handle.store
+    .getState()
+    .waitForWriteCommand(commandId)
+    .then(
+      () => ({ kind: "resolved" as const }),
+      (cause: unknown) => ({ kind: "rejected" as const, cause }),
+    );
+}
+
+type EpicTitleWriteIntent = Extract<
+  EpicWriteCommandIntent,
+  { readonly kind: "update-epic-title" }
+>;
+
+function assertAdoptedTitleKeepsItsBusyReservation(options: {
+  readonly successor: OpenEpicStoreHandle;
+  readonly competingTitle: EpicTitleWriteIntent;
+}): void {
+  const { successor, competingTitle } = options;
+  const fieldKey = writeFieldKeyForIntent(competingTitle);
   if (fieldKey === null) throw new Error("title writes reserve a busy key");
   expect(
     successor.store.getState().occupiedWriteFields[fieldKey],
   ).toBeDefined();
-  expect(successor.store.getState().submitWriteCommand(followup)).toBe("busy");
+  expect(successor.store.getState().submitWriteCommand(competingTitle)).toBe(
+    "busy",
+  );
 }
 
 function expectUnsentTitleReplacement(options: {
@@ -688,13 +753,23 @@ interface HoldFencedPoolCandidateOptions {
   readonly epicId: string;
   readonly tabId: string;
   readonly writeHandlers: MockHandlerMap<HostRpcRegistry>;
-  readonly beforeFence: ((spy: PoolTaskTransportSpy) => void) | null;
+  readonly initialStateSnapshot?: (epoch: string) => EpicStateSnapshotFrame;
+  readonly beforeFence:
+    | ((fixture: {
+        readonly spy: PoolTaskTransportSpy;
+        readonly outgoing: ReadyPoolTaskSession;
+        readonly outgoingWorker: InProcessEpicRuntimeWorker;
+        readonly originalHandle: OpenEpicStoreHandle;
+        readonly commandId: string;
+      }) => Promise<void> | void)
+    | null;
 }
 
 async function holdFencedPoolCandidate(
   options: HoldFencedPoolCandidateOptions,
 ): Promise<FencedPoolCandidateFixture> {
-  const { epicId, tabId, writeHandlers, beforeFence } = options;
+  const { epicId, tabId, writeHandlers, initialStateSnapshot, beforeFence } =
+    options;
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
@@ -725,7 +800,8 @@ async function holdFencedPoolCandidate(
     outgoing.state.onConnectionStatus("open", null, null, null);
     outgoing.status.onSnapshot(statusLaneSnapshot("guard-epoch-1"), true);
     outgoing.state.onSnapshot(
-      stateLaneSnapshot("guard-epoch-1", "Synthetic task title"),
+      initialStateSnapshot?.("guard-epoch-1") ??
+        stateLaneSnapshot("guard-epoch-1", "Synthetic task title"),
     );
   });
   await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
@@ -769,7 +845,16 @@ async function holdFencedPoolCandidate(
     expect(unaryCalls).toEqual([]);
   });
 
-  beforeFence?.(spy);
+  if (beforeFence !== null) {
+    const preparation = beforeFence({
+      spy,
+      outgoing,
+      outgoingWorker,
+      originalHandle,
+      commandId,
+    });
+    if (preparation !== undefined) await preparation;
+  }
   act(() => {
     outgoing.status.onSnapshot(statusLaneSnapshot("guard-epoch-2"), true);
   });
@@ -3037,7 +3122,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           intent.kind === "update-epic-title" &&
           expectedDispatch === "not-sent"
         ) {
-          assertAdoptedTitleKeepsItsBusyReservation(replacement.successor);
+          assertAdoptedTitleKeepsItsBusyReservation({
+            successor: replacement.successor,
+            competingTitle: {
+              kind: "update-epic-title",
+              title: "Synthetic follow-up title",
+              updatedAt: 4000,
+            },
+          });
         }
         return settlements;
       };
@@ -3108,6 +3200,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           commandId,
           state: successor.state,
           authorityEpoch: "queued-epoch-2",
+          sequence: 1,
         });
       } else {
         expect(outcome.kind).toBe("rejected");
@@ -3214,7 +3307,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       epicId: "epic-pool-title-replacement-before-send",
       tabId: "tab-pool-title-replacement-before-send",
       writeHandlers: successfulPoolWriteHandlers,
-      beforeFence: (spy) => {
+      beforeFence: ({ spy }) => {
         prepareGatePromiseSlot.current = gateNextRuntimeWorkerPrepareReply(spy);
       },
     });
@@ -3243,7 +3336,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       });
       priorSuccessor.current = replacement.successor;
       const settlements = adoptPoolReplacementWrites(replacement);
-      assertAdoptedTitleKeepsItsBusyReservation(replacement.successor);
+      assertAdoptedTitleKeepsItsBusyReservation({
+        successor: replacement.successor,
+        competingTitle: {
+          kind: "update-epic-title",
+          title: "Synthetic follow-up title",
+          updatedAt: 4000,
+        },
+      });
       return settlements;
     };
 
@@ -3333,15 +3433,231 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       commandId: fixture.commandId,
       state: secondSuccessor.state,
       authorityEpoch: "guard-epoch-3",
+      sequence: 1,
+    });
+  });
+
+  it("keeps H1 writes behind the prepared H0 prefix and refuses a competing title", async () => {
+    const titleIntent: EpicWriteCommandIntent = {
+      kind: "update-epic-title",
+      title: "Synthetic abandoned title",
+      updatedAt: 2000,
+    };
+    const renameIntent: EpicWriteCommandIntent = {
+      kind: "rename-artifact",
+      artifactId: "synthetic-ticket",
+      title: "Synthetic carried rename",
+    };
+    const competingTitle: EpicWriteCommandIntent = {
+      kind: "update-epic-title",
+      title: "Synthetic competing title",
+      updatedAt: 3000,
+    };
+    const laterIntent: EpicWriteCommandIntent = {
+      kind: "update-artifact-status",
+      artifactId: "synthetic-ticket",
+      artifactType: "ticket",
+      status: 2,
+    };
+    const prepareGateSlot: {
+      current: Promise<AdoptionPrepareReplyGate> | null;
+    } = { current: null };
+    const additionalWrite: {
+      commandId: string | null;
+      outcome: Promise<ObservedWriteOutcome> | null;
+    } = { commandId: null, outcome: null };
+    const fixture = await holdFencedPoolCandidate({
+      epicId: "epic-pool-carried-write-prefix-fifo",
+      tabId: "tab-pool-carried-write-prefix-fifo",
+      writeHandlers: successfulPoolWriteHandlers,
+      initialStateSnapshot: (authorityEpoch) =>
+        poolStateSnapshotWithArtifact({
+          authorityEpoch,
+          title: "Synthetic task title",
+          artifactId: "synthetic-ticket",
+          artifactKind: "ticket",
+          includeParent: false,
+        }),
+      beforeFence: async ({ spy, outgoingWorker, originalHandle }) => {
+        prepareGateSlot.current = gateNextRuntimeWorkerPrepareReply(spy);
+        const commandId = await originalHandle.store
+          .getState()
+          .enqueueWriteCommand(renameIntent);
+        assertTestFixture(commandId, "expected the original H0 rename id");
+        additionalWrite.commandId = commandId;
+        additionalWrite.outcome = observeWriteOutcome(
+          originalHandle,
+          commandId,
+        );
+        await outgoingWorker.flush();
+        await waitFor(() => {
+          expect(
+            originalHandle.store
+              .getState()
+              .writeCommands.find((command) => command.commandId === commandId),
+          ).toMatchObject({
+            commandId,
+            intent: renameIntent,
+            state: "pending",
+            delivery: "queued",
+          });
+        });
+      },
+    });
+    const prepareGatePromise = prepareGateSlot.current;
+    const renameCommandId = additionalWrite.commandId;
+    const renameOutcome = additionalWrite.outcome;
+    if (
+      prepareGatePromise === null ||
+      renameCommandId === null ||
+      renameOutcome === null
+    ) {
+      throw new Error("expected the prepared two-command H0 prefix");
+    }
+
+    let dispositionCalls = 0;
+    poolReplacementDisposition.current = (replacement) => {
+      dispositionCalls += 1;
+      expect(replacement.outgoing).toBe(fixture.originalHandle);
+      expect(
+        replacement.writes.map(({ command, dispatch }) => ({
+          commandId: command.commandId,
+          intent: command.intent,
+          dispatch,
+        })),
+      ).toEqual([
+        {
+          commandId: fixture.commandId,
+          intent: titleIntent,
+          dispatch: "not-sent",
+        },
+        {
+          commandId: renameCommandId,
+          intent: renameIntent,
+          dispatch: "not-sent",
+        },
+      ]);
+      expect(replacement.writes.map(({ baseline }) => baseline?.kind)).toEqual([
+        "update-epic-title",
+        "rename-artifact",
+      ]);
+      return adoptPoolReplacementWrites(replacement);
+    };
+
+    act(() => {
+      fixture.candidate.status.onConnectionStatus("open", null, null, null);
+      fixture.candidate.state.onConnectionStatus("open", null, null, null);
+      fixture.candidate.status.onSnapshot(
+        statusLaneSnapshot("fifo-epoch-2"),
+        true,
+      );
+      fixture.candidate.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "fifo-epoch-2",
+          title: "Synthetic task title",
+          artifactId: "synthetic-ticket",
+          artifactKind: "ticket",
+          includeParent: false,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = fixture.registry.peek(fixture.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(fixture.originalHandle);
+    });
+    const successor = fixture.registry.peek(fixture.epicId);
+    assertTestFixture(successor, "expected the H1 prefix successor");
+    const prepareGate = await prepareGatePromise;
+    await prepareGate.waitUntilHeld();
+    await waitFor(() => {
+      expect(
+        successor.store
+          .getState()
+          .pendingPoolReplacementAdoptions()
+          .map(({ command }) => command.commandId),
+      ).toEqual([fixture.commandId, renameCommandId]);
+    });
+
+    assertAdoptedTitleKeepsItsBusyReservation({
+      successor,
+      competingTitle,
+    });
+    const laterSubmission = successor.store
+      .getState()
+      .submitWriteCommand(laterIntent);
+    if (laterSubmission === "busy") {
+      throw new Error("expected the independent H1 status gesture to enqueue");
+    }
+    const laterCommandId = await laterSubmission;
+    assertTestFixture(laterCommandId, "expected the later H1 status command");
+    const laterOutcome = observeWriteOutcome(successor, laterCommandId);
+    expect(fixture.unaryCalls).toEqual([]);
+    expect(fixture.writeRequestEvidence).toEqual([]);
+
+    prepareGate.release();
+    const [titleResult, renameResult] = await Promise.all([
+      fixture.originalOutcome,
+      renameOutcome,
+    ]);
+    expect(titleResult.kind).toBe("resolved");
+    expect(renameResult.kind).toBe("resolved");
+    expect((await laterOutcome).kind).toBe("resolved");
+    expect(dispositionCalls).toBe(1);
+    expect(fixture.unaryCalls).toEqual([
+      "epic.updateTitle",
+      "epic.renameArtifact",
+      "epic.updateArtifactStatus",
+    ]);
+    expect(
+      fixture.writeRequestEvidence.map(({ method, idempotencyKey }) => ({
+        method,
+        idempotencyKey,
+      })),
+    ).toEqual([
+      { method: "epic.updateTitle", idempotencyKey: fixture.commandId },
+      { method: "epic.renameArtifact", idempotencyKey: renameCommandId },
+      { method: "epic.updateArtifactStatus", idempotencyKey: laterCommandId },
+    ]);
+    expect(
+      successor.store.getState().occupiedWriteFields["epic-title"],
+    ).toBeDefined();
+    expect(
+      successor.store.getState().occupiedWriteFields["rename:synthetic-ticket"],
+    ).toBeDefined();
+    expect(
+      successor.store.getState().occupiedWriteFields["status:synthetic-ticket"],
+    ).toBeDefined();
+
+    act(() => {
+      fixture.candidate.state.onDelta(poolWritePrefixEchoDelta("fifo-epoch-2"));
+    });
+    await waitFor(() => {
+      expect(
+        successor.store.getState().occupiedWriteFields["epic-title"],
+      ).toBeUndefined();
+      expect(
+        successor.store.getState().occupiedWriteFields[
+          "rename:synthetic-ticket"
+        ],
+      ).toBeUndefined();
+      expect(
+        successor.store.getState().occupiedWriteFields[
+          "status:synthetic-ticket"
+        ],
+      ).toBeUndefined();
     });
   });
 
   it("does not replay an H1 title after its captured unary has an ambiguous completion", async () => {
     const titleReply = Promise.withResolvers<{ readonly updated: boolean }>();
     const titleRequestStarted = Promise.withResolvers<void>();
+    let firstTitleRequest = true;
     const handlers: MockHandlerMap<HostRpcRegistry> = {
       ...successfulPoolWriteHandlers,
       "epic.updateTitle": () => {
+        if (!firstTitleRequest) return { updated: true };
+        firstTitleRequest = false;
         titleRequestStarted.resolve();
         return titleReply.promise;
       },
@@ -3405,13 +3721,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
 
     const outcome = await fixture.originalOutcome;
+    expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
     expect(outcome.kind).toBe("rejected");
     if (outcome.kind === "rejected") {
       expect(outcome.cause).toBeInstanceOf(ExpiredEpicWriteOutcomeError);
     }
     expect(dispositionCalls).toBe(2);
     expect(neutralNotice).toHaveBeenCalledTimes(1);
-    expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
     expectOriginalCommandRequest(
       fixture.writeRequestEvidence,
       fixture.commandId,
@@ -3549,6 +3865,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       commandId: fixture.commandId,
       state: winner.state,
       authorityEpoch: "guard-epoch-3",
+      sequence: 1,
     });
   });
 
