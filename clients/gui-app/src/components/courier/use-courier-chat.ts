@@ -78,7 +78,7 @@ export function useCourierChatSkin(chatId: string): boolean {
  * transcript loaded through its newest rows, the person has seen it: a live
  * conversation up to its newest change, a copy up to the newest message it
  * holds, which can lag the chat. Nothing is marked while it is loading or
- * failed to load.
+ * failed to load, or from a copy that holds no messages.
  */
 export function useMarkCourierChatSeen(input: {
   readonly chatId: string;
@@ -105,13 +105,24 @@ export function useMarkCourierChatSeen(input: {
       : null;
   });
   const markThreadSeen = useThreadReadStore((state) => state.markThreadSeen);
+  const isLiveSession = input.isLiveSession;
   useEffect(() => {
     if (!visible || !loaded || updatedAt === null) return;
+    // A copy with no messages shows nothing the person could have read.
+    if (!isLiveSession && copyShowsUpTo === null) return;
     markThreadSeen(
       chatId,
       copyShowsUpTo === null ? updatedAt : Math.min(copyShowsUpTo, updatedAt),
     );
-  }, [chatId, copyShowsUpTo, loaded, markThreadSeen, updatedAt, visible]);
+  }, [
+    chatId,
+    copyShowsUpTo,
+    isLiveSession,
+    loaded,
+    markThreadSeen,
+    updatedAt,
+    visible,
+  ]);
 }
 
 /** When the newest of `messages` was written, or `null` for none. */
