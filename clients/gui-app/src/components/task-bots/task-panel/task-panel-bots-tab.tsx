@@ -16,7 +16,7 @@ import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
 import { useSampledNow } from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
-import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { useThreadReads } from "@/stores/task-bots/thread-read-store";
 import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
 import { openBotAgents, openBotTab } from "./task-panel-open";
 import {
@@ -89,7 +89,10 @@ function TaskBotBlock(props: {
 }): ReactNode {
   const { epicId, bot } = props;
   const now = useSampledNow();
-  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const byChatId = useThreadReads([
+    bot.chat.id,
+    ...bot.threads.map((thread) => thread.chat.id),
+  ]);
   const readState = { byChatId };
   const threads = unreadFirst(
     readState,

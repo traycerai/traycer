@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { useShallow } from "zustand/react/shallow";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -196,6 +197,25 @@ useAuthStore.subscribe((next, previous) => {
     byChatId: readsOf(state.byViewer, viewerId),
   }));
 });
+
+/**
+ * The person's entries for `chatIds` alone, so a reader repaints when one of
+ * them changes and not when any other thread is seen.
+ */
+export function useThreadReads(
+  chatIds: ReadonlyArray<string>,
+): Readonly<Record<string, ThreadReadEntry>> {
+  return useThreadReadStore(
+    useShallow((state) => {
+      const reads: Record<string, ThreadReadEntry> = {};
+      for (const chatId of chatIds) {
+        const entry = entryOf(state.byChatId, chatId);
+        if (entry !== null) reads[chatId] = entry;
+      }
+      return reads;
+    }),
+  );
+}
 
 /**
  * Whether a thread moved since the person last saw it. A thread this device
