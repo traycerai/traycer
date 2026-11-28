@@ -56,11 +56,10 @@ function unwrapDeregisterHostResult(result: DeregisterHostFetchResult): void {
  * directory's own ~15s poll. The whole visible effect of this action is its
  * absence, so a row that survives the success toast reads as a failed removal.
  *
- * A registry-only write — no route to the machine is required and nothing is
- * uninstalled. It does NOT re-enrol on its own: `registerHost()` is reachable
- * only through `enroll()`, and reconcile returns at `adoptActiveCredential()`
- * while the on-box credential still matches. The confirmation copy at the call
- * site says exactly that.
+ * A registry-only write: no route to the machine is required and nothing is
+ * uninstalled. The computer stays out of the account, even while it runs and
+ * holds its sign-in, until a sign-in made on that computer after the removal;
+ * the sign-in service decides that, not the client.
  */
 export function useDeregisterHostFromAccount(
   hostId: string,
