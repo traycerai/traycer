@@ -23,6 +23,9 @@ export interface CourierTranscriptInput {
  * - in a settled turn with no such send, the turn's last plain text, so a
  *   chat whose agent never addressed the person still reads as a
  *   conversation;
+ * - in a turn waiting on the person, the last plain text before what it
+ *   waits on, when nothing since the person last answered it was a send to
+ *   them;
  * - artifact cards and tool calls stamped with an artifact, including the
  *   stamped calls a subagent made, lifted out of its dropped card in order
  *   under their own ids;
@@ -141,17 +144,41 @@ function projectRow(
 }
 
 /**
- * The text that speaks for a turn with no clean send to the person: its last
- * plain text across all its rows, once the turn has settled. A running turn
- * has none yet, so its working notes never flash up as a reply that a later
- * send replaces.
+ * The text that speaks for a turn: its last plain text across all its rows,
+ * once the turn has settled with no clean send to the person. A turn waiting
+ * on the person speaks too, with the last plain text before what it waits on,
+ * so the card comes with the bot's reason for it. A turn still working has
+ * none, so its working notes never flash up as a reply that a later send
+ * replaces.
  */
 function fallbackTextIdOf(rows: ReadonlyArray<ChatMessage>): string | null {
-  if (rows.some((row) => row.runState !== null)) return null;
   const segments = rows.flatMap((row) => row.segments);
+  const openAt = segments.findIndex(isOpenRequest);
+  if (openAt !== -1) return pausedTextId(segments.slice(0, openAt));
+  if (rows.some((row) => row.runState !== null)) return null;
   if (segments.some(isCleanPersonSend)) return null;
   const last = segments.findLast(isPlainText);
   return last === undefined ? null : last.id;
+}
+
+/**
+ * The last plain text since the person last answered this turn, unless the
+ * turn has sent the person a message since then, which already says why it
+ * waits. What came before that answer was read when the turn last waited.
+ */
+function pausedTextId(before: ReadonlyArray<MessageSegment>): string | null {
+  const since = before.slice(before.findLastIndex(isSettledRequest) + 1);
+  if (since.some(isCleanPersonSend)) return null;
+  const last = since.findLast(isPlainText);
+  return last === undefined ? null : last.id;
+}
+
+/** A question or an approval no longer waiting on the person. */
+function isSettledRequest(segment: MessageSegment): boolean {
+  return (
+    (segment.kind === "interview" || segment.kind === "approval") &&
+    !isOpenRequest(segment)
+  );
 }
 
 /** The main agent's own prose, not a subagent's and not a browser reference. */
