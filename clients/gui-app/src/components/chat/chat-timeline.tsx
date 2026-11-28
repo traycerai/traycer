@@ -1,3 +1,6 @@
+import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
+import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
+import { setupTranscriptRows } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   createContext,
@@ -344,17 +347,35 @@ export const ChatTimeline = memo(function ChatTimeline({
   );
 
   const header = use(ChatTimelineHeaderContext);
-  const listHeader = useMemo(
+  const setupTranscript = use(SandboxSetupTranscriptContext);
+  const setupRows = useMemo(
     () =>
-      header === null ? (
-        CHAT_TIMELINE_LIST_HEADER
-      ) : (
-        <>
-          {CHAT_TIMELINE_LIST_HEADER}
-          {header}
-        </>
-      ),
-    [header],
+      setupTranscript === null
+        ? null
+        : setupTranscriptRows(rows, setupTranscript),
+    [rows, setupTranscript],
+  );
+  const listHeader = useMemo(
+    () => (
+      <>
+        {CHAT_TIMELINE_LIST_HEADER}
+        {header}
+        {setupRows?.header}
+      </>
+    ),
+    [header, setupRows?.header],
+  );
+  const listFooter = useMemo(
+    () => (
+      <>
+        {setupRows === null ? null : (
+          <SandboxSetupSwitchRows switches={setupRows.footer} />
+        )}
+        {setupRows?.tailCards}
+        {CHAT_TIMELINE_LIST_FOOTER}
+      </>
+    ),
+    [setupRows],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -391,21 +412,36 @@ export const ChatTimeline = memo(function ChatTimeline({
   // shared state from ChatTimelineRowCtx, which propagates through
   // LegendList's memo.
   const renderItem = useCallback(
-    ({ item }: { item: TranscriptListRow }) =>
-      item.kind === "placeholder" ? (
-        <ChatTranscriptPlaceholderRow
-          entry={item.entry}
-          ordinal={item.ordinal}
-          heightMemory={rowHeightMemory}
-        />
-      ) : (
-        <ChatTimelineRow
-          rowKey={item.key}
-          message={item.model}
-          part={item.part}
-        />
-      ),
-    [rowHeightMemory],
+    ({ item }: { item: TranscriptListRow }) => {
+      const row =
+        item.kind === "placeholder" ? (
+          <ChatTranscriptPlaceholderRow
+            entry={item.entry}
+            ordinal={item.ordinal}
+            heightMemory={rowHeightMemory}
+          />
+        ) : (
+          <ChatTimelineRow
+            rowKey={item.key}
+            message={item.model}
+            part={item.part}
+          />
+        );
+      if (setupRows === null) return row;
+      const updates = setupRows.beforeRows.get(item.key);
+      return (
+        <>
+          {updates === undefined ? null : (
+            <SandboxSetupSwitchRows switches={updates} />
+          )}
+          {row}
+          {setupRows.afterWorktree?.rowKey === item.key
+            ? setupRows.afterWorktree.content
+            : null}
+        </>
+      );
+    },
+    [rowHeightMemory, setupRows],
   );
 
   const handleScroll = useCallback(() => {
@@ -690,7 +726,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           )}
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
-          ListFooterComponent={CHAT_TIMELINE_LIST_FOOTER}
+          ListFooterComponent={listFooter}
           {...rest}
         />
       </ChatTimelineRowCtx>

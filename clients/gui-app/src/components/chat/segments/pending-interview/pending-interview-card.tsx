@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Check } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ChatForkMode } from "@/components/chat/chat-message";
@@ -67,6 +68,7 @@ interface PendingInterviewCardProps {
   onFork: ((mode: ChatForkMode) => void) | null;
   readonly epicId?: string | null;
   readonly hostId?: string | null;
+  readonly extraAction?: ReactNode;
   /** External jump (interview notification) landed on this pending card. */
   readonly navigationHighlighted: boolean;
   /** Advances on each jump so a repeat to the same card restarts the pulse. */
@@ -227,7 +229,8 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             />
           ) : null}
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {props.extraAction}
           <Button
             type="button"
             size="sm"

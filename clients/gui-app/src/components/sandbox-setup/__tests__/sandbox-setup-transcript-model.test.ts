@@ -1,0 +1,138 @@
+import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import { describe, expect, it } from "vitest";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { SandboxSetupTranscript } from "../sandbox-setup-transcript-context";
+import { setupTranscriptRows } from "../sandbox-setup-transcript-model";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import type {
+  SetupCardViewModel,
+  SetupCardWorkspace,
+} from "@/components/chat/segments/setup-card-segment";
+
+function setupMessage(workspace: SetupCardWorkspace): ChatMessageModel {
+  const card: SetupCardViewModel = {
+    aggregate: {
+      epicId: "epic-1",
+      ownerId: "chat-1",
+      ownerKind: "chat",
+      state: workspace.state,
+    },
+    workspaces: [workspace],
+    createdAt: 10,
+    isActive: true,
+  };
+  return {
+    ...makeMessageAt(1, "system", 10),
+    segments: [
+      {
+        id: "setup-card-1",
+        kind: "setup-card",
+        model: card,
+        viewTabId: "tab-1",
+        anchorMessageId: null,
+        isGenesisPin: false,
+      },
+    ],
+  };
+}
+
+function failedRepositories(
+  message: ChatMessageModel,
+  binding: WorktreeBinding | null,
+): ReadonlySet<string> | null {
+  let received: ReadonlySet<string> | null = null;
+  const transcript: SandboxSetupTranscript = {
+    cards: (failed) => {
+      received = failed;
+      return null;
+    },
+    binding,
+    atTail: false,
+    toolSwitches: [],
+  };
+  setupTranscriptRows(
+    [
+      {
+        kind: "hydrated",
+        key: message.id,
+        ordinal: 0,
+        model: message,
+        part: null,
+      },
+    ],
+    transcript,
+  );
+  return received;
+}
+
+function failedWorkspace(
+  retryFolderIntent: SetupCardWorkspace["retryFolderIntent"],
+  state: SetupCardWorkspace["state"],
+): SetupCardWorkspace {
+  return {
+    workspacePath: "/repo",
+    label: "repo",
+    state,
+    setupExitCode: state === "failed" ? 1 : null,
+    terminalSessionId: null,
+    worktreePath: "/worktrees/repo",
+    branch: "feature",
+    errorMessage: state === "failed" ? "setup failed" : null,
+    retryFolderIntent,
+  };
+}
+
+const repoIntent: NonNullable<SetupCardWorkspace["retryFolderIntent"]> = {
+  kind: "worktree",
+  workspacePath: "/repo",
+  repoIdentifier: { owner: "Org", repo: "Failed" },
+  isPrimary: true,
+  branch: {
+    type: "new",
+    name: "feature",
+    source: "main",
+    carryUncommittedChanges: false,
+  },
+  scripts: null,
+};
+
+describe("setupTranscriptRows failed repository context", () => {
+  it("suppresses only the failed repository description before its binding arrives", () => {
+    const failed = failedRepositories(
+      setupMessage(failedWorkspace(repoIntent, "failed")),
+      null,
+    );
+
+    expect(failed).toEqual(new Set(["org/failed"]));
+  });
+
+  it("uses a later worktree binding and restores the offer after Retry succeeds", () => {
+    const binding: WorktreeBinding = {
+      entries: [
+        {
+          workspacePath: "/repo",
+          mode: "worktree",
+          repoIdentifier: { owner: "Org", repo: "Failed" },
+          worktreePath: "/worktrees/repo",
+          branch: "feature",
+          isPrimary: true,
+          isImported: false,
+          setupState: "failed",
+          setupTerminalSessionId: null,
+          setupExitCode: 1,
+          setupFailedAt: 10,
+          createdAt: 0,
+        },
+      ],
+    };
+    expect(
+      failedRepositories(
+        setupMessage(failedWorkspace(null, "failed")),
+        binding,
+      ),
+    ).toEqual(new Set(["org/failed"]));
+    expect(
+      failedRepositories(setupMessage(failedWorkspace(null, "ready")), binding),
+    ).toEqual(new Set());
+  });
+});

@@ -1,3 +1,7 @@
+import type {
+  SandboxSetupApproval,
+  SandboxSetupServerResult,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   recordSignInRequestViaHttp,
   type SignInRequestRecordAnswer,
@@ -3372,6 +3376,47 @@ export class AuthService
   private sandboxControlRefusal(): SandboxControlFailure | null {
     const reason = this.sandboxControlUnavailableReason();
     return reason === null ? null : { kind: "unavailable", reason };
+  }
+
+  private async withSandboxSetupBuildBearer<T>(
+    run: (bearer: string) => Promise<SandboxSetupServerResult<T>>,
+  ): Promise<SandboxSetupServerResult<T>> {
+    if (this.sandboxControlUnavailableReason() !== null) {
+      return { kind: "unavailable" };
+    }
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const era = this.currentAuthEra();
+    const result = await run(bearer);
+    this.assertLiveAuthEra(era);
+    return result;
+  }
+
+  listSandboxSetupBuilds(environmentId: string) {
+    return this.withSandboxSetupBuildBearer((bearer) =>
+      this.runnerHost.listSandboxSetupBuilds(bearer, environmentId),
+    );
+  }
+
+  rebuildSandboxSetup(environmentId: string, approval: SandboxSetupApproval) {
+    return this.withSandboxSetupBuildBearer((bearer) =>
+      this.runnerHost.rebuildSandboxSetup(bearer, environmentId, approval),
+    );
+  }
+
+  selectSandboxSetupBuild(
+    environmentId: string,
+    buildId: string,
+    turnOnCount: number,
+  ) {
+    return this.withSandboxSetupBuildBearer((bearer) =>
+      this.runnerHost.useSandboxSetupBuild(
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      ),
+    );
   }
 
   async listSandboxes(): Promise<SandboxListFetchResult> {

@@ -1,3 +1,4 @@
+import { SandboxSetupChat } from "@/components/sandbox-setup/sandbox-setup-chat";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
@@ -2042,47 +2043,59 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
               >
                 <ChatSandboxDestroyedLine hostId={view.tabHostId} />
-                <TranscriptQueuePauseReasonSupportContext
-                  value={queuePauseReasonSupport}
+                <SandboxSetupChat
+                  hostId={view.tabHostId}
+                  epicId={view.currentEpicId}
+                  chatId={view.node.id}
+                  visible={view.surfaceVisible}
+                  live={props.isLiveSession}
+                  isOwner={view.isChatOwner}
+                  worktreeBinding={view.worktreeBinding}
                 >
-                  <ChatSessionMessagesSurface
-                    snapshotLoaded={view.snapshotLoaded}
-                    thinkingTokensSource={view.handle.store}
-                    connectionStatus={view.connectionStatus}
-                    fatalClose={view.fatalClose}
-                    preSnapshotRetries={view.preSnapshotRetries}
-                    preSnapshotReloadStartedAt={view.preSnapshotReloadStartedAt}
-                    onRetry={view.onChatRetryFromUser}
-                    preContent={view.preContent}
-                    restoreContext={view.restoreContext}
-                    node={view.node}
-                    taskTitle={view.taskTitle}
-                    epicId={view.currentEpicId}
-                    viewTabId={view.viewTabId}
-                    tabHostId={view.tabHostId}
-                    workspaceRoots={view.linkResolutionRoots}
-                    messages={view.messages}
-                    activeTurnId={view.activeTurnId}
-                    transcriptWindow={view.transcriptWindow}
-                    onVisibleOrdinalRangeChange={onVisibleOrdinalRangeChange}
-                    onFindReadOrdinalChange={onFindReadOrdinalChange}
-                    baselineEpoch={view.transcriptBaselineEpoch}
-                    hydrationSequence={view.transcriptHydrationSequence}
-                    coldRewrittenMessageIds={view.coldRewrittenMessageIds}
-                    backgroundItems={view.lower.backgroundItems}
-                    scrollRequest={backgroundScrollRequest}
-                    onScrollRequestSettled={onScrollRequestSettled}
-                    surfaceVisible={view.surfaceVisible}
-                    systemOverlayActive={systemOverlayActive}
-                    getMessageActions={view.getMessageActions}
-                    nextStepActions={view.nextStepActions}
-                    planActions={view.planActions}
-                    composerOverlayHeight={
-                      lowerSurfacesElement === null ? 0 : lowerSurfacesHeight
-                    }
-                    subagentDrillIn={subagentDrillIn}
-                  />
-                </TranscriptQueuePauseReasonSupportContext>
+                  <TranscriptQueuePauseReasonSupportContext
+                    value={queuePauseReasonSupport}
+                  >
+                    <ChatSessionMessagesSurface
+                      snapshotLoaded={view.snapshotLoaded}
+                      thinkingTokensSource={view.handle.store}
+                      connectionStatus={view.connectionStatus}
+                      fatalClose={view.fatalClose}
+                      preSnapshotRetries={view.preSnapshotRetries}
+                      preSnapshotReloadStartedAt={
+                        view.preSnapshotReloadStartedAt
+                      }
+                      onRetry={view.onChatRetryFromUser}
+                      preContent={view.preContent}
+                      restoreContext={view.restoreContext}
+                      node={view.node}
+                      taskTitle={view.taskTitle}
+                      epicId={view.currentEpicId}
+                      viewTabId={view.viewTabId}
+                      tabHostId={view.tabHostId}
+                      workspaceRoots={view.linkResolutionRoots}
+                      messages={view.messages}
+                      activeTurnId={view.activeTurnId}
+                      transcriptWindow={view.transcriptWindow}
+                      onVisibleOrdinalRangeChange={onVisibleOrdinalRangeChange}
+                      onFindReadOrdinalChange={onFindReadOrdinalChange}
+                      baselineEpoch={view.transcriptBaselineEpoch}
+                      hydrationSequence={view.transcriptHydrationSequence}
+                      coldRewrittenMessageIds={view.coldRewrittenMessageIds}
+                      backgroundItems={view.lower.backgroundItems}
+                      scrollRequest={backgroundScrollRequest}
+                      onScrollRequestSettled={onScrollRequestSettled}
+                      surfaceVisible={view.surfaceVisible}
+                      systemOverlayActive={systemOverlayActive}
+                      getMessageActions={view.getMessageActions}
+                      nextStepActions={view.nextStepActions}
+                      planActions={view.planActions}
+                      composerOverlayHeight={
+                        lowerSurfacesElement === null ? 0 : lowerSurfacesHeight
+                      }
+                      subagentDrillIn={subagentDrillIn}
+                    />
+                  </TranscriptQueuePauseReasonSupportContext>
+                </SandboxSetupChat>
                 {/*
                  * SurfaceActivityProvider narrows catalog/provider query subscriptions
                  * to the one focused pane+tab. A visible split partner keeps rendering
@@ -4804,6 +4817,8 @@ function useChatTileSessionViewModel(
     // The title the tab strip shows. `node.name` is the tile's persisted
     // opening-name snapshot, so a chat opened before its title was generated
     // announced every finished turn as "Untitled agent" for the tile's life.
+    isChatOwner: accessFlags.isOwner,
+    worktreeBinding: state.worktreeBinding,
     taskTitle:
       projectedChatTitle ??
       (chatStateTitle.length > 0 ? chatStateTitle : node.name),

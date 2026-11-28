@@ -1,0 +1,211 @@
+import { z } from "zod";
+import { composeRequestAbort, untilAborted } from "../auth/request-abort";
+import {
+  errorBodyCode,
+  type EnvironmentTransport,
+} from "../environment/environment-cloud";
+
+const idSchema = z.string().min(1);
+const sequenceSchema = z.int().positive();
+const pathSegment = /^[A-Za-z0-9_-]{1,128}$/u;
+export const sandboxSetupApprovalSchema = z.object({
+  os: z.enum(["linux", "windows"]),
+  turnOnCount: sequenceSchema,
+  approvalNumber: sequenceSchema,
+});
+
+const buildFields = sandboxSetupApprovalSchema.extend({
+  buildId: idSchema,
+  versionId: idSchema,
+  buildNumber: sequenceSchema.nullable(),
+  reason: z.enum([
+    "approved",
+    "chosen-versions",
+    "default-branch-version",
+    "failed-version",
+    "rebuild",
+    "broken-image",
+  ]),
+  startedAt: z.int().nonnegative().nullable(),
+  endedAt: z.int().nonnegative().nullable(),
+  imageCreatedAt: z.int().nonnegative().nullable(),
+  costMillicredits: z.int().nonnegative(),
+  payer: z.object({ kind: z.enum(["user", "team"]), id: idSchema }).nullable(),
+});
+
+const buildSchema = z.discriminatedUnion("state", [
+  buildFields.extend({
+    state: z.enum(["queued", "running", "built", "nothing-new"]),
+    failedStep: z.null(),
+    failureKind: z.null(),
+  }),
+  buildFields.extend({
+    state: z.literal("failed"),
+    failedStep: z.enum([
+      "resolve",
+      "system",
+      "record-system-packages",
+      "install",
+      "verify-install",
+      "check-tools",
+      "seal",
+      "export",
+      "check",
+      "prepare-build",
+      "create-sandbox",
+      "await-host",
+      "accept-result",
+    ]),
+    failureKind: z.enum(["script", "platform", "replaced", "stopped"]),
+  }),
+]);
+
+export type SandboxSetupBuild = z.infer<typeof buildSchema>;
+export type SandboxSetupApproval = z.infer<typeof sandboxSetupApprovalSchema>;
+
+type SandboxSetupServerFailure =
+  | { readonly kind: "route-missing" }
+  | { readonly kind: "unauthorized" }
+  | { readonly kind: "no-response" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "refused"; readonly status: number };
+
+export type SandboxSetupServerResult<T> =
+  | { readonly kind: "ok"; readonly value: T }
+  | SandboxSetupServerFailure;
+
+export type SandboxSetupBuildReturn<K extends keyof SandboxSetupBuildCalls> =
+  SandboxSetupBuildCalls[K] extends (...args: never[]) => infer Result
+    ? Result
+    : never;
+
+export interface SandboxSetupBuildCalls {
+  listSandboxSetupBuilds(
+    bearer: string,
+    environmentId: string,
+  ): Promise<SandboxSetupServerResult<{ builds: SandboxSetupBuild[] }>>;
+  readSandboxSetupBuildLog(
+    bearer: string,
+    environmentId: string,
+    buildId: string,
+  ): Promise<SandboxSetupServerResult<{ log: string }>>;
+  rebuildSandboxSetup(
+    bearer: string,
+    environmentId: string,
+    approval: SandboxSetupApproval,
+  ): Promise<SandboxSetupServerResult<{ buildId: string }>>;
+  useSandboxSetupBuild(
+    bearer: string,
+    environmentId: string,
+    buildId: string,
+    turnOnCount: number,
+  ): Promise<
+    SandboxSetupServerResult<SandboxSetupApproval & { versionId: string }>
+  >;
+}
+
+export function createSandboxSetupBuildCalls(
+  serverBaseUrl: string,
+  readProxyToken: () => Promise<string | null>,
+  transport: EnvironmentTransport,
+): SandboxSetupBuildCalls {
+  const base = serverBaseUrl.endsWith("/")
+    ? serverBaseUrl
+    : `${serverBaseUrl}/`;
+
+  async function request<T>(
+    bearer: string,
+    environmentId: string,
+    segments: readonly string[],
+    body: unknown,
+    schema: z.ZodType<T>,
+  ): Promise<SandboxSetupServerResult<T>> {
+    if (
+      ![environmentId, ...segments].every((segment) =>
+        pathSegment.test(segment),
+      )
+    ) {
+      return { kind: "unavailable" };
+    }
+    const abort = composeRequestAbort(null, 10_000);
+    try {
+      const proxyToken = await untilAborted(readProxyToken(), abort.signal);
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${bearer}`,
+        Accept: "application/json",
+      };
+      if (proxyToken !== null)
+        headers["Proxy-Authorization"] = `Bearer ${proxyToken}`;
+      if (body !== null) headers["Content-Type"] = "application/json";
+      const path = [
+        "api/sandboxes/setup/environments",
+        environmentId,
+        ...segments,
+      ].join("/");
+      const answer = await untilAborted(
+        transport({
+          url: new URL(path, base).toString(),
+          method: body === null ? "GET" : "POST",
+          headers,
+          body,
+          signal: abort.signal,
+        }),
+        abort.signal,
+      );
+      if (answer.status === 401 || answer.status === 403) {
+        return { kind: "unauthorized" };
+      }
+      const data: unknown =
+        answer.text === null ? null : JSON.parse(answer.text);
+      if (answer.status === 404 && errorBodyCode(data) === "ROUTE_NOT_FOUND") {
+        return { kind: "route-missing" };
+      }
+      if (answer.status < 200 || answer.status >= 300) {
+        return { kind: "refused", status: answer.status };
+      }
+      const validated = schema.safeParse(data);
+      return validated.success
+        ? { kind: "ok", value: validated.data }
+        : { kind: "unavailable" };
+    } catch {
+      return { kind: "no-response" };
+    } finally {
+      abort.clear();
+    }
+  }
+
+  return {
+    listSandboxSetupBuilds: (bearer, environmentId) =>
+      request(
+        bearer,
+        environmentId,
+        ["builds"],
+        null,
+        z.object({ builds: z.array(buildSchema) }),
+      ),
+    readSandboxSetupBuildLog: (bearer, environmentId, buildId) =>
+      request(
+        bearer,
+        environmentId,
+        ["builds", buildId, "log"],
+        null,
+        z.object({ log: z.string() }),
+      ),
+    rebuildSandboxSetup: (bearer, environmentId, approval) =>
+      request(
+        bearer,
+        environmentId,
+        ["rebuild"],
+        approval,
+        z.object({ buildId: idSchema }),
+      ),
+    useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
+      request(
+        bearer,
+        environmentId,
+        ["builds", buildId, "use"],
+        { turnOnCount },
+        sandboxSetupApprovalSchema.extend({ versionId: idSchema }),
+      ),
+  };
+}

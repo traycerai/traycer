@@ -1,5 +1,15 @@
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
+import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
+import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
+import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  EMPTY_LANDING_DRAFT_CONTENT,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
@@ -107,6 +117,7 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 import {
   configurationStageShape,
+  defaultStageShape,
   stageProviderFor,
   type StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
@@ -127,8 +138,12 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  * picker, and the empty page's `New task` goes there.
  */
 export function SandboxesSettingsPanel(): ReactNode {
-  const { configurations, teamEnvironmentIds, complete } =
-    useSandboxConfigurations();
+  const {
+    configurations,
+    teamEnvironmentIds,
+    complete,
+    personalEnvironmentId,
+  } = useSandboxConfigurations();
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
@@ -166,6 +181,15 @@ export function SandboxesSettingsPanel(): ReactNode {
         </div>
       }
     >
+      <EnvironmentSandboxSetup
+        key={configurationKey(configuration)}
+        configuration={configuration}
+        environmentId={
+          configuration.kind === "team"
+            ? configuration.environmentId
+            : personalEnvironmentId
+        }
+      />
       <SandboxDefaultsSection
         // A configuration's form and save outcome are its own: two can share a
         // revision, so the form's own key does not tell them apart.
@@ -181,6 +205,95 @@ export function SandboxesSettingsPanel(): ReactNode {
       />
     </SettingsPanelShell>
   );
+}
+
+function EnvironmentSandboxSetup(props: {
+  readonly configuration: SandboxPageConfiguration;
+  readonly environmentId: string | null;
+}): ReactNode {
+  const { configuration, environmentId } = props;
+  const list = useSandboxList();
+  const { close } = useSystemTabModalActions();
+  const navigate = useNavigate();
+  const surfaceKey = useComposerSurfaceHostKey();
+  const { catalogue, shape } = useConfigurationStageShape(configuration);
+  const openNewTask = useCallback(
+    (os: SandboxSetupOs, agent: ChatRunSettings): void => {
+      if (catalogue === null || shape === null) return;
+      const provider = stageProviderFor(catalogue, os);
+      if (provider === null) return;
+      const stagedShape =
+        shape.os === os
+          ? shape
+          : defaultStageShape({
+              ...catalogue,
+              providers: catalogue.providers.filter((candidate) =>
+                candidate.os.includes(os),
+              ),
+            });
+      if (stagedShape === null) return;
+      const draftId = mintDraftId();
+      useLandingDraftStore.getState().installLandingDraft({
+        id: draftId,
+        content: EMPTY_LANDING_DRAFT_CONTENT,
+        selection: null,
+        lastTouchedAt: Date.now(),
+        settings: agent,
+        composerMode: "chat",
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        closed: false,
+        returnedSandbox: null,
+        namedHostId: null,
+        durability: "in-memory",
+      });
+      useStagedSandboxStore.getState().stage(surfaceKey, {
+        kind: "new",
+        configuration:
+          configuration.kind === "team"
+            ? {
+                kind: "team",
+                teamId: configuration.teamId,
+                teamName: configuration.teamName,
+              }
+            : { kind: "personal" },
+        shape: stagedShape,
+        name: "",
+        wakeString: wakeString(provider.suspendFidelity),
+      });
+      close();
+      openLandingDraft(navigate, draftId);
+    },
+    [catalogue, close, configuration, navigate, shape, surfaceKey],
+  );
+
+  if (environmentId === null) return null;
+
+  const platforms: readonly SandboxSetupOs[] = ["linux", "windows"];
+  return platforms.map((os) => {
+    const hasAwakeSandbox = list.data?.sandboxes.some(
+      (sandbox) =>
+        sandbox.environmentId === environmentId &&
+        sandbox.os === os &&
+        sandbox.state === "awake",
+    );
+    return (
+      <SandboxSetupSettingsSection
+        key={os}
+        target={{ environmentId, os }}
+        payerName={
+          configuration.kind === "team" ? configuration.teamName : "You"
+        }
+        onNewTask={
+          list.isSuccess &&
+          hasAwakeSandbox === false &&
+          catalogue !== null &&
+          shape !== null
+            ? (agent) => openNewTask(os, agent)
+            : null
+        }
+      />
+    );
+  });
 }
 
 function sandboxesPageDescription(

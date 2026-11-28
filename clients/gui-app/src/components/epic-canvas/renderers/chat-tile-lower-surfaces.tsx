@@ -1,3 +1,4 @@
+import { SandboxSetupSecretAction } from "@/components/sandbox-setup/sandbox-setup-secret-action";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { TeamEpicPersonalLine } from "@/components/chat/composer/team-epic-personal-line";
 import {
@@ -918,6 +919,15 @@ function ComposerSurface(props: {
             onFork={model.access.canAct ? model.interview.onFork : null}
             epicId={model.composer.currentEpicId}
             hostId={tabHostId}
+            extraAction={
+              <SandboxSetupSecretAction
+                hostId={tabHostId}
+                epicId={model.composer.currentEpicId}
+                chatId={model.composer.nodeId}
+                blockId={model.interview.pending.blockId}
+                disabled={model.interview.isBusy}
+              />
+            }
             navigationHighlighted={
               model.interview.highlightedBlockId ===
               model.interview.pending.blockId
