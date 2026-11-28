@@ -232,10 +232,12 @@ export const deletedArtifactEntrySchemaV10 = lazySchema(() =>
 );
 
 /**
- * `@1.1` names the deleted artifact's kind. A host sends it for every HTML,
- * canvas and file entry, which it lists from their tombstones: such an entry
- * has no version count or observation, and a canvas is never restorable. An
- * entry without a kind is a markdown artifact's.
+ * `@1.1` names the deleted artifact's kind. A host answering at 1.1 sends it
+ * for every HTML, canvas and file entry, which it lists from their
+ * tombstones: such an entry has no version count or observation, and a
+ * canvas is never restorable. In a 1.1 answer an entry without a kind is a
+ * markdown artifact's; a 1.0 host names no kind on any entry, its HTML,
+ * canvas and file entries included.
  */
 export const deletedArtifactEntrySchema = lazySchema(() =>
   deletedArtifactEntrySchemaV10.extend({
