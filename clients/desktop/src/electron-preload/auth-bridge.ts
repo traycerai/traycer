@@ -13,15 +13,6 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
 import {
@@ -41,12 +32,6 @@ import type {
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-  SlackAppWriteResult,
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
@@ -264,39 +249,6 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult>;
-  readSlackApp(bearerToken: string, botId: string): Promise<SlackAppReadResult>;
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult>;
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult>;
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult>;
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult>;
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult>;
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult>;
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult>;
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult>;
   getSandboxGrants(
     bearerToken: string,
     environmentId: string | null,
@@ -576,69 +528,6 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         target,
       ) as Promise<SandboxAutomationOpenFetchResult>,
-
-    readSlackApp: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.readSlackApp,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppReadResult>,
-
-    getSlackAppManifest: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.getSlackAppManifest,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppManifestResult>,
-
-    registerSlackApp: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.registerSlackApp,
-        bearerToken,
-        request,
-      ) as Promise<SlackAppWriteResult>,
-
-    mintSlackAppInstallUrl: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.mintSlackAppInstallUrl,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppInstallUrlResult>,
-
-    disconnectSlackApp: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.disconnectSlackApp,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppWriteResult>,
-
-    setSlackAppDms: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.setSlackAppDms,
-        bearerToken,
-        request,
-      ) as Promise<SlackAppWriteResult>,
-
-    updateBotRunSettings: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.updateBotRunSettings,
-        bearerToken,
-        request,
-      ) as Promise<BotSetupWriteResult>,
-
-    updateBotReplyMode: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.updateBotReplyMode,
-        bearerToken,
-        request,
-      ) as Promise<BotSetupWriteResult>,
-
-    deleteBot: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.deleteBot,
-        bearerToken,
-        request,
-      ) as Promise<BotDeleteResult>,
 
     getSandboxGrants: (bearerToken, environmentId, hostId) =>
       ipcRenderer.invoke(
