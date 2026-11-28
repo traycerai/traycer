@@ -65,7 +65,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: (_hostId: string | null, method: string) =>
     method === "bot.list",
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: mocks.environments },
     isFetched: true,

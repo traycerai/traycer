@@ -39,7 +39,7 @@ import {
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";

@@ -9,7 +9,7 @@ import { servesOverLocalSocket } from "@/lib/host/host-messenger";
 import {
   readsHostBindingsFromPool,
   useHostEnvironmentBindings,
-} from "@/hooks/bots/use-host-environment-bindings-query";
+} from "@/hooks/environment/use-host-environment-bindings-query";
 
 /**
  * Each listed host's environment label for Settings' host list (Tracy Bots),

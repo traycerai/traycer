@@ -18,7 +18,7 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import type { HostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import {
   NewBotDialog,
   type NewBotTarget,

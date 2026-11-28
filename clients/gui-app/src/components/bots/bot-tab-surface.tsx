@@ -71,8 +71,8 @@ import {
   BotMayChangeContext,
   useReaderMayChangeBot,
 } from "@/hooks/bots/use-reader-may-change-bot";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
-import { useEnvironmentMemberDirectory } from "@/hooks/bots/use-environment-members-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useEnvironmentMemberDirectory } from "@/hooks/environment/use-environment-members-query";
 import { useBotOpenMutation } from "@/hooks/bots/use-bot-mutations";
 import { useTeamSetups } from "@/hooks/bots/use-team-setups";
 import { botTabRouteOf, type BotTabRouteView } from "@/lib/bots/bot-tab-route";

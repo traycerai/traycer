@@ -55,7 +55,7 @@ import {
 import type { BotActiveTask } from "@/lib/bots/bot-activity-model";
 import {
   botActivityMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { describeTaskInterval, firstLineOf } from "@/lib/bots/bot-trunk-model";
 import { postTextOf } from "@/lib/bots/reply-row";
@@ -130,7 +130,7 @@ export function BotActivityPage(props: {
   readonly trunkChatId: string;
   readonly onOpenSession: BotSessionOpen;
   /** Names the members who paused or ran something. */
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   /** The bot's threads, as listed; `null` while the list is not read. */
   readonly threads: ReadonlyArray<BotThreadSummary> | null;
 }): ReactNode {

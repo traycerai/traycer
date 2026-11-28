@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { PersonAvatar, NamedBotAvatar } from "@/components/bots/bot-avatars";
+import { NamedBotAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { cn } from "@/lib/utils";
 import "@/index.css";
 

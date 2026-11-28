@@ -24,7 +24,7 @@ import {
   type BotChannelLanding,
 } from "@/components/bots/bot-channel-view";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import {
   memoryRailOver,
   sessionTargetOfTurn,
@@ -32,7 +32,7 @@ import {
   useBotRail,
 } from "@/stores/bots/bot-open-thread-store";
 
-const resolveMember: BotMemberResolver = () => null;
+const resolveMember: MemberResolver = () => null;
 
 const IDENTITY: BotIdentity = {
   botId: BOT_ID,

@@ -53,7 +53,7 @@ import {
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { NATIVE_QUOTE_REQUEST_EVENT } from "@/components/chat/quote/use-native-quote-request";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
@@ -88,7 +88,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -648,7 +648,7 @@ describe("a bot's session offers no quote", () => {
               botTitle="Release Bot"
               session={{ chatId: CHANNEL_ID, threadId: null, landOn: null }}
               threads={[]}
-              resolveMember={UNRESOLVED_BOT_MEMBERS}
+              resolveMember={UNRESOLVED_MEMBERS}
               onClose={vi.fn()}
               onOpenChannel={vi.fn()}
               onOpenThread={vi.fn()}

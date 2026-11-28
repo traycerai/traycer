@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useBotListChangedSubscriptionForHost } from "@/hooks/bots/use-bot-list-changed-subscription";
 import { useBotListQuery } from "@/hooks/bots/use-bot-list-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useRereadEnvironmentListOnFocus } from "@/hooks/bots/use-reread-environment-list-on-focus";
 import { useTeamSetups, type TeamSetup } from "@/hooks/bots/use-team-setups";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";

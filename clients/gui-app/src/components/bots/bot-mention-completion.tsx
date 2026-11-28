@@ -1,5 +1,5 @@
 import { BotMemoryContext } from "@/components/bots/bot-memory-context";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
 import {
   useCallback,
@@ -15,7 +15,8 @@ import {
 import { useStore } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Layers, Users } from "lucide-react";
-import { NamedBotAvatar, PersonAvatar } from "@/components/bots/bot-avatars";
+import { NamedBotAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import {
   useBotIdentity,

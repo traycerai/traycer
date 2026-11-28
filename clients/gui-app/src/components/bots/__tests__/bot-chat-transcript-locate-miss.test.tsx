@@ -198,7 +198,7 @@ import {
   installLegendListViewportMetrics,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 
 /** A landing that says whether the host's having no row for it is reported. */
 interface MissLanding extends BotTranscriptLanding {
@@ -335,7 +335,7 @@ function mountTranscript(): { readonly rerender: () => void } {
                 title="Release Bot"
                 instanceId="bot-thread:test"
                 surface={surfaceUnderTest}
-                resolveMember={UNRESOLVED_BOT_MEMBERS}
+                resolveMember={UNRESOLVED_MEMBERS}
                 showConnecting
                 header={listHeader}
                 landOn={landing}

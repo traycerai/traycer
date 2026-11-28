@@ -20,7 +20,7 @@ import {
 import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
-} from "@/hooks/bots/use-environment-host-lists-query";
+} from "@/hooks/environment/use-environment-host-lists-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The lists are the signed-in viewer's, and are not read without one.

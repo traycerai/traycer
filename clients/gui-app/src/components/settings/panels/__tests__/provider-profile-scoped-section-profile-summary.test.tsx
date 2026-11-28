@@ -50,7 +50,7 @@ vi.mock("@/hooks/providers/use-recolor-provider-profile-mutation", () => ({
 vi.mock("@/hooks/providers/use-refresh-providers", () => ({
   useRefreshProviders: () => () => Promise.resolve(),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: {
       environments: [{ environmentId: "personal-env", ownerKind: "user" }],

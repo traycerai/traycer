@@ -201,7 +201,7 @@ vi.mock("@/hooks/host/use-host-queries", async (importOriginal) => {
         : original.useHostQueries(args as never),
   };
 });
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     status: "success",
     data: { environments: scripted.environments },

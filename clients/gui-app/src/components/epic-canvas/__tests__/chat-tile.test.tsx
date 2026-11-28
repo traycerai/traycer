@@ -288,7 +288,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", async (importActual) => {
   };
 });
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data:
       taskSandboxTestState.personalEnvironmentId === null

@@ -118,7 +118,7 @@ import {
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 
 const IDENTITY: BotIdentity = { botId: BOT_ID, title: "Tracy", owner: null };
 
@@ -177,7 +177,7 @@ function mountTrunk(): void {
                   botTitle="Tracy"
                   session={{ chatId: TRUNK_ID, threadId: null, landOn: null }}
                   threads={[]}
-                  resolveMember={UNRESOLVED_BOT_MEMBERS}
+                  resolveMember={UNRESOLVED_MEMBERS}
                   onClose={vi.fn()}
                   onOpenChannel={vi.fn()}
                   onOpenThread={vi.fn()}

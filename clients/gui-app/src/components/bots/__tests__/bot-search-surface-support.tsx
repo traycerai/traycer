@@ -261,7 +261,7 @@ vi.mock("@/hooks/bots/use-bot-list-query", () => ({
     };
   },
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     status: "success",
     data: {
@@ -279,7 +279,7 @@ vi.mock("@/hooks/bots/use-environment-list-query", () => ({
 vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
   useBotListChangedSubscriptionForHost: () => undefined,
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     byHostId: {},
     ownSettingsHostIds: [],
@@ -326,7 +326,7 @@ vi.mock("@/hooks/bots/use-bot-memory", () => ({
   useBotMemory: () => ({ kind: "unsupported" }),
 }));
 // The members of the bot's environment: one teammate, known by name.
-vi.mock("@/hooks/bots/use-environment-members-query", () => {
+vi.mock("@/hooks/environment/use-environment-members-query", () => {
   const teammate = {
     userId: "user-teammate",
     displayName: "Tess Teammate",

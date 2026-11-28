@@ -29,7 +29,7 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import { BotChannelView } from "@/components/bots/bot-channel-view";
 import { BotThreadsView } from "@/components/bots/bot-threads-view";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -756,7 +756,7 @@ const width = params.get("width");
 
 function noop(): void {}
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === SIMAR_ID ? { displayName: "Simar Kaur", avatarUrl: null } : null;
 
 export function Page(): ReactElement {

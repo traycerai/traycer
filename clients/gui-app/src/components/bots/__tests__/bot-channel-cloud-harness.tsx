@@ -17,11 +17,11 @@ import { BotChannelView } from "@/components/bots/bot-channel-view";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { MobileTileCount } from "@/lib/layout/mobile-layout-form";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { BotOpenThread } from "@/stores/bots/bot-open-thread-store";
 
-const resolveMember: BotMemberResolver = () => null;
+const resolveMember: MemberResolver = () => null;
 
 /**
  * The real `BotChannelView` of the bot, over `queryClient`, with `extra`

@@ -1,6 +1,6 @@
 import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { normalizeAvatarUrl } from "@/lib/avatar-url";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 
 /**
@@ -20,7 +20,7 @@ export const SYSTEM_ACTOR_ID = "system";
 export interface PersonIdentitySources {
   readonly viewer: AuthProfile | null;
   readonly collaborators: ReadonlyArray<EpicCollaboratorView>;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
 }
 
 /**

@@ -5,8 +5,8 @@ import {
   configurationRoleOf,
   mayChangeConfiguration,
 } from "@/components/settings/environment/configuration-source";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";

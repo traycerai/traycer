@@ -4,9 +4,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { HomeBotsGroup } from "@/lib/home-bots/bots-model";
 import { botCreatedByLabel } from "@/lib/bots/bot-member-names";
-import { useEnvironmentMembers } from "@/hooks/bots/use-environment-members-query";
+import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { HostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import type { HostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import type { TeamSetup } from "@/hooks/bots/use-team-setups";
 import {
   HomeBotRow,

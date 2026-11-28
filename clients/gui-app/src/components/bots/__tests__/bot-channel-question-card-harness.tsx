@@ -64,7 +64,7 @@ import { BotDraftsPersistLifecycleBridge } from "@/providers/bot-drafts-persist-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
 import type { BotOpenThread } from "@/stores/bots/bot-open-thread-store";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import { boxInput } from "@/components/bots/__tests__/bot-box-test-support";
 import { activityStore, mocks } from "./bot-channel-question-card-state";
 
@@ -105,7 +105,7 @@ export const DEPLOY = "Deploy to staging now or after the train?";
 export const HOLD = "Anything to hold back from the train?";
 export const TEAMMATE_USER_ID = "user-teammate";
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === TEAMMATE_USER_ID
     ? { displayName: "Tess Teammate", avatarUrl: null }
     : null;

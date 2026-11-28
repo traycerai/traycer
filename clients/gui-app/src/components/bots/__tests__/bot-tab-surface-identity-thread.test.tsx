@@ -115,11 +115,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
     new Map(environmentIds.map((id) => [id, mocks.sandboxDefaults])),
 }));
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   () => hostEnvironmentBindingsMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-members-query",
+  "@/hooks/environment/use-environment-members-query",
   () => environmentMembersMock,
 );
 vi.mock(
@@ -152,7 +152,10 @@ vi.mock(
   "@/hooks/bots/use-bot-list-changed-subscription",
   () => botListChangedMock,
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => environmentListMock);
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  () => environmentListMock,
+);
 // The channel sends through the real mutation; only the surface's own `bot.open` is scripted.
 vi.mock("@/hooks/bots/use-bot-mutations", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/bots/use-bot-mutations")>()),
@@ -160,7 +163,7 @@ vi.mock("@/hooks/bots/use-bot-mutations", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/bots/use-bot-thread-list-query", () => botThreadListQueryMock);
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({

@@ -59,7 +59,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -203,7 +203,7 @@ vi.mock("@/components/chat/chat-messages", async () => {
 import { BotChannelView } from "@/components/bots/bot-channel-view";
 import { BotIdentityContext } from "@/components/bots/bot-identity-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import type {
   BotExchangeRail,
   BotOpenExchange,
@@ -232,7 +232,7 @@ const PROFILE = {
   email: "u@example.com",
 };
 const CONTEXT = { userId: "user-viewer", username: "U" };
-const resolveMember: BotMemberResolver = () => null;
+const resolveMember: MemberResolver = () => null;
 
 function botRecord(botId: string, title: string): BotRecord {
   return botRecordSchema.parse({

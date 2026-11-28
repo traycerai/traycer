@@ -9,7 +9,7 @@ import { useBotSurfaceActMutation } from "@/hooks/bots/use-bot-surface-act";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { AuthProfile } from "@/stores/auth/auth-store";
@@ -25,7 +25,7 @@ export function useBotSurfaceCards(args: {
   readonly hostId: string;
   readonly botId: string;
   readonly viewer: AuthProfile | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly tasks: ReadonlyArray<BotTaskEntry>;
   readonly surfaceActions: ReadonlyArray<BotSurfaceActionState> | null;
 }): BotSurfaceCards {

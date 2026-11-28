@@ -64,7 +64,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 0 }),
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => {
     if (fixture.bindingAnswer === "own_settings")
       return { kind: "own_settings" };

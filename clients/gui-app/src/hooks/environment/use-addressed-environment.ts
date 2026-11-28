@@ -1,7 +1,7 @@
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useCallback } from "react";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
 /**

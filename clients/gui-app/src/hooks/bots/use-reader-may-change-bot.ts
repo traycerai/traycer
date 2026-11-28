@@ -6,7 +6,7 @@ import {
   configurationRoleOf,
   mayChangeConfiguration,
 } from "@/components/settings/environment/configuration-source";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 
 /** Until the list answers they are offered, and the host refuses a write the reader may not make. */
 export function readerMayChangeBot(

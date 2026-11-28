@@ -66,7 +66,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -217,7 +217,7 @@ function ChoiceStub(props: {
 import { BotChannelView } from "@/components/bots/bot-channel-view";
 import type { BotOpenThread } from "@/stores/bots/bot-open-thread-store";
 import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import {
   boxInput,
   boxWithin,
@@ -232,7 +232,7 @@ const THREAD_ID = "thread-1";
 const POST_ID = "post-1";
 const SEND_FAILED = "Couldn't send. Try again.";
 
-const resolveMember: BotMemberResolver = () => null;
+const resolveMember: MemberResolver = () => null;
 
 const LISTED_THREAD: BotThreadSummary = {
   threadId: THREAD_ID,

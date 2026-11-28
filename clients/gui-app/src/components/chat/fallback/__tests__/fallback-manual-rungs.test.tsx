@@ -16,7 +16,7 @@ import type {
 import type { FallbackRungRefusalDetail } from "@traycer/protocol/host/chat-fallback";
 import { BotIdentityContext } from "@/components/bots/bot-identity-context";
 import { useBotMayChange } from "@/hooks/bots/use-bot-may-change";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   BotMayChangeContext,
   readerMayChangeBot,
@@ -187,7 +187,7 @@ const botSwitchGate = vi.hoisted(() => ({
   environmentListEnabled: [] as boolean[],
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: (enabled: boolean) => {
     botSwitchGate.environmentListEnabled.push(enabled);
     return { data: botSwitchGate.environments };

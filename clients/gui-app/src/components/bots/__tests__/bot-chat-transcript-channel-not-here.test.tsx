@@ -127,7 +127,7 @@ import {
   BotChatTranscript,
   type BotTranscriptSurface,
 } from "@/components/bots/bot-chat-transcript";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const CHAT_ID = "conversation-app";
@@ -209,7 +209,7 @@ function mountTranscript(surface: BotTranscriptSurface): {
         title="Tracy"
         instanceId="bot-channel:test"
         surface={surface}
-        resolveMember={UNRESOLVED_BOT_MEMBERS}
+        resolveMember={UNRESOLVED_MEMBERS}
         showConnecting
         header={null}
         landOn={null}

@@ -109,7 +109,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
     { subscribe: () => () => undefined },
   ),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, isError: false }),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({

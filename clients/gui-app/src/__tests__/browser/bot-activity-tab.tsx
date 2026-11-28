@@ -40,7 +40,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -632,7 +632,7 @@ export function ActivityTab(): ReactElement {
           notificationSubscriptions={null}
           trunkChatId="trunk-1"
           onOpenSession={() => {}}
-          resolveMember={UNRESOLVED_BOT_MEMBERS}
+          resolveMember={UNRESOLVED_MEMBERS}
           threads={[thread]}
         />
       </TabsContent>

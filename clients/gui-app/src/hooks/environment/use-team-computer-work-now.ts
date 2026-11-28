@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";

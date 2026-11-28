@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // The directory knows one teammate by name, and answers only when asked.
-vi.mock("@/hooks/bots/use-environment-members-query", () => ({
+vi.mock("@/hooks/environment/use-environment-members-query", () => ({
   useEnvironmentMembers: (environmentId: string | null, enabled: boolean) => {
     mocks.memberQueries.push({ environmentId, enabled });
     return (userId: string) =>

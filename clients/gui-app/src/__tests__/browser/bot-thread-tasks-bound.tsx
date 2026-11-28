@@ -51,7 +51,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -514,7 +514,7 @@ function ThreadPanel(props: {
       thread={panelThread()}
       tasks={params.get("tasks") === "none" ? [] : tasks}
       anchorSenderLabel={() => "You"}
-      resolveMember={UNRESOLVED_BOT_MEMBERS}
+      resolveMember={UNRESOLVED_MEMBERS}
       onClose={noop}
       onEditPost={noop}
       onOpenTurn={noop}

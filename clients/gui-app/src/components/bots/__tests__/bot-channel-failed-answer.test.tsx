@@ -120,7 +120,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -250,7 +250,7 @@ const activityStore = create<{ activity: BotActivity | null }>()(() => ({
 import { BotChannelView } from "@/components/bots/bot-channel-view";
 import type { BotOpenThread } from "@/stores/bots/bot-open-thread-store";
 import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import {
   boxInput,
   editableIn,
@@ -271,7 +271,7 @@ const TEAMMATE_USER_ID = "user-teammate";
 /** The host that runs the bot: another host than the one serving the tab. */
 const BOUND_HOST_ID = "host-runs-bot";
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === TEAMMATE_USER_ID
     ? { displayName: "Tess Teammate", avatarUrl: null }
     : null;

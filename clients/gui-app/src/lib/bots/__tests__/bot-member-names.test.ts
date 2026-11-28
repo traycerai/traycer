@@ -5,8 +5,8 @@ import {
   botCreatedByLabel,
   botUserSenderAvatarUrl,
   botUserSenderLabel,
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMember,
+  UNRESOLVED_MEMBERS,
+  type DirectoryMember,
 } from "@/lib/bots/bot-member-names";
 
 const VIEWER_ID = "user-viewer";
@@ -19,7 +19,7 @@ const context: SenderDisplayContext = {
   modelServiceTierLabels: new Map(),
 };
 
-const member = (displayName: string | null): BotMember => ({
+const member = (displayName: string | null): DirectoryMember => ({
   displayName,
   avatarUrl: null,
 });
@@ -74,7 +74,7 @@ describe("botUserSenderLabel", () => {
       botUserSenderLabel(
         userSender("user-teammate"),
         context,
-        UNRESOLVED_BOT_MEMBERS,
+        UNRESOLVED_MEMBERS,
       ),
     ).toBe("user-teammate");
   });
@@ -97,7 +97,7 @@ describe("botUserSenderLabel", () => {
 
 describe("botUserSenderAvatarUrl", () => {
   it("answers a member's picture, the viewer's included, and none for an agent or an unknown member", () => {
-    const resolve = (userId: string): BotMember | null =>
+    const resolve = (userId: string): DirectoryMember | null =>
       userId === "user-unknown"
         ? null
         : { displayName: null, avatarUrl: `https://avatars/${userId}.png` };
@@ -132,7 +132,7 @@ describe("botUserSenderAvatarUrl", () => {
 });
 
 describe("botCreatedByLabel", () => {
-  const resolveTeammate = (userId: string): BotMember | null =>
+  const resolveTeammate = (userId: string): DirectoryMember | null =>
     userId === "user-teammate" ? member("Tess Teammate") : member(null);
 
   it("says nothing, never an id, for a personal bot, an erased creator, or a member without a name or unknown", () => {
@@ -157,7 +157,7 @@ describe("botCreatedByLabel", () => {
       botCreatedByLabel({
         ...base,
         createdByUserId: "user-teammate",
-        resolveMember: UNRESOLVED_BOT_MEMBERS,
+        resolveMember: UNRESOLVED_MEMBERS,
       }),
     ).toBe(null);
   });

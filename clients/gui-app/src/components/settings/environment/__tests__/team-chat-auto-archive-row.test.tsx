@@ -42,7 +42,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: mocks.list.current }),
 }));
 

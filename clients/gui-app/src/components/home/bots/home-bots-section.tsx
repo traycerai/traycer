@@ -10,12 +10,12 @@ import { BotsUnavailableNotice } from "@/components/bots/bots-unavailable-notice
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useRereadEnvironmentListOnFocus } from "@/hooks/bots/use-reread-environment-list-on-focus";
 import { useBotListQuery } from "@/hooks/bots/use-bot-list-query";
 import { useBotListChangedSubscriptionForApp } from "@/hooks/bots/use-bot-list-changed-subscription";
-import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { useTeamSetups } from "@/hooks/bots/use-team-setups";
 import { useArrangedBotsModel } from "@/hooks/bots/use-arranged-bots-model";
 import {

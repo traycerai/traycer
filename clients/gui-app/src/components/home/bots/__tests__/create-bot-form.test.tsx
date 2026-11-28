@@ -37,7 +37,7 @@ import type {
   EnvironmentHostBinding,
 } from "@traycer/protocol/host/environment/contracts";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import type { HostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import type { HostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import {
   DEFAULT_SELECTION,
   type ModelOption,

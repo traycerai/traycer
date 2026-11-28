@@ -132,7 +132,7 @@ import { usePublishPresentedBotConversation } from "@/hooks/notifications/use-pu
 import { indicatorHasUnread } from "@/stores/notifications/notification-indicator-state";
 import {
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { useKeptBoxDraft } from "@/hooks/bots/use-kept-box-draft";
 import { useBotDraftActions } from "@/stores/bots/bot-drafts-store";
@@ -349,7 +349,7 @@ export function BotChannelView(props: {
   readonly appConversationChatId: string | null;
   /** The bot's trunk session, which answers the channel's direct posts. */
   readonly trunkChatId: string;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   /**
    * The bot's tasks: the open thread lists the ones it set up, and a surface
    * post's card reads what each task waits on.

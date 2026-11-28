@@ -34,9 +34,9 @@ import {
   AvatarStack,
   BotAvatar,
   ExpressiveBotAvatar,
-  PersonAvatar,
   NamedBotAvatar,
 } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { BotIdentityContext } from "@/components/bots/bot-identity-context";
 import { avatarShape } from "@/components/bots/__tests__/avatar-shape";
 import {

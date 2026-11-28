@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   publishEnvironmentArmScope,
   type EnvironmentArmMethod,

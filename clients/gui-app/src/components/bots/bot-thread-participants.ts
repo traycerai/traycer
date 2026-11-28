@@ -3,7 +3,7 @@ import type { StackedIdentity } from "@/components/bots/bot-avatars";
 import {
   botMemberAvatarUrl,
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 
@@ -11,7 +11,7 @@ import type { AuthProfile } from "@/stores/auth/auth-store";
 export function threadParticipants(
   thread: BotThreadSummary,
   viewer: AuthProfile | null,
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): ReadonlyArray<StackedIdentity> {
   return (thread.replyParticipants ?? []).map((participant) =>
     participant.kind === "bot"

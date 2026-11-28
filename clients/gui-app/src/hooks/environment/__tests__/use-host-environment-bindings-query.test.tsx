@@ -8,7 +8,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   buildEnvironmentClient,

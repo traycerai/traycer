@@ -7,7 +7,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { CreateBotForm } from "@/components/home/bots/create-bot-form";
-import type { HostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import type { HostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 
 /** The section a new bot is created into. */
 export interface NewBotTarget {

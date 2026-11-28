@@ -263,7 +263,7 @@ vi.mock("@/hooks/bots/use-bot-conversation-list-query", () => ({
 vi.mock("@/hooks/bots/use-bot-list-query", () => ({
   useBotListQuery: () => BOT_LIST,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ENVIRONMENT_LIST,
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({

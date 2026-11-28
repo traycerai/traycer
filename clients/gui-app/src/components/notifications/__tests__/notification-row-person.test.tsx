@@ -38,7 +38,7 @@ import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import { useLoadedEnvironmentMembers } from "@/hooks/bots/use-environment-members-query";
+import { useLoadedEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";

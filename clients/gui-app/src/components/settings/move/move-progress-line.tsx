@@ -16,7 +16,7 @@ import {
 } from "@/components/settings/panels/host-overview-settings-card-model";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { readsHostBindingsFromPool } from "@/hooks/bots/use-host-environment-bindings-query";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { saveBlobToDisk } from "@/lib/files/save-blob-to-disk";
 import type { HostRpcRegistry } from "@/lib/host";

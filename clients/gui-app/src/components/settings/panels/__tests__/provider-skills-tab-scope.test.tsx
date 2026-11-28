@@ -74,7 +74,7 @@ vi.mock("@/hooks/host/use-host-credential-refusal", () => ({
 }));
 
 // The cloud configuration's name comes from the environment list.
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: {
       environments: [

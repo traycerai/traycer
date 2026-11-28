@@ -48,7 +48,7 @@ import {
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 import {
   transportOpens,
   hostClient,
@@ -149,7 +149,7 @@ export function sessionTree(input: {
                 landOn: null,
               },
               threads: [],
-              resolveMember: UNRESOLVED_BOT_MEMBERS,
+              resolveMember: UNRESOLVED_MEMBERS,
               onClose: opened.close,
               onOpenChannel: opened.channel,
               onOpenThread: opened.thread,

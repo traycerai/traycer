@@ -225,7 +225,7 @@ vi.mock("@/hooks/host/use-host-queries", () => ({
 }));
 // A real query over the host's `environment.list`, which answers whatever the
 // test last set; `mount` seeds it, so the first render is synchronous.
-vi.mock("@/hooks/bots/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { queryOptions, useQuery } = await import("@tanstack/react-query");
   const { hostQueryKeys } = await import("@/lib/query-keys/host-query-keys");
   return {
@@ -309,7 +309,7 @@ vi.mock("@/hooks/bots/use-environment-set-main-bot-mutation", () => ({
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => mocks.state.connectable,
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => mocks.bindings,
 }));
 vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({

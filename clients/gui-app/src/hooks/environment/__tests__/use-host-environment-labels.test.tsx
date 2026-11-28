@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostEnvironmentLabelResolver } from "@/hooks/bots/use-host-environment-labels";
+import { useHostEnvironmentLabelResolver } from "@/hooks/environment/use-host-environment-labels";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,

@@ -111,7 +111,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -229,7 +229,7 @@ vi.mock("@/components/chat/chat-messages", async () => {
 import { BotChannelView } from "@/components/bots/bot-channel-view";
 import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
 import { useBotSurfaceActionsStore } from "@/stores/bots/bot-surface-actions-store";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const HOST_ID = "host-tab";
@@ -242,7 +242,7 @@ const POST_TEXT = "The deploy agent needs your call on the branch.";
 const TEAMMATE_USER_ID = "user-teammate";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === TEAMMATE_USER_ID
     ? { displayName: "Tess Teammate", avatarUrl: null }
     : null;

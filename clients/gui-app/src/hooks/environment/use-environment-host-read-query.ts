@@ -20,7 +20,7 @@ import {
   hostStatusAnswer,
   readsHostBindingsFromPool,
   type HostStatusAnswer,
-} from "@/hooks/bots/use-host-environment-bindings-query";
+} from "@/hooks/environment/use-host-environment-bindings-query";
 
 const EMPTY_PARAMS = {};
 /**

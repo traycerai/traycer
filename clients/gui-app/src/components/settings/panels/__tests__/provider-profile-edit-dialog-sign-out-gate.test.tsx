@@ -115,7 +115,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => ({ major: 1, minor: 0 }),
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => {
     if (fixture.bindingAnswer === "own_settings")
       return { kind: "own_settings" };
@@ -152,12 +152,15 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       : undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/bots/use-environment-list-query")
-  >()),
-  useEnvironmentListQuery: () => ({ data: fixture.environments }),
-}));
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >()),
+    useEnvironmentListQuery: () => ({ data: fixture.environments }),
+  }),
+);
 vi.mock(
   "@/components/settings/personal/personal-page-context",
   async (importOriginal) => {

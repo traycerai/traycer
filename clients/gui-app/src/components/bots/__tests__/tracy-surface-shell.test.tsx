@@ -219,7 +219,7 @@ vi.mock("@/hooks/bots/use-bot-list-query", () => ({
     };
   },
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => {
     const read = useEnvironmentsScript();
     return {
@@ -314,7 +314,7 @@ vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
     resolved: true,
   }),
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     byHostId: {},
     ownSettingsHostIds: [],
@@ -322,7 +322,7 @@ vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
     retryFailed: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-members-query", () => ({
+vi.mock("@/hooks/environment/use-environment-members-query", () => ({
   useEnvironmentMemberDirectory: () => ({
     resolve: () => null,
     members: null,

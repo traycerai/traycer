@@ -107,11 +107,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
     new Map(environmentIds.map((id) => [id, mocks.sandboxDefaults])),
 }));
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   () => hostEnvironmentBindingsMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-members-query",
+  "@/hooks/environment/use-environment-members-query",
   () => environmentMembersMock,
 );
 vi.mock(
@@ -140,21 +140,24 @@ vi.mock(
   "@/hooks/bots/use-bot-list-changed-subscription",
   () => botListChangedMock,
 );
-vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/bots/use-environment-list-query")
-    >();
-  return {
-    ...environmentListMock,
-    useEnvironmentListQuery: (
-      enabled: Parameters<typeof actual.useEnvironmentListQuery>[0],
-    ) =>
-      billingRoleRead.viaTransport
-        ? actual.useEnvironmentListQuery(enabled)
-        : environmentListMock.useEnvironmentListQuery(),
-  };
-});
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-environment-list-query")
+      >();
+    return {
+      ...environmentListMock,
+      useEnvironmentListQuery: (
+        enabled: Parameters<typeof actual.useEnvironmentListQuery>[0],
+      ) =>
+        billingRoleRead.viaTransport
+          ? actual.useEnvironmentListQuery(enabled)
+          : environmentListMock.useEnvironmentListQuery(),
+    };
+  },
+);
 vi.mock("@/hooks/bots/use-bot-mutations", () => botMutationsMock);
 vi.mock("@/hooks/bots/use-bot-thread-list-query", () => botThreadListQueryMock);
 // The setup channel draws none of these, so they are drawn as nothing.

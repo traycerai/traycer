@@ -109,8 +109,8 @@ import {
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMemberResolver,
+  UNRESOLVED_MEMBERS,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { useBotSearchStore } from "@/stores/bots/bot-search-store";
 
@@ -131,7 +131,7 @@ const THREAD_SURFACE: BotTranscriptSurface = {
 };
 
 /** The member directory a mounted transcript reads; none by default. */
-let members: BotMemberResolver = UNRESOLVED_BOT_MEMBERS;
+let members: MemberResolver = UNRESOLVED_MEMBERS;
 /** Where the mounted transcript is asked to land. */
 let landing: BotTranscriptLanding | null = null;
 
@@ -176,7 +176,7 @@ beforeEach(() => {
   installLegendListViewportMetrics();
   landing = null;
   mocks.settled.length = 0;
-  members = UNRESOLVED_BOT_MEMBERS;
+  members = UNRESOLVED_MEMBERS;
   requestTranscriptOrdinal = vi.fn<(ordinal: number | null) => void>();
   mocks.state.locatedOrdinal = null;
 });

@@ -9,7 +9,7 @@ import {
   botUserSenderAvatarUrl,
   botUserSenderId,
   botUserSenderLabel,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { contentBlocksPreview } from "@/lib/chat/content-block-text";
 import { getModelLabelIndex } from "@/lib/chat/model-label-index";
@@ -78,7 +78,7 @@ export function useBotSessionMessages(input: {
   readonly botId: string;
   readonly chatId: string;
   readonly viewTabId: string;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
 }): {
   readonly state: BotSessionState;
   readonly messages: ReadonlyArray<ChatMessage>;

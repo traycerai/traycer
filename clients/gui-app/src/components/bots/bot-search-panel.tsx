@@ -21,7 +21,8 @@ import {
 } from "@traycer/protocol/host/bot/conversation-schemas";
 import type { BotRecord } from "@traycer/protocol/host/bot/schemas";
 import { BotReadFailure } from "@/components/bots/bot-read-failure";
-import { NamedBotAvatar, PersonAvatar } from "@/components/bots/bot-avatars";
+import { NamedBotAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import {
   ChatSearchHighlightedText,
   ChatSearchResultTime,
@@ -43,7 +44,7 @@ import { useOpenBotChannel } from "@/hooks/bots/use-open-bot-channel";
 import {
   useEnvironmentMemberDirectory,
   useEnvironmentMembers,
-} from "@/hooks/bots/use-environment-members-query";
+} from "@/hooks/environment/use-environment-members-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { botMemberAvatarUrl, botMemberName } from "@/lib/bots/bot-member-names";

@@ -50,7 +50,7 @@ vi.mock(
     ActiveHostWorkspaceControls: () => null,
   }),
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, error: null }),
 }));
 vi.mock("@/lib/host", () => ({

@@ -292,7 +292,7 @@ vi.mock("@/hooks/bots/use-bot-mutations", () => ({
     mutate: vi.fn(),
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: (enabled: boolean) => {
     mocks.environmentListEnabled.push(enabled);
     return { data: mocks.environmentList };

@@ -23,7 +23,7 @@ import {
   useBotCallSendMutation,
   useBotOpenMutation,
 } from "@/hooks/bots/use-bot-mutations";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { dictationCaptureConstraints } from "@/hooks/composer/dictation-capture-constraints";
 import {
   useAuthIdentityTransition,

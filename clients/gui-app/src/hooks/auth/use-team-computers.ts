@@ -20,7 +20,7 @@ import { noteOwnClaim } from "@/stores/hosts/claimed-computer-notice-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import { noteHostMembershipChanged } from "@/lib/host/local-admission-invalidation";
-import { hostEnvironmentBindingQueryKey } from "@/hooks/bots/use-host-environment-bindings-query";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 
 function computerFailure(result: TeamComputerFailure): never {

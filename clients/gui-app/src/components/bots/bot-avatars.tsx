@@ -1,18 +1,6 @@
-import {
-  useSyncExternalStore,
-  type CSSProperties,
-  type ReactElement,
-  type ReactNode,
-} from "react";
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarGroup,
-  AvatarGroupCount,
-  AvatarImage,
-} from "@/components/ui/avatar";
-import { computeInitials } from "@/lib/auth/compute-initials";
-import { resolveProfileAccentColor } from "@/lib/providers/profile-accent-color";
+import { useSyncExternalStore, type ReactElement } from "react";
+import { AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { useBotIdentity } from "@/components/bots/bot-identity-context";
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import {
@@ -32,60 +20,21 @@ import {
 } from "@/hooks/bots/use-bot-activity";
 import { useBotIsMain, useBotLook } from "@/hooks/bots/use-bot-appearance";
 
-/**
- * Who a picture is of, in a bot's channel and everywhere a bot appears:
- * a person is a circle, a bot its mascot with nothing behind it. Each part of
- * a bot's look comes from its id alone, so a rename changes
- * none, unless a person chose another in its settings. A
- * person without a picture shows their initials on a colour hashed from who
- * they are; the smallest size has room for one letter. The picture is
- * decoration beside the name, which every surface shows or labels its
- * control with.
- */
-function IdentityAvatar(
-  props: (
-    | {
-        readonly kind: "bot";
-        readonly botId: string;
-        readonly expression: MascotExpression;
-      }
-    | {
-        readonly kind: "person";
-        readonly name: string;
-        /** What the colour is hashed from: the member's id. */
-        readonly seed: string;
-        readonly avatarUrl: string | null;
-      }
-  ) & {
-    readonly size: IdentityAvatarSize;
-    readonly testId: string;
-  },
-): ReactElement {
-  if (props.kind === "bot") {
-    return (
-      <BotIdentityAvatar
-        botId={props.botId}
-        expression={props.expression}
-        size={props.size}
-        testId={props.testId}
-      />
-    );
-  }
-  const initials = computeInitials(props.name, "");
-  const color = resolveProfileAccentColor(props.seed, null);
+/** A bot's picture by its id. */
+function IdentityAvatar(props: {
+  readonly kind: "bot";
+  readonly botId: string;
+  readonly expression: MascotExpression;
+  readonly size: IdentityAvatarSize;
+  readonly testId: string;
+}): ReactElement {
   return (
-    <AvatarFrame
+    <BotIdentityAvatar
+      botId={props.botId}
+      expression={props.expression}
       size={props.size}
       testId={props.testId}
-      fill={{ light: color, dark: color }}
-      image={
-        props.avatarUrl === null ? null : (
-          <AvatarImage src={props.avatarUrl} alt="" />
-        )
-      }
-    >
-      {props.size === "xs" ? initials.slice(0, 1) : initials}
-    </AvatarFrame>
+    />
   );
 }
 
@@ -172,41 +121,6 @@ function useWorkingBeat(working: boolean): number {
     working ? readWorkingBeat : readNoBeat,
     () => (working ? workingBeat.beat : 0),
     () => 0,
-  );
-}
-
-/**
- * A person's clipped picture: an image when there is one, over its fallback,
- * filled with one colour in each theme.
- */
-function AvatarFrame(props: {
-  readonly size: IdentityAvatarSize;
-  readonly testId: string;
-  readonly fill: { readonly light: string; readonly dark: string };
-  readonly image: ReactNode;
-  readonly children: ReactNode;
-}): ReactElement {
-  const { size, testId, fill } = props;
-  return (
-    <Avatar
-      shape="circle"
-      size={size}
-      data-testid={testId}
-      data-identity="person"
-    >
-      {props.image}
-      <AvatarFallback
-        style={
-          {
-            "--avatar-fill": fill.light,
-            "--avatar-fill-dark": fill.dark,
-          } as CSSProperties
-        }
-        className="bg-(--avatar-fill) font-semibold text-neutral-950 dark:bg-(--avatar-fill-dark)"
-      >
-        {props.children}
-      </AvatarFallback>
-    </Avatar>
   );
 }
 
@@ -298,29 +212,6 @@ export function NamedBotAvatar(props: {
       expression="idle"
       size={props.size}
       testId="bot-avatar"
-    />
-  );
-}
-
-/**
- * The one picture of a person in the app: their picture, else their initials
- * on the colour hashed from their id. Every surface shows or labels the name
- * beside it, so the picture itself is decoration.
- */
-export function PersonAvatar(props: {
-  readonly userId: string | null;
-  readonly name: string;
-  readonly avatarUrl: string | null;
-  readonly size: IdentityAvatarSize;
-}): ReactElement {
-  return (
-    <IdentityAvatar
-      kind="person"
-      name={props.name}
-      seed={props.userId ?? props.name}
-      avatarUrl={props.avatarUrl}
-      size={props.size}
-      testId="person-avatar"
     />
   );
 }

@@ -179,7 +179,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -333,7 +333,7 @@ import {
 } from "@/components/bots/__tests__/bot-read-notice-test-support";
 import { BotThreadPanel } from "@/components/bots/bot-thread-panel";
 import type { BotThreadPanelThread } from "@/components/bots/bot-thread-panel";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import {
   boxInput,
   editableIn,
@@ -355,7 +355,7 @@ const BOT_SENDER: AgentSender = {
   inReplyTo: null,
 };
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === "user-teammate"
     ? { displayName: "Tess Teammate", avatarUrl: null }
     : null;

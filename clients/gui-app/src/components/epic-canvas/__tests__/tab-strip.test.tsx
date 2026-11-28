@@ -24,7 +24,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { LandingTerminalTabStrip } from "@/components/home/terminal-panel/landing-terminal-tab-strip";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -228,7 +228,7 @@ const terminalDirectory = new Map<
   string,
   { readonly displayName: string; readonly avatarUrl: string | null }
 >();
-const terminalDirectoryResolver: BotMemberResolver = (userId) =>
+const terminalDirectoryResolver: MemberResolver = (userId) =>
   terminalDirectory.get(userId) ?? null;
 
 const CHAT_TAB: EpicNodeRef = {

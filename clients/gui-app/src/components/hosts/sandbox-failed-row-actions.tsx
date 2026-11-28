@@ -4,7 +4,7 @@ import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,

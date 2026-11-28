@@ -93,7 +93,7 @@ import {
   type BotMentionDirectory,
 } from "@/components/bots/bot-mentions-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 
 const IDENTITY: BotIdentity = {
   botId: BOT_ID,
@@ -117,7 +117,7 @@ const MENTIONS: BotMentionDirectory = {
   tasksAnswered: true,
 };
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === SENDER_ID
     ? { displayName: "Tess Teammate", avatarUrl: null }
     : null;

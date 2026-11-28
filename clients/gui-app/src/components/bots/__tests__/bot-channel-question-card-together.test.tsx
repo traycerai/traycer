@@ -123,7 +123,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -217,7 +217,7 @@ import {
   useBotDraftsStore,
 } from "@/stores/bots/bot-drafts-store";
 import type { BotOpenThread } from "@/stores/bots/bot-open-thread-store";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const HOST_ID = "host-tab";
@@ -243,7 +243,7 @@ const MEMBER_NAMES = new Map([
   [OTHER_TEAMMATE_USER_ID, "Bo Teammate"],
 ]);
 
-const resolveMember: BotMemberResolver = (userId) => {
+const resolveMember: MemberResolver = (userId) => {
   const displayName = MEMBER_NAMES.get(userId);
   return displayName === undefined ? null : { displayName, avatarUrl: null };
 };

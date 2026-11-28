@@ -7,7 +7,7 @@ import {
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import { useArrangedBotsModel } from "@/hooks/bots/use-arranged-bots-model";
 import { useBotListQuery } from "@/hooks/bots/use-bot-list-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   defaultTracyChannelOf,
   NO_EXCLUDED_CHANNELS,

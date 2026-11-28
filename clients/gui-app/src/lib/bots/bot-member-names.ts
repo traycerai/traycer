@@ -3,27 +3,13 @@ import {
   resolveSenderLabel,
   type SenderDisplayContext,
 } from "@/lib/chat/sender-display";
+import {
+  UNRESOLVED_MEMBERS,
+  type DirectoryMember,
+  type MemberResolver,
+} from "@/lib/identity/member-directory";
 
-/**
- * A member of a bot's environment as the member directory knows them: their
- * name, null when they have set none, and their picture, null when they have
- * none.
- */
-export interface BotMember {
-  readonly displayName: string | null;
-  readonly avatarUrl: string | null;
-}
-
-/**
- * A team bot's conversation carries messages from every member of the team,
- * and a bot chat has no epic collaborator list to name them from. This is
- * the seam the environment's member directory plugs into: given a sender's
- * user id it answers that member, or `null` when it does not know them.
- */
-export type BotMemberResolver = (userId: string) => BotMember | null;
-
-/** No member directory is readable, so another member shows as their id. */
-export const UNRESOLVED_BOT_MEMBERS: BotMemberResolver = () => null;
+export { UNRESOLVED_MEMBERS, type DirectoryMember, type MemberResolver };
 
 /**
  * A user row's sender label in a bot channel, as Slack names every message's
@@ -35,7 +21,7 @@ export const UNRESOLVED_BOT_MEMBERS: BotMemberResolver = () => null;
 export function botUserSenderLabel(
   sender: OpenUserMessageSender,
   context: SenderDisplayContext,
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): string {
   if (sender.type !== "user") return resolveSenderLabel(sender, context);
   return botMemberName(sender.userId, context.profile, resolveMember);
@@ -45,7 +31,7 @@ export function botUserSenderLabel(
 export function botMemberName(
   userId: string,
   viewer: SenderDisplayContext["profile"],
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): string {
   if (viewer?.userId === userId) {
     const own = viewer.userName.trim();
@@ -62,7 +48,7 @@ export function botMemberName(
 export function botActivityMemberName(
   userId: string,
   viewer: SenderDisplayContext["profile"],
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): string {
   if (viewer?.userId === userId)
     return botMemberName(userId, viewer, resolveMember);
@@ -76,7 +62,7 @@ export function botActivityMemberName(
 export function botUserSenderAvatarUrl(
   sender: OpenUserMessageSender,
   viewer: SenderDisplayContext["profile"],
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): string | null {
   if (sender.type !== "user") return null;
   return botMemberAvatarUrl(sender.userId, viewer, resolveMember);
@@ -91,7 +77,7 @@ export function botUserSenderAvatarUrl(
 export function botMemberAvatarUrl(
   userId: string,
   viewer: SenderDisplayContext["profile"],
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): string | null {
   const own = viewer?.userId === userId ? (viewer.avatarUrl ?? null) : null;
   return own ?? resolveMember(userId)?.avatarUrl ?? null;
@@ -112,7 +98,7 @@ export function botCreatedByLabel(input: {
   readonly createdByUserId: string | null;
   readonly viewerUserId: string | null;
   readonly isTeamBot: boolean;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
 }): string | null {
   const { createdByUserId, viewerUserId, isTeamBot, resolveMember } = input;
   if (!isTeamBot || createdByUserId === null) return null;

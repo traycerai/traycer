@@ -122,7 +122,7 @@ import {
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const HOST_ID = "host-tab";
@@ -243,7 +243,7 @@ function mountSession(input: {
                   landOn: null,
                 }}
                 threads={[]}
-                resolveMember={UNRESOLVED_BOT_MEMBERS}
+                resolveMember={UNRESOLVED_MEMBERS}
                 onClose={opened.close}
                 onOpenChannel={opened.channel}
                 onOpenThread={opened.thread}

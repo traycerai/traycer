@@ -263,7 +263,7 @@ vi.mock("@/components/chat/chat-messages", async () => {
 });
 
 import { BotChannelView } from "@/components/bots/bot-channel-view";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import {
   boxInput,
   textOf,
@@ -296,7 +296,7 @@ const BOT_SENDER: AgentSender = {
   inReplyTo: null,
 };
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === USER_ID ? { displayName: "Tess Teammate", avatarUrl: null } : null;
 
 /** The member's post in the channel, its request open or answered. */

@@ -9,7 +9,7 @@ const requests = vi.hoisted(() => ({
   pending: false,
   empty: false,
 }));
-vi.mock("@/hooks/bots/use-environment-host-lists-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   useEnvironmentHostLists: (ids: readonly string[], _enabled: boolean) => {
     requests.ids = [...ids];
     const hostsByEnvironmentId = new Map<

@@ -173,7 +173,7 @@ vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
     resolved: mocks.state.connectableResolved,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: (enabled: boolean) =>
     mocks.useEnvironmentListQuery(enabled),
 }));
@@ -185,7 +185,7 @@ vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
   useBotListChangedSubscriptionForApp: (enabled: boolean) =>
     mocks.useBotListChangedSubscriptionForApp(enabled),
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     byHostId: new Map(),
     ownSettingsHostIds: [],
@@ -193,7 +193,7 @@ vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
     retryFailed: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-host-lists-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   useEnvironmentHostLists: (
     environmentIds: ReadonlyArray<string>,
     enabled: boolean,

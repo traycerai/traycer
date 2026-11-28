@@ -73,15 +73,15 @@ import {
 import { useBotSubscriptionForHost } from "@/hooks/bots/use-bot-subscription";
 import { useBotSurfaceCards } from "@/hooks/bots/use-bot-surface-cards";
 import { useBotThreadListQuery } from "@/hooks/bots/use-bot-thread-list-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
-import { useEnvironmentMemberDirectory } from "@/hooks/bots/use-environment-members-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useEnvironmentMemberDirectory } from "@/hooks/environment/use-environment-members-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useOpenBotChannel } from "@/hooks/bots/use-open-bot-channel";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import {
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { useBotLifetime } from "@/lib/bots/bot-lifetime";
 import { firstLineOf } from "@/lib/bots/bot-trunk-model";
@@ -648,7 +648,7 @@ function useCardNear(
  */
 function ThreadChannelLine(props: {
   readonly entry: BotFollowedThread;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly unreadCount: number;
   readonly onShowPost: () => void;
   readonly onOpenThread: (() => void) | null;
@@ -731,7 +731,7 @@ function whoIsInThread(
   thread: BotThreadSummary,
   bot: BotRecord,
   viewer: AuthProfile | null,
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): string | null {
   const writers = threadWriters(thread, bot, viewer, resolveMember);
   if (writers.length === 0) return null;
@@ -753,7 +753,7 @@ function threadWriters(
   thread: BotThreadSummary,
   bot: BotRecord,
   viewer: AuthProfile | null,
-  resolveMember: BotMemberResolver,
+  resolveMember: MemberResolver,
 ): ReadonlyArray<{
   readonly key: string;
   readonly name: string;
@@ -873,7 +873,7 @@ function FullThread(props: {
   readonly entry: BotFollowedThread;
   readonly originMessageId: string;
   readonly members: ReadonlyArray<EnvironmentMember> | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly unread: BotTranscriptUnread | null;
   readonly onShowPost: () => void;
 }): ReactNode {
@@ -1025,7 +1025,7 @@ function ThreadCardScope(props: {
   readonly tasks: ReadonlyArray<BotTaskEntry>;
   readonly surfaceActions: ReadonlyArray<BotSurfaceActionState> | null;
   readonly members: ReadonlyArray<EnvironmentMember> | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot, hostId, tasks, surfaceActions, members, resolveMember } = props;

@@ -43,7 +43,7 @@ import type { BotTurnOpen } from "@/stores/bots/bot-open-thread-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { BotChannelIntro } from "@/components/bots/bot-channel-intro";
@@ -358,7 +358,7 @@ export function BotChatTranscript(props: {
   readonly title: string;
   readonly instanceId: string;
   readonly surface: BotTranscriptSurface | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly showConnecting: boolean;
   readonly header: ReactNode;
   /** A message the list lands on once it loads; `null` keeps where it opens. */
@@ -546,7 +546,7 @@ function BotChatTranscriptBody(props: {
   readonly title: string;
   readonly instanceId: string;
   readonly surface: BotTranscriptSurface | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly header: ReactNode;
   readonly landOn: BotTranscriptLanding | null;
   readonly flow: BotTranscriptFlow | null;

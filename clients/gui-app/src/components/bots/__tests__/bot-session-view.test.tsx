@@ -108,8 +108,8 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { BotTranscriptLanding } from "@/components/bots/bot-chat-transcript";
 import {
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMemberResolver,
+  UNRESOLVED_MEMBERS,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useTileFindStore } from "@/stores/tile-find";
@@ -340,7 +340,7 @@ function mountSession(input: {
   readonly threadId: string | null;
   readonly landOn: BotTranscriptLanding | null;
   readonly threads: ReadonlyArray<BotThreadSummary>;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
 }): MountedSession {
   const tree = (botTitle: string): ReactNode => (
     <StrictMode>
@@ -380,7 +380,7 @@ function mountTrunk(landOn: BotTranscriptLanding | null): void {
     threadId: null,
     landOn,
     threads: [],
-    resolveMember: UNRESOLVED_BOT_MEMBERS,
+    resolveMember: UNRESOLVED_MEMBERS,
   });
 }
 
@@ -843,7 +843,7 @@ describe("a thread's session, read whole", () => {
       threadId: THREAD_ID,
       landOn: null,
       threads: [postThread()],
-      resolveMember: UNRESOLVED_BOT_MEMBERS,
+      resolveMember: UNRESOLVED_MEMBERS,
     });
     await settleLegendList();
 
@@ -869,7 +869,7 @@ describe("a send stamped with the post it wrote", () => {
   const ASK_REQUEST_ID = "req-ask";
   const REPLY_POST_ID = "reply-stamped";
   const TEAMMATE_ID = "teammate-1";
-  const TEAMMATE: BotMemberResolver = (userId) =>
+  const TEAMMATE: MemberResolver = (userId) =>
     userId === TEAMMATE_ID ? { displayName: "Dana", avatarUrl: null } : null;
   const ASK_RECEIPT: BotSendReceipt = {
     conversationId: CHANNEL_ID,
@@ -918,7 +918,7 @@ describe("a send stamped with the post it wrote", () => {
    */
   function mountStampedAsk(
     settlements: ReadonlyArray<BotQuestionSettlement | null>,
-    resolveMember: BotMemberResolver,
+    resolveMember: MemberResolver,
   ): MountedSession {
     return mountAskStampedAs(settlements, resolveMember, (call) => ({
       ...call,
@@ -929,7 +929,7 @@ describe("a send stamped with the post it wrote", () => {
   /** `mountStampedAsk` with the question's block as `stamped` leaves it. */
   function mountAskStampedAs(
     settlements: ReadonlyArray<BotQuestionSettlement | null>,
-    resolveMember: BotMemberResolver,
+    resolveMember: MemberResolver,
     stamped: (call: ToolCallBlock) => ContentBlock,
   ): MountedSession {
     const channel = scriptedSession(CHANNEL_ID, [questionPost(settlements)]);
@@ -1207,7 +1207,7 @@ describe("a send stamped with the post it wrote", () => {
       threadId: THREAD_ID,
       landOn: null,
       threads: [postThread()],
-      resolveMember: UNRESOLVED_BOT_MEMBERS,
+      resolveMember: UNRESOLVED_MEMBERS,
     });
     await settleLegendList();
 
@@ -1307,7 +1307,7 @@ describe("a send posted in Slack", () => {
       threadId: THREAD_ID,
       landOn: null,
       threads: [postThread()],
-      resolveMember: UNRESOLVED_BOT_MEMBERS,
+      resolveMember: UNRESOLVED_MEMBERS,
     });
   }
 

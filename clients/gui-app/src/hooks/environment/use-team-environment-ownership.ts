@@ -8,7 +8,7 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
 import {
   authorizesCloudCapability,

@@ -140,7 +140,7 @@ import {
 } from "@/components/bots/__tests__/bot-feedback-draft-card-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/providers/theme-provider";
-import { UNRESOLVED_BOT_MEMBERS } from "@/lib/bots/bot-member-names";
+import { UNRESOLVED_MEMBERS } from "@/lib/bots/bot-member-names";
 
 const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const HOST_ID = "host-tab";
@@ -316,7 +316,7 @@ function mountSession(): void {
                   botTitle="Release Bot"
                   session={{ chatId: TRUNK_ID, threadId: null, landOn: null }}
                   threads={[]}
-                  resolveMember={UNRESOLVED_BOT_MEMBERS}
+                  resolveMember={UNRESOLVED_MEMBERS}
                   onClose={opened.close}
                   onOpenChannel={opened.channel}
                   onOpenThread={opened.thread}

@@ -11,10 +11,10 @@ import type {
 } from "@traycer/protocol/host/environment/contracts";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
 import {
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMember,
-  type BotMemberResolver,
-} from "@/lib/bots/bot-member-names";
+  UNRESOLVED_MEMBERS,
+  type DirectoryMember,
+  type MemberResolver,
+} from "@/lib/identity/member-directory";
 
 const FIRST_PAGE: ReadonlyArray<string | null> = [null];
 
@@ -54,7 +54,7 @@ type Requested = {
 export function useEnvironmentMembers(
   environmentId: string | null,
   enabled: boolean,
-): BotMemberResolver {
+): MemberResolver {
   return useEnvironmentMemberDirectory(environmentId, enabled).resolve;
 }
 
@@ -64,7 +64,7 @@ export function useEnvironmentMembers(
  * every page asked for has answered, and while the gate is shut.
  */
 interface EnvironmentMemberDirectory {
-  readonly resolve: BotMemberResolver;
+  readonly resolve: MemberResolver;
   readonly members: ReadonlyArray<EnvironmentMember> | null;
 }
 
@@ -84,7 +84,7 @@ export function useEnvironmentMemberDirectory(
 export function useLoadedEnvironmentMembers(
   environmentId: string | null,
   readable: boolean,
-): BotMemberResolver {
+): MemberResolver {
   return useMemberPages(environmentId, false, readable).resolve;
 }
 
@@ -141,8 +141,8 @@ function useMemberPages(
   return useMemo((): EnvironmentMemberDirectory => {
     // A closed gate names nobody, whatever was answered before: the gate,
     // not the cache, decides.
-    if (!readable) return { resolve: UNRESOLVED_BOT_MEMBERS, members: null };
-    const byUserId = new Map<string, BotMember>();
+    if (!readable) return { resolve: UNRESOLVED_MEMBERS, members: null };
+    const byUserId = new Map<string, DirectoryMember>();
     const members: EnvironmentMember[] = [];
     for (const page of pages) {
       for (const member of page?.members ?? []) {
@@ -160,7 +160,7 @@ function useMemberPages(
     return {
       resolve:
         byUserId.size === 0
-          ? UNRESOLVED_BOT_MEMBERS
+          ? UNRESOLVED_MEMBERS
           : (userId) => byUserId.get(userId) ?? null,
       members: complete ? members : null,
     };

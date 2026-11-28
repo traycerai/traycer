@@ -13,12 +13,12 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
 import type { EnvironmentMembersResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { useEnvironmentMembersPages } from "@/hooks/environment/use-environment-members-list";
 import {
   useEnvironmentMembers,
   useLoadedEnvironmentMembers,
-} from "@/hooks/bots/use-environment-members-query";
+} from "@/hooks/environment/use-environment-members-query";
 import {
   mountTeamPage,
   poolSource,
@@ -100,10 +100,7 @@ interface Roster {
   refused: boolean;
 }
 
-type ObserveMembers = (
-  environmentId: string,
-  gate: boolean,
-) => BotMemberResolver;
+type ObserveMembers = (environmentId: string, gate: boolean) => MemberResolver;
 
 function mountMembers(
   roster: Roster,
@@ -129,7 +126,7 @@ function mountLoadedMembers(
 }
 
 interface MountedMembers {
-  readonly resolver: () => BotMemberResolver;
+  readonly resolver: () => MemberResolver;
   readonly cursorsAsked: () => ReadonlyArray<string | null>;
   /** Re-renders the hook with another capability gate. */
   readonly setEnabled: (next: boolean) => void;

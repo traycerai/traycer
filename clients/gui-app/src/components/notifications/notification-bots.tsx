@@ -5,13 +5,14 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { BotAvatar, PersonAvatar } from "@/components/bots/bot-avatars";
+import { BotAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import {
   BotIdentityContext,
   type BotIdentity,
 } from "@/components/bots/bot-identity-context";
 import { useBotListQuery } from "@/hooks/bots/use-bot-list-query";
-import { useLoadedEnvironmentMembers } from "@/hooks/bots/use-environment-members-query";
+import { useLoadedEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   PersonMembersContext,

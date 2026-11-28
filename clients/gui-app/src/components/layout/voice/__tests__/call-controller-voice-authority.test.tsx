@@ -201,7 +201,7 @@ vi.mock("@/hooks/bots/use-bot-conversation-list-query", () => ({
 vi.mock("@/hooks/bots/use-bot-list-query", () => ({
   useBotListQuery: () => ({ data: { bots: [BOT] } }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [{ environmentId: "env-1", label: "Personal" }] },
   }),

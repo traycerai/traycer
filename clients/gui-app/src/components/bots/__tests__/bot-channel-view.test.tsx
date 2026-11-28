@@ -159,7 +159,7 @@ vi.mock(
   () => botMentionHostClientMock,
 );
 vi.mock(
-  "@/hooks/bots/use-environment-host-lists-query",
+  "@/hooks/environment/use-environment-host-lists-query",
   () => emptyBotMentionHostListsMock,
 );
 
@@ -525,7 +525,7 @@ import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { useBotPaneWidthsStore } from "@/stores/bots/bot-pane-widths-store";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/bots/bot-member-names";
 import {
   textOf,
   typeInto,
@@ -545,7 +545,7 @@ function saidBy(
   return { hostId, epoch, kinds };
 }
 
-const resolveMember: BotMemberResolver = (userId) =>
+const resolveMember: MemberResolver = (userId) =>
   userId === "user-teammate"
     ? { displayName: "Tess Teammate", avatarUrl: null }
     : null;

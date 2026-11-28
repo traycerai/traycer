@@ -19,7 +19,7 @@ import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabil
 import {
   botMemberAvatarUrl,
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { sendQuestionStates } from "@/lib/bots/bot-send-tool";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -119,7 +119,7 @@ export function BotSessionView(props: {
   readonly session: BotOpenSession;
   /** The bot's threads, as listed: a thread's session names its post; `null` while the list is not read. */
   readonly threads: ReadonlyArray<BotThreadSummary> | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   /** Back to the view the session was opened from. */
   readonly onClose: () => void;
   /** Shows the channel, on `messageId` where one is named. */

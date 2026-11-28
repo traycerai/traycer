@@ -125,10 +125,10 @@ import {
   type BotTranscriptSurface,
 } from "@/components/bots/bot-chat-transcript";
 import {
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMemberResolver,
+  UNRESOLVED_MEMBERS,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { memberPost } from "@/components/bots/__tests__/bot-turn-test-support";
@@ -260,7 +260,7 @@ function createTranscriptStore(
 }
 
 /** The member directory a mounted transcript reads; none by default. */
-let members: BotMemberResolver = UNRESOLVED_BOT_MEMBERS;
+let members: MemberResolver = UNRESOLVED_MEMBERS;
 
 function mountTranscript(
   messages: ReadonlyArray<Message>,
@@ -297,7 +297,7 @@ function scrollStub(): HTMLElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  members = UNRESOLVED_BOT_MEMBERS;
+  members = UNRESOLVED_MEMBERS;
   mocks.locateAnswer = { status: "waiting" };
 });
 

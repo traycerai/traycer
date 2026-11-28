@@ -81,7 +81,7 @@ import {
 } from "@/components/chat/chat-bot-presentation-context";
 import {
   botMemberAvatarUrl,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { threadOriginRow, type ThreadOriginRow } from "@/lib/bots/reply-row";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -212,7 +212,7 @@ export function BotThreadPanel(props: {
   readonly tasks: ReadonlyArray<BotTaskEntry>;
   /** The viewer's own name for their posts, as the channel shows them. */
   readonly anchorSenderLabel: (senderUserId: string | null) => string;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly onClose: () => void;
   readonly onEditPost: (edit: BotComposerEdit) => void;
   /** Opens a turn of the bot: its session, in place of the channel. */
@@ -346,7 +346,7 @@ type ThreadPanelBodyProps = {
   readonly sent: BotSentPost | null;
   readonly thread: BotThreadPanelThread;
   readonly anchorSenderLabel: (senderUserId: string | null) => string;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
   readonly onEditPost: (edit: BotComposerEdit) => void;
   readonly onOpenTurn: BotTurnOpen;
   readonly landOn: BotTranscriptLanding | null;

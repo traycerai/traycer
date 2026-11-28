@@ -12,7 +12,7 @@ import type {
 import { useBotMentionTargets } from "@/components/bots/use-bot-mention-targets";
 import {
   botMemberName,
-  type BotMemberResolver,
+  type MemberResolver,
 } from "@/lib/bots/bot-member-names";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -61,7 +61,7 @@ export function useBotMentionDirectory(input: {
   readonly tasks: ReadonlyArray<BotTaskEntry>;
   readonly environmentsRead: boolean;
   readonly environment: ListedEnvironment | null;
-  readonly resolveMember: BotMemberResolver;
+  readonly resolveMember: MemberResolver;
 }): BotMentionDirectory {
   const { environmentId, tasks, environmentsRead, environment, resolveMember } =
     input;

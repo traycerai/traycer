@@ -15,7 +15,7 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostsAdvertisingMethod } from "@/hooks/host/use-hosts-advertising-method";
 import { useBotCreateMutation } from "@/hooks/bots/use-bot-mutations";
-import type { HostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import type { HostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import { chooseBotCreateHost } from "@/lib/home-bots/bot-create-host";
 import { openBotChannel } from "@/lib/bots/open-bot-channel";
 import { settingsTabIntent } from "@/lib/tab-navigation/intents";

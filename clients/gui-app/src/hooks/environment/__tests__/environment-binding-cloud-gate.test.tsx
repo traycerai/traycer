@@ -22,14 +22,14 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
-import type { EnvironmentHostRead } from "@/hooks/bots/use-environment-host-read-query";
+import type { EnvironmentHostRead } from "@/hooks/environment/use-environment-host-read-query";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useTeamComputerClaim } from "@/hooks/auth/use-team-computers";
 import {
   hostEnvironmentBindingQueryKey,
   useHostEnvironmentBindings,
-} from "@/hooks/bots/use-host-environment-bindings-query";
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/host-access-test-support";

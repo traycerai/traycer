@@ -20,7 +20,7 @@ import { AutoJudgeUnattendedDenialSegment } from "./segments/auto-judge-unattend
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { SetupCardSegment } from "./segments/setup-card-segment";
 import { BotExchangeLineSegment } from "./segments/bot-exchange-line-segment";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";

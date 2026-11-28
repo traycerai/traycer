@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -210,7 +210,7 @@ const terminalDirectory = new Map<
   string,
   { readonly displayName: string; readonly avatarUrl: string | null }
 >();
-const terminalDirectoryResolver: BotMemberResolver = (userId) =>
+const terminalDirectoryResolver: MemberResolver = (userId) =>
   terminalDirectory.get(userId) ?? null;
 
 function encodeBase64(bytes: Uint8Array): string {
