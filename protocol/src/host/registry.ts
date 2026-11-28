@@ -334,6 +334,7 @@ import {
   agentActivitySubscribeV11,
   agentActivitySubscribeV12,
   agentActivitySubscribeV13,
+  agentActivitySubscribeV14,
 } from "@traycer/protocol/host/agent/activity";
 import {
   agentRolesClaimUpgradeV10ToV11,
@@ -16848,7 +16849,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // registered verbatim so a newer client bridges down to an older host.
   "agent.activity.subscribe": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: agentActivitySubscribeV10,
@@ -16861,6 +16862,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         3: {
           contract: agentActivitySubscribeV13,
+        },
+        4: {
+          contract: agentActivitySubscribeV14,
         },
       },
     },
