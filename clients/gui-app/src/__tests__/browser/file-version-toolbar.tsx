@@ -16,6 +16,10 @@ import {
   ImagePreview,
 } from "@/components/epic-canvas/image-preview/image-preview";
 import { FileArtifactVersionPicker } from "@/components/epic-canvas/renderers/file-artifact-version-picker";
+import {
+  FileArtifactActions,
+  FileArtifactHeader,
+} from "@/components/epic-canvas/renderers/file-artifact-viewer";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { FileArtifactVersionState } from "@/hooks/epic/use-epic-file-artifact-version";
@@ -24,12 +28,12 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * A FILE ARTIFACT'S TWO PREVIEW TOOLBARS IN PHONE-WIDTH TILES.
+ * A FILE ARTIFACT'S THREE BARS IN NARROW TILES.
  *
- * The real `ImagePreview` and `DocumentPreviewToolbar`, each holding the real
- * file version picker on an older version, beside the Download and Share
- * buttons a phone's shell gets. `FileArtifactViewer` itself needs a whole host
- * runtime, so the row around its actions is repeated here as it writes it.
+ * The real `ImagePreview` and `DocumentPreviewToolbar` at a phone's width, and
+ * the file viewer's own header a little wider. Each holds the viewer's actions
+ * row with the real file version picker on an older version, beside the
+ * Download and Share buttons a phone's shell gets.
  */
 const PINNED: FileArtifactVersion = {
   id: "c".repeat(64),
@@ -73,7 +77,7 @@ function FileActions(): ReactElement {
     hasNewer: false,
   };
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+    <FileArtifactActions>
       <FileArtifactVersionPicker version={version} />
       <Button variant="outline" size="sm">
         Download
@@ -81,7 +85,7 @@ function FileActions(): ReactElement {
       <Button variant="outline" size="sm">
         Share
       </Button>
-    </div>
+    </FileArtifactActions>
   );
 }
 
@@ -89,16 +93,17 @@ const IMAGE_URL = `data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="#3b5b92"/></svg>',
 )}`;
 
-/** A phone-width tile: the width is what the spec is about. */
+/** A narrow tile: its width is what the spec is about. */
 function Tile(props: {
   readonly name: string;
+  readonly width: number;
   readonly children: ReactNode;
 }): ReactElement {
   return (
     <section
       aria-label={props.name}
       className="flex h-64 flex-col overflow-hidden border"
-      style={{ width: 360 }}
+      style={{ width: props.width }}
     >
       {props.children}
     </section>
@@ -112,7 +117,7 @@ export function Fixture(): ReactElement {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <div className="flex flex-col gap-4">
-          <Tile name="Image tile">
+          <Tile name="Image tile" width={360}>
             <ImagePreview
               status="ready"
               url={IMAGE_URL}
@@ -130,7 +135,7 @@ export function Fixture(): ReactElement {
               toolbarLabel="architecture-overview-final.svg"
             />
           </Tile>
-          <Tile name="Document tile">
+          <Tile name="Document tile" width={360}>
             <DocumentPreviewToolbar
               ariaLabel="PDF preview controls"
               fileName="quarterly-planning-report-final.pdf"
@@ -159,6 +164,12 @@ export function Fixture(): ReactElement {
               searchSupported
               searchOpen={false}
               onToggleSearch={noop}
+            />
+          </Tile>
+          <Tile name="Header tile" width={480}>
+            <FileArtifactHeader
+              name="recording-of-the-quarterly-planning-review-final-cut.mp4"
+              actions={<FileActions />}
             />
           </Tile>
         </div>
