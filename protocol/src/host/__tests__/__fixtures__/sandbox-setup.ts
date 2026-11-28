@@ -99,7 +99,7 @@ export const sandboxSetupRunningCard = {
   },
 } satisfies SandboxSetupTaskCard;
 
-export const sandboxSetupTaskCards: Record<string, SandboxSetupTaskCard> = {
+export const sandboxSetupTaskCards = {
   offer: { kind: "offer", repository: sandboxSetupRepository },
   running: sandboxSetupRunningCard,
   ready: {
@@ -126,7 +126,7 @@ export const sandboxSetupTaskCards: Record<string, SandboxSetupTaskCard> = {
     setupChat: sandboxSetupChat,
     versionId: sandboxSetupVersionId,
   },
-};
+} satisfies Record<string, SandboxSetupTaskCard>;
 
 export const sandboxSetupToolSwitch: SandboxSetupToolSwitch = {
   switchId: "switch-1",
@@ -253,6 +253,41 @@ export const sandboxSetupPanel: SandboxSetupPanel = {
 export const sandboxSetupHiddenPanel: SandboxSetupPanel = {
   ...sandboxSetupPanel,
   card: null,
+};
+
+export const sandboxSetupScriptChangePanels = {
+  exactVersion: {
+    ...sandboxSetupPanel,
+    card: sandboxSetupTaskCards.ready,
+    scriptChange: {
+      versionId: sandboxSetupVersionId,
+      patch: [
+        "--- a/.sandbox/setup.sh",
+        "+++ b/.sandbox/setup.sh",
+        "@@ -1 +1 @@",
+        "-npm ci",
+        "+npm ci && npm test",
+      ].join("\n"),
+    },
+  } satisfies SandboxSetupPanel,
+  firstSetupAdditions: {
+    ...sandboxSetupPanel,
+    card: sandboxSetupTaskCards.ready,
+    scriptChange: {
+      versionId: sandboxSetupVersionId,
+      patch: [
+        "--- /dev/null",
+        "+++ b/.sandbox/setup.sh",
+        "@@ -0,0 +1,2 @@",
+        "+#!/bin/sh",
+        "+npm ci",
+      ].join("\n"),
+    },
+  } satisfies SandboxSetupPanel,
+  withoutScriptChange: {
+    ...sandboxSetupPanel,
+    card: sandboxSetupTaskCards.ready,
+  } satisfies SandboxSetupPanel,
 };
 
 const settingsStartRequest = (

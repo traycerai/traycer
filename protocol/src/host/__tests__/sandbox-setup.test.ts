@@ -18,6 +18,7 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   SANDBOX_SETUP_HANDOVER_BUILD_LOG_MAX_CHARS,
   SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS,
+  SANDBOX_SETUP_SCRIPT_PATCH_MAX_CHARS,
   sandboxSetupCurrentChatV10,
   sandboxSetupStartRequestSchema,
   sandboxSetupStartResponseSchema,
@@ -49,6 +50,7 @@ import {
   sandboxSetupOfferStartRequestSchemaPreOriginChat,
   sandboxSetupOriginChatFixtures,
   sandboxSetupReviewViews,
+  sandboxSetupScriptChangePanels,
 } from "./__fixtures__/sandbox-setup";
 
 describe("sandbox setup frames", () => {
@@ -171,6 +173,79 @@ describe("sandbox setup frames", () => {
         ],
       },
     });
+  });
+
+  it("parses creator script changes for the exact version, first setup additions, and absence", () => {
+    for (const panel of [
+      sandboxSetupScriptChangePanels.exactVersion,
+      sandboxSetupScriptChangePanels.firstSetupAdditions,
+      sandboxSetupScriptChangePanels.withoutScriptChange,
+    ]) {
+      expect(
+        sandboxSetupSubscribeServerFrameSchema.parse({
+          kind: "setup",
+          hasBinaryPayload: false,
+          state: panel,
+        }),
+      ).toEqual({ kind: "setup", hasBinaryPayload: false, state: panel });
+    }
+  });
+
+  it("accepts a complete rewrite patch between two 8 Mi-character scripts", () => {
+    const oldScript = `${"a".repeat(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS - 1)}\n`;
+    const newScript = `${"b".repeat(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS - 1)}\n`;
+    const patch = `--- a/.sandbox/setup.sh\n+++ b/.sandbox/setup.sh\n@@ -1 +1 @@\n-${oldScript}+${newScript}`;
+    const parsed = sandboxSetupSubscribeServerFrameSchema.safeParse({
+      kind: "setup",
+      hasBinaryPayload: false,
+      state: {
+        ...sandboxSetupScriptChangePanels.exactVersion,
+        scriptChange: {
+          versionId: sandboxSetupVersionId,
+          patch,
+        },
+      },
+    });
+
+    expect(parsed.success).toBe(true);
+  });
+
+  it("rejects script patches above the wire ceiling and patches unrelated to the panel card", () => {
+    const validPanel = sandboxSetupScriptChangePanels.exactVersion;
+    const oversized = sandboxSetupSubscribeServerFrameSchema.safeParse({
+      kind: "setup",
+      hasBinaryPayload: false,
+      state: {
+        ...validPanel,
+        scriptChange: {
+          versionId: sandboxSetupVersionId,
+          patch: "x".repeat(SANDBOX_SETUP_SCRIPT_PATCH_MAX_CHARS + 1),
+        },
+      },
+    });
+    const mismatchedVersion = {
+      ...validPanel,
+      scriptChange: {
+        ...validPanel.scriptChange,
+        versionId: sandboxSetupBaseVersionId,
+      },
+    };
+    const runningCard = {
+      ...validPanel,
+      card: sandboxSetupRunningCard,
+    };
+    const noCard = { ...validPanel, card: null };
+
+    expect(oversized.success).toBe(false);
+    for (const panel of [mismatchedVersion, runningCard, noCard]) {
+      expect(
+        sandboxSetupSubscribeServerFrameSchema.safeParse({
+          kind: "setup",
+          hasBinaryPayload: false,
+          state: panel,
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("covers approved and tool updates", () => {
