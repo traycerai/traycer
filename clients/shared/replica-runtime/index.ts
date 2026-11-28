@@ -162,6 +162,7 @@ export type {
   CommandId,
   CommandIdFactory,
   CommandOverlay,
+  AdoptedCommand,
   CommandQueue,
   CommandQueueOptions,
   CommandRecord,

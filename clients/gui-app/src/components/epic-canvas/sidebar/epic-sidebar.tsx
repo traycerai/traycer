@@ -198,6 +198,9 @@ import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import {
   ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
+import {
   useEpicCreateArtifact,
   useEpicDeleteArtifactInBatch,
 } from "@/hooks/epic/use-epic-node-mutations";
@@ -1702,25 +1705,24 @@ function SidebarBulkDeleteController(props: {
             .flatMap((target, index) => {
               const result = results[index];
               const rowCount = selectedRows.get(target.id) ?? 1;
-              if (
-                result.status === "rejected" &&
-                result.reason instanceof ExpiredEpicWriteOutcomeError
-              ) {
-                unknownRows += rowCount;
-                return [];
+              let error: OwnerHostBatchWriteOutcome["error"] = null;
+              if (result.status === "rejected") {
+                const reason: unknown = result.reason;
+                if (reason instanceof ExpiredEpicWriteOutcomeError) {
+                  unknownRows += rowCount;
+                  return [];
+                }
+                error =
+                  reason instanceof PoolReplacementAbandonedWriteError
+                    ? reason
+                    : toHostRpcError(reason, sidebarDeleteMethod(target.kind));
               }
               const isArtifact = target.kind === "artifact";
               const outcome: OwnerHostBatchWriteOutcome = {
                 kind: isArtifact ? "artifact" : "agent",
                 hostId: isArtifact ? sessionHostId : agentHostId(target),
                 selectedRows: rowCount,
-                error:
-                  result.status === "rejected"
-                    ? toHostRpcError(
-                        result.reason,
-                        sidebarDeleteMethod(target.kind),
-                      )
-                    : null,
+                error,
               };
               return [{ position: selectionPosition(index), outcome }];
             })

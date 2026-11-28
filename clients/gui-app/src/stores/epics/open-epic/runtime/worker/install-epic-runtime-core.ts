@@ -156,6 +156,8 @@ export function epicRuntimeCorePortSourceOf(
       runtime.isLatestRenameStamp(nodeId, requestId),
     enqueueWriteCommand: (intent) =>
       runtime.enqueueWriteCommand(intent)?.commandId ?? null,
+    adoptReplacementWrites: (request) =>
+      runtime.adoptReplacementWrites(request),
     readWriteCommandIntent: (intent) => readWriteCommandIntent(intent),
     applyChatRecords: (records, issuedAtSeq) =>
       runtime.applyChatRecords(records, issuedAtSeq),

@@ -44,6 +44,7 @@ import type {
   TerminalAgentsSlice,
 } from "../types";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
+import type { EpicWriteAdoptionBaseline } from "./epic-write-adoption-baseline";
 import {
   EMPTY_ARTIFACT_ROOM_DIRTY,
   EMPTY_ARTIFACT_ROOMS_SLICE,
@@ -52,6 +53,12 @@ import {
   EMPTY_PROJECTED_SLICES,
   EMPTY_TERMINAL_AGENTS_SLICE,
 } from "../types";
+
+export interface PoolReplacementWriteEvidence {
+  readonly commandId: string;
+  readonly dispatch: "not-sent" | "sent-or-possibly-sent";
+  readonly baseline: EpicWriteAdoptionBaseline | null;
+}
 
 export interface SnapshotFetchError {
   readonly code: FatalErrorDetails["code"];
@@ -473,6 +480,9 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
   readonly poolTaskStatus: "status-ready" | "failed" | "replace" | null;
+  readonly poolReplacementWriteEvidence:
+    | readonly PoolReplacementWriteEvidence[]
+    | null;
   /**
    * Every content-addressed attachment hash the root replica currently holds.
    *

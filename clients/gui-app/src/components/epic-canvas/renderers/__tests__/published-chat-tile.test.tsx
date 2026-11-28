@@ -19,10 +19,8 @@ import {
   vi,
 } from "vitest";
 import type { ComponentProps, ReactNode } from "react";
-import {
-  readCloudChat,
-  type CloudChatRead,
-} from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
+import type { CloudChatRead } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
+import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { InMemoryChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cache";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
@@ -1717,7 +1715,7 @@ async function readyState(
     ...DEFAULT_PUBLISH,
     cohorts,
   });
-  const read = await readCloudChat({
+  const read = await cloudChatReader.readCloudChat({
     identity: IDENTITY,
     port: recordingPort(servingBehaviour(published)),
     cache: new InMemoryChatPartCache(),
@@ -3868,7 +3866,13 @@ describe("TabGroupView with the live and published chat renderers", () => {
   });
 
   it("reports the refused pool close before applying status, then keeps the readable copy without a duplicate row", async () => {
+    const read = vi.spyOn(cloudChatReader, "readCloudChat");
+    onTestFinished(() => read.mockRestore());
     const pending = await startDeferredPoolCopyRead("deferred-readable-copy");
+    const readResult = read.mock.results.at(0);
+    if (readResult?.type !== "return") {
+      throw new Error("expected the published copy read to start");
+    }
     const fatalReason = pending.poolHandle.store.getState().fatalClose?.reason;
     if (fatalReason === undefined) {
       throw new Error("expected the pool incompatibility reason");
@@ -3894,8 +3898,12 @@ describe("TabGroupView with the live and published chat renderers", () => {
     const fixture = cloudResolverFixture;
     if (fixture === null)
       throw new Error("expected the published chat fixture");
-    pending.deferred.resolve(servingBehaviour(fixture).resolve());
-    await waitFor(() => expect(cloudPartRequests.length).toBeGreaterThan(0));
+    // The fake list clock can advance before Web Crypto finishes the read.
+    await act(async () => {
+      pending.deferred.resolve(servingBehaviour(fixture).resolve());
+      await readResult.value;
+    });
+    expect(cloudPartRequests.length).toBeGreaterThan(0);
     expect(await screen.findByText("here is the change")).not.toBeNull();
     expect(cloudPartRequestsAtTimeout).toEqual([]);
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(

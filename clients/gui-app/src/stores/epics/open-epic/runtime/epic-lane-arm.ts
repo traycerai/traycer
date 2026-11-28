@@ -198,6 +198,8 @@ export interface EpicLaneArm {
   /** Close the sockets, keep the replicas - the retained-handle path. */
   closeTransport(): void;
   openTransport(): void;
+  /** Re-open only the records subscription under the current resume policy. */
+  reopenRecordsTransport(): void;
   /**
    * The epoch a body lane must attach under, or `null` before the first status
    * snapshot. Read from the STATUS adapter rather than from the records lane's
@@ -708,6 +710,12 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       if (statusAttached) statusAdapter.openTransport();
       if (stateAttached) stateAdapter.openTransport();
       bodies.openTransport();
+    },
+
+    reopenRecordsTransport(): void {
+      if (!stateAttached) return;
+      stateAdapter.closeTransport();
+      stateAdapter.openTransport();
     },
 
     bodies,

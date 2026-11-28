@@ -11,6 +11,9 @@ import {
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
+export const HOST_UNKNOWN_OUTCOME_NOTICE =
+  "No reply came back from the Traycer host, so this may or may not have gone through.";
+
 const localRefusalIds = new Set(["client-preflight", "client-unavailable"]);
 
 /** Whether a failed write was sent and can still have changed the addressed peer. */

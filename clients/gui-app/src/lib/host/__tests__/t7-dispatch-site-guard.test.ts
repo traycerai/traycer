@@ -523,7 +523,7 @@ const methodCensus: readonly (readonly [
 ])[] = [
   [
     "src/stores/epics/open-epic/runtime/epic-write-command-dispatch.ts",
-    "Task session queue",
+    "Task session queue, including carried writes",
     {
       "epic.renameArtifact": 1,
       "epic.deleteArtifact": 1,
@@ -540,6 +540,27 @@ const methodCensus: readonly (readonly [
       "epic.batchUpdateRoles": 1,
       "epic.revokeCollaborator": 1,
     },
+  ],
+  [
+    "src/stores/epics/open-epic/store.ts",
+    "Private replacement preparation and activation",
+    {},
+    [
+      '"command/adopt-replacement",\n                { phase: "prepare", commands: prefix }',
+      '"command/adopt-replacement",\n                    { phase }',
+    ],
+  ],
+  [
+    "src/stores/epics/open-epic/runtime/epic-replica-runtime.ts",
+    "One worker sender for fresh and carried commands",
+    {},
+    ["await writeCommandSender.send("],
+  ],
+  [
+    "src/lib/registries/epic-session-handle-factory.ts",
+    "One main-thread dispatch for worker commands",
+    {},
+    ["await dispatchEpicWriteCommand("],
   ],
   [
     "src/hooks/epic/use-epic-node-mutations.ts",

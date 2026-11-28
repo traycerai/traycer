@@ -126,6 +126,185 @@ async function settleQueueMicrotasks(): Promise<void> {
 }
 
 describe("createCommandQueue", () => {
+  it("stages an adopted FIFO prefix until activation and keeps new writes behind it", async () => {
+    const resolvers: Array<(resolution: CommandResolution) => void> = [];
+    const sent: CommandRecord<Intent>[] = [];
+    const onEnqueued = vi.fn(() => true);
+    const publishedIds: { current: readonly string[] | null } = {
+      current: null,
+    };
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      onEnqueued,
+      send: (command) => {
+        sent.push(command);
+        return new Promise((resolve) => resolvers.push(resolve));
+      },
+    });
+    queue.subscribe(() => {
+      publishedIds.current = queue.list().map((command) => command.commandId);
+    });
+    const prefix = [
+      {
+        commandId: "carried-1",
+        intent: { value: "carried first" },
+        issuedAtMs: 40,
+        attempts: 2,
+        expectedEntityVersion: 3,
+      },
+      {
+        commandId: "carried-2",
+        intent: { value: "carried second" },
+        issuedAtMs: 41,
+        attempts: 4,
+        expectedEntityVersion: null,
+      },
+    ];
+
+    expect(queue.adoptQueuedPrefix(prefix)).toBe(true);
+    expect(queue.list()).toEqual(
+      prefix.map((command) => ({
+        ...command,
+        state: "pending",
+        delivery: "queued",
+        resolution: null,
+      })),
+    );
+    expect(publishedIds.current).toEqual(["carried-1", "carried-2"]);
+    expect(onEnqueued).not.toHaveBeenCalled();
+
+    queue.retryPending();
+    const later = queue.enqueue({
+      intent: { value: "new write" },
+      expectedEntityVersion: null,
+    });
+    if (later === null) throw new Error("expected the new write");
+    await settleQueueMicrotasks();
+
+    expect(sent).toEqual([]);
+    expect(queue.list().map((command) => command.commandId)).toEqual([
+      "carried-1",
+      "carried-2",
+      later.commandId,
+    ]);
+    expect(onEnqueued).toHaveBeenCalledTimes(1);
+    expect(onEnqueued).toHaveBeenCalledWith(later);
+
+    queue.activateAdoptedPrefix();
+    expect(sent.map((command) => command.commandId)).toEqual(["carried-1"]);
+    expect(sent[0]).toMatchObject({
+      commandId: "carried-1",
+      intent: { value: "carried first" },
+      issuedAtMs: 40,
+      attempts: 3,
+      expectedEntityVersion: 3,
+    });
+
+    resolvers.shift()?.(committed("host-1"));
+    await settleQueueMicrotasks();
+    expect(sent.map((command) => command.commandId)).toEqual([
+      "carried-1",
+      "carried-2",
+    ]);
+    expect(sent[1]).toMatchObject({
+      commandId: "carried-2",
+      intent: { value: "carried second" },
+      issuedAtMs: 41,
+      attempts: 5,
+      expectedEntityVersion: null,
+    });
+
+    resolvers.shift()?.(committed("host-1"));
+    await settleQueueMicrotasks();
+    expect(sent.map((command) => command.commandId)).toEqual([
+      "carried-1",
+      "carried-2",
+      later.commandId,
+    ]);
+    resolvers.shift()?.(committed("host-1"));
+    await settleQueueMicrotasks();
+    expect(queue.pending()).toEqual([]);
+  });
+
+  it("accepts only one nonempty duplicate-free prefix on an empty queue", async () => {
+    const command = {
+      commandId: "carried-1",
+      intent: { value: "carried" },
+      issuedAtMs: 40,
+      attempts: 1,
+      expectedEntityVersion: null,
+    };
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: async () => committed("host-1"),
+    });
+
+    expect(queue.adoptQueuedPrefix([])).toBe(false);
+    expect(queue.adoptQueuedPrefix([command, command])).toBe(false);
+    expect(queue.list()).toEqual([]);
+    expect(queue.adoptQueuedPrefix([command])).toBe(true);
+    expect(queue.adoptQueuedPrefix([command])).toBe(false);
+
+    const occupiedQueue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: async () => committed("host-1"),
+    });
+    const existing = occupiedQueue.enqueue({
+      intent: { value: "already queued" },
+      expectedEntityVersion: null,
+    });
+    if (existing === null) throw new Error("expected the existing write");
+    expect(occupiedQueue.adoptQueuedPrefix([command])).toBe(false);
+    expect(occupiedQueue.list().map((record) => record.commandId)).toEqual([
+      existing.commandId,
+    ]);
+    await settleQueueMicrotasks();
+  });
+
+  it("keeps an adopted ID reserved after its terminal record is dismissed", async () => {
+    let sends = 0;
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: async () => {
+        sends += 1;
+        return committed("host-1");
+      },
+    });
+    const adopted = {
+      commandId: "command-1",
+      intent: { value: "carried" },
+      issuedAtMs: 40,
+      attempts: 0,
+      expectedEntityVersion: null,
+    };
+
+    expect(queue.adoptQueuedPrefix([adopted])).toBe(true);
+    queue.activateAdoptedPrefix();
+    await settleQueueMicrotasks();
+    expect(queue.list()[0]?.state).toBe("committed");
+    queue.discard(adopted.commandId);
+    expect(
+      queue.adoptQueuedPrefix([
+        {
+          commandId: "carried-again",
+          intent: { value: "second adoption" },
+          issuedAtMs: 41,
+          attempts: 0,
+          expectedEntityVersion: null,
+        },
+      ]),
+    ).toBe(false);
+
+    expect(
+      queue.enqueue({
+        intent: { value: "generated collision" },
+        expectedEntityVersion: null,
+      }),
+    ).toBeNull();
+    expect(queue.list()).toEqual([]);
+    expect(sends).toBe(1);
+  });
+
   it("sends accepted commands FIFO, waiting for the first result before the next", async () => {
     const resolvers: Array<(resolution: CommandResolution) => void> = [];
     const sent: string[] = [];

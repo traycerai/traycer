@@ -34,6 +34,7 @@ import {
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
+  type RuntimeWriteAdoptionRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyMaterialization,
@@ -183,6 +184,7 @@ export interface EpicRuntimeCorePorts {
   };
   /** The fire-and-forget commands, applied in arrival order. */
   readonly commands: {
+    adoptReplacement(request: RuntimeWriteAdoptionRequest): boolean;
     apply(command: RuntimeCommand): void;
     /** The queue mints the id and decides the refusal; both come back. */
     enqueueWrite(intent: unknown): EnqueuedWriteCommand;
@@ -421,6 +423,9 @@ export function createEpicRuntimeWorkerCore(
     applyRootUpdate(update, asLocalEdit) {
       if (!serving) return Promise.resolve(false);
       return ports.root.apply(update, asLocalEdit);
+    },
+    adoptReplacementWrites(request) {
+      return serving && ports.commands.adoptReplacement(request);
     },
     enqueueWriteCommand(intent) {
       // Refused while shutting down, for the same reason a demote is: the

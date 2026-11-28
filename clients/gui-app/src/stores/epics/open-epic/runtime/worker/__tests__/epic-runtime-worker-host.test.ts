@@ -89,6 +89,7 @@ function stubCore(
     applyMutation: (mutation) => Promise.resolve(inertMutationResult(mutation)),
     applyCommand: () => {},
     enqueueWriteCommand: () => Promise.resolve({ outcome: "refused" as const }),
+    adoptReplacementWrites: () => false,
     awaitAttachmentBytes: () => Promise.resolve(null),
     cancelAttachmentAwait: () => false,
     encodeRootState: () => Promise.resolve(new Uint8Array()),

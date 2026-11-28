@@ -36,6 +36,7 @@ import {
   type EpicMutationResult,
   type RuntimeCommand,
   type RuntimeWorkerCallResponse,
+  type RuntimeWriteAdoptionRequest,
   type MainToWorkerEvent,
   type RuntimeWorkerBootstrap,
   type RuntimeWorkerLogEntry,
@@ -151,6 +152,7 @@ export interface EpicRuntimeWorkerCore {
    * own state, which is why this is a call and not a push.
    */
   enqueueWriteCommand(intent: unknown): Promise<EnqueuedWriteCommand>;
+  adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   /**
    * Wait for attachment bytes. Settles `null` on cancel or teardown, never on
    * a timeout - "resolves when they land" is the contract.
@@ -475,6 +477,11 @@ export function startEpicRuntimeWorkerHost(
           : await core.applyRootUpdate(request.update, request.asLocalEdit);
       return { value: { applied }, transfer: NO_TRANSFER };
     },
+    "command/adopt-replacement": (request) =>
+      Promise.resolve({
+        value: { accepted: core?.adoptReplacementWrites(request) ?? false },
+        transfer: NO_TRANSFER,
+      }),
     "command/enqueue": async (request) => {
       // REFUSED without a core, never a minted id: an id handed back for a
       // command nothing queued is a caller waiting on a record that will never
