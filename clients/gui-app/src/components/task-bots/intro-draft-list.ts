@@ -199,13 +199,18 @@ function withDraftSections(
   return sections === category.sections ? category : { ...category, sections };
 }
 
-/** A section's environment position. Grouping keys sections `kind:environment[:shared]`. */
+/**
+ * A section's environment position. Grouping keys sections
+ * `kind:environment[:shared]`, and `kind:shared` for Shared with me, which
+ * stays after every environment.
+ */
 function sectionOrder(
   section: TaskListSection,
   kind: IntroDraftKind,
   environments: readonly TaskListEnvironmentOption[],
 ): number {
   const rest = section.key.slice(kind.length + 1);
+  if (rest === "shared") return environments.length;
   const environmentId = rest.endsWith(":shared")
     ? rest.slice(0, -":shared".length)
     : rest;

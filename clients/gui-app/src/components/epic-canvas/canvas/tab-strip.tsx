@@ -42,7 +42,7 @@ import {
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
-import { revealedChatIdOf } from "@/components/task-bots/task-panel/task-panel-reveal";
+import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -685,7 +685,7 @@ interface TabItemProps {
   readonly menuProps: Omit<
     TabStripContextMenuProps,
     | "canRename"
-    | "revealChatId"
+    | "revealRow"
     | "onCopyFilePath"
     | "onEditTitle"
     | "onOpenUsage"
@@ -1160,7 +1160,7 @@ function TabItemBody(
       <TabStripContextMenu
         {...menuProps}
         canRename={canRename}
-        revealChatId={revealedChatIdOf(tab)}
+        revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
         onEditTitle={rename.startEditing}
         onOpenUsage={onOpenUsage}
