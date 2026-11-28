@@ -90,7 +90,9 @@ async function main() {
   copyFileSync(join(cli, "dist-sea/traycer.exe"), join(output, "traycer.exe"));
   copyFileSync(resolve(liveFixture), join(output, "traycer-live.exe"));
   for (const script of [
+    "ARMED-PROOF.md",
     "Invoke-Proof.ps1",
+    "Invoke-HostedArmedProof.ps1",
     "Proof-Process.ps1",
     "Run-RestartCase.ps1",
     "Set-ProofTask.ps1",
