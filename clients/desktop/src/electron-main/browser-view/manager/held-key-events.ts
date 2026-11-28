@@ -237,6 +237,7 @@ const LOCATED_KEY_CODES = new Map<string, number>([
   ["NumpadSubtract", 0x6d],
   ["NumpadDecimal", 0x6e],
   ["NumpadDivide", 0x6f],
+  ["NumpadComma", 0xbc],
   ["Semicolon", 0xba],
   ["Equal", 0xbb],
   ["Comma", 0xbc],
@@ -249,6 +250,8 @@ const LOCATED_KEY_CODES = new Map<string, number>([
   ["BracketRight", 0xdd],
   ["Quote", 0xde],
   ["IntlBackslash", 0xe2],
+  ["IntlRo", 0xe2],
+  ["IntlYen", 0xdc],
 ]);
 
 /** The platform's own code for the physical key, as Chromium numbers it; null for none. */
@@ -347,6 +350,8 @@ const NATIVE_KEY_CODES = new Map<
   ["NumpadDecimal", [0x5b, 0x53, 0x41]],
   ["NumpadDivide", [0x6a, 0xe035, 0x4b]],
   ["NumpadEnter", [0x68, 0xe01c, 0x4c]],
+  ["NumpadEqual", [0x7d, 0x59, 0x51]],
+  ["NumpadComma", [0x81, 0x7e, 0x5f]],
   ["Space", [0x41, 0x39, 0x31]],
   ["Semicolon", [0x2f, 0x27, 0x29]],
   ["Equal", [0x15, 0x0d, 0x18]],
@@ -360,6 +365,8 @@ const NATIVE_KEY_CODES = new Map<
   ["BracketRight", [0x23, 0x1b, 0x1e]],
   ["Quote", [0x30, 0x28, 0x27]],
   ["IntlBackslash", [0x5e, 0x56, 0x0a]],
+  ["IntlRo", [0x61, 0x73, 0x5e]],
+  ["IntlYen", [0x84, 0x7d, 0x5d]],
   ["Enter", [0x24, 0x1c, 0x24]],
   ["Tab", [0x17, 0x0f, 0x30]],
   ["Backspace", [0x16, 0x0e, 0x33]],

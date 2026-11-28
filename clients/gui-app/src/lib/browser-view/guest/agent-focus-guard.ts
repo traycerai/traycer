@@ -38,10 +38,16 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   let agentTiles = new Set<string>();
   /** Open brackets: bracket id to the tile its input is aimed at, or null for a take-back. */
   const brackets = new Map<string, string | null>();
-  /** Brackets held until an input-method composition ends. */
-  const held = new Set<string>();
-  /** Held brackets main closed before the page could open them. */
-  const closedUnopened = new Set<string>();
+  /**
+   * Brackets held until an input-method composition ends, each with what
+   * cancels its wait: main closing it first, or the guard stopping.
+   */
+  const held = new Map<string, AbortController>();
+  /**
+   * Tiles the person pressed into while an agent input there was in flight,
+   * until the move that press makes, or the person or app code puts focus on
+   * an element here.
+   */
   const personPressed = new Set<string>();
 
   const isAgentTile = (element: Element | null): boolean => {
@@ -277,11 +283,14 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     agentTiles = new Set(signal.agentRegistrationIds);
     // A composition the move interrupted would commit into the wrong field.
     if (composing) {
-      held.add(bracketId);
+      const cancel = new AbortController();
+      held.set(bracketId, cancel);
       tell({ kind: "bracketHeld", bracketId });
-      await compositionEnded();
+      await compositionEnded(cancel.signal);
       held.delete(bracketId);
-      if (closedUnopened.delete(bracketId)) return;
+      // Closed before it opened, or the guard stopped: a guard started after
+      // this one does not own the bracket.
+      if (cancel.signal.aborted) return;
     }
     brackets.set(bracketId, signal.registrationId);
     tell({ kind: "bracketOpened", bracketId });
@@ -290,7 +299,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     const registrationId = brackets.get(bracketId);
     if (registrationId === undefined) {
       // Not held here either: its begin went to the page this one replaced.
-      if (held.has(bracketId)) closedUnopened.add(bracketId);
+      held.get(bracketId)?.abort();
       return;
     }
     brackets.delete(bracketId);
@@ -324,6 +333,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     const target = event.target;
     if (event.type === "focusin" && target instanceof Element) {
       if (!lostFocus(target) && isFocusable(target)) setIntent(target);
+      // The person or app code put focus here since: a press into a tile has
+      // made its move.
+      if (byPersonOrApp(event) && browserGuestRegistrationOf(target) === null) {
+        personPressed.clear();
+      }
       // App code's own call was seen where it was made.
       if (scriptDepth === 0 && byPersonOrApp(event)) ownFocus(target);
       return;
@@ -453,6 +467,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   tell({ kind: "guardStarted" });
 
   return () => {
+    for (const cancel of held.values()) cancel.abort();
     tell({ kind: "guardStopped" });
     signals.dispose();
     for (const type of FOCUS_EVENT_TYPES) {
@@ -469,15 +484,15 @@ function isFocusable(element: Element | null): element is Focusable {
   return element instanceof HTMLElement || element instanceof SVGElement;
 }
 
-function compositionEnded(): Promise<void> {
+/** Settled when the composition ends, or the wait is cancelled first. */
+function compositionEnded(cancelled: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    document.addEventListener(
-      "compositionend",
-      () => {
-        resolve();
-      },
-      { once: true, capture: true },
-    );
+    const ended = (): void => {
+      document.removeEventListener("compositionend", ended, true);
+      resolve();
+    };
+    document.addEventListener("compositionend", ended, true);
+    cancelled.addEventListener("abort", ended, { once: true });
   });
 }
 

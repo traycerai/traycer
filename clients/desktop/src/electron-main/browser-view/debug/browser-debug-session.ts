@@ -10,6 +10,7 @@ import type {
 } from "../browser-view-port";
 import { describeLogError, log } from "../../app/logger";
 import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
@@ -65,8 +66,8 @@ export class BrowserDebugSession {
   private listening = false;
   private disposed = false;
   private attachmentGeneration = 0;
-  private attachmentEnd = Promise.withResolvers<void>();
-  private readonly sessionEnd = Promise.withResolvers<void>();
+  private attachmentEnd = new AbortController();
+  private readonly sessionEnd = new AbortController();
 
   constructor(options: BrowserDebugSessionOptions) {
     this.webContents = options.webContents;
@@ -91,7 +92,7 @@ export class BrowserDebugSession {
         this.sendCommand(method, params, sessionId),
       raceWithSessionEnd: <T>(work: Promise<T>, message: string) =>
         this.raceWithDebugSessionEnd(work, message),
-      attachmentEnded: () => this.attachmentEnd.promise,
+      attachmentEnd: () => this.attachmentEnd.signal,
       interceptFileChooser: () => this.interceptsFileChooser(),
     });
   }
@@ -144,13 +145,16 @@ export class BrowserDebugSession {
    * `interceptFileChooser`. Called on every edge of the tab's on-screen
    * reading; a no-op while nothing is attached, because the enable batch
    * applies the current reading whenever the debugger comes up, and a tab with
-   * no debugger has nobody who could click a file input off screen.
+   * no debugger has nobody who could click a file input off screen. The root
+   * follows on any live attachment: one a bare lease kept after a failed
+   * enable may hold what that batch set.
    */
   syncFileChooserInterception(): void {
-    if (!this.isReady()) return;
+    if (!this.isAttached()) return;
     void this.fileChooser.sync();
-    // Per target: an out-of-process iframe's session needs its own.
-    this.frameRoutes.syncFileChooserInterception();
+    // Per target: an out-of-process iframe's session needs its own, and
+    // exists only once the domains are up.
+    if (this.isReady()) this.frameRoutes.syncFileChooserInterception();
   }
 
   onBindingCalled(
@@ -195,13 +199,15 @@ export class BrowserDebugSession {
       this.frameRoutes.requireCurrentTargetRoute(route, false);
       const result = await dispatchCuratedCdp(
         (method, params) =>
-          around(() =>
-            this.webContents.debugger.sendCommand(
+          around(async () => {
+            // `around` may wait first, and the route can change meanwhile.
+            this.frameRoutes.requireCurrentTargetRoute(route, false);
+            return this.webContents.debugger.sendCommand(
               method,
               params,
               route.sessionId ?? undefined,
-            ),
-          ),
+            );
+          }),
         command,
       );
       if (result.ok && result.kind === "cdpGetFrameTree") {
@@ -362,6 +368,18 @@ export class BrowserDebugSession {
         this.enablePromise = null;
         this.enabled = false;
         this.frameRoutes.clear();
+        log.warn("[browser-view] debugger domain enable failed", {
+          error: describeLogError(err),
+        });
+        // A bare lease keeps the attachment and its detach listener; the next
+        // full lease's `ready` enables again.
+        if (
+          this.bareLeases > 0 &&
+          !this.disposed &&
+          browserDebugger.isAttached()
+        ) {
+          throw err;
+        }
         // Listeners off first, the order `detachIfUnleased` and `dispose` use:
         // the detach below is ours, and the detach listener exists to report
         // the ones we did not ask for.
@@ -376,9 +394,6 @@ export class BrowserDebugSession {
           }
         }
         this.attachedBySession = false;
-        log.warn("[browser-view] debugger domain enable failed", {
-          error: describeLogError(err),
-        });
         throw err;
       });
     this.enablePromise = enablePromise;
@@ -391,7 +406,7 @@ export class BrowserDebugSession {
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
     this.stopListening();
-    this.sessionEnd.resolve();
+    this.sessionEnd.abort();
     this.frameRoutes.rejectPending("Browser debug session was disposed");
     this.frameRoutes.clear();
     if (
@@ -399,7 +414,7 @@ export class BrowserDebugSession {
       browserDebugger === null ||
       !browserDebugger.isAttached()
     ) {
-      this.attachmentEnd.resolve();
+      this.attachmentEnd.abort();
     }
     if (
       this.attachedBySession &&
@@ -500,8 +515,8 @@ export class BrowserDebugSession {
 
   private resetDetachedState(): void {
     this.frameRoutes.rejectPending("Browser debugger detached while enabling");
-    this.attachmentEnd.resolve();
-    this.attachmentEnd = Promise.withResolvers<void>();
+    this.attachmentEnd.abort();
+    this.attachmentEnd = new AbortController();
     this.enabled = false;
     this.enablePromise = null;
     this.attachedBySession = false;
@@ -513,24 +528,18 @@ export class BrowserDebugSession {
     work: Promise<T>,
     message: string,
   ): Promise<T> {
-    return Promise.race([
+    return untilEnded(
       this.raceWithAttachmentEnd(work, message),
-      this.sessionEnd.promise.then(() => {
-        throw new Error(message);
-      }),
-    ]);
+      this.sessionEnd.signal,
+      message,
+    );
   }
 
   private raceWithAttachmentEnd<T>(
     work: Promise<T>,
     message: string,
   ): Promise<T> {
-    return Promise.race([
-      work,
-      this.attachmentEnd.promise.then(() => {
-        throw new Error(message);
-      }),
-    ]);
+    return untilEnded(work, this.attachmentEnd.signal, message);
   }
 
   private startListening(): void {
@@ -600,4 +609,19 @@ function readCdpEvent(args: readonly unknown[]): CdpEvent | null {
   const params = recordValue(args[2]) ?? {};
   const sessionId = typeof args[3] === "string" ? args[3] : undefined;
   return { method, params, sessionId };
+}
+
+/**
+ * `work`, or an error saying `message` once `ended` aborts first. `ended`
+ * outlives many commands, and keeps nothing for one once it settles.
+ */
+function untilEnded<T>(
+  work: Promise<T>,
+  ended: AbortSignal,
+  message: string,
+): Promise<T> {
+  return untilAborted(work, ended).catch((error: unknown) => {
+    if (ended.aborted && error === ended.reason) throw new Error(message);
+    throw error;
+  });
 }

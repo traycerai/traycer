@@ -275,39 +275,38 @@ export async function handleMeasureJsHeaps(
     debuggerApi.removeListener("message", onMessage);
     // The session outlives this measurement while the agent focus guard holds
     // it: the workers it attached and the session-wide auto-attach are undone
-    // however it ended. A failure here says nothing about the rows read.
+    // however it ended. Sent, not awaited: a renderer that stopped answering
+    // the measurement may not answer these either, and neither the hold nor
+    // the next measurement waits on them. A failure says nothing about the
+    // rows read.
     if (debuggerApi.isAttached()) {
-      await undoWorkerAttach(debuggerApi, attachedWorkers);
+      undoWorkerAttach(debuggerApi, attachedWorkers);
     }
     hold.release();
     measuring.delete(debuggerApi);
   }
 }
 
-async function undoWorkerAttach(
+function undoWorkerAttach(
   debuggerApi: Electron.Debugger,
   attachedWorkers: ReadonlyMap<string, AttachedWorkerTarget>,
-): Promise<void> {
-  const undo = (
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<unknown> =>
-    debuggerApi.sendCommand(method, params).catch((err: unknown) => {
+): void {
+  const undo = (method: string, params: Record<string, unknown>): void => {
+    void debuggerApi.sendCommand(method, params).catch((err: unknown) => {
       log.debug("[diagnostics] worker attach cleanup failed", {
         method,
         error: describeLogError(err),
       });
     });
-  await Promise.all([
-    ...Array.from(attachedWorkers.keys(), (sessionId) =>
-      undo("Target.detachFromTarget", { sessionId }),
-    ),
-    undo("Target.setAutoAttach", {
-      autoAttach: false,
-      waitForDebuggerOnStart: false,
-      flatten: true,
-    }),
-  ]);
+  };
+  for (const sessionId of attachedWorkers.keys()) {
+    undo("Target.detachFromTarget", { sessionId });
+  }
+  undo("Target.setAutoAttach", {
+    autoAttach: false,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  });
 }
 
 async function measureIsolates(

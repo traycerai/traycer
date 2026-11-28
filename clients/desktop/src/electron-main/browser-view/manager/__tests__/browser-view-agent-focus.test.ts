@@ -570,6 +570,7 @@ class FocusHarness {
   attachment = 1;
   holdDeliveries = false;
   holdMouseAnswers = false;
+  refuseMouse = false;
   moveOnDelivery = true;
   failEvaluates = 0;
   tileFrame: FocusedFrame = TILE_FRAME;
@@ -773,6 +774,12 @@ class FocusHarness {
     ).length;
   }
 
+  mousePresses(page: PageName): number {
+    return this.buttonless(page).filter(
+      (params) => params.type === "mousePressed",
+    ).length;
+  }
+
   mouseTypes(page: PageName): string[] {
     return this.matching(page, "Input.dispatchMouseEvent").map((params) =>
       textField(params.type),
@@ -856,6 +863,7 @@ class FocusHarness {
       return Promise.resolve({});
     }
     if (method === "Input.dispatchMouseEvent") {
+      if (this.refuseMouse) return Promise.reject(new Error("mouse refused"));
       this.noteMouse(page, params);
       if (this.holdMouseAnswers) {
         return new Promise((resolve, reject) => {
@@ -975,6 +983,22 @@ interface QueuedHandOn {
   readonly h: FocusHarness;
   readonly pending: Promise<BrowserCdpResult>;
   readonly reclaimId: string;
+}
+
+async function queueStuckReclaim(): Promise<{
+  readonly h: FocusHarness;
+  readonly pending: Promise<BrowserCdpResult>;
+}> {
+  const h = new FocusHarness();
+  h.holdDeliveries = true;
+  h.holdMouseAnswers = true;
+  const pending = h.dispatch(PRESS);
+  await untilQueued(h, "app");
+  h.window.setFocusedFrame(null);
+  expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(true);
+  h.flush();
+  expect(h.reclaimCount()).toBe(1);
+  return { h, pending };
 }
 
 async function queueHandOn(): Promise<QueuedHandOn> {
@@ -1688,7 +1712,7 @@ describe("BrowserViewAgentFocus", () => {
       expect(h.reclaimCount()).toBe(1);
     });
     expect(h.signals.some((signal) => signal.kind === "end")).toBe(false);
-    h.window.emit("did-navigate");
+    emitAppFrameCommit(h, APP_FRAME.processId, APP_FRAME.routingId);
     await vi.waitFor(() => {
       expect(h.signals.some((signal) => signal.kind === "end")).toBe(true);
     });
@@ -1801,7 +1825,7 @@ describe("BrowserViewAgentFocus", () => {
     expect(
       replaced.focus.redirectStrayKey(replaced.entry, personKey("a", "KeyA")),
     ).toBe(true);
-    replaced.window.emit("did-navigate");
+    emitAppFrameCommit(replaced, APP_FRAME.processId, APP_FRAME.routingId);
     replaced.flush();
     replaced.releaseMouseAnswers();
     await pending;
@@ -1822,6 +1846,57 @@ describe("BrowserViewAgentFocus", () => {
     await nextTurn();
     expect(closed.buttonlessCount()).toBe(before);
     expect(closed.keyCommands("app")).toEqual([]);
+  });
+
+  it("answers a reclaim and refuses the next input when a main-frame error page commits", async () => {
+    const h = new FocusHarness();
+    h.window.setFocusedFrame(null);
+    const pending = h.dispatch(PRESS);
+    await nextTurn();
+    expect(h.reclaimCount()).toBe(1);
+    expect(h.signals.some((signal) => signal.kind === "end")).toBe(false);
+    emitAppMainFrameError(h);
+    await pending;
+    expect(h.signals.some((signal) => signal.kind === "end")).toBe(true);
+    const keys = h.keyCommands("agent").length;
+    await expect(h.dispatch(KEY)).resolves.toEqual(NOT_SENT_KEY);
+    expect(h.keyCommands("agent")).toHaveLength(keys);
+  });
+
+  it("refuses input at once when a new main-frame document commits before any agent input", async () => {
+    await expectReplacedBeforeInput((h) => {
+      emitAppFrameCommit(h, APP_FRAME.processId, APP_FRAME.routingId);
+    });
+  });
+
+  it("refuses input at once when the renderer goes before any agent input", async () => {
+    await expectReplacedBeforeInput((h) => {
+      h.window.emit("render-process-gone");
+    });
+  });
+
+  it("forgets a guard that never saw input when its window closes", async () => {
+    const h = new FocusHarness();
+    expect(appNavigationListeners(h)).toBe(1);
+    h.window.emit("closed");
+    expect(appNavigationListeners(h)).toBe(0);
+    h.window.destroyed = true;
+    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    expect(h.signals.some((signal) => signal.kind === "begin")).toBe(false);
+  });
+
+  it("returns not-sent once when the move-in press is refused", async () => {
+    const h = new FocusHarness();
+    h.refuseMouse = true;
+    await expect(h.dispatch(KEY)).resolves.toEqual(NOT_SENT_KEY);
+    expect(h.buttonless("agent")).toEqual([
+      { type: "mousePressed", x: -1, y: -1, button: "none" },
+      { type: "mouseReleased", x: -1, y: -1, button: "none" },
+    ]);
+    expect(h.played).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.entryContents.isDestroyed()).toBe(false);
+    expect(h.entryContents.debugger.isAttached()).toBe(true);
   });
 
   it("sends the triggering key with its character when focus moved to another page", async () => {
@@ -1908,7 +1983,9 @@ describe("BrowserViewAgentFocus", () => {
     h.clearTiles();
     h.holdDeliveries = true;
     const appKeysAt = h.commands.length;
+    const appPresses = h.mousePresses("app");
     h.answerReclaim(false);
+    expect(h.mousePresses("app")).toBe(appPresses);
     const sent = h.commands.slice(appKeysAt);
     const appKey = sent.findIndex(
       (command) =>
@@ -2311,35 +2388,6 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("owner")).toEqual(strayKey("b", "KeyB"));
     expect(h.keyCommands("app")).toEqual([]);
     expect(h.keyCommands("agent")).toEqual([]);
-  });
-
-  it("leaves a tile key bound when its frame starts navigating and the page keeps loading", async () => {
-    const { h, pending } = await queueTileKey();
-    h.ownerContents.emit(
-      "did-start-navigation",
-      {},
-      "https://example.test/next",
-      false,
-      true,
-      TILE_FRAME.processId,
-      TILE_FRAME.routingId,
-    );
-    h.flush();
-    expect(h.keyCommands("owner")).toEqual(strayKey("a", "KeyA"));
-    expect(h.keyCommands("app")).toEqual([]);
-    expect(h.keyCommands("agent")).toEqual([]);
-    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
-      true,
-    );
-    await nextTurn();
-    expect(h.keyCommands("owner")).toEqual([
-      ...strayKey("a", "KeyA"),
-      ...strayKey("b", "KeyB"),
-    ]);
-    expect(h.keyCommands("app")).toEqual([]);
-    expect(h.keyCommands("agent")).toEqual([]);
-    h.releaseMouseAnswers();
-    await pending;
   });
 
   it("drops a held key when its frame is ready to commit", async () => {
@@ -2828,10 +2876,266 @@ describe("BrowserViewAgentFocus", () => {
     expect(appEmulation(handOn.h).at(-1)).toEqual({ enabled: true });
     await finishHandOn(handOn);
   });
+
+  it("sends keys held at the agent's tab to the app page once its press moves focus", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    h.holdDeliveries = true;
+    const appPresses = h.mousePresses("app");
+    h.answerReclaim(false);
+    expect(h.mousePresses("app")).toBe(appPresses + 1);
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    h.flush();
+    expect(h.played.at(-1)).toEqual({
+      page: "app",
+      button: "none",
+      dropped: false,
+      moved: true,
+    });
+    expect(h.keyCommands("app")).toEqual(strayKey("a", "KeyA"));
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    expect(h.reclaimCount()).toBe(1);
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("sends app keys before handing a stuck take-back on to the tile the person pressed", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    h.focusTile("owner");
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      true,
+    );
+    h.focusTile("agent");
+    h.holdDeliveries = true;
+    const at = h.commands.length;
+    h.answerReclaim(false);
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    h.flush();
+    const sent = h.commands.slice(at);
+    const appKey = sent.findIndex(
+      (command) =>
+        command.page === "app" && command.method === "Input.dispatchKeyEvent",
+    );
+    const handOn = sent.findIndex(
+      (command) =>
+        command.page === "owner" &&
+        command.method === "Input.dispatchMouseEvent" &&
+        command.params.type === "mousePressed",
+    );
+    const ownerKey = sent.findIndex(
+      (command) =>
+        command.page === "owner" && command.method === "Input.dispatchKeyEvent",
+    );
+    expect(appKey).toBeGreaterThanOrEqual(0);
+    expect(handOn).toBeGreaterThan(appKey);
+    expect(ownerKey).toBeGreaterThan(handOn);
+    expect(h.keyCommands("app")).toEqual(strayKey("a", "KeyA"));
+    expect(h.keyCommands("owner")).toEqual(strayKey("b", "KeyB"));
+    expect(h.keyCommands("agent")).toEqual([]);
+    await nextTurn();
+    expect(h.keyCommands("owner")).toEqual(strayKey("b", "KeyB"));
+    expect(h.reclaimCount()).toBe(1);
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("drops the app press when the person focuses the owner tile before it is delivered", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    h.holdDeliveries = true;
+    const appPresses = h.mousePresses("app");
+    h.answerReclaim(false);
+    expect(h.mousePresses("app")).toBe(appPresses + 1);
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    h.focusTile("owner");
+    h.window.setFocusedFrame(APP_FRAME);
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      true,
+    );
+    h.flush();
+    expect(h.played.at(-1)).toEqual({
+      page: "app",
+      button: "none",
+      dropped: true,
+      moved: false,
+    });
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    h.releaseMouseAnswers();
+    await nextTurn();
+    expect(h.keyCommands("owner")).toEqual(strayKey("b", "KeyB"));
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.reclaimCount()).toBe(1);
+    await pending;
+  });
+
+  it("settles an answered take-back as app focus when the page reports it before the press lands", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    h.window.setFocusedFrame(APP_FRAME);
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    h.focusTile("agent");
+    h.holdDeliveries = true;
+    const appPresses = h.mousePresses("app");
+    const ownerPresses = h.mousePresses("owner");
+    const played = h.played.length;
+    h.answerReclaim(false);
+    expect(h.mousePresses("app")).toBe(appPresses + 1);
+    expect(h.mousePresses("owner")).toBe(ownerPresses);
+    h.clearTiles();
+    reportAppFocus(h, null);
+    expect(h.mousePresses("owner")).toBe(ownerPresses);
+    expect(h.keyCommands("app")).toEqual(strayKey("a", "KeyA"));
+    expect(h.keyCommands("owner")).toEqual([]);
+    expect(h.emitAppKey(personKey("c", "KeyC"))).toBe(false);
+    h.flush();
+    expect(h.played).toHaveLength(played + 1);
+    expect(h.played.at(-1)).toEqual({
+      page: "app",
+      button: "none",
+      dropped: true,
+      moved: false,
+    });
+    h.releaseMouseAnswers();
+    await nextTurn();
+    expect(h.mousePresses("owner")).toBe(ownerPresses);
+    expect(h.keyCommands("agent")).toEqual([]);
+    await pending;
+  });
+
+  it("keeps keys held when a take-back is answered with no focused frame", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    const reclaimId = h.reclaimId();
+    h.clearTiles();
+    const appPresses = h.mousePresses("app");
+    h.answerReclaim(false);
+    expect(h.mousePresses("app")).toBe(appPresses);
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    await nextTurn();
+    expect(h.signals).toContainEqual({ kind: "end", bracketId: reclaimId });
+    expect(h.reclaimCount()).toBe(1);
+    h.window.setFocusedFrame(APP_FRAME);
+    h.clearTiles();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(h.reclaimCount()).toBe(1);
+    expect(h.focus.suppressesTileFocus(h.entry)).toBe(true);
+    expect(h.keyCommands("app")).toEqual([]);
+    h.focusTile("agent");
+    const after = h.mousePresses("app");
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      true,
+    );
+    await nextTurn();
+    expect(h.mousePresses("app")).toBe(after + 1);
+    expect(h.keyCommands("app")).toEqual([
+      ...strayKey("a", "KeyA"),
+      ...strayKey("b", "KeyB"),
+    ]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    expect(h.reclaimCount()).toBe(1);
+  });
+
+  it("keeps keys held when the app press is refused and the stray tab stays focused", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    const reclaimId = h.reclaimId();
+    h.window.setFocusedFrame(APP_FRAME);
+    h.focusTile("agent");
+    const attaches = h.attaches.filter(
+      (attach) => attach.page === "app",
+    ).length;
+    h.window.debugger.detach();
+    expect(h.window.debugger.isAttached()).toBe(false);
+    h.refuseMouse = true;
+    const appPresses = h.mousePresses("app");
+    const played = h.played.length;
+    h.answerReclaim(false);
+    expect(h.window.debugger.isAttached()).toBe(true);
+    expect(h.attaches.filter((attach) => attach.page === "app")).toHaveLength(
+      attaches + 1,
+    );
+    expect(h.mousePresses("app")).toBe(appPresses + 1);
+    expect(h.played).toHaveLength(played);
+    await nextTurn();
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    expect(h.signals).toContainEqual({ kind: "end", bracketId: reclaimId });
+    expect(h.reclaimCount()).toBe(1);
+    h.refuseMouse = false;
+    h.releaseMouseAnswers();
+    await pending;
+    expect(h.focus.suppressesTileFocus(h.entry)).toBe(true);
+    const after = h.mousePresses("app");
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      true,
+    );
+    await nextTurn();
+    expect(h.mousePresses("app")).toBe(after + 1);
+    expect(h.keyCommands("app")).toEqual([
+      ...strayKey("a", "KeyA"),
+      ...strayKey("b", "KeyB"),
+    ]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+  });
+
+  it("drops app keys when app code focuses a plain tile before the press is delivered", async () => {
+    const { h, pending } = await queueStuckReclaim();
+    h.window.setFocusedFrame(APP_FRAME);
+    h.focusTile("agent");
+    h.holdDeliveries = true;
+    const appPresses = h.mousePresses("app");
+    h.answerReclaim(false);
+    expect(h.mousePresses("app")).toBe(appPresses + 1);
+    h.focusTile("owner");
+    h.flush();
+    expect(h.played.at(-1)).toEqual({
+      page: "app",
+      button: "none",
+      dropped: true,
+      moved: false,
+    });
+    h.releaseMouseAnswers();
+    await nextTurn();
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.focus.suppressesTileFocus(h.owner)).toBe(false);
+    expect(h.focus.redirectStrayKey(h.owner, personKey("b", "KeyB"))).toBe(
+      false,
+    );
+    expect(h.keyCommands("app")).toEqual([]);
+    expect(h.keyCommands("owner")).toEqual([]);
+    expect(h.keyCommands("agent")).toEqual([]);
+    expect(h.reclaimCount()).toBe(1);
+    await pending;
+  });
 });
 
 function appEmulation(h: FocusHarness): Record<string, unknown>[] {
   return h.matching("app", "Emulation.setFocusEmulationEnabled");
+}
+
+async function expectReplacedBeforeInput(
+  replace: (h: FocusHarness) => void,
+): Promise<void> {
+  const h = new FocusHarness();
+  replace(h);
+  await expect(h.dispatch(KEY)).resolves.toEqual(NOT_SENT_KEY);
+  expect(h.keyCommands("agent")).toEqual([]);
+  const begins = h.signals.filter((signal) => signal.kind === "begin").length;
+  h.focus.report(WINDOW_ID, { kind: "guardStarted" });
+  await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+  expect(h.signals.filter((signal) => signal.kind === "begin").length).toBe(
+    begins + 1,
+  );
+  expect(h.keyCommands("agent").length).toBeGreaterThan(0);
 }
 
 async function idleApp(): Promise<FocusHarness> {
@@ -2856,7 +3160,13 @@ function appNavigationListeners(h: FocusHarness): number {
   const commit = h.window.listenerCount("did-frame-navigate");
   const failed = h.window.listenerCount("did-fail-provisional-load");
   const stopped = h.window.listenerCount("did-stop-loading");
-  if (ready !== commit || ready !== failed || ready !== stopped) {
+  const gone = h.window.listenerCount("render-process-gone");
+  if (
+    ready !== commit ||
+    ready !== failed ||
+    ready !== stopped ||
+    ready !== gone
+  ) {
     throw new Error("app navigation listeners are not attached together");
   }
   return ready;
@@ -2915,4 +3225,17 @@ function emitAppFrameCommit(
 
 function emitAppStopLoading(h: FocusHarness): void {
   h.window.emit("did-stop-loading");
+}
+
+function emitAppMainFrameError(h: FocusHarness): void {
+  h.window.emit(
+    "did-fail-provisional-load",
+    {},
+    -105,
+    "name not resolved",
+    "https://example.test/error",
+    true,
+    APP_FRAME.processId,
+    APP_FRAME.routingId,
+  );
 }

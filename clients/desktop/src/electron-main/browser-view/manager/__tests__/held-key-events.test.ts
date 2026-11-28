@@ -296,6 +296,85 @@ describe("heldKeyEvents", () => {
     });
   });
 
+  it("sends each platform's native code for numpad equal, numpad comma, IntlRo, and IntlYen", () => {
+    const keys = [
+      {
+        key: "=",
+        code: "NumpadEqual",
+        location: 3,
+        isKeypad: true,
+        keyCode: null,
+        native: { linux: 0x7d, win32: 0x59, darwin: 0x51 },
+      },
+      {
+        key: ",",
+        code: "NumpadComma",
+        location: 3,
+        isKeypad: true,
+        keyCode: 0xbc,
+        native: { linux: 0x81, win32: 0x7e, darwin: 0x5f },
+      },
+      {
+        key: "\\",
+        code: "IntlRo",
+        location: 0,
+        isKeypad: false,
+        keyCode: 0xe2,
+        native: { linux: 0x61, win32: 0x73, darwin: 0x5e },
+      },
+      {
+        key: "¥",
+        code: "IntlYen",
+        location: 0,
+        isKeypad: false,
+        keyCode: 0xdc,
+        native: { linux: 0x84, win32: 0x7d, darwin: 0x5d },
+      },
+    ];
+    for (const platform of ["linux", "win32", "darwin"] as const) {
+      withPlatform(platform, () => {
+        for (const entry of keys) {
+          const down = keyInput(
+            "keyDown",
+            entry.key,
+            entry.code,
+            false,
+            false,
+            false,
+            entry.location,
+            false,
+          );
+          expect(heldKeyEvents(down)).toEqual([
+            cdpKey(
+              "rawKeyDown",
+              entry.key,
+              entry.code,
+              0,
+              false,
+              entry.isKeypad,
+              0,
+              entry.keyCode,
+              entry.native[platform],
+              entry.key,
+            ),
+            cdpKey(
+              "char",
+              entry.key,
+              entry.code,
+              0,
+              false,
+              entry.isKeypad,
+              0,
+              entry.keyCode,
+              entry.native[platform],
+              entry.key,
+            ),
+          ]);
+        }
+      });
+    }
+  });
+
   it("sends keyUp without text", () => {
     withPlatform("linux", () => {
       expect(
