@@ -6,7 +6,7 @@ export function epicSessionEndedWriteMessage(reason: string): string {
 }
 
 export function poolReplacementWriteFailureDetail(): string | null {
-  return epicSessionEndedWriteMessage("disposed");
+  return null;
 }
 
 /** The worker proved this intent never went through its send gate. */

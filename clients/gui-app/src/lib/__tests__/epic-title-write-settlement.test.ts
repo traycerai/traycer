@@ -6,10 +6,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
-import {
-  PoolReplacementAbandonedWriteError,
-  poolReplacementWriteFailureDetail,
-} from "@/lib/local-epic-write-outcome";
+import { PoolReplacementAbandonedWriteError } from "@/lib/local-epic-write-outcome";
 import {
   settleDetachedEpicTitleCommit,
   settleEpicTitleWrite,
@@ -146,10 +143,10 @@ describe("settleEpicTitleWrite", () => {
     expect(reportableErrorToast).toHaveBeenCalledTimes(1);
     expect(reportableErrorToast).toHaveBeenCalledWith(
       "Couldn't rename epic.",
-      { description: poolReplacementWriteFailureDetail() },
+      undefined,
       expect.objectContaining({
         title: "Could not rename Epic",
-        message: poolReplacementWriteFailureDetail(),
+        message: null,
         source: "Epic tabs",
       }),
     );

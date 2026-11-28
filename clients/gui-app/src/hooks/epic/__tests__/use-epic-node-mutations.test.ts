@@ -120,7 +120,6 @@ import {
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
-  poolReplacementWriteFailureDetail,
 } from "@/lib/local-epic-write-outcome";
 import {
   HostRpcError,
@@ -272,11 +271,10 @@ it("presents proven pool-replacement abandonment through each original artifact 
     abandoned,
   );
 
-  const failureDetail = poolReplacementWriteFailureDetail() ?? undefined;
   expect(vi.mocked(toast.error).mock.calls).toEqual([
-    ["Couldn't delete artifact.", { description: failureDetail }],
-    ["Couldn't update status.", { description: failureDetail }],
-    ["Couldn't rename artifact.", { description: failureDetail }],
+    ["Couldn't delete artifact.", { description: undefined }],
+    ["Couldn't update status.", { description: undefined }],
+    ["Couldn't rename artifact.", { description: undefined }],
   ]);
   expect(queryClientFixture.invalidateQueries).not.toHaveBeenCalled();
   expect(track).not.toHaveBeenCalled();

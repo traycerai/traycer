@@ -18,7 +18,6 @@ import {
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
-  poolReplacementWriteFailureDetail,
 } from "@/lib/local-epic-write-outcome";
 import { domMax, LazyMotion } from "motion/react";
 import { forwardRef, type ReactElement, type ReactNode } from "react";
@@ -3595,7 +3594,7 @@ describe("epic sidebar selection mode", () => {
       expect(toastError).toHaveBeenCalledWith(
         "Couldn't confirm all 4 selected artifacts were deleted. Check them and delete any that weren't.",
         expect.objectContaining({
-          description: poolReplacementWriteFailureDetail(),
+          description: undefined,
         }),
       );
     });

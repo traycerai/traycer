@@ -109,7 +109,6 @@ import * as hostWriteNotice from "@/lib/host/host-write-notice";
 import {
   ExpiredEpicWriteOutcomeError,
   PoolReplacementAbandonedWriteError,
-  poolReplacementWriteFailureDetail,
 } from "@/lib/local-epic-write-outcome";
 import { writeFieldKeyForIntent } from "@/stores/epics/open-epic/write-field-key";
 import {
@@ -3277,8 +3276,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       within(row).getByTestId("epic-write-command-status").textContent,
     ).toBe("Change not saved");
     expect(
-      within(row).getByText(poolReplacementWriteFailureDetail() ?? ""),
-    ).toBeTruthy();
+      within(row).queryByText(
+        /The epic session ended before the write was answered/,
+      ),
+    ).toBeNull();
     expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
     fireEvent.click(within(row).getByTestId("epic-write-command-discard"));
     await waitFor(() =>
