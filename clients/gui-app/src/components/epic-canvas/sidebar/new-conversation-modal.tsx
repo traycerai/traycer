@@ -2,7 +2,10 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { NewBotConversationIntro } from "@/components/task-bots/intro-conversation";
-import { useNewBotConversationChoices } from "@/components/task-bots/new-bot-conversation";
+import {
+  useNewBotConversationChoices,
+  useNewBotConversationGreeting,
+} from "@/components/task-bots/new-bot-conversation";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   transitionPendingSend,
@@ -865,6 +868,22 @@ function NewConversationModalDialog(props: {
   );
 }
 
+const NEW_BOT_NEEDS_ANSWER = "Answer the greeting to start this bot.";
+
+function newConversationComposerMode(
+  greetsNewBot: boolean,
+  stored: ComposerMode,
+): ComposerMode {
+  return greetsNewBot ? "chat" : stored;
+}
+
+function newConversationSwitcher(
+  greetsNewBot: boolean,
+  switcher: ReactNode,
+): ReactNode {
+  return greetsNewBot ? null : switcher;
+}
+
 export function NewConversationModalHeader(props: {
   readonly switcher: ReactNode;
 }) {
@@ -1064,9 +1083,17 @@ export function NewConversationModalBody(props: {
   );
   const {
     settings: draftSettings,
-    composerMode: draftComposerMode,
+    composerMode: storedComposerMode,
     workspace: draftWorkspace,
   } = useNewConversationDraftFields(epicId, seed);
+  // A new bot is a top-level chat started by its first message, so its
+  // greeting offers no Terminal: a terminal agent would be created with no
+  // answer and would not be the bot it promised.
+  const greetsNewBot = useNewBotConversationGreeting() !== null;
+  const draftComposerMode = newConversationComposerMode(
+    greetsNewBot,
+    storedComposerMode,
+  );
   const hasSubmittableContent = useHasSubmittableContent(epicId, seed);
   const hasPendingFileAttachment = useHasPendingFileAttachment(epicId, seed);
   const [initialContent] = useState<JsonContent>(
@@ -1549,7 +1576,9 @@ export function NewConversationModalBody(props: {
   );
   const header = (
     <>
-      <NewConversationModalHeader switcher={switcher} />
+      <NewConversationModalHeader
+        switcher={newConversationSwitcher(greetsNewBot, switcher)}
+      />
       <NewBotConversationIntro />
     </>
   );
@@ -2485,6 +2514,14 @@ export function NewConversationModalBody(props: {
   const dispatchStartTerminal = useCallback(
     (launch: TerminalAgentLaunch): boolean => {
       if (!canMutate || !workspaceCanStart) return false;
+      if (greetsNewBot) {
+        raiseHostNotice({
+          kind: "refused",
+          message: NEW_BOT_NEEDS_ANSWER,
+          action: null,
+        });
+        return false;
+      }
       if (teamSandboxHarnessBlocked(launch.harnessId)) {
         raiseHostNotice({
           kind: "refused",
@@ -2546,6 +2583,7 @@ export function NewConversationModalBody(props: {
       cleanupAfterSubmit,
       submitTarget,
       draftWorkspaceFolderCount,
+      greetsNewBot,
       epicId,
       parentId,
       placement,

@@ -5,7 +5,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Bot, Clock, Factory, MessagesSquare } from "lucide-react";
+import { Factory, MessagesSquare } from "lucide-react";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -40,6 +40,7 @@ import {
   factoryOfferApplies,
   makeTaskAFactory,
   useFactoryOfferStore,
+  useListedTaskFactoryBadgeColor,
 } from "./new-conversation-actions";
 
 interface ContactOption {
@@ -98,7 +99,9 @@ export function MakeFactoryMenuItem(): ReactNode {
  * its title and its bots, moves under Factories and stays open.
  */
 function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
-  const badgeColor = useNextFactoryBadgeColor();
+  const environmentBadgeColor = useListedTaskFactoryBadgeColor(props.taskId);
+  const loadedBadgeColor = useNextFactoryBadgeColor();
+  const badgeColor = environmentBadgeColor ?? loadedBadgeColor;
   const session = useTaskSession(props.taskId);
   const contacts = useContactOptions(session);
   const taskHostId =
@@ -126,27 +129,21 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
             <div className="flex min-w-0 flex-col gap-1">
               <DialogTitle>Make this task a factory?</DialogTitle>
               <DialogDescription>
-                A factory is a task that keeps running. It does the same job
-                every time, without you starting it.
+                It keeps its title, its bots and who can open it.
               </DialogDescription>
             </div>
           </div>
         </DialogHeader>
         <ul className="flex flex-col gap-3 text-ui-sm">
           <OfferPoint
-            icon={<Clock className="size-4" />}
-            title="It runs on its own"
-            detail={null}
-          />
-          <OfferPoint
-            icon={<Bot className="size-4" />}
-            title="Its bots each have one job"
-            detail={null}
+            icon={<Factory className="size-4" />}
+            title="It moves under Factories"
+            detail="With this colour."
           />
           <OfferPoint
             icon={<MessagesSquare className="size-4" />}
-            title="Your team can use it too"
-            detail="Anyone on the team can message its bots."
+            title="One bot is who people talk to"
+            detail={null}
           />
         </ul>
         {contacts.length === 0 ? null : (

@@ -8,7 +8,6 @@ import {
   type TaskListModel,
   type TaskListSection,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   useOpenIntroDrafts,
   type IntroDraft,
@@ -17,31 +16,29 @@ import {
   type IntroDraftSpec,
 } from "./intro-drafts";
 
-/** Where the list's New task and New factory start, and what the list offers. */
+/** Where the list's New task and New factory start. */
 export interface NewConversationTargets {
   readonly task: IntroDraftSpec;
-  /** `null` when no factory can be made: the host cannot, or only Local is ticked. */
+  /** `null` when only Local is ticked: a factory can't be kept only on this computer. */
   readonly factory: IntroDraftSpec | null;
-  /** Whether the list's host can make a task a factory. */
-  readonly makeFactoryOffered: boolean;
+  /** The colour a new factory in an environment takes, from the list as drawn. */
+  readonly factoryBadgeColor: (environmentId: string) => TaskListBadgeColor;
+  /** The environment whose section lists a task, or `null`. */
+  readonly taskEnvironmentId: (taskId: string) => string | null;
 }
 
 /**
  * A new task starts under the first ticked environment, and a new factory
  * under the first ticked one that is not Local: a task kept only on this
- * computer cannot be a factory.
+ * computer cannot be a factory. Whether the computer can make one is decided
+ * where the factory is created.
  */
 export function useNewConversationTargets(input: {
-  readonly rows: readonly TaskListGroupInput[];
+  readonly model: TaskListModel;
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly tickedIds: ReadonlySet<string>;
-  readonly listHostId: string | null;
 }): NewConversationTargets {
-  const { rows, environments, tickedIds, listHostId } = input;
-  const makeFactoryOffered = useHostSupportsMethod(
-    listHostId,
-    "epic.setTaskKind",
-  );
+  const { model, environments, tickedIds } = input;
   return useMemo(() => {
     const ticked = environments.filter((environment) =>
       tickedIds.has(environment.id),
@@ -54,9 +51,10 @@ export function useNewConversationTargets(input: {
       null;
     const factoryEnvironment =
       ticked.find((environment) => environment.bucket !== "local") ?? null;
-    const badgeColor = nextFactoryBadgeColor(
-      rows.filter((row) => row.kind === "factory").map((row) => row.badgeColor),
-    );
+    const factoryBadgeColor = (environmentId: string): TaskListBadgeColor =>
+      nextFactoryBadgeColor(
+        factorySectionRows(model, environmentId).map((row) => row.badgeColor),
+      );
     return {
       task: {
         kind: "task",
@@ -67,16 +65,44 @@ export function useNewConversationTargets(input: {
         badgeColor: null,
       },
       factory:
-        makeFactoryOffered && factoryEnvironment !== null
-          ? {
+        factoryEnvironment === null
+          ? null
+          : {
               kind: "factory",
               environment: introEnvironment(factoryEnvironment),
-              badgeColor,
-            }
-          : null,
-      makeFactoryOffered,
+              badgeColor: factoryBadgeColor(factoryEnvironment.id),
+            },
+      factoryBadgeColor,
+      taskEnvironmentId: (taskId) => listedTaskEnvironmentId(model, taskId),
     };
-  }, [environments, makeFactoryOffered, rows, tickedIds]);
+  }, [environments, model, tickedIds]);
+}
+
+/** The factories the list draws under `environmentId`. */
+function factorySectionRows(
+  model: TaskListModel,
+  environmentId: string,
+): readonly TaskListGroupInput[] {
+  const key = draftSectionKey("factory", environmentId);
+  return (
+    model.categories
+      .find((category) => category.kind === "factory")
+      ?.sections.find((section) => section.key === key)?.rows ?? []
+  );
+}
+
+function listedTaskEnvironmentId(
+  model: TaskListModel,
+  taskId: string,
+): string | null {
+  for (const category of model.categories) {
+    for (const section of category.sections) {
+      if (!section.rows.some((row) => row.id === taskId)) continue;
+      const environmentId = section.key.slice(category.kind.length + 1);
+      return environmentId === "shared" ? null : environmentId;
+    }
+  }
+  return null;
 }
 
 /** The six colours a factory takes, in the order a new factory is given one. */
@@ -121,24 +147,23 @@ function introEnvironment(
 /**
  * The list as drawn: a section for each open new-task or new-factory draft
  * whose environment has no rows yet, so the draft's row has somewhere to go.
+ * An open draft is drawn whatever is ticked, as the open task is.
  */
 export function useIntroDraftListModel(input: {
   readonly model: TaskListModel;
   readonly environments: readonly TaskListEnvironmentOption[];
-  readonly tickedIds: ReadonlySet<string>;
 }): TaskListModel {
-  const { model, environments, tickedIds } = input;
+  const { model, environments } = input;
   const drafts = useOpenIntroDrafts();
   return useMemo(() => {
-    const shown = drafts.filter((draft) => tickedIds.has(draft.environment.id));
-    if (shown.length === 0) return model;
+    if (drafts.length === 0) return model;
     return {
       ...model,
       categories: model.categories.map((category) =>
-        withDraftSections(category, shown, environments, model),
+        withDraftSections(category, drafts, environments, model),
       ),
     };
-  }, [drafts, environments, model, tickedIds]);
+  }, [drafts, environments, model]);
 }
 
 function withDraftSections(

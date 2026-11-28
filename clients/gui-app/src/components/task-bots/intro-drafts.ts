@@ -24,6 +24,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { landFactory } from "./factory-landing";
+import { listedFactoryBadgeColor } from "./new-conversation-actions";
 
 export type IntroDraftKind = "task" | "factory";
 
@@ -124,6 +125,8 @@ export interface IntroAdmissionHost {
   readonly owner: IntroHostOwner;
   /** Whether it is this device's own computer. */
   readonly isThisComputer: boolean;
+  /** Whether it can make a task a factory; `null` before it has said. */
+  readonly makesFactories: boolean | null;
 }
 
 /** A staged sandbox, by the team its configuration belongs to. */
@@ -134,6 +137,9 @@ export interface IntroAdmissionSandbox {
 
 const COMPUTER_OWNER_UNKNOWN =
   "Couldn't check who this computer belongs to. Try again in a moment.";
+
+const COMPUTER_CONNECTING =
+  "Still connecting to this computer. Try again in a moment.";
 
 export function isIntroDraft(draftId: string | null): boolean {
   return (
@@ -160,30 +166,36 @@ export function introDraftAdmission(input: {
   );
   if (intro === null) return null;
   const auth = useAuthStore.getState();
-  if (intro.kind === "factory" && !authorizesCloudCapability(auth.status)) {
-    return "Sign in to start a factory. A factory can't be kept only on this computer.";
-  }
   const { host, sandbox } = input;
+  if (intro.kind === "factory") {
+    const refused = factoryAdmission(
+      host,
+      authorizesCloudCapability(auth.status),
+    );
+    if (refused !== null) return refused;
+  }
   const environment = intro.environment;
   if (environment.bucket === "local") return localAdmission(host, sandbox);
   if (host?.owner.kind === "unknown") return COMPUTER_OWNER_UNKNOWN;
   if (environment.bucket === "personal") {
     return personalAdmission(host, sandbox, auth.profile?.userId ?? null);
   }
-  const team = auth.shareableTeams.find(
-    (candidate) => candidate.teamId === environment.ownerId,
-  );
-  if (team === undefined) return "You're no longer in this team.";
-  if (
-    host !== null &&
-    (host.owner.kind !== "team" || host.owner.id !== team.teamId)
-  ) {
-    return `Pick one of ${team.slug}'s computers.`;
+  return teamAdmission(environment.ownerId, host, sandbox);
+}
+
+/** A factory is kept in the cloud, by a computer that can make one. */
+function factoryAdmission(
+  host: IntroAdmissionHost | null,
+  signedIn: boolean,
+): string | null {
+  if (!signedIn) {
+    return "Sign in to start a factory. A factory can't be kept only on this computer.";
   }
-  if (sandbox !== null && sandbox.teamId !== team.teamId) {
-    return `Pick one of ${team.slug}'s sandboxes.`;
+  if (host === null || host.makesFactories === true) return null;
+  if (host.makesFactories === false) {
+    return "This computer can't make factories. Update it, or pick another computer.";
   }
-  return null;
+  return COMPUTER_CONNECTING;
 }
 
 /** A Local draft's task is kept on this computer, never on a sandbox. */
@@ -214,6 +226,28 @@ function personalAdmission(
   }
   if (sandbox !== null && sandbox.teamId !== null) {
     return "Pick one of your own sandboxes.";
+  }
+  return null;
+}
+
+/** A team draft's task runs on that team's computers and sandboxes. */
+function teamAdmission(
+  teamId: string | null,
+  host: IntroAdmissionHost | null,
+  sandbox: IntroAdmissionSandbox | null,
+): string | null {
+  const team = useAuthStore
+    .getState()
+    .shareableTeams.find((candidate) => candidate.teamId === teamId);
+  if (team === undefined) return "You're no longer in this team.";
+  if (
+    host !== null &&
+    (host.owner.kind !== "team" || host.owner.id !== team.teamId)
+  ) {
+    return `Pick one of ${team.slug}'s computers.`;
+  }
+  if (sandbox !== null && sandbox.teamId !== team.teamId) {
+    return `Pick one of ${team.slug}'s sandboxes.`;
   }
   return null;
 }
@@ -267,7 +301,7 @@ export function landIntroDraft(input: {
   landFactory({
     hostId: input.hostId,
     epicId: input.epicId,
-    badgeColor: intro.badgeColor,
+    badgeColor: landedBadgeColor(intro),
     contactChatId: input.chatId,
   });
 }
@@ -288,7 +322,7 @@ export function landIntroDraftWithoutChat(input: {
   landFactory({
     hostId: input.hostId,
     epicId: input.epicId,
-    badgeColor: intro.badgeColor,
+    badgeColor: landedBadgeColor(intro),
     contactChatId: null,
   });
 }
@@ -306,6 +340,14 @@ export function moveIntroDraft(from: string | null, to: string): void {
     byDraftId: { ...state.byDraftId, [to]: { ...intro, draftId: to } },
   }));
   markLandingDraftWindowOnly(to);
+}
+
+/**
+ * The factory's colour, chosen as it is created so a factory made since the
+ * draft opened, here or elsewhere, is counted.
+ */
+function landedBadgeColor(intro: IntroDraft): TaskListBadgeColor | null {
+  return listedFactoryBadgeColor(intro.environment.id) ?? intro.badgeColor;
 }
 
 /** Remove `draftId`'s marker and return what it marked. */

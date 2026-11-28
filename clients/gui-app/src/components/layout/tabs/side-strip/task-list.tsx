@@ -165,13 +165,11 @@ export function TaskList(): ReactNode {
   const model = useIntroDraftListModel({
     model: groupedModel,
     environments,
-    tickedIds,
   });
   const newTargets = useNewConversationTargets({
-    rows,
+    model: groupedModel,
     environments,
     tickedIds,
-    listHostId: tasksQuery.hostId,
   });
   const historyById = useMemo(() => {
     const map = new Map<string, HistoryItem>();
@@ -252,7 +250,7 @@ export function TaskList(): ReactNode {
                   !foldedFor(category.kind),
                 );
             }}
-            onNew={newControlFor(category.kind, newTargets.makeFactoryOffered)}
+            onNew={newControlFor(category.kind)}
             onOpen={onOpen}
             onTogglePanel={activeTabId === null ? null : onTogglePanel}
             onClose={(tab) => {
@@ -275,13 +273,8 @@ export function TaskList(): ReactNode {
   );
 }
 
-/** A category's plus: none for Factories when the list's host cannot make one. */
-function newControlFor(
-  kind: TaskListCategory["kind"],
-  factoryOffered: boolean,
-): (() => void) | null {
-  if (kind === "task") return startNewTask;
-  return factoryOffered ? openNewFactory : null;
+function newControlFor(kind: TaskListCategory["kind"]): () => void {
+  return kind === "task" ? startNewTask : openNewFactory;
 }
 
 function TaskListCategoryBlock(props: {
@@ -295,7 +288,7 @@ function TaskListCategoryBlock(props: {
   readonly listHostId: string | null;
   readonly panelExpanded: boolean;
   readonly onToggleFold: () => void;
-  readonly onNew: (() => void) | null;
+  readonly onNew: () => void;
   readonly onOpen: (row: TaskListGroupInput) => void;
   readonly onTogglePanel: (() => void) | null;
   readonly onClose: (tab: HeaderTab) => void;
@@ -333,16 +326,14 @@ function TaskListCategoryBlock(props: {
           </span>
           <TaskListFoldMark needsYou={needsYou} working={working} />
         </button>
-        {props.onNew === null ? null : (
-          <button
-            type="button"
-            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-            aria-label={newLabel}
-            onClick={props.onNew}
-          >
-            <Plus className="size-3.5" aria-hidden />
-          </button>
-        )}
+        <button
+          type="button"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          aria-label={newLabel}
+          onClick={props.onNew}
+        >
+          <Plus className="size-3.5" aria-hidden />
+        </button>
       </div>
       {props.folded ? (
         <FoldedSelection

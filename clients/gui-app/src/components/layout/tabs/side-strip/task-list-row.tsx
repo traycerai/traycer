@@ -10,7 +10,7 @@ import {
 import { HoverCard } from "@/components/ui/hover-card";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { useMakeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
+import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
@@ -33,7 +33,7 @@ export function TaskListRow(props: {
   readonly card: ReactNode;
 }): ReactNode {
   const mark = rowMark(props.needsYouCount, props.workingCount);
-  const makeFactory = useMakeTaskAFactoryAction(props.row);
+  const makeFactory = makeTaskAFactoryAction(props.row);
   const body = (
     <div
       data-testid="task-list-row"

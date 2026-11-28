@@ -23,10 +23,11 @@ export function focusIntroComposer(key: string): void {
 }
 
 /**
- * Lets a greeting's choices answer through this composer. A choice is put in
- * the composer and sent as the first message, through the composer's own
- * submit, once the composer can send it. Typing anything else first drops the
- * choice.
+ * Lets a greeting's choices answer through this composer. In an empty
+ * composer a choice is put in and sent as the first message, through the
+ * composer's own submit, once the composer can send it; typing anything else
+ * first drops the choice. A composer already holding text or files keeps
+ * them: the choice is added at the caret and waits for the person's Send.
  */
 export function useIntroChoiceSubmit(input: {
   readonly key: string | null;
@@ -44,6 +45,10 @@ export function useIntroChoiceSubmit(input: {
       choose: (text) => {
         const editor = editorRef.current;
         if (editor === null || !editor.isReady()) return;
+        if (!editor.isEmpty()) {
+          editor.insertDictatedText(text);
+          return;
+        }
         editor.setContent(plainTextPromptContent(text), null);
         pendingRef.current = text;
         setRequested((count) => count + 1);

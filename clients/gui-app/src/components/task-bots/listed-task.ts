@@ -5,9 +5,16 @@ import {
   type TaskListBadgeColor,
   type TaskListGroupInput,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { nextFactoryBadgeColor } from "./intro-draft-list";
+
+const NO_TASK_IDS: readonly string[] = [];
 
 /**
  * The person's tasks as the task list reads them, archived and deleted ones
@@ -28,10 +35,30 @@ function useListedTaskRows(): readonly TaskListGroupInput[] {
   }, [query.tasks]);
 }
 
-/** `taskId`'s row in the person's task list; `null` until the list names it. */
+/**
+ * `taskId`'s row in the person's task list, or read for that task alone when
+ * no page of the list loaded so far names it (an older task opened directly);
+ * `null` until either answers.
+ */
 export function useListedTask(taskId: string): TaskListGroupInput | null {
   const rows = useListedTaskRows();
-  return rows.find((row) => row.id === taskId) ?? null;
+  const listed = rows.find((row) => row.id === taskId) ?? null;
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const unlisted = listed === null;
+  const contextIds = useMemo(
+    () => (unlisted ? [taskId] : NO_TASK_IDS),
+    [taskId, unlisted],
+  );
+  const contexts = useEpicGetTaskContexts(contextIds, userId, {
+    enabled: cloudAuthorized,
+  });
+  if (listed !== null) return listed;
+  const task = contexts.tasksById.get(taskId);
+  if (task === undefined || hiddenTaskId(task) !== null) return null;
+  return groupInputFromTask(task);
 }
 
 /** The colour a task takes when it is made a factory now. */

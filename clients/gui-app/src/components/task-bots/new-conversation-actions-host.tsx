@@ -5,12 +5,10 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import type { NewConversationTargets } from "./intro-draft-list";
-import { openIntroDraft } from "./intro-drafts";
-import {
-  registerTaskListActions,
-  setMakeFactoryOffered,
-} from "./new-conversation-actions";
+import { openIntroDraft, type IntroDraftKind } from "./intro-drafts";
+import { registerTaskListActions } from "./new-conversation-actions";
 
 const FACTORY_NEEDS_SHARED_ENVIRONMENT =
   "A factory can't be kept only on this computer. Tick Personal or a team to start one.";
@@ -24,17 +22,12 @@ export function NewConversationActionsHost(props: {
 }): ReactNode {
   const { targets } = props;
   const navigate = useNavigate();
-  useEffect(() => {
-    setMakeFactoryOffered(targets.makeFactoryOffered);
-    return () => {
-      setMakeFactoryOffered(false);
-    };
-  }, [targets.makeFactoryOffered]);
   useEffect(
     () =>
       registerTaskListActions({
         startNewTask: () => {
           openIntroDraft(navigate, targets.task);
+          unfoldCategory("task");
         },
         startNewFactory: () => {
           if (targets.factory === null) {
@@ -42,6 +35,7 @@ export function NewConversationActionsHost(props: {
             return;
           }
           openIntroDraft(navigate, targets.factory);
+          unfoldCategory("factory");
         },
         openTask: (taskId) => {
           navigateToTabIntent(
@@ -50,8 +44,17 @@ export function NewConversationActionsHost(props: {
             undefined,
           );
         },
+        factoryBadgeColor: targets.factoryBadgeColor,
+        taskEnvironmentId: targets.taskEnvironmentId,
       }),
     [navigate, targets],
   );
   return null;
+}
+
+/** A folded category draws only its selected task, so the draft's row needs it open. */
+function unfoldCategory(kind: IntroDraftKind): void {
+  useSideTabStripStore
+    .getState()
+    .setCategoryFolded(kind === "factory" ? "factories" : "tasks", false);
 }

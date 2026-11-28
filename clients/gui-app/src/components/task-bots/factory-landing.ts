@@ -130,7 +130,7 @@ async function writeFactoryKind(
         badgeColor: landing.badgeColor,
         contactChatId,
       });
-      invalidateTaskListsAfterKindChange(queryClient);
+      invalidateTaskListsAfterKindChange(queryClient, landing.epicId);
       return "written";
     } catch (caught) {
       const error = toHostRpcError(caught, "epic.setTaskKind");

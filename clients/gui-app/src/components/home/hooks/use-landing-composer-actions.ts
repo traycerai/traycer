@@ -161,6 +161,7 @@ import {
   type IntroHostOwner,
 } from "@/components/task-bots/intro-drafts";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   PermissionMode,
@@ -1732,7 +1733,14 @@ export function useLandingComposerActions(
           host:
             owner === null || placement.kind === "refused"
               ? null
-              : { owner, isThisComputer: placement.hostId === localHostId },
+              : {
+                  owner,
+                  isThisComputer: placement.hostId === localHostId,
+                  makesFactories: readHostMethodSupport(
+                    placement.hostId,
+                    "epic.setTaskKind",
+                  ),
+                },
           sandbox,
         });
         return message === null ? null : { message };

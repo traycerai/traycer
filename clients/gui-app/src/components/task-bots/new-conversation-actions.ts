@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { TaskListGroupInput } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import type {
+  TaskListBadgeColor,
+  TaskListGroupInput,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { openNewBotConversation } from "./new-bot-conversation";
 
@@ -15,25 +18,64 @@ export interface TaskListActions {
   readonly startNewFactory: () => void;
   /** Bring `taskId` forward, opening it if it is not open. */
   readonly openTask: (taskId: string) => void;
+  /** The colour a new factory in an environment takes, from the list as drawn. */
+  readonly factoryBadgeColor: (environmentId: string) => TaskListBadgeColor;
+  /** The environment whose section lists a task, or `null`. */
+  readonly taskEnvironmentId: (taskId: string) => string | null;
 }
 
-let current: TaskListActions | null = null;
+const useTaskListActionsStore = create<{
+  readonly current: TaskListActions | null;
+}>()(() => ({ current: null }));
+
+function currentActions(): TaskListActions | null {
+  return useTaskListActionsStore.getState().current;
+}
 
 export function registerTaskListActions(actions: TaskListActions): () => void {
-  current = actions;
+  useTaskListActionsStore.setState({ current: actions });
   return () => {
-    if (current === actions) current = null;
+    if (currentActions() === actions) {
+      useTaskListActionsStore.setState({ current: null });
+    }
   };
 }
 
 /** Open the person's new task: a draft whose bot speaks first. */
 export function startNewTask(): void {
-  current?.startNewTask();
+  currentActions()?.startNewTask();
 }
 
 /** Open the person's new factory: a draft whose bot asks what it should keep doing. */
 export function startNewFactory(): void {
-  current?.startNewFactory();
+  currentActions()?.startNewFactory();
+}
+
+/**
+ * The colour a new factory in `environmentId` takes, read when it is created
+ * so a factory made meanwhile is counted; `null` while the list is not
+ * mounted.
+ */
+export function listedFactoryBadgeColor(
+  environmentId: string,
+): TaskListBadgeColor | null {
+  return currentActions()?.factoryBadgeColor(environmentId) ?? null;
+}
+
+/**
+ * The colour `taskId` takes as a factory, among the factories of the
+ * environment the list draws it in; `null` when the list cannot say.
+ */
+export function useListedTaskFactoryBadgeColor(
+  taskId: string,
+): TaskListBadgeColor | null {
+  return useTaskListActionsStore((state) => {
+    if (state.current === null) return null;
+    const environmentId = state.current.taskEnvironmentId(taskId);
+    return environmentId === null
+      ? null
+      : state.current.factoryBadgeColor(environmentId);
+  });
 }
 
 /**
@@ -43,7 +85,7 @@ export function startNewFactory(): void {
  * through the list.
  */
 export function startNewBot(taskId: string): void {
-  current?.openTask(taskId);
+  currentActions()?.openTask(taskId);
   whenTaskTab(taskId, (tabId) => {
     openNewBotConversation(taskId, tabId);
   });
@@ -54,7 +96,7 @@ export function startNewBot(taskId: string): void {
  * task's own surface, once the task is open.
  */
 export function makeTaskAFactory(taskId: string): void {
-  current?.openTask(taskId);
+  currentActions()?.openTask(taskId);
   whenTaskTab(taskId, (tabId) => {
     useFactoryOfferStore.setState({ target: { taskId, tabId } });
   });
@@ -69,15 +111,6 @@ export function closeFactoryOffer(): void {
   useFactoryOfferStore.setState({ target: null });
 }
 
-/** Whether the list's host can make a task a factory. */
-const useListFactoryOfferedStore = create<{ readonly offered: boolean }>()(
-  () => ({ offered: false }),
-);
-
-export function setMakeFactoryOffered(offered: boolean): void {
-  useListFactoryOfferedStore.setState({ offered });
-}
-
 /**
  * Whether a task can become a factory at all. A factory cannot be a task kept
  * only on this computer, which the host refuses, nor a phase.
@@ -87,14 +120,14 @@ export function factoryOfferApplies(row: TaskListGroupInput): boolean {
 }
 
 /**
- * The row's "Make this task a factory", or `null` where it is not offered:
- * the list's host cannot make one, or the task cannot become one.
+ * The row's "Make this task a factory", or `null` where the task cannot
+ * become one. Whether its computer can make it one is said by the offer,
+ * which the task's own computer answers once it is open.
  */
-export function useMakeTaskAFactoryAction(
+export function makeTaskAFactoryAction(
   row: TaskListGroupInput,
 ): (() => void) | null {
-  const offered = useListFactoryOfferedStore((state) => state.offered);
-  if (!offered || !factoryOfferApplies(row)) return null;
+  if (!factoryOfferApplies(row)) return null;
   return () => {
     makeTaskAFactory(row.id);
   };
