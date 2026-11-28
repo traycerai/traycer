@@ -761,6 +761,7 @@ export function createEpicReplicaRuntime(
   });
 
   const records = createEpicRecordsReplica({
+    epicId,
     onRootDocChanged: (updateBytes) => {
       if (disposed) return;
       accounting.chargeRootProvisional(updateBytes);
