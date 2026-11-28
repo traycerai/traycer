@@ -5,6 +5,9 @@ import {
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  BOT_CONVERSATION_NOTIFICATION_PAYLOAD_KIND,
+  HOST_OPERATION_BOT_REPLY,
+  HOST_OPERATION_BOT_THREAD_VERDICT,
   HOST_OPERATION_WORKTREE_AUTO_CLEANUP,
   HOST_OPERATION_WORKTREE_DELETION,
 } from "@traycer/protocol/host/notifications/payloads";
@@ -55,6 +58,38 @@ function isDroppedHostOperation(payload: unknown): boolean {
   );
 }
 
+const BOT_OPERATIONS: ReadonlySet<string> = new Set([
+  HOST_OPERATION_BOT_THREAD_VERDICT,
+  HOST_OPERATION_BOT_REPLY,
+]);
+
+/**
+ * Whether a row is a bot's: its answer, a reply in its thread, or a row of its
+ * conversation. The app opens no bot, so such a row is listed and can be read
+ * and acknowledged, but it never announces itself and never counts as unread
+ * or as needing attention.
+ */
+export function isBotNotification(entry: {
+  readonly kind: HostNotificationKind;
+  readonly payload: unknown;
+}): boolean {
+  const payload = entry.payload;
+  if (
+    entry.kind !== "host.operation.finished" ||
+    typeof payload !== "object" ||
+    payload === null
+  ) {
+    return false;
+  }
+  return (
+    ("operation" in payload &&
+      typeof payload.operation === "string" &&
+      BOT_OPERATIONS.has(payload.operation)) ||
+    ("kind" in payload &&
+      payload.kind === BOT_CONVERSATION_NOTIFICATION_PAYLOAD_KIND)
+  );
+}
+
 /**
  * Whether a feed row is one the notification center no longer shows. A cloud
  * push entry for a sandbox is keyed `sandbox-<kind>:<sandboxId>:<stage>`
@@ -78,8 +113,8 @@ export function isDroppedNotification(
 
 /**
  * Whether a feed row may announce itself as it arrives — a native toast and a
- * chime. The read policy above, and then the kinds the center shows without
- * announcing. The gate both live-display lanes pass through.
+ * chime. The read policy above, and then the kinds and bot rows the center
+ * shows without announcing. The gate both live-display lanes pass through.
  */
 export function isLiveAnnouncedNotification(
   entry: { readonly kind: HostNotificationKind; readonly payload: unknown },
@@ -87,7 +122,8 @@ export function isLiveAnnouncedNotification(
 ): boolean {
   return (
     !isDroppedNotification(entry, cloudEntryId) &&
-    !NO_LIVE_ANNOUNCE_NOTIFICATION_KINDS.has(entry.kind)
+    !NO_LIVE_ANNOUNCE_NOTIFICATION_KINDS.has(entry.kind) &&
+    !isBotNotification(entry)
   );
 }
 

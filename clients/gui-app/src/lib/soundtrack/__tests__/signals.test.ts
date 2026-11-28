@@ -14,7 +14,7 @@ const WINDOW = MIX_TUNING.doneWindowMs;
 
 type Row = Pick<
   MergedNotificationRow,
-  "source" | "severity" | "readAt" | "botAnswer" | "createdAt"
+  "source" | "severity" | "readAt" | "createdAt"
 >;
 
 function rowOf(overrides: Partial<Row>): Row {
@@ -22,7 +22,6 @@ function rowOf(overrides: Partial<Row>): Row {
     source: "host",
     severity: "done",
     readAt: null,
-    botAnswer: false,
     createdAt: NOW,
     ...overrides,
   };

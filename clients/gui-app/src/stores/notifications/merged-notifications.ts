@@ -89,8 +89,6 @@ import {
 import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
 import {
   formatHostNotificationPresentation,
-  isBotConversationAttention,
-  isBotThreadVerdictNotification,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationChatStoppedPayload,
   type HostNotificationKnownPayload,
@@ -111,6 +109,7 @@ import {
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
 import {
+  isBotNotification,
   isDroppedNotification,
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -138,10 +137,6 @@ export interface MergedNotificationRow {
    * expiry), read from its typed payload. Absent or `null` on every other
    * row, and on a secrets row whose payload this build cannot read. */
   readonly secrets?: SecretsNotificationDetail | null;
-  /** A bot's answer to the person, a reply in a thread they follow or a
-   * row that mentions them: Attention's last class while unread. Absent or
-   * `false` on every other row. */
-  readonly botAnswer?: boolean;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -598,14 +593,19 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
   );
 }
 
-/** What the host summary counts for held rows the merged list drops. */
-function droppedHostSummaryContribution(
+/**
+ * What the host summary counts for held rows the bell does not count: the
+ * rows the merged list drops, and the bot rows it lists uncounted.
+ */
+function uncountedHostSummaryContribution(
   hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
 ): { readonly unread: number; readonly attention: number } {
   let unread = 0;
   let attention = 0;
   for (const entry of Object.values(hostById)) {
-    if (!isDroppedNotification(entry, null)) continue;
+    if (!isDroppedNotification(entry, null) && !isBotNotification(entry)) {
+      continue;
+    }
     const counted = notificationSummaryContribution(entry);
     unread += counted.unread;
     attention += counted.attention;
@@ -675,7 +675,7 @@ function useShownHostNotificationSummary(): HostNotificationsSummary | null {
   const hostById = useHostNotificationsStore((state) => state.byId);
   return useMemo(() => {
     if (rawHostSummary === null) return null;
-    const dropped = droppedHostSummaryContribution(hostById);
+    const dropped = uncountedHostSummaryContribution(hostById);
     return {
       ...rawHostSummary,
       unreadCount: Math.max(0, rawHostSummary.unreadCount - dropped.unread),
@@ -2113,7 +2113,6 @@ function rowFromHostEntryForOrigin(
     payload: payloadFromHostEntry(entry),
     agentSurface: agentSurfaceFromHostEntry(entry),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
-    botAnswer: isBotAttention(entry),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -2202,7 +2201,6 @@ export function rowFromCloudFeedRow(
     payload: payloadFromHostEntry(row.entry),
     agentSurface: agentSurfaceFromHostEntry(row.entry),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
-    botAnswer: isBotAttention(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -2508,17 +2506,3 @@ function navigationPayloadForChatStopped(
 }
 
 const HOST_PAGE_LIMIT = 50;
-
-/**
- * Whether a row is one of a bot's that needs the person: its answer, a reply
- * in a thread they follow, or a row that mentions them, as the hosts'
- * summaries count them.
- */
-function isBotAttention(entry: {
-  readonly kind: string;
-  readonly payload: unknown;
-}): boolean {
-  return (
-    isBotThreadVerdictNotification(entry) || isBotConversationAttention(entry)
-  );
-}
