@@ -37,10 +37,22 @@ export function ArtifactVersionPicker<
   readonly kind: ArtifactVersionKind<Selection>;
 }) {
   const coarsePointer = useCoarsePointer();
-  const { selectedVersion, selectedVersionNumber, currentVersionNumber } =
-    version;
+  const {
+    selectedVersion,
+    selectedVersionNumber,
+    currentVersionNumber,
+    history,
+  } = version;
   if (!version.selectionAvailable) return null;
   if (!version.supported && selectedVersion === null) return null;
+  // Read while the menu is closed: a query result re-renders its owner only
+  // for the fields read, and the menu's items mount only when it opens, so a
+  // list that fails first would otherwise stay "Loading versions…".
+  const status: HistoryStatus = {
+    pending: history.isPending,
+    failed: history.isError,
+    fetching: history.isFetching,
+  };
   // The button stays short: the menu names every version with its number and
   // time. An older version is tinted, since reading a stale version without
   // noticing is what the label is there to prevent.
@@ -66,7 +78,7 @@ export function ArtifactVersionPicker<
       <DropdownMenuContent align="end" className="min-w-max">
         <DropdownMenuLabel>Version history</DropdownMenuLabel>
         <ArtifactVersionChoices version={version} kind={kind} />
-        <ArtifactHistoryPages version={version} />
+        <ArtifactHistoryPages version={version} status={status} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -172,19 +184,31 @@ function ArtifactVersionLabel(props: {
   );
 }
 
+interface HistoryStatus {
+  readonly pending: boolean;
+  readonly failed: boolean;
+  readonly fetching: boolean;
+}
+
 function ArtifactHistoryPages<
   Selection,
   Page extends ArtifactVersionPage<Selection & ListedArtifactVersion>,
->({ version }: { readonly version: ArtifactVersionState<Selection, Page> }) {
+>({
+  version,
+  status,
+}: {
+  readonly version: ArtifactVersionState<Selection, Page>;
+  readonly status: HistoryStatus;
+}) {
   const { history } = version;
   const nextCursor = history.data?.nextCursor;
   const hasOlder = nextCursor !== undefined && nextCursor !== null;
   return (
     <>
-      {history.isPending && version.supported ? (
+      {status.pending && version.supported ? (
         <DropdownMenuItem disabled>Loading versions…</DropdownMenuItem>
       ) : null}
-      {history.isError ? (
+      {status.failed ? (
         <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault();
@@ -197,7 +221,7 @@ function ArtifactHistoryPages<
       {version.hasNewer || hasOlder ? <DropdownMenuSeparator /> : null}
       {version.hasNewer ? (
         <DropdownMenuItem
-          disabled={history.isFetching}
+          disabled={status.fetching}
           onSelect={(event) => {
             event.preventDefault();
             version.showNewest();
@@ -208,7 +232,7 @@ function ArtifactHistoryPages<
       ) : null}
       {hasOlder ? (
         <DropdownMenuItem
-          disabled={history.isFetching}
+          disabled={status.fetching}
           onSelect={(event) => {
             event.preventDefault();
             version.showOlder();
