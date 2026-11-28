@@ -313,6 +313,45 @@ export type DeletedArtifactsReviveRequest = z.infer<
   typeof deletedArtifactsReviveRequestSchema
 >;
 
+/**
+ * How a host words a restore it refused, as the message of an `RPC_ERROR`:
+ * this prefix and one of these reasons. A precondition the artifact or its
+ * tombstone does not meet; asking again gives the same answer until that
+ * changes.
+ */
+export const ARTIFACT_RESTORE_PRECONDITION_PREFIX =
+  "Artifact restore precondition failed: ";
+export const ARTIFACT_RESTORE_PRECONDITION_REASONS = [
+  "target-not-found",
+  "missing-blob",
+  "artifact-not-live",
+  "kind-mismatch",
+  "body-unavailable",
+  "missing-images",
+  "artifact-not-deleted",
+  "artifact-already-live",
+  "missing-scalars",
+] as const;
+export type ArtifactRestorePreconditionReason =
+  (typeof ARTIFACT_RESTORE_PRECONDITION_REASONS)[number];
+
+/**
+ * How a host words a revive of a deleted HTML or file artifact that wrote
+ * nothing and could not be decided now, as the message of an `RPC_ERROR`:
+ * this prefix and one of these reasons. Asking again may succeed.
+ */
+export const ARTIFACT_REVIVE_RETRYABLE_PREFIX =
+  "Artifact revive could not complete now: ";
+export const ARTIFACT_REVIVE_RETRYABLE_REASONS = [
+  "files-plane-unavailable",
+  "no-credential",
+  "cloud-unreachable",
+  "room-unavailable",
+  "tombstone-changed",
+] as const;
+export type ArtifactReviveRetryableReason =
+  (typeof ARTIFACT_REVIVE_RETRYABLE_REASONS)[number];
+
 export const deletedArtifactsReviveResponseSchema = lazySchema(() =>
   z.object({
     artifactId: z.string().min(1),
