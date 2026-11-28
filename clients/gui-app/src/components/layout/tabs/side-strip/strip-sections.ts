@@ -33,6 +33,7 @@ const STRIP_SECTIONS: ReadonlyArray<StripSection> = [
 export const NEEDS_YOU_VERB: Readonly<Record<NeedsYouReason, string>> = {
   approval: "Approve",
   reply: "Reply",
+  secret: "Approve",
 };
 
 /** How an unread task finished. */

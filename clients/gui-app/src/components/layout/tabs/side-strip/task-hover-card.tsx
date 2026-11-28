@@ -42,6 +42,7 @@ import {
 } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   isThreadFollowed,
   isThreadUnread,
@@ -146,11 +147,15 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     if (data === undefined || data.kind !== "snapshot") return [];
     const list: TaskChatRow[] = [];
     for (const chat of data.chats) {
-      if (
-        !isChatVisibleToUser(chat.origin, chat.ownerUserId, viewerId, viewerId)
-      ) {
-        continue;
-      }
+      // The open task's projection admits and stamps a row by this one
+      // decision, so a thread counts the same whether the task is open.
+      const ownedByViewer = isChatVisibleToUser(
+        chat.origin,
+        chat.ownerUserId,
+        viewerId,
+        viewerId,
+      );
+      if (!ownedByViewer) continue;
       list.push({
         id: chat.chatId,
         title: chat.title,
@@ -164,20 +169,28 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,
         archivedAt: chat.archived ? (chat.archivedAt ?? chat.updatedAt) : null,
-        ownedByViewer: chat.ownerUserId === viewerId,
+        ownedByViewer,
         hostId: chat.originHostId,
         userId: chat.ownerUserId,
       });
     }
     return list;
   }, [records.data, viewerId]);
+  // A query that cannot run (no viewer yet, no computer to ask) has nothing
+  // on the way, so it reads as unavailable rather than loading.
+  const data = records.data;
+  const fetching = records.fetchStatus === "fetching";
   return (
     <TaskCardView
       task={props.task}
       chats={rows}
       terminalAgents={NO_AGENTS}
-      loading={client !== null && records.isPending}
-      unavailable={client === null || records.isError}
+      loading={data === undefined && fetching}
+      unavailable={
+        client === null ||
+        records.isError ||
+        (data === undefined ? !fetching : data.kind !== "snapshot")
+      }
       sessionHostId={hostId ?? ""}
     />
   );
@@ -218,6 +231,7 @@ function TaskCardView(props: {
           .slice(0, CARD_BOT_LIMIT)
       : bots;
   const more = bots.length - shown.length;
+  const needing = threadsOf(bots).filter((thread) => thread.needsYou);
   const unread = threadsOf(bots).filter(
     (thread) =>
       isThreadFollowed(readState, thread.chat, thread.chat.ownedByViewer) &&
@@ -269,6 +283,11 @@ function TaskCardView(props: {
           Unavailable right now
         </p>
       ) : null}
+      {!props.loading && !props.unavailable && bots.length === 0 ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          No bots in this task yet.
+        </p>
+      ) : null}
       {shown.map((bot) => (
         <CardBotRow
           key={bot.chat.id}
@@ -296,17 +315,32 @@ function TaskCardView(props: {
       {more > 0 ? (
         <CardLinkRow
           label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
+          needs={0}
           value={null}
           onClick={() => {
             openPanel("bots");
           }}
         />
       ) : null}
-      {unread > 0 ? (
+      {unread > 0 || needing.length > 0 ? (
         <CardLinkRow
           label="Threads"
-          value={`${String(unread)} unread`}
+          needs={needing.length}
+          value={unread > 0 ? `${String(unread)} unread` : null}
           onClick={() => {
+            // A thread waiting on the person shows in Threads followed or not.
+            if (
+              needing.some(
+                (thread) =>
+                  !isThreadFollowed(
+                    readState,
+                    thread.chat,
+                    thread.chat.ownedByViewer,
+                  ),
+              )
+            ) {
+              useTaskPanelStore.getState().setThreadFilter("all");
+            }
             openPanel("threads");
           }}
         />
@@ -370,6 +404,8 @@ function CardBotRow(props: {
 
 function CardLinkRow(props: {
   readonly label: string;
+  /** How many of the row's conversations wait on the person. */
+  readonly needs: number;
   readonly value: string | null;
   readonly onClick: () => void;
 }): ReactNode {
@@ -380,6 +416,12 @@ function CardLinkRow(props: {
       onClick={props.onClick}
     >
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
+      {props.needs > 0 ? (
+        <span className="flex shrink-0 items-center gap-1.5 text-warning-foreground">
+          <NeedsYouDot />
+          {`${String(props.needs)} ${props.needs === 1 ? "needs" : "need"} you`}
+        </span>
+      ) : null}
       {props.value === null ? null : (
         <span className="shrink-0 font-semibold text-foreground">
           {props.value}

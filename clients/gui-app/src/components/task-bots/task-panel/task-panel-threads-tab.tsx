@@ -14,6 +14,7 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
 import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import {
@@ -117,10 +118,12 @@ function ThreadRow(props: {
   readonly time: string;
 }): ReactNode {
   const { bot, thread } = props;
+  // A row that names no owner is the session's, as its conversation keys it.
+  const sessionHostId = useOpenEpicHandle().hostId;
   // Known only for a thread drawn in this window; nothing shows until then.
   const newest =
     useCourierThreadSummary({
-      hostId: thread.chat.hostId,
+      hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
   return (
