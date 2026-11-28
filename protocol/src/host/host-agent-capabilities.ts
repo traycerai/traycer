@@ -676,9 +676,15 @@ export type HostAgentCreateFromRemoteSenderRequestV10 = z.infer<
   typeof hostAgentCreateFromRemoteSenderRequestSchema
 >;
 
+/**
+ * `senderTaskId` is the task the sender agent is in, which decides whether
+ * the created agent is that sender's child or the bot of another task. Absent
+ * from an older sender, and then the target records its creator as unknown.
+ */
 export const hostAgentCreateFromRemoteSenderRequestSchemaV11 = lazySchema(() =>
   hostAgentCreateFromRemoteSenderRequestSchema.extend({
     serviceTier: z.string().nullable().optional(),
+    senderTaskId: z.string().min(1).optional(),
   }),
 );
 export type HostAgentCreateFromRemoteSenderRequest = z.infer<
