@@ -40,7 +40,11 @@ import type {
   RenameChatRequest,
   RenameTuiAgentRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
+import {
+  useEpicDeleteChat,
+  useEpicRenameChat,
+} from "@/hooks/epic/use-epic-chat-mutations";
+import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import {
   useEpicDeleteTuiAgent,
@@ -153,6 +157,7 @@ interface RoutingFixture {
   /** Thrown by the host's `epic.deleteTuiAgent` handler when set. */
   failDeleteTuiAgent: Error | null;
   failDeleteChatId: string | null;
+  refusedDeleteId: string | null;
   requestedDeleteChatId: string | null;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
@@ -271,11 +276,13 @@ function createRoutingFixture(): RoutingFixture {
     holdDeleteTuiAgent: Promise<unknown> | null;
     failDeleteTuiAgent: Error | null;
     failDeleteChatId: string | null;
+    refusedDeleteId: string | null;
     requestedDeleteChatId: string | null;
   } = {
     holdDeleteTuiAgent: null,
     failDeleteTuiAgent: null,
     failDeleteChatId: null,
+    refusedDeleteId: null,
     requestedDeleteChatId: null,
   };
 
@@ -362,7 +369,7 @@ function createRoutingFixture(): RoutingFixture {
         }
         const pool = hostId === REMOTE.hostId ? remoteRecords : localRecords;
         const index = pool.findIndex((row) => row.chatId === request.chatId);
-        if (index < 0) {
+        if (index < 0 || request.chatId === mutable.refusedDeleteId) {
           return {
             deleted: false,
             publicationChatId: null,
@@ -396,7 +403,9 @@ function createRoutingFixture(): RoutingFixture {
           deleted: boolean;
           outcome: "applied";
         } => {
-          if (index < 0) return { deleted: false, outcome: "applied" };
+          if (index < 0 || request.tuiAgentId === mutable.refusedDeleteId) {
+            return { deleted: false, outcome: "applied" };
+          }
           pool.splice(index, 1);
           return { deleted: true, outcome: "applied" };
         };
@@ -484,6 +493,12 @@ function createRoutingFixture(): RoutingFixture {
     },
     set failDeleteChatId(value: string | null) {
       mutable.failDeleteChatId = value;
+    },
+    get refusedDeleteId() {
+      return mutable.refusedDeleteId;
+    },
+    set refusedDeleteId(value: string | null) {
+      mutable.refusedDeleteId = value;
     },
     get requestedDeleteChatId() {
       return mutable.requestedDeleteChatId;
@@ -849,6 +864,59 @@ describe("useEpicRenameTuiAgent routing", () => {
   });
 });
 
+it("keeps the chat tile and child link when the host fulfills a delete refusal", async () => {
+  seedLocalChatSubtree(false);
+  fixture.refusedDeleteId = SUBTREE_PARENT_ID;
+  const canvas = useEpicCanvasStore.getState();
+  const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+  const tile = {
+    id: SUBTREE_PARENT_ID,
+    instanceId: "refused-chat-tile",
+    type: "chat" as const,
+    name: "Parent chat",
+    hostId: LOCAL.hostId,
+  };
+  canvas.openTileInTab(tabId, tile);
+  const { result } = renderHook(
+    () => {
+      useEpicSyncChatRecords(EPIC_ID);
+      return useEpicDeleteChat();
+    },
+    { wrapper: fixture.wrapper },
+  );
+  await settleViewerList();
+  const readParent = () =>
+    fixture.handle.store.getState().tree.nodeById[SUBTREE_CHILD_ID]?.parentId;
+  expect(readParent()).toBe(SUBTREE_PARENT_ID);
+  const originalSuppression = useCloudChatDeletions.getState();
+  const callsBefore = fixture.listCallsByHost[LOCAL.hostId] ?? 0;
+  canvas.markArtifactSelfDeleted(SUBTREE_PARENT_ID);
+
+  await act(async () => {
+    const response = await result.current.mutateAsync({
+      epicId: EPIC_ID,
+      chatId: SUBTREE_PARENT_ID,
+      hostId: LOCAL.hostId,
+    });
+    expect(response).toMatchObject({ deleted: false, outcome: "applied" });
+  });
+
+  expect(fixture.selfDeletedAtChatDelete[SUBTREE_PARENT_ID]).toBe(true);
+  expect(useCloudChatDeletions.getState()).toEqual(originalSuppression);
+  expect(
+    useEpicCanvasStore.getState().selfDeletedArtifactIds.has(SUBTREE_PARENT_ID),
+  ).toBe(false);
+  await waitFor(() => {
+    expect(fixture.listCallsByHost[LOCAL.hostId]).toBeGreaterThan(callsBefore);
+  });
+  expect(
+    useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+      tile.instanceId
+    ],
+  ).toEqual(tile);
+  expect(readParent()).toBe(SUBTREE_PARENT_ID);
+});
+
 describe("useEpicDeleteTuiAgent routing", () => {
   it("dispatches a same-host delete through the session client", async () => {
     seedLocalTuiAgent();
@@ -871,6 +939,39 @@ describe("useEpicDeleteTuiAgent routing", () => {
       },
     ]);
     expect(fixture.localTuiAgents).toEqual([]);
+  });
+
+  it("keeps the terminal tile when the host fulfills a delete refusal", async () => {
+    seedLocalTuiAgent();
+    fixture.refusedDeleteId = LOCAL_TUI_ID;
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    const tile = {
+      id: LOCAL_TUI_ID,
+      instanceId: "refused-terminal-tile",
+      type: "terminal-agent" as const,
+      name: "Local terminal agent",
+      hostId: LOCAL.hostId,
+    };
+    canvas.openTileInTab(tabId, tile);
+    const { result } = renderHook(() => useEpicDeleteTuiAgent(), {
+      wrapper: fixture.wrapper,
+    });
+
+    await act(async () => {
+      const response = await result.current.mutateAsync({
+        epicId: EPIC_ID,
+        tuiAgentId: LOCAL_TUI_ID,
+        hostId: LOCAL.hostId,
+      });
+      expect(response).toEqual({ deleted: false, outcome: "applied" });
+    });
+
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        tile.instanceId
+      ],
+    ).toEqual(tile);
   });
 
   it("deletes a remote terminal agent on the owning host and never touches a same-id row on another host", async () => {

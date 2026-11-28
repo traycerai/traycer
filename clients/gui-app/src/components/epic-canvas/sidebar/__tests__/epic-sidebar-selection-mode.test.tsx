@@ -1590,9 +1590,9 @@ afterEach(() => {
 describe("epic sidebar selection mode", () => {
   beforeEach(() => {
     testState.archiveMutateAsync.mockResolvedValue({ updated: true });
-    testState.deleteArtifactMutateAsync.mockResolvedValue({});
-    testState.deleteChatMutateAsync.mockResolvedValue({});
-    testState.deleteTuiAgentMutateAsync.mockResolvedValue({});
+    testState.deleteArtifactMutateAsync.mockResolvedValue({ deleted: true });
+    testState.deleteChatMutateAsync.mockResolvedValue({ deleted: true });
+    testState.deleteTuiAgentMutateAsync.mockResolvedValue({ deleted: true });
   });
 
   afterEach(() => {
@@ -1864,7 +1864,7 @@ describe("epic sidebar selection mode", () => {
       (input: { readonly chatId: string }) =>
         input.chatId === "chat-child"
           ? Promise.reject(new Error("host refused"))
-          : Promise.resolve({}),
+          : Promise.resolve({ deleted: true }),
     );
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -1891,6 +1891,45 @@ describe("epic sidebar selection mode", () => {
       chatId: "chat-child",
       hostId: null,
     });
+  });
+
+  it("keeps a refused bulk delete selected when the host replies deleted false", async () => {
+    seedGuiChatTree();
+    testState.deleteChatMutateAsync.mockImplementation(
+      (input: { readonly chatId: string }) =>
+        Promise.resolve({
+          deleted: input.chatId !== "chat-child",
+          outcome: "applied",
+        }),
+    );
+    const toastError = vi.spyOn(toast, "error");
+
+    try {
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
+      fireEvent.click(screen.getByTestId("confirm-action"));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+      expect(
+        screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
+      ).toBe(false);
+      expect(
+        screen
+          .getByTestId("epic-sidebar-select-chat-child")
+          .matches(":checked"),
+      ).toBe(true);
+      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-child",
+      );
+      expect(toastError).toHaveBeenCalledTimes(1);
+    } finally {
+      toastError.mockRestore();
+    }
   });
 
   it("reports one notice naming several hosts when a GUI and terminal agent bulk delete spans two unreachable hosts", async () => {
@@ -3442,7 +3481,10 @@ describe("epic sidebar selection mode", () => {
     seedChatTree();
     const toastError = vi.spyOn(toast, "error");
     const toastMessage = vi.spyOn(toast, "message");
-    testState.deleteChatMutateAsync.mockResolvedValue({ outcome: "applied" });
+    testState.deleteChatMutateAsync.mockResolvedValue({
+      deleted: true,
+      outcome: "applied",
+    });
 
     const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
