@@ -2,6 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/versioned-rpc";
 
+export const TASK_SKILLS_FOLDER = "skills";
+
 export const taskSkillNameSchema = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
 export const taskSkillContentSchema = z.string().max(131072);
 export const taskSkillsListRequestSchema = lazySchema(() => z.object({ epicId: z.string().min(1) }));
