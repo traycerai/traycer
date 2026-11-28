@@ -352,7 +352,9 @@ function TaskCardView(props: {
           bot={bot}
           contact={bot.chat.id === contactChatId}
           startsThreads={
-            bot.settled ? botStartsThreads(bot.chat.hostId, props.sessionHostId) : null
+            bot.settled
+              ? botStartsThreads(bot.chat.hostId, props.sessionHostId)
+              : false
           }
           word={botStateWord(bot.state, bot.chat, readState, now)}
           // An action on a task that is not open waits for the task to open
