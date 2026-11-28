@@ -276,31 +276,45 @@ describe("same-renderer task title admission across History and the tab strip", 
     );
     const binding = await prepareHistory(client, messenger);
     const writes: EpicWriteCommandIntent[] = [];
+    const dispatched = deferred<{
+      readonly commandId: string;
+      readonly intent: EpicWriteCommandIntent;
+    }>();
+    const reply = deferred<{ readonly hostId: string }>();
     const live = registerEditableEpicSession({
       epicId: TASK_ID,
       title: TASK_ID,
       userId: USER_ID,
       hostId: TEAM_HOST_ID,
       writes,
+      writeCommandReply: (commandId, intent) => {
+        dispatched.resolve({ commandId, intent });
+        return reply.promise;
+      },
     });
     renderHistoryPanel(client, binding);
     await renderStrip(client, binding);
 
     const historyInput = asInput(await beginDesktopHistoryRename(TASK_ID));
     fireEvent.change(historyInput, { target: { value: "History draft" } });
-    const liveIntent: EpicWriteCommandIntent = {
+    expect(screen.getByRole("textbox", { name: `Rename ${TASK_ID}` })).toBe(
+      historyInput,
+    );
+    // Keep both inline editors mounted through the blocked History submit.
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(
+      () => undefined,
+    );
+    const stripInput = await beginStripRename();
+    expect(screen.getByRole("textbox", { name: `Rename ${TASK_ID}` })).toBe(
+      historyInput,
+    );
+    submitStripRename(stripInput, "Live accepted title");
+    const liveDispatch = await dispatched.promise;
+    expect(liveDispatch.intent).toMatchObject({
       kind: "update-epic-title",
       title: "Live accepted title",
-      updatedAt: 2,
-    };
-    const submission = live.handle.store
-      .getState()
-      .submitWriteCommand(liveIntent);
-    if (submission === "busy")
-      throw new Error("Expected the live title to be idle");
-    expect(await submission).not.toBeNull();
+    });
     await waitFor(() => {
-      expect(writes).toHaveLength(1);
       expect(
         live.handle.store.getState().occupiedWriteFields["epic-title"],
       ).toBe(true);
@@ -311,7 +325,21 @@ describe("same-renderer task title admission across History and the tab strip", 
     expect(screen.getByRole("textbox", { name: `Rename ${TASK_ID}` })).toBe(
       historyInput,
     );
-    // The live queue's enqueue reply has settled above; the History submit is refused synchronously.
+
+    const liveResult = live.handle.store
+      .getState()
+      .waitForWriteCommand(liveDispatch.commandId);
+    reply.resolve({ hostId: TEAM_HOST_ID });
+    await act(async () => {
+      await expect(liveResult).resolves.toMatchObject({
+        state: "committed",
+      });
+    });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      kind: "update-epic-title",
+      title: "Live accepted title",
+    });
     expect(titleUpdateCalls(messenger)).toHaveLength(0);
 
     live.release();
@@ -456,7 +484,12 @@ describe("same-renderer task title admission across History and the tab strip", 
     });
     if (admitted === "busy")
       throw new Error("Expected the successor title to be idle");
-    expect(await admitted).not.toBeNull();
+    const successorCommandId = await admitted;
+    if (successorCommandId === null)
+      throw new Error("Expected the successor title to be enqueued");
+    await expect(
+      successor.handle.store.getState().waitForWriteCommand(successorCommandId),
+    ).resolves.toMatchObject({ state: "committed" });
     expect(successorWrites).toEqual([
       expect.objectContaining({ title: "Successor after History reply" }),
     ]);
@@ -530,7 +563,12 @@ describe("same-renderer task title admission across History and the tab strip", 
     });
     if (admitted === "busy")
       throw new Error("Expected the successor title to be idle");
-    expect(await admitted).not.toBeNull();
+    const successorCommandId = await admitted;
+    if (successorCommandId === null)
+      throw new Error("Expected the successor title to be enqueued");
+    await expect(
+      successor.handle.store.getState().waitForWriteCommand(successorCommandId),
+    ).resolves.toMatchObject({ state: "committed" });
     expect(attachedWrites).toEqual([]);
     expect(successorWrites).toEqual([
       expect.objectContaining({ title: "Successor after phone History reply" }),
@@ -561,12 +599,20 @@ describe("same-renderer task title admission across History and the tab strip", 
 
   it("checks live title occupancy again at direct dispatch", async () => {
     const writes: EpicWriteCommandIntent[] = [];
+    const dispatchedToTransport = deferred<{
+      readonly commandId: string;
+    }>();
+    const reply = deferred<{ readonly hostId: string }>();
     const live = registerEditableEpicSession({
       epicId: TASK_ID,
       title: TASK_ID,
       userId: USER_ID,
       hostId: TEAM_HOST_ID,
       writes,
+      writeCommandReply: (commandId) => {
+        dispatchedToTransport.resolve({ commandId });
+        return reply.promise;
+      },
     });
     const submission = live.handle.store.getState().submitWriteCommand({
       kind: "update-epic-title",
@@ -575,13 +621,24 @@ describe("same-renderer task title admission across History and the tab strip", 
     });
     if (submission === "busy")
       throw new Error("Expected the live title to be idle");
-    expect(await submission).not.toBeNull();
+    const liveCommandId = await submission;
+    if (liveCommandId === null)
+      throw new Error("Expected the live title to be enqueued");
+    expect(await dispatchedToTransport.promise).toEqual({
+      commandId: liveCommandId,
+    });
     let dispatched = false;
-    await runDirectTaskTitleWrite(TASK_ID, () =>
+    const direct = runDirectTaskTitleWrite(TASK_ID, () =>
       Promise.resolve().then(() => {
         dispatched = true;
       }),
     );
+    const liveResult = live.handle.store
+      .getState()
+      .waitForWriteCommand(liveCommandId);
+    reply.resolve({ hostId: TEAM_HOST_ID });
+    await expect(liveResult).resolves.toMatchObject({ state: "committed" });
+    await direct;
     expect(dispatched).toBe(false);
     live.release();
   });

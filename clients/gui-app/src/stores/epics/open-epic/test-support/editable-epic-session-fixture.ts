@@ -21,6 +21,10 @@ export function registerEditableEpicSession(input: {
   readonly hostId: string;
   readonly writes: EpicWriteCommandIntent[];
   readonly deferWriteCompletion?: boolean;
+  readonly writeCommandReply?: (
+    commandId: string,
+    intent: EpicWriteCommandIntent,
+  ) => Promise<{ readonly hostId: string }>;
 }): EditableEpicSessionFixture {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const streamClientFactory: EpicStreamClientFactory = (_id, callbacks) => {
@@ -39,10 +43,13 @@ export function registerEditableEpicSession(input: {
       epicId: input.epicId,
       userId: input.userId,
       factories: { streamClientFactory, laneSelection: null },
-      writeCommand: (_commandId, intent) => {
+      writeCommand: (commandId, intent) => {
         input.writes.push(intent);
         if (input.deferWriteCompletion === true) {
           return new Promise<{ readonly hostId: string }>(() => undefined);
+        }
+        if (input.writeCommandReply !== undefined) {
+          return input.writeCommandReply(commandId, intent);
         }
         return Promise.resolve({ hostId: input.hostId });
       },
