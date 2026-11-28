@@ -20,6 +20,7 @@ import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow"
 import { Button } from "@/components/ui/button";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
@@ -27,6 +28,7 @@ import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   useActiveEpicId,
   useActiveTabId,
@@ -41,6 +43,7 @@ import {
 } from "@/stores/layout/side-tab-strip-store";
 import {
   groupNeedsYouByEpic,
+  needsYouItemChatId,
   useNeedsYouItems,
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
@@ -169,7 +172,7 @@ export function TaskList(): ReactNode {
   });
   const needsYouItems = useNeedsYouItems();
   const needsYouByEpic = useMemo(
-    () => groupNeedsYouByEpic(needsYouItems),
+    () => needsYouConversationsByEpic(needsYouItems),
     [needsYouItems],
   );
   const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
@@ -266,7 +269,7 @@ function TaskListCategoryBlock(props: {
   readonly category: TaskListCategory;
   readonly folded: boolean;
   readonly selectedId: string | null;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
   readonly panelExpanded: boolean;
@@ -352,7 +355,7 @@ function TaskListCategoryBlock(props: {
 function FoldedSelection(props: {
   readonly row: TaskListGroupInput | null;
   readonly panelExpanded: boolean;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
   readonly onOpen: (row: TaskListGroupInput) => void;
@@ -378,7 +381,7 @@ function FoldedSelection(props: {
 function TaskListSectionBlock(props: {
   readonly section: TaskListSection;
   readonly selectedId: string | null;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
   readonly panelExpanded: boolean;
@@ -424,7 +427,7 @@ function Row(props: {
   readonly row: TaskListGroupInput;
   readonly selected: boolean;
   readonly panelExpanded: boolean;
-  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
   readonly epicTabById: ReadonlyMap<string, HeaderTab>;
   readonly onOpen: (row: TaskListGroupInput) => void;
@@ -589,10 +592,55 @@ function selectedRow(
 }
 
 function needsYouCount(
-  byEpic: ReadonlyMap<string, readonly NeedsYouItem[]>,
+  byEpic: ReadonlyMap<string, number>,
   id: string,
 ): number {
-  return byEpic.get(id)?.length ?? 0;
+  return byEpic.get(id) ?? 0;
+}
+
+/**
+ * How many conversations wait on the person in each task: a bot or a thread
+ * counts once however many requests it holds. In an open task a request from
+ * an agent a bot or thread started counts as that conversation's; a closed
+ * task's chats are not known here, so each of its chats counts on its own.
+ */
+function needsYouConversationsByEpic(
+  items: ReadonlyArray<NeedsYouItem>,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const [epicId, group] of groupNeedsYouByEpic(items)) {
+    const chats =
+      getOpenEpicRegistry().peek(epicId)?.store.getState().chats.byId ?? null;
+    const conversations = new Set<string>();
+    group.forEach((item, index) => {
+      const chatId = needsYouItemChatId(item);
+      conversations.add(
+        chatId === null
+          ? `request:${String(index)}`
+          : conversationOf(chatId, chats),
+      );
+    });
+    counts.set(epicId, conversations.size);
+  }
+  return counts;
+}
+
+/** The bot or thread a chat belongs to: itself, a thread, or its top-level ancestor. */
+function conversationOf(
+  chatId: string,
+  chats: Readonly<Record<string, ChatProjection>> | null,
+): string {
+  if (chats === null) return chatId;
+  const seen = new Set<string>();
+  let id = chatId;
+  while (Object.hasOwn(chats, id) && !seen.has(id)) {
+    seen.add(id);
+    const chat = chats[id];
+    const threadOf = chat.threadOf ?? "";
+    if (threadOf.length > 0 || chat.parentId === null) return id;
+    id = chat.parentId;
+  }
+  return id;
 }
 
 function storeCategoryId(kind: TaskListCategory["kind"]): TaskListCategoryId {
