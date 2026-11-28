@@ -1,15 +1,14 @@
-import {
-  showHostUpdateNeededForGesture,
-  toastFromHostError,
-} from "@/lib/host-error-toast";
+import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
+import type { Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import type {
-  DeletedArtifactEntry,
-  DeletedArtifactsReadResponse,
+import {
+  deletedArtifactsReviveRequestSchema,
+  type DeletedArtifactEntry,
+  type DeletedArtifactsReadResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
@@ -20,6 +19,7 @@ import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -111,6 +111,52 @@ function restoreRefusalOf(error: HostRpcError): RestoreRefusal | null {
   }
 }
 
+function isRestoreRefusal(error: HostRpcError): boolean {
+  return restoreRefusalOf(error) !== null;
+}
+
+interface ObjectRestoreAttempt {
+  readonly artifactId: string;
+  readonly pending: boolean;
+  readonly refusal: RestoreRefusal | null;
+}
+
+function selectObjectRestoreAttempt(
+  mutation: Mutation,
+): ObjectRestoreAttempt | null {
+  const { variables, status, error } = mutation.state;
+  const request = deletedArtifactsReviveRequestSchema.safeParse(variables);
+  if (!request.success) return null;
+  return {
+    artifactId: request.data.artifactId,
+    pending: status === "pending",
+    refusal:
+      status === "error" && error instanceof HostRpcError
+        ? restoreRefusalOf(error)
+        : null,
+  };
+}
+
+/** Each entry's latest attempt decides it, in the order the attempts began. */
+function objectRestoreStates(
+  attempts: readonly (ObjectRestoreAttempt | null)[],
+): {
+  readonly restoring: ReadonlySet<string>;
+  readonly refusals: ReadonlyMap<string, RestoreRefusal>;
+} {
+  const latest = new Map<string, ObjectRestoreAttempt>();
+  for (const attempt of attempts) {
+    if (attempt !== null) latest.set(attempt.artifactId, attempt);
+  }
+  const restoring = new Set<string>();
+  const refusals = new Map<string, RestoreRefusal>();
+  for (const [artifactId, attempt] of latest) {
+    if (attempt.pending) restoring.add(artifactId);
+    if (attempt.refusal !== null) refusals.set(artifactId, attempt.refusal);
+  }
+  return { restoring, refusals };
+}
+
 export function DeletedArtifactsTile(props: {
   readonly node: DeletedArtifactsTileRef;
 }): ReactNode {
@@ -159,29 +205,36 @@ function DeletedArtifactsTileContent(props: {
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
   // An HTML or file restore reports the host's refusals beside its entry, so
-  // only a failure that is not one of them toasts (from `mutate` below).
+  // only a failure that is not one of them toasts.
+  const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
+    hostId,
+    props.node.epicId,
+  );
   const reviveObject = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
-    mutationKey: epicMutationKeys.reviveDeletedArtifact(),
-    errorMessage: null,
+    mutationKey: objectReviveKey,
+    errorMessage: RESTORE_FAILED_COPY,
+    silentWhen: isRestoreRefusal,
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
+  // Every attempt, not only the latest one the hook reports: each entry keeps
+  // its own pending state and refusal while another is restored.
+  const objectAttempts = useMutationStateOf(
+    { mutationKey: objectReviveKey },
+    selectObjectRestoreAttempt,
+  );
+  const objectRestores = useMemo(
+    () => objectRestoreStates(objectAttempts),
+    [objectAttempts],
+  );
   const entries = deleted.data?.entries ?? [];
   const selected =
     entries.find((entry) => entry.artifactId === selectedArtifactId) ??
     entries.at(0) ??
     null;
-  const restoringArtifactIds = new Set(
-    [revive, reviveObject].flatMap((mutation) =>
-      mutation.isPending ? [mutation.variables.artifactId] : [],
-    ),
-  );
-  const refusal = reviveObject.isError
-    ? {
-        artifactId: reviveObject.variables.artifactId,
-        refusal: restoreRefusalOf(reviveObject.error),
-      }
-    : null;
+  const restoringArtifactIds = revive.isPending
+    ? new Set([...objectRestores.restoring, revive.variables.artifactId])
+    : objectRestores.restoring;
   return (
     <section
       aria-label="Deleted artifacts"
@@ -198,7 +251,7 @@ function DeletedArtifactsTileContent(props: {
           failed={deleted.isError}
           canRestore={canRestore}
           restoringArtifactIds={restoringArtifactIds}
-          refusal={refusal}
+          refusals={objectRestores.refusals}
           onRetry={() => {
             if (
               showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null)
@@ -223,12 +276,7 @@ function DeletedArtifactsTileContent(props: {
               revive.mutate(variables);
               return;
             }
-            reviveObject.mutate(variables, {
-              onError: (error) => {
-                if (restoreRefusalOf(error) === null)
-                  toastFromHostError(error, RESTORE_FAILED_COPY);
-              },
-            });
+            reviveObject.mutate(variables);
           }}
         />
         <DeletedArtifactPreviewPane
@@ -335,10 +383,7 @@ function DeletedArtifactList(props: {
   readonly failed: boolean;
   readonly canRestore: boolean;
   readonly restoringArtifactIds: ReadonlySet<string>;
-  readonly refusal: {
-    readonly artifactId: string;
-    readonly refusal: RestoreRefusal | null;
-  } | null;
+  readonly refusals: ReadonlyMap<string, RestoreRefusal>;
   readonly onRetry: () => void;
   readonly onSelect: (artifactId: string) => void;
   readonly onRestore: (entry: DeletedArtifactEntry) => void;
@@ -381,11 +426,7 @@ function DeletedArtifactList(props: {
             objectKind={deletedObjectKind(entry, props.namesKinds)}
             selected={props.selectedArtifactId === entry.artifactId}
             restoring={props.restoringArtifactIds.has(entry.artifactId)}
-            refusal={
-              props.refusal?.artifactId === entry.artifactId
-                ? props.refusal.refusal
-                : null
-            }
+            refusal={props.refusals.get(entry.artifactId) ?? null}
             canRestore={props.canRestore}
             onSelect={props.onSelect}
             onRestore={props.onRestore}
@@ -720,22 +761,22 @@ function ReachableDeletedObject(props: {
     cacheKeyIdentity: ["deleted-artifact-preview"],
     options: { enabled: true },
   });
-  if (reach.data !== undefined)
-    return reach.data.kind === "unavailable" ? (
-      <PreviewNote copy={NO_SAVED_COPY_COPY} />
+  const retry = (): void => {
+    if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
+      return;
+    void reach.refetch();
+  };
+  if (reach.data !== undefined) {
+    if (reach.data.kind !== "unavailable") return props.children;
+    // A download that failed may succeed when asked again; the others say
+    // the host has no copy it can read.
+    return reach.data.reason === "failed" ? (
+      <PreviewFailed copy="Couldn't load this preview." onRetry={retry} />
     ) : (
-      props.children
+      <PreviewNote copy={NO_SAVED_COPY_COPY} />
     );
+  }
   if (reach.isError)
-    return (
-      <PreviewFailed
-        copy="Couldn't load this preview."
-        onRetry={() => {
-          if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
-            return;
-          void reach.refetch();
-        }}
-      />
-    );
+    return <PreviewFailed copy="Couldn't load this preview." onRetry={retry} />;
   return <PreviewNote copy="Loading preview…" />;
 }

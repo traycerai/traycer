@@ -135,6 +135,12 @@ interface UseHostScopedMutationArgs<
    */
   readonly silentCodes?: readonly HostRpcError["code"][];
   /**
+   * Errors the caller handles inline whose code it shares with failures that
+   * should still toast; the default toast is skipped for each one this
+   * answers `true` for.
+   */
+  readonly silentWhen?: ((error: HostRpcError) => boolean) | undefined;
+  /**
    * TanStack mutation scope. Mutations sharing a scope id run one at a time,
    * in the order they were fired.
    *
@@ -249,6 +255,7 @@ export function useHostScopedMutationForClient<
       },
       onError: (error) => {
         if (args.silentCodes?.includes(error.code) === true) return;
+        if (args.silentWhen?.(error) === true) return;
         if (args.errorMessage === null) return;
         toastFromHostError(error, args.errorMessage);
       },
