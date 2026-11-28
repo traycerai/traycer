@@ -255,6 +255,7 @@ export function TaskList(): ReactNode {
           <TaskListCategoryBlock
             key={category.kind}
             category={category}
+            moreToLoad={tasksQuery.hasNextPage}
             folded={foldedFor(category.kind)}
             selectedId={activeEpicId}
             needsYouByEpic={needsYouByEpic}
@@ -300,6 +301,8 @@ function newControlFor(kind: TaskListCategory["kind"]): () => void {
 
 function TaskListCategoryBlock(props: {
   readonly category: TaskListCategory;
+  /** More tasks are listed than have loaded, so the count is a floor. */
+  readonly moreToLoad: boolean;
   readonly folded: boolean;
   readonly selectedId: string | null;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
@@ -344,6 +347,7 @@ function TaskListCategoryBlock(props: {
           )}
           <span className="truncate">
             {name} {String(props.category.count)}
+            {props.moreToLoad ? "+" : null}
           </span>
           <TaskListFoldMark needsYou={needsYou} working={working} />
         </button>
