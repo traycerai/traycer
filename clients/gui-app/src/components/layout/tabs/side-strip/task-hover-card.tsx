@@ -38,6 +38,7 @@ import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import {
   GUI_PROJECTS_EPIC_DOC_REPLICA,
   isChatVisibleToUser,
@@ -326,6 +327,7 @@ function TaskCardView(props: {
   ).length;
   const addBot = addBotAction;
   const contactChatId = useFactoryContactChatId(task.id);
+  const threadsShown = usePanelVisibilityOverrides().threads !== false;
   const openPanel = (panelId: "chats" | "threads"): void => {
     task.onOpen();
     showTaskSidebarPanel(task.id, panelId);
@@ -407,7 +409,7 @@ function TaskCardView(props: {
           }}
         />
       ) : null}
-      {unread > 0 || needing.length > 0 ? (
+      {threadsShown && (unread > 0 || needing.length > 0) ? (
         <CardLinkRow
           label="Threads"
           needs={needing.length}

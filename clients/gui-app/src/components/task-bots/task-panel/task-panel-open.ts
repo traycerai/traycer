@@ -21,7 +21,10 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  currentPanelVisibilityOverrides,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
 import type { TaskChatRow } from "./task-bots-model";
@@ -85,12 +88,14 @@ export function openBotWithDraft(
 
 /**
  * Shows `panelId` in the task's sidebar, opening the sidebar; held until the
- * task's tab exists when it does not yet.
+ * task's tab exists when it does not yet. A panel the person switched off is
+ * neither shown nor held.
  */
 export function showTaskSidebarPanel(
   taskId: string,
   panelId: LeftPanelId,
 ): void {
+  if (currentPanelVisibilityOverrides()[panelId] === false) return;
   const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
   if (tabId === null) {
     useLeftPanelStore.getState().requestPanel(taskId, panelId);

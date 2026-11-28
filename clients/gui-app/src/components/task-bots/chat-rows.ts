@@ -1,4 +1,4 @@
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
@@ -79,25 +79,6 @@ export function taskPanelChatList(
     case "artifact-chat":
       return null;
   }
-}
-
-/** A chat or terminal agent the sidebar may have a row for. */
-export interface PanelRowRef {
-  readonly kind: "chat" | "terminal-agent";
-  readonly id: string;
-}
-
-/**
- * Whether the open task's sidebar has a row for a chat or terminal agent: a
- * bot or thread for a chat, a live terminal agent above Terminals for an
- * agent. Outside a task's session there is no sidebar, so no row.
- */
-export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  return useMaybeEpicStore((state) => {
-    if (row.kind === "chat") return taskPanelChatList(state, row.id) !== null;
-    const agents = state.tuiAgents.byId;
-    return Object.hasOwn(agents, row.id) && agents[row.id].archivedAt === null;
-  }, false);
 }
 
 /**
