@@ -52,6 +52,8 @@ import {
   type TaskListSection,
 } from "./task-list-grouping";
 import { TaskListFoldMark, TaskListRow } from "./task-list-row";
+import { TaskHoverCard } from "./task-hover-card";
+import { HoverCardGroup } from "@/components/ui/hover-card";
 
 /**
  * Labels passed to the history projection are unused. The row's own instant
@@ -178,37 +180,41 @@ export function TaskList(): ReactNode {
       className="no-scrollbar flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]"
     >
       <div className={SIDE_STRIP_LIST_CLASS.expanded}>
-        {model.categories.map((category) => (
-          <TaskListCategoryBlock
-            key={category.kind}
-            category={category}
-            folded={foldedFor(category.kind)}
-            selectedId={activeEpicId}
-            needsYouByEpic={needsYouByEpic}
-            workingById={workingById}
-            epicTabById={epicTabById}
-            panelExpanded={activeTabId !== null && !panelCollapsed}
-            onToggleFold={() => {
-              useSideTabStripStore
-                .getState()
-                .setCategoryFolded(
-                  storeCategoryId(category.kind),
-                  !foldedFor(category.kind),
-                );
-            }}
-            onNew={category.kind === "factory" ? openNewFactory : onNewTask}
-            onOpen={onOpen}
-            onTogglePanel={activeTabId === null ? null : onTogglePanel}
-            onClose={(tab) => {
-              closeFlow.requestCloseTab(tab);
-            }}
-          />
-        ))}
+        <HoverCardGroup>
+          {model.categories.map((category) => (
+            <TaskListCategoryBlock
+              key={category.kind}
+              category={category}
+              folded={foldedFor(category.kind)}
+              selectedId={activeEpicId}
+              needsYouByEpic={needsYouByEpic}
+              workingById={workingById}
+              epicTabById={epicTabById}
+              panelExpanded={activeTabId !== null && !panelCollapsed}
+              onToggleFold={() => {
+                useSideTabStripStore
+                  .getState()
+                  .setCategoryFolded(
+                    storeCategoryId(category.kind),
+                    !foldedFor(category.kind),
+                  );
+              }}
+              onNew={category.kind === "factory" ? openNewFactory : onNewTask}
+              onOpen={onOpen}
+              onTogglePanel={activeTabId === null ? null : onTogglePanel}
+              onClose={(tab) => {
+                closeFlow.requestCloseTab(tab);
+              }}
+            />
+          ))}
+        </HoverCardGroup>
         {notice === null ? null : (
           <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
         )}
         <LoadMoreSentinel
-          enabled={tasksQuery.hasNextPage && !tasksQuery.isFetchingNextPage}
+          enabled={
+            tasksQuery.hasNextPage ? !tasksQuery.isFetchingNextPage : false
+          }
           onLoadMore={tasksQuery.fetchNextPage}
         />
       </div>
@@ -387,16 +393,17 @@ function Row(props: {
   readonly onClose: (tab: HeaderTab) => void;
 }): ReactNode {
   const tab = props.epicTabById.get(props.row.id) ?? null;
+  const open = (): void => {
+    props.onOpen(props.row);
+  };
   return (
     <TaskListRow
       row={props.row}
       selected={props.selected}
       needsYouCount={needsYouCount(props.needsYouByEpic, props.row.id)}
       workingCount={props.workingById.get(props.row.id) ?? 0}
-      panelExpanded={props.selected && props.panelExpanded}
-      onOpen={() => {
-        props.onOpen(props.row);
-      }}
+      panelExpanded={props.selected ? props.panelExpanded : false}
+      onOpen={open}
       onTogglePanel={props.selected ? props.onTogglePanel : null}
       onClose={
         tab === null
@@ -404,6 +411,11 @@ function Row(props: {
           : () => {
               props.onClose(tab);
             }
+      }
+      card={
+        <TaskHoverCard
+          task={{ id: props.row.id, title: props.row.title, onOpen: open }}
+        />
       }
     />
   );

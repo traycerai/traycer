@@ -1,0 +1,218 @@
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { EpicAgentActivity } from "@/lib/agent-activity";
+import {
+  botsForPane,
+  censusOf,
+  classifiableChat,
+  classifyTaskChat,
+  type TaskChatCensus,
+  type TaskChatRole,
+} from "@/lib/bots-in-tasks";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  needsYouItemChatId,
+  needsYouItemEpicId,
+  type NeedsYouItem,
+  type NeedsYouReason,
+} from "@/stores/notifications/needs-you-items";
+
+/** One chat of a task, from the open task's store or its record list. */
+export interface TaskChatRow {
+  readonly id: string;
+  readonly title: string;
+  readonly parentId: string | null;
+  readonly threadOf: string | null;
+  readonly creatorIsAgent: boolean | null;
+  readonly appearance: ChatAppearance | undefined;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly archivedAt: number | null;
+  readonly ownedByViewer: boolean;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+}
+
+/** A terminal agent, which can start agents of its own. */
+export interface TaskAgentLink {
+  readonly id: string;
+  readonly parentId: string | null;
+}
+
+export type TaskBotState =
+  | { readonly kind: "needs-you"; readonly reason: NeedsYouReason }
+  | { readonly kind: "working"; readonly agents: number }
+  | { readonly kind: "idle" };
+
+export interface TaskThreadSummary {
+  readonly chat: TaskChatRow;
+  readonly botId: string;
+  readonly working: boolean;
+  readonly needsYou: boolean;
+}
+
+export interface TaskBotSummary {
+  readonly chat: TaskChatRow;
+  readonly state: TaskBotState;
+  /** Newest first. */
+  readonly threads: ReadonlyArray<TaskThreadSummary>;
+}
+
+export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
+  return {
+    id: chat.id,
+    title: chat.title,
+    parentId: chat.parentId,
+    threadOf: nonEmpty(chat.threadOf),
+    creatorIsAgent: chat.creatorIsAgent ?? null,
+    appearance: chat.appearance,
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+    archivedAt: chat.archivedAt,
+    ownedByViewer: chat.ownedByViewer,
+    hostId: chat.hostId,
+    userId: chat.userId,
+  };
+}
+
+/** Each chat of the task with a prompt waiting on the person, and why. */
+export function needsYouByChat(
+  items: ReadonlyArray<NeedsYouItem>,
+  taskId: string,
+): ReadonlyMap<string, NeedsYouReason> {
+  const byChat = new Map<string, NeedsYouReason>();
+  for (const item of items) {
+    if (needsYouItemEpicId(item) !== taskId) continue;
+    const chatId = needsYouItemChatId(item);
+    if (chatId === null || byChat.has(chatId)) continue;
+    byChat.set(chatId, item.reason);
+  }
+  return byChat;
+}
+
+/**
+ * The task's bots, most recently active first, each with its state and the
+ * threads branched from it.
+ *
+ * A bot's agents are the chats and terminal agents under it, not counting its
+ * threads: a thread's agents are that thread's, and show on the thread's row.
+ */
+export function summarizeTaskBots(input: {
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly terminalAgents: ReadonlyArray<TaskAgentLink>;
+  readonly activity: EpicAgentActivity;
+  readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+}): ReadonlyArray<TaskBotSummary> {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    terminalAgentIds: input.terminalAgents.map((agent) => agent.id),
+  });
+  const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
+  const threadIds = new Set(
+    input.chats
+      .filter((chat) => roleOf(chat, census) === "thread")
+      .map((chat) => chat.id),
+  );
+  const children = childrenByParent(input.chats, input.terminalAgents);
+  const subtreeOf = (rootId: string): ReadonlyArray<string> =>
+    agentSubtree(rootId, children, threadIds);
+  const bots = botsForPane(
+    input.chats.map((chat) => classifiableChat(chat)),
+    census,
+  );
+  const summaries: TaskBotSummary[] = [];
+  for (const bot of bots) {
+    const chat = byId.get(bot.id);
+    if (chat === undefined) continue;
+    const threads = input.chats
+      .filter(
+        (thread) =>
+          thread.threadOf === chat.id &&
+          thread.archivedAt === null &&
+          threadIds.has(thread.id),
+      )
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .map((thread) => {
+        const ids = [thread.id, ...subtreeOf(thread.id)];
+        return {
+          chat: thread,
+          botId: chat.id,
+          working: ids.some((id) => input.activity.working.has(id)),
+          needsYou: ids.some((id) => input.needsYou.has(id)),
+        };
+      });
+    summaries.push({
+      chat,
+      state: botState(chat.id, subtreeOf(chat.id), input),
+      threads,
+    });
+  }
+  return summaries;
+}
+
+/** Threads whose bot is not among the task's bots stay out. */
+export function threadsOf(
+  bots: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskThreadSummary> {
+  return bots.flatMap((bot) => bot.threads);
+}
+
+function botState(
+  botId: string,
+  agentIds: ReadonlyArray<string>,
+  input: {
+    readonly activity: EpicAgentActivity;
+    readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
+  },
+): TaskBotState {
+  for (const id of [botId, ...agentIds]) {
+    const reason = input.needsYou.get(id);
+    if (reason !== undefined) return { kind: "needs-you", reason };
+  }
+  const agents = agentIds.filter((id) => input.activity.working.has(id)).length;
+  if (agents > 0 || input.activity.working.has(botId)) {
+    return { kind: "working", agents };
+  }
+  return { kind: "idle" };
+}
+
+function roleOf(chat: TaskChatRow, census: TaskChatCensus): TaskChatRole {
+  return classifyTaskChat(classifiableChat(chat), census);
+}
+
+function childrenByParent(
+  chats: ReadonlyArray<TaskChatRow>,
+  agents: ReadonlyArray<TaskAgentLink>,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const children = new Map<string, string[]>();
+  const add = (parentId: string | null, id: string): void => {
+    if (parentId === null) return;
+    const list = children.get(parentId);
+    if (list === undefined) children.set(parentId, [id]);
+    else list.push(id);
+  };
+  for (const chat of chats) add(chat.parentId, chat.id);
+  for (const agent of agents) add(agent.parentId, agent.id);
+  return children;
+}
+
+function agentSubtree(
+  rootId: string,
+  children: ReadonlyMap<string, ReadonlyArray<string>>,
+  threadIds: ReadonlySet<string>,
+): ReadonlyArray<string> {
+  const found: string[] = [];
+  const seen = new Set<string>([rootId]);
+  const queue = [...(children.get(rootId) ?? [])];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (id === undefined || seen.has(id) || threadIds.has(id)) continue;
+    seen.add(id);
+    found.push(id);
+    queue.push(...(children.get(id) ?? []));
+  }
+  return found;
+}
+
+function nonEmpty(value: string | undefined): string | null {
+  return value === undefined || value.length === 0 ? null : value;
+}
