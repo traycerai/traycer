@@ -32,6 +32,7 @@ import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
+import { TaskList } from "./task-list";
 import { SideStripSkeleton } from "./side-strip-skeleton";
 import { SideStripTopBlock } from "./side-strip-top-block";
 import { StripNeedsYouScope } from "./strip-needs-you-scope";
@@ -153,11 +154,14 @@ export function SideTabStrip(props: {
             <TabStripIndicatorScope indicators={controller.indicators}>
               <StripSectionsScope controller={controller}>
                 {hydrated ? (
-                  <SideStripRowList
-                    controller={controller}
-                    edge={edge}
-                    variant={variant}
-                  />
+                  <>
+                    <TaskList />
+                    <SideStripRowList
+                      controller={controller}
+                      edge={edge}
+                      variant={variant}
+                    />
+                  </>
                 ) : (
                   <SideStripSkeleton
                     count={persistedStripCount}

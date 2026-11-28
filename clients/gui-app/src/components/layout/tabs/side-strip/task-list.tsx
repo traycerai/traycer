@@ -1,0 +1,498 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
+import {
+  buildHistoryItemsFromTasks,
+  EMPTY_LOCAL_HOMED_TASK_IDS,
+} from "@/components/home/data/home-page.data";
+import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
+import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { navigateToTabIntent } from "@/lib/tab-navigation";
+import { cn } from "@/lib/utils";
+import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
+import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import {
+  useActiveEpicId,
+  useActiveTabId,
+} from "@/stores/epics/canvas/canvas-selectors";
+import {
+  useLeftPanelStore,
+  useMainPanelCollapsed,
+} from "@/stores/epics/left-panel-store";
+import {
+  useSideTabStripStore,
+  type TaskListCategoryId,
+} from "@/stores/layout/side-tab-strip-store";
+import {
+  groupNeedsYouByEpic,
+  useNeedsYouItems,
+  type NeedsYouItem,
+} from "@/stores/notifications/needs-you-items";
+import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import type { HeaderTab } from "@/stores/tabs/types";
+import { openNewFactory } from "./open-new-factory";
+import {
+  SIDE_STRIP_LIST_CLASS,
+  SIDE_STRIP_SECTION_HEADER_CLASS,
+} from "./side-strip-tokens";
+import {
+  groupInputFromHistory,
+  groupInputFromTask,
+  groupTaskList,
+  taskListEnvironments,
+  tickedEnvironmentIds,
+  type TaskListCategory,
+  type TaskListGroupInput,
+  type TaskListSection,
+} from "./task-list-grouping";
+import { TaskListFoldMark, TaskListRow } from "./task-list-row";
+
+/**
+ * Labels passed to the history projection are unused. The row's own instant
+ * is `recentAt` on the task, which does not depend on this clock.
+ */
+const HISTORY_PROJECTION_NOW_MS = 0;
+const EMPTY_DIRECTORY: readonly [] = [];
+
+/**
+ * Every current task, grouped by environment, in the side column.
+ * Opening a row goes through the same navigation boundary a history row uses,
+ * which activates the task and leaves the previous canvas mounted.
+ */
+export function TaskList(): ReactNode {
+  const navigate = useNavigate();
+  const tasksQuery = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
+    enabled: true,
+  });
+  const environmentsQuery = useEnvironmentListQuery(true);
+  const excludedEnvironmentIds = useSideTabStripStore(
+    (state) => state.excludedEnvironmentIds,
+  );
+  const factoriesFolded = useSideTabStripStore(
+    (state) => state.factoriesFolded,
+  );
+  const tasksFolded = useSideTabStripStore((state) => state.tasksFolded);
+  const directory = environmentsQuery.data?.environments ?? EMPTY_DIRECTORY;
+  const environments = useMemo(
+    () => taskListEnvironments(directory),
+    [directory],
+  );
+  const tickedIds = useMemo(
+    () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
+    [environments, excludedEnvironmentIds],
+  );
+  const historyItems = useMemo(
+    () =>
+      buildHistoryItemsFromTasks(
+        tasksQuery.tasks,
+        HISTORY_PROJECTION_NOW_MS,
+        tasksQuery.currentUserId,
+        EMPTY_LOCAL_HOMED_TASK_IDS,
+      ),
+    [tasksQuery.currentUserId, tasksQuery.tasks],
+  );
+  const freshItems = useOptimisticActivityHistoryItems({
+    items: historyItems,
+    userId: tasksQuery.currentUserId,
+    hostId: tasksQuery.hostId,
+    enabled: true,
+    refreshEnabled: true,
+    refreshScope: "task-list",
+    refetch: tasksQuery.refetchKeepingPages,
+  });
+  const rows = useMemo(
+    () => listRows(tasksQuery.tasks, freshItems, tasksQuery.currentUserId),
+    [freshItems, tasksQuery.currentUserId, tasksQuery.tasks],
+  );
+  const model = useMemo(
+    () =>
+      groupTaskList({
+        rows,
+        environments,
+        viewerId: tasksQuery.currentUserId,
+        tickedIds,
+      }),
+    [environments, rows, tasksQuery.currentUserId, tickedIds],
+  );
+  const historyById = useMemo(() => {
+    const map = new Map<string, HistoryItem>();
+    for (const item of historyItems) map.set(item.epicId, item);
+    for (const item of freshItems) map.set(item.epicId, item);
+    return map;
+  }, [freshItems, historyItems]);
+  const openItem = useHistoryOpenItem({
+    onSelectEpic: null,
+    onOpenItem: null,
+  });
+  const needsYouItems = useNeedsYouItems();
+  const needsYouByEpic = useMemo(
+    () => groupNeedsYouByEpic(needsYouItems),
+    [needsYouItems],
+  );
+  const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
+  const workingCounts = useEpicsWorkingCounts(rowIds);
+  const workingById = useMemo(() => {
+    const map = new Map<string, number>();
+    rowIds.forEach((id, index) => {
+      map.set(id, workingCounts[index] ?? 0);
+    });
+    return map;
+  }, [rowIds, workingCounts]);
+  const headerTabs = useHeaderTabs();
+  const epicTabById = useMemo(() => epicTabs(headerTabs), [headerTabs]);
+  const closeFlow = useCloseTabFlow();
+  const activeEpicId = useActiveEpicId();
+  const activeTabId = useActiveTabId();
+  const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
+  const onNewTask = useCallback(() => {
+    navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
+  }, [navigate]);
+  const onOpen = useCallback(
+    (row: TaskListGroupInput) => {
+      const item = historyById.get(row.id);
+      if (item === undefined) return;
+      openItem(item);
+    },
+    [historyById, openItem],
+  );
+  const onTogglePanel = useCallback(() => {
+    if (activeTabId === null) return;
+    useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
+  }, [activeTabId]);
+  const foldedFor = (kind: TaskListCategory["kind"]): boolean =>
+    kind === "factory" ? factoriesFolded : tasksFolded;
+  const notice = listNotice(
+    rows.length,
+    tasksQuery.firstPagePending,
+    tasksQuery.firstPageError !== null,
+  );
+  return (
+    <div
+      data-testid="task-list"
+      className="no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]"
+    >
+      <div className={SIDE_STRIP_LIST_CLASS.expanded}>
+        {model.categories.map((category) => (
+          <TaskListCategoryBlock
+            key={category.kind}
+            category={category}
+            folded={foldedFor(category.kind)}
+            selectedId={activeEpicId}
+            needsYouByEpic={needsYouByEpic}
+            workingById={workingById}
+            epicTabById={epicTabById}
+            panelExpanded={activeTabId !== null && !panelCollapsed}
+            onToggleFold={() => {
+              useSideTabStripStore
+                .getState()
+                .setCategoryFolded(
+                  storeCategoryId(category.kind),
+                  !foldedFor(category.kind),
+                );
+            }}
+            onNew={category.kind === "factory" ? openNewFactory : onNewTask}
+            onOpen={onOpen}
+            onTogglePanel={activeTabId === null ? null : onTogglePanel}
+            onClose={(tab) => {
+              closeFlow.requestCloseTab(tab);
+            }}
+          />
+        ))}
+        {notice === null ? null : (
+          <p className="px-2 py-1 text-ui-xs text-muted-foreground">{notice}</p>
+        )}
+        <LoadMoreSentinel
+          enabled={tasksQuery.hasNextPage ? !tasksQuery.isFetchingNextPage : null}
+          onLoadMore={tasksQuery.fetchNextPage}
+        />
+      </div>
+      {closeFlow.unsyncedDialog}
+    </div>
+  );
+}
+
+function TaskListCategoryBlock(props: {
+  readonly category: TaskListCategory;
+  readonly folded: boolean;
+  readonly selectedId: string | null;
+  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly workingById: ReadonlyMap<string, number>;
+  readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  readonly panelExpanded: boolean;
+  readonly onToggleFold: () => void;
+  readonly onNew: () => void;
+  readonly onOpen: (row: TaskListGroupInput) => void;
+  readonly onTogglePanel: (() => void) | null;
+  readonly onClose: (tab: HeaderTab) => void;
+}): ReactNode {
+  const selected = selectedRow(props.category, props.selectedId);
+  const needsYou = props.category.sections.some((section) =>
+    section.rows.some((row) => needsYouCount(props.needsYouByEpic, row.id) > 0),
+  );
+  const working = props.category.sections.some((section) =>
+    section.rows.some((row) => (props.workingById.get(row.id) ?? 0) > 0),
+  );
+  const name = props.category.kind === "factory" ? "Factories" : "Tasks";
+  const showLabel = props.folded ? `Show ${name.toLowerCase()}` : `Hide ${name.toLowerCase()}`;
+  const newLabel = props.category.kind === "factory" ? "New factory" : "New task";
+  return (
+    <section className="flex flex-col">
+      <div className="flex items-center">
+        <button
+          type="button"
+          className={cn(SIDE_STRIP_SECTION_HEADER_CLASS, "min-w-0 flex-1")}
+          aria-expanded={!props.folded}
+          aria-label={showLabel}
+          onClick={props.onToggleFold}
+        >
+          {props.folded ? (
+            <ChevronRight className="size-3 shrink-0" aria-hidden />
+          ) : (
+            <ChevronDown className="size-3 shrink-0" aria-hidden />
+          )}
+          <span className="truncate">
+            {name} {String(props.category.count)}
+          </span>
+          <TaskListFoldMark needsYou={needsYou} working={working} />
+        </button>
+        <button
+          type="button"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          aria-label={newLabel}
+          onClick={props.onNew}
+        >
+          <Plus className="size-3.5" aria-hidden />
+        </button>
+      </div>
+      {props.folded ? (
+        <FoldedSelection
+          row={selected}
+          panelExpanded={props.panelExpanded}
+          needsYouByEpic={props.needsYouByEpic}
+          workingById={props.workingById}
+          epicTabById={props.epicTabById}
+          onOpen={props.onOpen}
+          onTogglePanel={props.onTogglePanel}
+          onClose={props.onClose}
+        />
+      ) : (
+        props.category.sections.map((section) => (
+          <TaskListSectionBlock
+            key={section.key}
+            section={section}
+            selectedId={props.selectedId}
+            needsYouByEpic={props.needsYouByEpic}
+            workingById={props.workingById}
+            epicTabById={props.epicTabById}
+            panelExpanded={props.panelExpanded}
+            onOpen={props.onOpen}
+            onTogglePanel={props.onTogglePanel}
+            onClose={props.onClose}
+          />
+        ))
+      )}
+    </section>
+  );
+}
+
+function FoldedSelection(props: {
+  readonly row: TaskListGroupInput | null;
+  readonly panelExpanded: boolean;
+  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly workingById: ReadonlyMap<string, number>;
+  readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  readonly onOpen: (row: TaskListGroupInput) => void;
+  readonly onTogglePanel: (() => void) | null;
+  readonly onClose: (tab: HeaderTab) => void;
+}): ReactNode {
+  if (props.row === null) return null;
+  return (
+    <Row
+      row={props.row}
+      selected
+      panelExpanded={props.panelExpanded}
+      needsYouByEpic={props.needsYouByEpic}
+      workingById={props.workingById}
+      epicTabById={props.epicTabById}
+      onOpen={props.onOpen}
+      onTogglePanel={props.onTogglePanel}
+      onClose={props.onClose}
+    />
+  );
+}
+
+function TaskListSectionBlock(props: {
+  readonly section: TaskListSection;
+  readonly selectedId: string | null;
+  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly workingById: ReadonlyMap<string, number>;
+  readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  readonly panelExpanded: boolean;
+  readonly onOpen: (row: TaskListGroupInput) => void;
+  readonly onTogglePanel: (() => void) | null;
+  readonly onClose: (tab: HeaderTab) => void;
+}): ReactNode {
+  return (
+    <div className="flex flex-col">
+      {props.section.heading === null ? null : (
+        <div className="flex h-6 items-center gap-1.5 px-2 text-ui-xs text-muted-foreground">
+          {props.section.dotClass === null ? null : (
+            <span
+              aria-hidden
+              className={cn("size-2 shrink-0 rounded-full", props.section.dotClass)}
+            />
+          )}
+          <span className="truncate">{props.section.heading}</span>
+        </div>
+      )}
+      {props.section.rows.map((row) => (
+        <Row
+          key={row.id}
+          row={row}
+          selected={row.id === props.selectedId}
+          panelExpanded={props.panelExpanded}
+          needsYouByEpic={props.needsYouByEpic}
+          workingById={props.workingById}
+          epicTabById={props.epicTabById}
+          onOpen={props.onOpen}
+          onTogglePanel={props.onTogglePanel}
+          onClose={props.onClose}
+        />
+      ))}
+    </div>
+  );
+}
+
+function Row(props: {
+  readonly row: TaskListGroupInput;
+  readonly selected: boolean;
+  readonly panelExpanded: boolean;
+  readonly needsYouByEpic: ReadonlyMap<string, readonly NeedsYouItem[]>;
+  readonly workingById: ReadonlyMap<string, number>;
+  readonly epicTabById: ReadonlyMap<string, HeaderTab>;
+  readonly onOpen: (row: TaskListGroupInput) => void;
+  readonly onTogglePanel: (() => void) | null;
+  readonly onClose: (tab: HeaderTab) => void;
+}): ReactNode {
+  const tab = props.epicTabById.get(props.row.id) ?? null;
+  return (
+    <TaskListRow
+      row={props.row}
+      selected={props.selected}
+      needsYouCount={needsYouCount(props.needsYouByEpic, props.row.id)}
+      workingCount={props.workingById.get(props.row.id) ?? 0}
+      panelExpanded={props.selected ? props.panelExpanded : null}
+      onOpen={() => {
+        props.onOpen(props.row);
+      }}
+      onTogglePanel={props.selected ? props.onTogglePanel : null}
+      onClose={
+        tab === null
+          ? null
+          : () => {
+              props.onClose(tab);
+            }
+      }
+    />
+  );
+}
+
+function LoadMoreSentinel(props: {
+  readonly enabled: boolean;
+  readonly onLoadMore: () => void;
+}): ReactNode {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const { enabled, onLoadMore } = props;
+  useEffect(() => {
+    const node = ref.current;
+    if (node === null || !enabled) return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) onLoadMore();
+    });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, [enabled, onLoadMore]);
+  return <div ref={ref} aria-hidden className="h-px w-full" />;
+}
+
+function listRows(
+  tasks: readonly ListTaskLight[],
+  freshItems: readonly HistoryItem[],
+  viewerId: string | null,
+): readonly TaskListGroupInput[] {
+  const fromTasks = new Map<string, TaskListGroupInput>();
+  for (const task of tasks) {
+    const row = groupInputFromTask(task);
+    if (row === null) continue;
+    fromTasks.set(row.id, row);
+  }
+  const seen = new Set<string>();
+  const ordered: TaskListGroupInput[] = [];
+  for (const item of freshItems) {
+    if (seen.has(item.epicId)) continue;
+    seen.add(item.epicId);
+    const known = fromTasks.get(item.epicId);
+    ordered.push(known ?? groupInputFromHistory(item, viewerId));
+  }
+  for (const [id, row] of fromTasks) {
+    if (!seen.has(id)) ordered.push(row);
+  }
+  return ordered;
+}
+
+function epicTabs(tabs: readonly HeaderTab[]): ReadonlyMap<string, HeaderTab> {
+  const map = new Map<string, HeaderTab>();
+  for (const tab of tabs) {
+    if (tab.kind !== "epic" || map.has(tab.epicId)) continue;
+    map.set(tab.epicId, tab);
+  }
+  return map;
+}
+
+function selectedRow(
+  category: TaskListCategory,
+  selectedId: string | null,
+): TaskListGroupInput | null {
+  if (selectedId === null) return null;
+  for (const section of category.sections) {
+    const row = section.rows.find((entry) => entry.id === selectedId);
+    if (row !== undefined) return row;
+  }
+  return null;
+}
+
+function needsYouCount(
+  byEpic: ReadonlyMap<string, readonly NeedsYouItem[]>,
+  id: string,
+): number {
+  return byEpic.get(id)?.length ?? 0;
+}
+
+function storeCategoryId(kind: TaskListCategory["kind"]): TaskListCategoryId {
+  return kind === "factory" ? "factories" : "tasks";
+}
+
+function listNotice(
+  rowCount: number,
+  pending: boolean,
+  failed: boolean,
+): string | null {
+  if (rowCount > 0) return null;
+  if (pending) return "Loading tasks";
+  if (failed) return "Couldn't load tasks";
+  return null;
+}

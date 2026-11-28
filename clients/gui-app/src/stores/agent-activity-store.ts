@@ -446,6 +446,23 @@ export function useAttestedEpicsWorkingCounts(
   );
 }
 
+/**
+ * Working-agent counts for many epics, unioned across hosts the way a single
+ * epic's `useEpicAgentActivity` is. One subscription, so a list of every task
+ * does not mount a hook per row.
+ */
+export function useEpicsWorkingCounts(
+  epicIds: ReadonlyArray<string>,
+): ReadonlyArray<number> {
+  return useAgentActivityStore(
+    useShallow((state) =>
+      epicIds.map(
+        (epicId) => selectEpicAgentActivity(state.byHost, epicId).working.size,
+      ),
+    ),
+  );
+}
+
 function selectEpicAgentActivity(
   byHost: ReadonlyMap<string, HostAgentActivity>,
   epicId: string | null,
