@@ -694,7 +694,6 @@ import {
   managedCommandStopUpgradeV10ToV11,
   managedCommandStopV10,
   managedCommandStopV11,
-  managedCommandSubscribeBotOutputV10,
   managedCommandSubscribeOutputV10,
   managedCommandSubscribeOutputV11,
   managedCommandViewV10,
@@ -736,58 +735,8 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
-  botClaimAuthorityV10,
-  botConversationListV10,
-  botConversationSearchV10,
-  botConversationSendV10,
-  botConversationSendV11,
-  botConversationSendUpgradeV10ToV11,
-  botConversationSendV12,
-  botConversationSendUpgradeV11ToV12,
-  botConversationSendV13,
-  botConversationSendUpgradeV12ToV13,
-  botConversationSendV14,
-  botConversationSendUpgradeV13ToV14,
-  botConversationSendV15,
-  botConversationSendUpgradeV14ToV15,
-  botConversationSendV16,
-  botConversationSendUpgradeV15ToV16,
-  botThreadListV10,
-  botThreadListV11,
-  botThreadListV12,
-  botThreadListUpgradeV10ToV11,
-  botThreadListUpgradeV11ToV12,
-  botTurnLocateV10,
-  botTaskRunNowV10,
-  botTaskSetPausedV10,
-  botTaskStopV10,
-  botNotificationsStopV10,
-  botOnboardingChooseV10,
-  botOnboardingCompleteV10,
-  botOnboardingReadV10,
-  botOnboardingReadV11,
-  botOnboardingReadV12,
-  botOnboardingReadV13,
-  botOnboardingReadUpgradeV10ToV11,
-  botOnboardingReadUpgradeV11ToV12,
-  botOnboardingReadUpgradeV12ToV13,
-  botCreateV10,
-  botDeleteV10,
   botListChangedV10,
   botMemorySubscribeV10,
-  botListV10,
-  botListV11,
-  botListV12,
-  botListV13,
-  botListUpgradeV12ToV13,
-  botListUpgradeV10ToV11,
-  botListUpgradeV11ToV12,
-  botOpenV10,
-  botReadV10,
-  botReadV11,
-  botReadV12,
-  botReadUpgradeV11ToV12,
-  botReadUpgradeV10ToV11,
   botSubscribeV10,
   botSubscribeV11,
   botSubscribeV12,
@@ -795,18 +744,6 @@ import {
   botSubscribeV14,
   botSubscribeV15,
   botSubscribeV16,
-  botSurfaceActV10,
-  botUpdateRunSettingsV10,
-  botUpdateDirectiveV10,
-  botUpdateReplyModeV10,
-  botUpdateAppearanceV10,
-  botUpdateTitleV10,
-  botNotificationLevelReadV10,
-  botNotificationLevelSetV10,
-  botThreadFollowReadV10,
-  botThreadFollowSetV10,
-  botReadCursorReadV10,
-  botReadCursorAdvanceV10,
 } from "@traycer/protocol/host/bot/contracts";
 import {
   draftsDeleteV10,
@@ -1456,7 +1393,6 @@ import {
   environmentMembersV10,
   environmentMembersV11,
   environmentMembersV12,
-  environmentSetMainBotV10,
 } from "@traycer/protocol/host/environment/contracts";
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
 import {
@@ -9977,19 +9913,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "environment.setMainBot": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentSetMainBotV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "chat.prestartRuntime": {
     1: {
       latestMinor: 0,
@@ -10011,486 +9934,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: courierLastSendsV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The `bot.*` namespace (Tracy Bots): optional capabilities, every one
-  // `degrade: { kind: "unsupported" }` - a host that predates bots advertises
-  // none of them and the client hides the surface. See `bot/contracts.ts`.
-  "bot.create": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: botCreateV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: { contract: botListV10, upgradeFromPreviousVersion: null },
-        // @1.1 carries each environment's main bot (`mainBotIds`, T44b).
-        1: {
-          contract: botListV11,
-          upgradeFromPreviousVersion: botListUpgradeV10ToV11,
-        },
-        // @1.2 carries each row's appearance (T147); @1.0 and @1.1 bind the
-        // row without it, so an older peer's re-parse strips it.
-        2: {
-          contract: botListV12,
-          upgradeFromPreviousVersion: botListUpgradeV11ToV12,
-        },
-        3: {
-          contract: botListV13,
-          upgradeFromPreviousVersion: botListUpgradeV12ToV13,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: { contract: botReadV10, upgradeFromPreviousVersion: null },
-        // @1.1 carries the row's appearance (T147); @1.0 binds it without.
-        1: {
-          contract: botReadV11,
-          upgradeFromPreviousVersion: botReadUpgradeV10ToV11,
-        },
-        2: {
-          contract: botReadV12,
-          upgradeFromPreviousVersion: botReadUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateTitle": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: botUpdateTitleV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateRunSettings": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateRunSettingsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateDirective": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateDirectiveV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateReplyMode": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateReplyModeV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateAppearance": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateAppearanceV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.notificationLevel.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botNotificationLevelReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.notificationLevel.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botNotificationLevelSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.threadFollow.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botThreadFollowReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.threadFollow.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botThreadFollowSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.readCursor.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botReadCursorReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.readCursor.advance": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botReadCursorAdvanceV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.delete": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: botDeleteV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.claimAuthority": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botClaimAuthorityV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // Open a bot on the serving host, claiming it there when its bound host is
-  // unreachable. Same optional posture as the rest of the namespace.
-  "bot.open": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botOpenV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The human side of a bot (T7): list its conversation records, send one
-  // message into one. Same optional posture as the rest of the namespace.
-  "bot.conversation.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botConversationListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // Text search over a bot's channel and threads (T139). Same optional posture.
-  "bot.conversation.search": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botConversationSearchV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.conversation.send": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 6,
-      versions: {
-        0: {
-          contract: botConversationSendV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // @1.1 retries a failed post (`redeliver`) or replaces it
-        // (`supersedes`, T69).
-        1: {
-          contract: botConversationSendV11,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV10ToV11,
-        },
-        // @1.2 answers or skips a bot's question from its card (`answer`, T91).
-        2: {
-          contract: botConversationSendV12,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV11ToV12,
-        },
-        // @1.3 opens a call's thread (`origin`) and marks a row spoken
-        // (`spoken`).
-        3: {
-          contract: botConversationSendV13,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV12ToV13,
-        },
-        // @1.4 carries a member's images (`attachments`), and with one needs
-        // no text.
-        4: {
-          contract: botConversationSendV14,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV13ToV14,
-        },
-        // @1.5 answers every open question of a card at once (`answers`,
-        // T167).
-        5: {
-          contract: botConversationSendV15,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV14ToV15,
-        },
-        // @1.6 names the message a member chose to reply to (`replyTo`,
-        // T166).
-        6: {
-          contract: botConversationSendV16,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV15ToV16,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // A member's answer or decision from a bot's surface card (T89), settled
-  // by the host that runs the task's chat.
-  "bot.surface.act": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botSurfaceActV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The threads of a bot's channel (T41), answered by its bound host.
-  "bot.thread.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: botThreadListV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // @1.1 names the rows the bound host roots a thread on beyond a
-        // post, a question, a proposal and a direct post (T85).
-        1: {
-          contract: botThreadListV11,
-          upgradeFromPreviousVersion: botThreadListUpgradeV10ToV11,
-        },
-        // @1.2 carries each anchor's excerpt (voice VT3b).
-        2: {
-          contract: botThreadListV12,
-          upgradeFromPreviousVersion: botThreadListUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The session turns behind a bot's replies, posts and check-ins (T86).
-  "bot.turn.locate": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTurnLocateV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // A member's actions on the bot's automations and notification watches
-  // from the Activity page (T92). Same optional posture.
-  "bot.task.runNow": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTaskRunNowV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.task.setPaused": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTaskSetPausedV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.task.stop": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTaskStopV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.notifications.stop": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botNotificationsStopV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // A team environment's onboarding (T48). Same optional posture.
-  "bot.onboarding.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: botOnboardingReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // @1.1 names the team's main bot while it is still to be set up
-        // (`setup`, T67).
-        1: {
-          contract: botOnboardingReadV11,
-          upgradeFromPreviousVersion: botOnboardingReadUpgradeV10ToV11,
-        },
-        // @1.2 keeps the setup once the main bot exists (`state: live`,
-        // `arrival`, T67b); a 1.1 caller is served its setup as `null` then.
-        2: {
-          contract: botOnboardingReadV12,
-          upgradeFromPreviousVersion: botOnboardingReadUpgradeV11ToV12,
-        },
-        // @1.3 lets a live setup's arrival be `machine`, the team's own
-        // computer (T141). VALUE growth, emission-gated: host dispatch
-        // serves a 1.2 caller `arrival: null` for it.
-        3: {
-          contract: botOnboardingReadV13,
-          upgradeFromPreviousVersion: botOnboardingReadUpgradeV12ToV13,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.onboarding.choose": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botOnboardingChooseV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.onboarding.complete": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botOnboardingCompleteV10,
-          upgradeFromPreviousVersion: null,
-        },
       },
       downgradePathsFromLatest: {},
     },
@@ -16561,12 +16004,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // the open as an unknown method. The SET of a chat's commands is not a method
   // here: it rides `chat.subscribe@1.6` (see the re-entry note in
   // `host/managed-command/subscribe.ts` for what a global panel would re-add).
-  "managedCommand.subscribeBotOutput": {
-    1: {
-      latestMinor: 0,
-      versions: { 0: { contract: managedCommandSubscribeBotOutputV10 } },
-    },
-  },
   "managedCommand.subscribeOutput": {
     1: {
       // `1.1` adds `relaunchOnHostRestart` to the snapshot/status headers;
@@ -17217,9 +16654,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe` (Tracy Bots): a new stream name is additive on `/stream`
-  // (a released peer never subscribes to a method it has not heard of), so
-  // no baseline moves. See `bot/contracts.ts`.
+  // `bot.subscribe`, `bot.listChanged` and `bot.memory.subscribe` stay
+  // registered because released hosts advertise them on `/stream`. No client
+  // in this tree opens them. See `bot/contracts.ts`.
   "bot.subscribe": {
     1: {
       // @1.1 says why a session failed or parked (`reason`, T69); @1.0 stays
@@ -17263,8 +16700,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // `bot.listChanged` (Tracy Bots): additive on `/stream` like
-  // `bot.subscribe` above, so no baseline moves.
   "bot.listChanged": {
     1: {
       latestMinor: 0,
@@ -17275,8 +16710,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // `bot.memory.subscribe` (Tracy Bots T87): a new name on `/stream`, so no
-  // baseline moves; a host without it shows no memory.
   "bot.memory.subscribe": {
     1: {
       latestMinor: 0,

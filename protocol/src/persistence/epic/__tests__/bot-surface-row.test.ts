@@ -4,7 +4,6 @@ import {
   assistantMessageSchemaPreMcpApp,
   type BotSurfaceReference,
 } from "@traycer/protocol/persistence/epic/messages";
-import { botSurfaceActRequestSchema } from "@traycer/protocol/host/bot/surface-schemas";
 
 const QUESTION_SURFACE: BotSurfaceReference = {
   kind: "question",
@@ -120,45 +119,6 @@ describe("a bot post's surface reference (T89)", () => {
           tabId: null,
           resolution: null,
         },
-      }).success,
-    ).toBe(false);
-  });
-});
-
-describe("bot.surface.act request", () => {
-  const ANSWER = {
-    questionId: "q-1",
-    question: "Which branch?",
-    values: ["main"],
-    notes: null,
-    selection: {
-      questionIndex: 0,
-      optionIndices: [0],
-      optionLabels: ["main"],
-      customText: null,
-    },
-  };
-
-  it("takes an answer on a question surface", () => {
-    expect(
-      botSurfaceActRequestSchema.safeParse({
-        botId: "bot_01J0000000000000000000000A",
-        messageId: "bot-reply:1",
-        actionId: "action-1",
-        surface: { ...QUESTION_SURFACE, resolution: null },
-        action: { kind: "answer", answers: [ANSWER] },
-      }).success,
-    ).toBe(true);
-  });
-
-  it("refuses a decision on a question surface", () => {
-    expect(
-      botSurfaceActRequestSchema.safeParse({
-        botId: "bot_01J0000000000000000000000A",
-        messageId: "bot-reply:1",
-        actionId: "action-1",
-        surface: { ...QUESTION_SURFACE, resolution: null },
-        action: { kind: "decide", decision: { approved: true } },
       }).success,
     ).toBe(false);
   });
