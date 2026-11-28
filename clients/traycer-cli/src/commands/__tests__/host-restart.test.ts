@@ -764,15 +764,14 @@ describe("buildHostRestartCommand", () => {
         const result = await command(fakeCtx());
         const supervisor = state === "in-job-supervisor";
         expect(result.data).toMatchObject({
-          restarted: !supervisor,
+          restarted: true,
+          deferredForParkedActivation: false,
           label: expect.any(String),
           helper: { status: "failed", refusalReason: "in-job" },
           ...(supervisor ? { supervisorRelaunchingPid: 99005 } : {}),
         });
         expect(result.human).toBe(
-          supervisor
-            ? "service 'ai.traycer.host' is already running: its supervisor (pid 99005) is relaunching the host; run 'traycer host status' to confirm the host came back"
-            : "requested restart for service 'ai.traycer.host'; cli upgrade helper did not arm (the finalize helper did not arm (in-job)) - service relaunched, pending state retained",
+          "requested restart for service 'ai.traycer.host'; cli upgrade helper did not arm (the finalize helper did not arm (in-job)) - service relaunched, pending state retained",
         );
         expect(result.exitCode).toBe(0);
         expect(mocks.controllerCalls).toEqual([
@@ -859,6 +858,7 @@ describe("buildHostRestartCommand", () => {
   type LateHelperFault =
     | "taking arrived late"
     | "later Stop"
+    | "newer Restart"
     | "successor during diagnostic";
 
   async function lateTakingSchedulerFixture(fault: LateHelperFault) {
@@ -998,6 +998,7 @@ describe("buildHostRestartCommand", () => {
     "read expired",
     "taking arrived late",
     "later Stop",
+    "newer Restart",
     "successor during diagnostic",
   ] as const)(
     "starts through the guarded parent path when the helper pipe is %s",
@@ -1093,6 +1094,27 @@ describe("buildHostRestartCommand", () => {
             })(fakeCtx());
             expect(stop.data).toMatchObject({ stopped: true });
           }
+          if (fault === "newer Restart") {
+            const { readStopIntent } = await import("../../host/stop-intent");
+            const { hostStopIntentPath } = await import("../../store/paths");
+            const intent = await readStopIntent("production");
+            if (intent === null)
+              throw new Error("The parent did not write its stop intent");
+            expect(intent).toMatchObject({
+              reason: "restart",
+              requestedAt,
+              requestedByPid: process.pid,
+            });
+            writeFileSync(
+              hostStopIntentPath("production"),
+              JSON.stringify({
+                ...intent,
+                requestedAt: new Date(
+                  Date.parse(requestedAt) + 1,
+                ).toISOString(),
+              }),
+            );
+          }
           const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
           const platform = Object.getOwnPropertyDescriptor(process, "platform");
           if (stdin === undefined || platform === undefined)
@@ -1124,12 +1146,18 @@ describe("buildHostRestartCommand", () => {
               windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
             })(fakeCtx());
             const result = await recovery;
-            const status =
-              fault === "later Stop"
-                ? "superseded-by-later-stop"
-                : fault === "successor during diagnostic"
-                  ? "not-ready"
-                  : "endpoint-ready";
+            const superseded =
+              fault === "later Stop" || fault === "newer Restart";
+            expect(fixture.counts()).toEqual({
+              demands: superseded ? 1 : 2,
+              instances: 1,
+              diagnostics: fault === "successor during diagnostic" ? 1 : 0,
+            });
+            const status = superseded
+              ? "superseded-by-later-stop"
+              : fault === "successor during diagnostic"
+                ? "not-ready"
+                : "endpoint-ready";
             expect(result.data).toEqual({
               serviceObservation:
                 status === "endpoint-ready"
@@ -1139,11 +1167,6 @@ describe("buildHostRestartCommand", () => {
                       pidRecordCurrentBeforeAndAfter: true,
                     }
                   : { status },
-            });
-            expect(fixture.counts()).toEqual({
-              demands: fault === "later Stop" ? 1 : 2,
-              instances: 1,
-              diagnostics: fault === "successor during diagnostic" ? 1 : 0,
             });
           } finally {
             Object.defineProperty(process, "stdin", stdin);

@@ -375,8 +375,7 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
       locked.result.relaunchOutcome?.kind === "supervisor-relaunching"
         ? locked.result.relaunchOutcome.supervisorPid
         : null;
-    const restarted =
-      locked.kind === "restarted" && supervisorRelaunchingPid === null;
+    const restarted = locked.kind === "restarted";
     // A distinct fact from `restarted:false`. Both mean "no relaunch", but a
     // safe-stop STOPPED the service and this one deliberately did not touch
     // it, and a caller that cannot tell them apart cannot tell "your host is
@@ -396,16 +395,17 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
             locked.parkMatchesInstall,
           );
     const credentialProvision =
-      locked.kind === "restarted" && restarted && !locked.result.helperArmed
+      restarted &&
+      supervisorRelaunchingPid === null &&
+      !locked.result.helperArmed
         ? await maybeProvisionCredential(ctx, "start", null)
         : null;
     const note = formatCredentialProvisionNote(credentialProvision);
-    const human =
-      locked.kind === "restarted"
-        ? humanForRestart(locked.jobId, locked.result)
-        : deferredForParkedActivation
-          ? `left service '${locked.jobId}' untouched because a packaged update is waiting for its explicit activation${recovery === null ? "" : `: ${recovery}`}`
-          : `stopped service '${locked.jobId}' without relaunch because a packaged update is waiting for its explicit activation; the host is now down${recovery === null ? "" : `: ${recovery}`}`;
+    const human = restarted
+      ? humanForRestart(locked.jobId, locked.result)
+      : deferredForParkedActivation
+        ? `left service '${locked.jobId}' untouched because a packaged update is waiting for its explicit activation${recovery === null ? "" : `: ${recovery}`}`
+        : `stopped service '${locked.jobId}' without relaunch because a packaged update is waiting for its explicit activation; the host is now down${recovery === null ? "" : `: ${recovery}`}`;
     return {
       data: {
         credentialProvision: credentialProvisionForResult(credentialProvision),
@@ -415,16 +415,12 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
           : { supervisorRelaunchingPid }),
         deferredForParkedActivation,
         label: label.id,
-        ...(locked.kind === "restarted" && osPlatform() === "win32"
+        ...(restarted && osPlatform() === "win32"
           ? windowsRestartUpgradeResult(locked.result)
           : {
-              cliUpgrade:
-                locked.kind === "restarted" ? locked.result.finalize : null,
-              helper: locked.kind === "restarted" ? locked.result.helper : null,
-              markerReconcile:
-                locked.kind === "restarted"
-                  ? locked.result.markerReconcile
-                  : null,
+              cliUpgrade: restarted ? locked.result.finalize : null,
+              helper: restarted ? locked.result.helper : null,
+              markerReconcile: restarted ? locked.result.markerReconcile : null,
             }),
         installGeneration: locked.attestation.installGeneration,
         runtimeVersion: locked.attestation.runtimeVersion,
@@ -872,10 +868,6 @@ function humanForRestart(jobId: string, result: RestartFinalizeResult): string {
     !result.helperFallback
   )
     return humanForWindowsRestart(jobId, result);
-  if (result.relaunchOutcome?.kind === "supervisor-relaunching") {
-    const pid = String(result.relaunchOutcome.supervisorPid);
-    return `service '${jobId}' is already running: its supervisor (pid ${pid}) is relaunching the host; run 'traycer host status' to confirm the host came back`;
-  }
   const base = `requested restart for service '${jobId}'`;
   const reconcilePrefix = describeMarkerReconcile(result.markerReconcile);
   if (result.helper !== null && result.helper.status === "armed") {
