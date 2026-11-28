@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { cn } from "@/lib/utils";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
@@ -27,6 +28,7 @@ const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
  */
 export function TaskListEnvironmentSwitcher(): ReactNode {
   const query = useEnvironmentListQuery(true);
+  useRereadEnvironmentListOnFocus(true);
   const excluded = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
   );
