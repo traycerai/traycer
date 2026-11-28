@@ -167,6 +167,7 @@ import {
   returnPendingSandboxSendToSandbox,
   returnPendingSandboxSendOnItsSandbox,
   pendingSandboxRecoveryDraftId,
+  pendingSandboxSendActionId,
   requestedAgentReadiness,
   type ReturnedPendingSandboxSend,
   type ReturnedSandboxPick,
@@ -515,16 +516,19 @@ function usePendingSendRecovery(
       plan.effects.includes("return-message") ||
       plan.effects.includes("remove")
     ) {
-      const returned = returnPendingSandboxSendOnItsSandbox(id);
-      // A send whose window went before its task was confirmed: nothing else
-      // is left to say where its message went. Stopped and rested sends have
-      // receipts of their own.
-      if (
-        !send.epicConfirmed &&
-        send.ended !== true &&
-        returned.kind === "landing-draft"
-      )
-        recordRecoveredSandboxSend(send, returned);
+      void settleSandboxReturn(id, returnPendingSandboxSendOnItsSandbox(id))
+        .then((returned) => {
+          // A send whose window went before its task was confirmed: nothing else
+          // is left to say where its message went. Stopped and rested sends have
+          // receipts of their own.
+          if (
+            !send.epicConfirmed &&
+            send.ended !== true &&
+            returned.kind === "landing-draft"
+          )
+            recordRecoveredSandboxSend(send, returned);
+        })
+        .catch(() => undefined);
     }
     if (plan.effects.includes("rehydrate"))
       void usePendingSandboxSendStore.persist.rehydrate();
@@ -1319,8 +1323,20 @@ function returnWatchedSend(
         returnedSandboxPick(send, stage, rowState),
       )
     : returnPendingSandboxSend(send.id);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
-    recordSandboxStateSend(send, stage, returned, resting ? "rested" : "ended");
+  void settleSandboxReturn(send.id, returned)
+    .then((result) =>
+      recordSandboxStateSend(send, stage, result, resting ? "rested" : "ended"),
+    )
+    .catch(() => undefined);
+}
+
+function settleSandboxReturn(
+  id: string,
+  returned: ReturnedPendingSandboxSend,
+): Promise<ReturnedPendingSandboxSend> {
+  return returned.kind === "dispatching"
+    ? resumePendingSandboxMessageReturn(id)
+    : Promise.resolve(returned);
 }
 
 /**
@@ -1454,13 +1470,6 @@ function prepareAndDeliverSend(input: {
   if (deliveriesPreparing.has(send.id)) return;
   const annotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
-  if (annotations.length > 0) {
-    const version = readNegotiatedMethodVersion(hostId, "epic.createChat");
-    if (!version || version.major !== 1 || version.minor < 5) {
-      notSent(surfaceKey);
-      return;
-    }
-  }
   deliveriesPreparing.add(send.id);
   void contentForHost(
     hostId,
@@ -1643,10 +1652,7 @@ function deliverPendingSend(input: {
               `pending-sandbox-send:${send.id}:message`,
               uuidv5.URL,
             ),
-            clientActionId: uuidv5(
-              `pending-sandbox-send:${send.id}:action`,
-              uuidv5.URL,
-            ),
+            clientActionId: pendingSandboxSendActionId(send.id),
             content: input.content,
             sender: { type: "user", userId: send.userId },
             settings,
@@ -2260,10 +2266,15 @@ async function runPendingDispatch(
     useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     finishDispatchUi(send, dispatch, response, navigateNestedFocus);
   } catch (error: unknown) {
-    if (
-      isAnnotatedCreateFloorRefusal(error) ||
-      (error instanceof HostRpcError &&
-        error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED")
+    if (isAnnotatedCreateFloorRefusal(error)) {
+      if (dispatch.status === "uncertain" || send.retryHandledId !== undefined)
+        usePendingSandboxSendStore
+          .getState()
+          .markDispatchUncertain(send.id, dispatch);
+      else refusePendingDispatch(send, dispatch);
+    } else if (
+      error instanceof HostRpcError &&
+      error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
     ) {
       refusePendingDispatch(send, dispatch);
     } else if (
@@ -2370,10 +2381,11 @@ function finishDispatchUi(
           dispatch.input.chatId,
         );
       if (started)
-        void retireSentWholeDraft(send.request.sourceWholeDraftId, {
-          ...send,
-          browserAnnotations: send.request.browserAnnotations,
-        });
+        retireSentWholeDraft(
+          send.request.sourceWholeDraftId,
+          dispatch.input.initialMessage?.clientActionId ?? null,
+          send.userId,
+        );
     }
     return;
   }
@@ -3387,13 +3399,9 @@ function PendingStagedSendItem(props: {
                 false,
                 returnedSandboxPick(send, stage, rowState),
               );
-              if (
-                !Object.hasOwn(
-                  usePendingSandboxSendStore.getState().sends,
-                  send.id,
-                )
-              )
-                recordCancelledSandboxSend(send, returned);
+              void settleSandboxReturn(send.id, returned)
+                .then((result) => recordCancelledSandboxSend(send, result))
+                .catch(() => undefined);
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,

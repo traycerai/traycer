@@ -102,6 +102,7 @@ import {
   vi,
 } from "vitest";
 
+import { setMobileApp } from "@/lib/mobile-app";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -204,6 +205,33 @@ import {
   requestPaneOpenerFocus,
   resetPaneOpenerFocusForTests,
 } from "@/lib/canvas/focus-pane-opener";
+
+// The lifecycle tests exercise the app's return decisions with an available pool.
+vi.mock("@/lib/drafts/save-unsent-whole-draft", async (load) => ({
+  ...(await load<typeof import("@/lib/drafts/save-unsent-whole-draft")>()),
+  saveUnsentWholeDraft: (save: {
+    readonly head: import("@traycer/protocol/persistence/draft/schemas").DraftComposerHeadV11;
+  }) => Promise.resolve(save.head),
+}));
+
+const LOCAL_FILE_MESSAGE: JsonContent = {
+  ...MESSAGE_CONTENT,
+  content: [
+    ...(MESSAGE_CONTENT.content ?? []),
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "fileAttachment",
+          attrs: { id: "notes", fileName: "notes.txt" },
+        },
+      ],
+    },
+  ],
+};
+
+beforeEach(() => setMobileApp(true));
+afterEach(() => setMobileApp(false));
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -1928,7 +1956,7 @@ describe("a send whose task may not exist yet", () => {
       // Seeded the way a rehydrated record is: this window never handed it.
       seed({
         ...SEEDED,
-        send: { epicConfirmed: false },
+        send: { epicConfirmed: false, content: LOCAL_FILE_MESSAGE },
         phase: "creating",
         created: false,
       });
@@ -1950,7 +1978,7 @@ describe("a send whose task may not exist yet", () => {
       // been accepted, and the draft's Send must name it again.
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         {
-          content: MESSAGE_CONTENT,
+          content: LOCAL_FILE_MESSAGE,
           settings: PICKED_SETTINGS,
           closed: true,
           returnedSandbox: { target: NEW_TARGET, clientRequestId: key },
@@ -2781,11 +2809,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
       ],
     };
 
-    function seedWaking(): void {
+    function seedWaking(content: JsonContent): void {
       seed({
         ...SEEDED,
         target: RESUME_TARGET,
-        send: { request: MESSAGE_REQUEST },
+        send: { request: MESSAGE_REQUEST, content },
         phase: "handoff",
         created: true,
       });
@@ -2807,7 +2835,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     it("returns the message to the chat's composer on its own when the sandbox rests, and never sends", async () => {
       const restoreLocks = installImmediateExclusiveLocks();
       try {
-        seedWaking();
+        seedWaking(MESSAGE_CONTENT);
         mountInChat();
 
         await waitFor(() =>
@@ -2833,7 +2861,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         handoffHold.held = new Promise<void>((resolve) => {
           releaseHold = resolve;
         });
-        seedWaking();
+        seedWaking(LOCAL_FILE_MESSAGE);
         mountInChat();
 
         fireEvent.click(
@@ -2876,7 +2904,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     it("resumes a return that was requested before a reload: saves the draft, never wakes or sends it", async () => {
       const restoreLocks = installImmediateExclusiveLocks();
       try {
-        seedWaking();
+        seedWaking(MESSAGE_CONTENT);
         usePendingSandboxSendStore.setState((state) => ({
           sends: {
             ...state.sends,
@@ -2921,7 +2949,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       async (_label, destination) => {
         const restoreLocks = installImmediateExclusiveLocks();
         try {
-          seedWaking();
+          seedWaking(LOCAL_FILE_MESSAGE);
           useComposerDraftStore
             .getState()
             .replaceDraft("existing-chat", OCCUPIED_CHAT_DOC, null);
@@ -2930,7 +2958,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
               ...state.sends,
               [SEND_ID]: {
                 ...state.sends[SEND_ID],
-                returnRequested: { saveInDrafts: false, destination },
+                returnRequested: { saveInDrafts: true, destination },
               },
             },
           }));
@@ -4368,7 +4396,12 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
   it("keeps the create's key on the draft when Cancel finds the task's composer holding another message", async () => {
     const restoreLocks = installImmediateExclusiveLocks();
     try {
-      seed({ ...SEEDED, phase: "creating", created: false });
+      seed({
+        ...SEEDED,
+        send: { content: LOCAL_FILE_MESSAGE },
+        phase: "creating",
+        created: false,
+      });
       const key = readStagedSandbox(SURFACE)?.clientRequestId;
       const creation = deferred<SandboxCreateFetchResult>();
       mocks.createSandbox.mockReturnValue(creation.promise);
@@ -4394,7 +4427,7 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
       );
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         {
-          content: MESSAGE_CONTENT,
+          content: LOCAL_FILE_MESSAGE,
           returnedSandbox: { target: NEW_TARGET, clientRequestId: key },
         },
       ]);
@@ -4411,7 +4444,12 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
   it("keeps the sandbox and the create's key on the draft when its task is deleted", async () => {
     const restoreLocks = installImmediateExclusiveLocks();
     try {
-      seed({ ...SEEDED, phase: "creating", created: false });
+      seed({
+        ...SEEDED,
+        send: { content: LOCAL_FILE_MESSAGE },
+        phase: "creating",
+        created: false,
+      });
       const key = readStagedSandbox(SURFACE)?.clientRequestId;
       const before = composerStages();
 
@@ -4422,7 +4460,7 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
       );
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         {
-          content: MESSAGE_CONTENT,
+          content: LOCAL_FILE_MESSAGE,
           returnedSandbox: { target: NEW_TARGET, clientRequestId: key },
         },
       ]);
@@ -4444,7 +4482,12 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
       },
     });
     try {
-      seed({ ...SEEDED, phase: "creating", created: true });
+      seed({
+        ...SEEDED,
+        send: { content: LOCAL_FILE_MESSAGE },
+        phase: "creating",
+        created: true,
+      });
       const awake = sandboxSummaryFixture({
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
@@ -4464,7 +4507,7 @@ describe("a message whose sandbox may still be created, put in a draft", () => {
       expect(writes).toBe(2);
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
         {
-          content: MESSAGE_CONTENT,
+          content: LOCAL_FILE_MESSAGE,
           returnedSandbox: {
             target: {
               kind: "existing",
@@ -5056,6 +5099,12 @@ describe("a send whose sandbox left awake on its own after the create timed out"
       { content: MESSAGE_CONTENT, closed: true, returnedSandbox: null },
     ]);
     const line = await screen.findByTestId("sandbox-stopped-line");
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toMatchObject({
+      kind: "ended",
+      returned: { kind: "landing-draft" },
+    });
     expect(line.textContent).toContain("Couldn't start build-box");
     expect(line.textContent).not.toContain("nothing was charged");
     expect(line.textContent).not.toContain("wasn't sent");
@@ -5122,6 +5171,12 @@ describe("a send whose sandbox left awake on its own after the create timed out"
     answerSandboxRows([rowIn("stopped")], FRESH + 1);
 
     const line = await screen.findByTestId("sandbox-stopped-line");
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toMatchObject({
+      kind: "rested",
+      returned: { kind: "landing-draft" },
+    });
     expect(line.textContent).toContain(
       "build-box is stopped. Your message wasn't sent; it's saved in your drafts.",
     );
@@ -5350,14 +5405,14 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
   }
 
-  async function mountHeld(): Promise<void> {
+  async function mountHeld(content: JsonContent): Promise<void> {
     mocks.settingsStatus = {
       principal: { kind: "personal" },
       items: [{ kind: "variable", status: "failed" }],
     };
     seed({
       ...SEEDED,
-      send: SEND_BY_KIND.chat,
+      send: { ...SEND_BY_KIND.chat, content },
       phase: "creating",
       created: true,
     });
@@ -5379,7 +5434,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   }
 
   it("gives the message back once the sandbox suspends, so the chat shows its resting footer, and never wakes it", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
 
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
 
@@ -5393,7 +5448,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   });
 
   it("puts the message back in this task's composer on the suspended sandbox, and says so where the line was", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
 
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
 
@@ -5469,7 +5524,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   });
 
   it("takes the given-back sandbox off the task composer when it closes, and back on when it reopens", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
     await waitFor(() => {
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
@@ -5490,7 +5545,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   });
 
   it("keeps a second message given back to the same composer across a reload", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
     await waitFor(() => {
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
@@ -5535,7 +5590,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   });
 
   it("leaves another sandbox the person staged in the task's composer, and saves the message in drafts", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
     const taskSurface = newConversationSurfaceKey("epic-1");
     const otherSandbox: StagedSandboxTarget = {
       ...RESUME_TARGET,
@@ -5588,7 +5643,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
         .getState()
         .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
     });
-    await mountHeld();
+    await mountHeld(LOCAL_FILE_MESSAGE);
     const before = composerStages();
 
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
@@ -5598,7 +5653,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
     expect(useLandingDraftStore.getState().drafts).toMatchObject([
       {
-        content: MESSAGE_CONTENT,
+        content: LOCAL_FILE_MESSAGE,
         closed: true,
         returnedSandbox: {
           target: {
@@ -5621,7 +5676,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
         .getState()
         .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
     });
-    await mountHeld();
+    await mountHeld(LOCAL_FILE_MESSAGE);
     const before = composerStages();
 
     fireEvent.click(screen.getByTestId("sandbox-setup-cancel"));
@@ -5631,7 +5686,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
     expect(useLandingDraftStore.getState().drafts).toMatchObject([
       {
-        content: MESSAGE_CONTENT,
+        content: LOCAL_FILE_MESSAGE,
         returnedSandbox: {
           target: {
             kind: "existing",
@@ -5647,7 +5702,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   });
 
   it("puts a cancelled message back in this task's composer on the awake sandbox", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
     const before = composerStages();
 
     fireEvent.click(screen.getByTestId("sandbox-setup-cancel"));
@@ -5681,7 +5736,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
   });
 
   it("stops saying the sandbox is awake and offers no Retry applying while it suspends", async () => {
-    await mountHeld();
+    await mountHeld(MESSAGE_CONTENT);
 
     answerSandboxRows([rowIn("suspending")], FRESH + 1);
 

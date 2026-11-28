@@ -629,6 +629,7 @@ function teardownQualification(args: {
     // than none: it points the reader at a remedy that does not apply.
     clauses.push(`${subject} not saved with it.`);
   }
+  if (args.reason.length === 0 && clauses.length === 0) return "";
   return `Unsent — ${withAppWordsAfterReason(
     args.reason,
     clauses.map((clause) => ` ${clause}`).join(""),
@@ -650,6 +651,7 @@ export function appendPromptQualification(
   content: JsonContent,
   text: string,
 ): JsonContent {
+  if (text.length === 0) return content;
   return {
     ...content,
     content: [

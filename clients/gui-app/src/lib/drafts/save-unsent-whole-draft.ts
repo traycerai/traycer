@@ -1,9 +1,7 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { ContextType } from "@traycer/protocol/common/json-content-serializer";
-import { decodeDraftHeadDocumentV11 } from "@traycer/protocol/persistence/draft/document";
 import {
   mentionPlainTextFromAttrs,
   slashCommandLabelFromAttrs,
@@ -45,16 +43,11 @@ import { materializeInlineImages } from "@/lib/drafts/unrecorded-prompt-handoff"
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { getAppHostClientSnapshot } from "@/lib/host/runtime";
-import { hashCloudDraftHead } from "@/lib/drafts/cloud-draft-reader";
 import { readProviderProfiles } from "@/lib/commands/actions/resolve-cloned-chat-settings";
-import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { queryClient } from "@/lib/query-client";
-import { recordCloudDraftImageSources } from "@/lib/drafts/cloud-draft-image-recovery";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
-  sameNullableChatRunSettings,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -63,6 +56,8 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { retireWholeLandingDraft } from "./landing-draft-retirement";
+import { notifyDraftLocalDelete } from "./draft-local-edits";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const freshRead = {
@@ -77,67 +72,11 @@ export function wholeDraftSaveClient() {
   const client = getAppHostClientSnapshot();
   if (
     client === null ||
+    !authorizesCloudCapability(useAuthStore.getState().status) ||
     !readNegotiatedMethodVersion(POOL_HOST_ID, "drafts.mutateWhole")
   )
     return null;
   return resolvePoolTierHostClient(client);
-}
-
-/** Undefined is an inconclusive read. Only an exact absence permits a re-save. */
-export async function readSavedWholeDraft(
-  draftId: string,
-  userId: string | null,
-  stillCurrent: () => boolean,
-): Promise<DraftComposerHeadV11 | null | undefined> {
-  if (userId === null || !stillCurrent()) return undefined;
-  const result = await queryClient
-    .fetchQuery({
-      queryKey: [
-        ...hostQueryKeys.methodScope(POOL_HOST_ID, "epic.resolveCloudChatHead"),
-        "whole-draft-return",
-        userId,
-        draftId,
-      ],
-      ...freshRead,
-      queryFn: async () => {
-        const client = wholeDraftSaveClient();
-        if (client === null) return {};
-        const { scopeId } = await client.request("drafts.list", {});
-        if (!scopeId || !stillCurrent()) return {};
-        const identity = {
-          taskId: scopeId,
-          chatId: draftId,
-          ownerUserId: userId,
-        };
-        const { outcome } = await client.request(
-          "epic.resolveCloudChatHead",
-          identity,
-        );
-        if (outcome.status === "missing") return { head: null };
-        if (
-          outcome.status !== "ok" ||
-          outcome.headSha256 !==
-            (await hashCloudDraftHead(outcome.head, webCryptoSha256Hex))
-        )
-          return {};
-        const decoded = decodeDraftHeadDocumentV11(outcome.head);
-        if (
-          decoded.status !== "ok" ||
-          decoded.record.hostLocal.hostId !== POOL_HOST_ID
-        )
-          return {};
-        if (stillCurrent() && currentDraftBlobOwnerId() === userId)
-          recordCloudDraftImageSources({
-            identity,
-            hostId: POOL_HOST_ID,
-            client,
-            hashes: decoded.record.portable.blobHashes,
-          });
-        return { head: decoded.record };
-      },
-    })
-    .catch(() => ({}));
-  return stillCurrent() && "head" in result ? result.head : undefined;
 }
 
 export function wholeLandingDraft(draftId: string | null | undefined) {
@@ -149,57 +88,56 @@ export function wholeLandingDraft(draftId: string | null | undefined) {
   return row?.wholeDraftAnnotations === undefined ? undefined : row;
 }
 
-export async function retireSentWholeDraft(
-  draftId: string | undefined,
-  submission: Pick<PendingSandboxSend, "content" | "settings" | "userId"> & {
-    readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
-  },
-): Promise<void> {
-  const row = wholeLandingDraft(draftId);
-  if (
-    row === undefined ||
-    draftId === undefined ||
-    !wholeDraftMatches(row, submission)
-  )
-    return;
-  const client = wholeDraftSaveClient();
-  if (client === null || submission.userId === null) return;
-  const current = () =>
-    authorizesCloudCapability(useAuthStore.getState().status) &&
-    currentDraftBlobOwnerId() === submission.userId &&
-    wholeLandingDraft(draftId)?.generation === row.generation;
-  const deleted = await queryClient
-    .getMutationCache()
-    .build(queryClient, {
-      mutationFn: async () => {
-        if (!current()) return false;
-        const receipt = await client.request("drafts.mutateWhole", {
-          kind: "delete",
-          draftId,
-        });
-        return receipt.kind === "deleted" && receipt.draftId === draftId;
-      },
-    })
-    .execute(undefined)
-    .catch(() => false);
-  if (deleted && current())
-    useLandingDraftStore.getState().applyHostDelete(draftId);
+const wholeSubmissions = new WeakMap<
+  ReadonlyArray<BrowserAnnotationRecord>,
+  {
+    readonly generation: number;
+    readonly actionId: string;
+  }
+>();
+
+export function registerWholeDraftSubmission(
+  row: LandingDraftTab | undefined,
+  actionId: string,
+): string | undefined {
+  if (row?.wholeDraftAnnotations === undefined) return undefined;
+  wholeSubmissions.set(row.wholeDraftAnnotations, {
+    generation: row.generation,
+    actionId,
+  });
+  return row.id;
 }
 
-export function wholeDraftMatches(
-  row: LandingDraftTab,
-  submission: Pick<PendingSandboxSend, "content" | "settings"> & {
-    readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
-  },
+/** Acceptance consumes the source only after its delete obligation is durable. */
+export function retireSentWholeDraft(
+  draftId: string | undefined,
+  actionId: string | null,
+  userId: string | null,
 ): boolean {
-  return (
-    row.composerMode === "chat" &&
-    sameJsonContent(row.content, submission.content) &&
-    JSON.stringify(row.wholeDraftAnnotations ?? []) ===
-      JSON.stringify(submission.browserAnnotations ?? []) &&
-    (row.settings === null ||
-      sameNullableChatRunSettings(row.settings, submission.settings))
-  );
+  if (draftId === undefined || userId === null) return true;
+  const row = wholeLandingDraft(draftId);
+  if (row?.wholeDraftAnnotations === undefined) return true;
+  const submitted = wholeSubmissions.get(row.wholeDraftAnnotations);
+  if (
+    submitted?.actionId !== actionId ||
+    submitted.generation !== row.generation
+  )
+    return true;
+  if (currentDraftBlobOwnerId() !== userId) return false;
+  if (!retireWholeLandingDraft(draftId, POOL_HOST_ID, userId)) return false;
+  wholeSubmissions.delete(row.wholeDraftAnnotations);
+  draftRuntimeRegistry.close(draftId);
+  try {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.filter((draft) => draft.id !== draftId),
+      activeDraftId:
+        state.activeDraftId === draftId ? null : state.activeDraftId,
+    }));
+  } catch {
+    // The hidden projection is volatile. Its retirement is already durable.
+  }
+  notifyDraftLocalDelete(draftId);
+  return true;
 }
 
 /** Keep the words a dead machine reference displayed, in the same position. */
@@ -238,6 +176,7 @@ function wholeHeadForSend(
   send: PendingSandboxSend,
   content: JsonContent,
   binding: DraftEnvironmentProfileBinding | null,
+  requestedAt: number,
 ): DraftComposerHeadV11 | null {
   const { request } = send;
   if (request.kind !== "chat" && request.kind !== "message") return null;
@@ -264,7 +203,7 @@ function wholeHeadForSend(
     schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
     kind: "draft",
     surfaceKind: "landing",
-    lastTouchedAt: Date.now(),
+    lastTouchedAt: requestedAt,
     target: { epicId: null, chatId: null, blockId: null },
     hostLocal: { hostId: POOL_HOST_ID, workspace: null },
     portable: {
@@ -358,57 +297,63 @@ export async function restoreWholeDraftRunSettings(
   };
 }
 
-export async function saveUnsentWholeDraft(input: {
-  readonly send: PendingSandboxSend;
-  readonly draftId: string;
-  readonly source: DraftImageByteTarget;
-  readonly stillCurrent: () => boolean;
-}): Promise<DraftComposerHeadV11 | null> {
-  const { send, draftId, source, stillCurrent } = input;
+export async function prepareUnsentWholeDraft(
+  send: PendingSandboxSend,
+  source: DraftImageByteTarget,
+  requestedAt: number,
+  stillCurrent: () => boolean,
+): Promise<DraftComposerHeadV11 | null> {
+  const images = await materializeInlineImages(portableContent(send.content));
+  if (!stillCurrent() || images.dropped > 0) return null;
+  const binding = await confirmedProfileBinding(send, source.hostId);
+  const head = wholeHeadForSend(send, images.content, binding, requestedAt);
+  if (head === null) return null;
+  for (const hash of head.portable.blobHashes) {
+    const bytes =
+      images.bytesByHash.get(hash)?.bytes ??
+      (await resolveDraftImageBytes(hash, source));
+    if (
+      bytes === null ||
+      !stillCurrent() ||
+      !(await putImageBytesAtHash(hash, bytes))
+    )
+      return null;
+  }
+  return stillCurrent() ? head : null;
+}
+
+export async function saveUnsentWholeDraft(
+  save: { readonly draftId: string; readonly head: DraftComposerHeadV11 },
+  userId: string | null,
+  stillCurrent: () => boolean,
+): Promise<DraftComposerHeadV11 | null> {
   const client = wholeDraftSaveClient();
-  if (client === null || send.userId === null || !stillCurrent()) return null;
+  if (client === null || userId === null || !stillCurrent()) return null;
+  const { draftId, head } = save;
+  const hashes = head.portable.blobHashes;
   return queryClient
     .getMutationCache()
     .build(queryClient, {
       mutationFn: async () => {
-        const images = await materializeInlineImages(
-          portableContent(send.content),
-        );
-        if (!stillCurrent() || images.dropped > 0) return null;
-        const binding = await confirmedProfileBinding(send, source.hostId);
-        const head = wholeHeadForSend(send, images.content, binding);
-        if (head === null || !stillCurrent()) return null;
-        const { blobHashes } = head.portable;
-        for (const hash of blobHashes) {
-          const bytes =
-            images.bytesByHash.get(hash)?.bytes ??
-            (await resolveDraftImageBytes(hash, source));
-          if (bytes === null || !stillCurrent()) return null;
-          if (!(await putImageBytesAtHash(hash, bytes))) return null;
-        }
-        if (!stillCurrent()) return null;
         const stored = new Set(
-          await putDraftBlobs(POOL_HOST_ID, client, blobHashes, send.userId),
+          await putDraftBlobs(POOL_HOST_ID, client, hashes, userId),
         );
-        if (!stillCurrent() || blobHashes.some((hash) => !stored.has(hash)))
+        if (!stillCurrent() || hashes.some((hash) => !stored.has(hash)))
           return null;
-        return client
+        const receipt = await client
           .request("drafts.mutateWhole", { kind: "save", draftId, head })
-          .then(
-            (receipt) =>
-              receipt.kind === "saved" && receipt.draftId === draftId
-                ? head
-                : null,
-            (error: unknown) => {
-              if (
-                !(error instanceof HostRpcError) ||
-                error.code !== "CHAT_PUBLICATION_STALE_AUTHORITY"
-              )
-                throw error;
-              invalidateDraftBlobConfirmations(POOL_HOST_ID, blobHashes);
-              return null;
-            },
-          );
+          .catch((error: unknown) => {
+            if (
+              error instanceof HostRpcError &&
+              (error.code === "CHAT_PUBLICATION_STALE_AUTHORITY" ||
+                error.code === "NOT_FOUND")
+            )
+              invalidateDraftBlobConfirmations(POOL_HOST_ID, hashes);
+            return null;
+          });
+        if (receipt?.kind !== "saved" || receipt.draftId !== draftId)
+          return null;
+        return receipt.outcome === "kept" ? receipt.head : head;
       },
     })
     .execute(undefined);

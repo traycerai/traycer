@@ -358,6 +358,7 @@ export const RPC_ERROR_CODES = [
   // continued on another host, whose copy is the latest.
   "CHAT_EVICTED_HEAD_MOVED",
   "CHAT_PUBLICATION_STALE_AUTHORITY",
+  "NOT_FOUND",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

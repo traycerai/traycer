@@ -9,8 +9,22 @@ import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-hand
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   createChatSessionStore,
+  type AcceptedChatAction,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import {
+  isLandingDraftRetirementKey,
+  pendingWholeLandingDraftDeleteOwner,
+  resetLandingDraftRetirementsForTests,
+} from "@/lib/drafts/landing-draft-retirement";
+import {
+  registerWholeDraftSubmission,
+  wholeLandingDraft,
+} from "@/lib/drafts/save-unsent-whole-draft";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
@@ -622,5 +636,114 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
           (notice) => notice.code === SEND_NOT_RECORDED_NOTICE_CODE,
         ),
     ).toHaveLength(1);
+  });
+});
+
+describe("initial-chat-handoff driver: a whole source draft behind an accepted first send", () => {
+  const SOURCE_ID = "whole-source";
+
+  function acceptedSend(): AcceptedChatAction {
+    return {
+      clientActionId: "cai-1",
+      action: "send",
+      queueItemId: null,
+      checkpointId: null,
+      revertArtifacts: null,
+      interviewBlockId: null,
+      interviewDeliveryRetry: null,
+      messageId: "msg-1",
+      acceptedAt: 1,
+      confirmedByHost: true,
+      restore: null,
+      sender: null,
+      settings: null,
+      accountContext: null,
+      deliveryPolicy: null,
+      restoreWorktreeIntent: null,
+      displayWorktreeIntent: null,
+      connectionEpoch: 0,
+    };
+  }
+
+  beforeEach(() => {
+    resetLandingDraftRetirementsForTests();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetLandingDraftRetirementsForTests();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  it("holds the acceptance and the source while the retirement key cannot be written, then consumes both once it can", async () => {
+    useLandingDraftStore.getState().installLandingDraft({
+      id: SOURCE_ID,
+      wholeDraftAnnotations: [],
+      content: textDoc("hello"),
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    });
+    registerWholeDraftSubmission(wholeLandingDraft(SOURCE_ID), "cai-1");
+    const handoffs = useInitialChatHandoffStore.getState();
+    handoffs.register({
+      ...SCOPE,
+      chatId: CHAT_ID,
+      content: textDoc("hello"),
+      settings: SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      messageId: "msg-1",
+      clientActionId: "cai-1",
+      createdAt: 1,
+      sourceWholeDraftId: SOURCE_ID,
+    });
+    handoffs.markChatCreated(SCOPE, CHAT_ID);
+    handoffs.markWaitingChat(SCOPE);
+    handoffs.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    const realSetItem = Storage.prototype.setItem.bind(window.localStorage);
+    const blocked = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (isLandingDraftRetirementKey(key)) throw new Error("quota");
+        realSetItem(key, value);
+      });
+
+    mountDriver(handle, () => false);
+
+    // The durable obligation could not be written: nothing is consumed.
+    expect(
+      Object.keys(useInitialChatHandoffStore.getState().handoffs),
+    ).toHaveLength(1);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeDefined();
+    expect(wholeLandingDraft(SOURCE_ID)?.id).toBe(SOURCE_ID);
+    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
+
+    // The write is allowed again and the same accepted action is seen again.
+    blocked.mockRestore();
+    act(() => {
+      handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    });
+
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
   });
 });

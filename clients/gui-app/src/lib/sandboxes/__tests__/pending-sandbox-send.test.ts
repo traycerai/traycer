@@ -25,6 +25,7 @@ import {
   returnPendingSandboxSend,
   returnPendingSandboxSendToSandbox,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { setMobileApp } from "@/lib/mobile-app";
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
 import {
@@ -66,6 +67,27 @@ import {
 } from "./pending-send-fixtures";
 
 const SURFACE = "landing:window-1";
+
+/** The installed app returns locally only a message that names a file it can read. */
+const FILE_NODE: JsonContent = {
+  type: "paragraph" as const,
+  content: [
+    {
+      type: "fileAttachment" as const,
+      attrs: {
+        id: "file-1",
+        hash: "f".repeat(64),
+        fileName: "notes.txt",
+        mediaType: "text/plain",
+        size: 3,
+      },
+    },
+  ],
+};
+
+function withFile(content: JsonContent): JsonContent {
+  return { ...content, content: [...(content.content ?? []), FILE_NODE] };
+}
 
 const DISPATCH_INPUT: PendingSandboxSendDispatch["input"] = {
   epicId: "epic-1",
@@ -646,13 +668,13 @@ describe("returnPendingSandboxSend", () => {
       );
   }
 
-  function handUnconfirmedSend(): string {
+  function handUnconfirmedSend(content: JsonContent): string {
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
     const id = handPendingSandboxSend({
       fromSurfaceKey: SURFACE,
       epicId: "epic-1",
       request: { kind: "chat", parentId: null, placement: null },
-      content: MESSAGE_CONTENT,
+      content,
       text: "fix the login bug",
       settings: PICKED_SETTINGS,
       epicConfirmed: false,
@@ -727,21 +749,24 @@ describe("returnPendingSandboxSend", () => {
     expect(usePendingSandboxSendStore.getState().sends[send.id]).toBeDefined();
   });
 
-  it("returns a send handed here before confirmation without Web Locks", () => {
+  it("returns a send handed here before confirmation without Web Locks", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
     Reflect.deleteProperty(navigator, "locks");
+    setMobileApp(true);
     try {
       signInAsPendingSendOwner();
-      const id = handUnconfirmedSend();
+      const fileContent = withFile(MESSAGE_CONTENT);
+      const id = handUnconfirmedSend(fileContent);
 
-      const returned = returnPendingSandboxSend(id);
+      const returned = await returnPendingSandboxMessage(id, false, false);
 
       expect(returned.kind).toBe("landing-draft");
       expect(usePendingSandboxSendStore.getState().sends[id]).toBeUndefined();
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
-        { content: MESSAGE_CONTENT, settings: PICKED_SETTINGS, closed: true },
+        { content: fileContent, settings: PICKED_SETTINGS, closed: true },
       ]);
     } finally {
+      setMobileApp(false);
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
       if (originalLocks === undefined) {
@@ -800,7 +825,7 @@ describe("returnPendingSandboxSend", () => {
       });
       try {
         signInAsPendingSendOwner();
-        const id = handUnconfirmedSend();
+        const id = handUnconfirmedSend(MESSAGE_CONTENT);
         const owner = holdPendingSandboxSendOwnership(id);
         confirmPendingSandboxSendEpic(id);
 
@@ -851,6 +876,7 @@ describe("returnPendingSandboxSend", () => {
         ) => callback(),
       },
     });
+    setMobileApp(true);
     try {
       signInAsPendingSendOwner();
       const occupiedContent = {
@@ -869,11 +895,18 @@ describe("returnPendingSandboxSend", () => {
         ...PICKED_SETTINGS,
         model: "a different model",
       });
-      usePendingSandboxSendStore.getState().add(pendingSend({ id: "send-1" }));
+      const fileContent = withFile(MESSAGE_CONTENT);
+      usePendingSandboxSendStore
+        .getState()
+        .add(pendingSend({ id: "send-1", content: fileContent }));
       const owner = holdPendingSandboxSendOwnership("send-1");
       expect(await owner.ready).toBe(true);
 
-      const returned = returnPendingSandboxSend("send-1");
+      const returned = await returnPendingSandboxMessage(
+        "send-1",
+        false,
+        false,
+      );
 
       expect(returned.kind).toBe("landing-draft");
       expect(
@@ -883,11 +916,12 @@ describe("returnPendingSandboxSend", () => {
         settings: { model: "a different model" },
       });
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
-        { content: MESSAGE_CONTENT, settings: PICKED_SETTINGS, closed: true },
+        { content: fileContent, settings: PICKED_SETTINGS, closed: true },
       ]);
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       owner.release();
     } finally {
+      setMobileApp(false);
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
       if (originalLocks === undefined) {
@@ -911,6 +945,7 @@ describe("returnPendingSandboxSend", () => {
       },
     });
     useNewConversationModalStore.getState().resetForTests();
+    setMobileApp(true);
     try {
       signInAsPendingSendOwner();
       useNewConversationModalStore
@@ -939,6 +974,7 @@ describe("returnPendingSandboxSend", () => {
         owner.release();
       }
     } finally {
+      setMobileApp(false);
       useNewConversationModalStore.getState().resetForTests();
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
@@ -962,6 +998,7 @@ describe("returnPendingSandboxSend", () => {
         ) => callback(),
       },
     });
+    setMobileApp(true);
     try {
       signInAsPendingSendOwner();
       // An existing settings-only pick is an occupied modal, even without text.
@@ -971,14 +1008,14 @@ describe("returnPendingSandboxSend", () => {
       usePendingSandboxSendStore.getState().add(
         pendingSend({
           id: "send-a",
-          content: contentWith("first returned message"),
+          content: withFile(contentWith("first returned message")),
           text: "first returned message",
         }),
       );
       usePendingSandboxSendStore.getState().add(
         pendingSend({
           id: "send-b",
-          content: contentWith("second returned message"),
+          content: withFile(contentWith("second returned message")),
           text: "second returned message",
         }),
       );
@@ -987,8 +1024,10 @@ describe("returnPendingSandboxSend", () => {
       expect(await firstOwner.ready).toBe(true);
       expect(await secondOwner.ready).toBe(true);
 
-      const first = returnPendingSandboxSend("send-a");
-      const second = returnPendingSandboxSend("send-b");
+      const [first, second] = await Promise.all([
+        returnPendingSandboxMessage("send-a", false, false),
+        returnPendingSandboxMessage("send-b", false, false),
+      ]);
 
       expect(first.kind).toBe("landing-draft");
       expect(second.kind).toBe("landing-draft");
@@ -1025,6 +1064,7 @@ describe("returnPendingSandboxSend", () => {
       firstOwner.release();
       secondOwner.release();
     } finally {
+      setMobileApp(false);
       usePendingSandboxSendStore.setState({ sends: {} });
       useStagedSandboxStore.setState({ bySurface: {} });
       if (originalLocks === undefined) {
@@ -1473,6 +1513,7 @@ describe("a message given back to its task's composer on its sandbox", () => {
   const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 
   beforeEach(() => {
+    setMobileApp(true);
     useNewConversationModalStore.getState().resetForTests();
     useSurfaceHostSelectionStore.setState({ selections: {} });
     useAuthStore
@@ -1495,6 +1536,7 @@ describe("a message given back to its task's composer on its sandbox", () => {
   });
 
   afterEach(() => {
+    setMobileApp(false);
     if (originalLocks === undefined) {
       Reflect.deleteProperty(navigator, "locks");
     } else {

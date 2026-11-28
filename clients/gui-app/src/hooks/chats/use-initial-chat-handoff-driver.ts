@@ -146,6 +146,8 @@ export function useInitialChatHandoffDriver(
       failedSendRestoration,
       deliveryMessageId,
     });
+    if (step.kind === "consume" && !retireAcceptedWholeDraft(scope, nodeId))
+      return;
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
       handoff,
@@ -403,7 +405,6 @@ function applyInitialChatHandoffStep(
       return;
     }
     case "consume": {
-      retireAcceptedWholeDraft(input.scope, input.nodeId);
       useInitialChatHandoffStore.getState().consume(input.scope);
       if (input.step.clientActionId !== null) {
         input.state.ackAcceptedAction(input.step.clientActionId);
@@ -470,11 +471,15 @@ function applyInitialChatHandoffStep(
 function retireAcceptedWholeDraft(
   scope: InitialChatHandoffScope,
   chatId: string,
-): void {
-  const current = selectInitialChatHandoff(
-    useInitialChatHandoffStore.getState(),
-    scope,
+): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  const current = selectInitialChatHandoff(store, scope);
+  return (
+    current?.chatId !== chatId ||
+    retireSentWholeDraft(
+      current.sourceWholeDraftId,
+      current.clientActionId,
+      current.userId,
+    )
   );
-  if (current?.chatId === chatId)
-    void retireSentWholeDraft(current.sourceWholeDraftId, current);
 }

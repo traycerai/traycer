@@ -66,6 +66,7 @@ import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-s
 import {
   useLandingDraftStore,
   closeOrDeleteSubmittedLandingDraft,
+  type LandingDraftTab,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -107,6 +108,7 @@ import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   wholeLandingDraft,
+  registerWholeDraftSubmission,
   retireSentWholeDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
@@ -362,7 +364,7 @@ interface FinalizeLandingSubmissionInput {
    */
   readonly attachmentsByHash: boolean;
   readonly text: string;
-  readonly args: LandingComposerSubmitArgs;
+  readonly args: LandingSubmissionArgs;
   readonly workspaceContext: LandingWorkspaceContext;
   readonly attempt: DraftSubmissionAttempt;
   /**
@@ -372,6 +374,10 @@ interface FinalizeLandingSubmissionInput {
    */
   readonly hostId: string;
 }
+
+type LandingSubmissionArgs = LandingComposerSubmitArgs & {
+  readonly wholeDraft: LandingDraftTab | undefined;
+};
 
 /**
  * Composes host mutations + store writes + navigation behind two stable
@@ -846,9 +852,9 @@ export function useLandingComposerActions(
         .getState()
         .setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
       rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-      const sourceWholeDraftId = wholeDraftSubmission(
-        attempt.draftId,
-        args.browserAnnotations,
+      const sourceWholeDraftId = registerWholeDraftSubmission(
+        args.wholeDraft,
+        clientActionId,
       );
       useInitialChatHandoffStore.getState().register({
         hostId: activeHostId,
@@ -1043,12 +1049,7 @@ export function useLandingComposerActions(
                 chatId,
               );
             if (started)
-              void retireSentWholeDraft(sourceWholeDraftId, {
-                content: attempt.content,
-                settings,
-                userId,
-                browserAnnotations: args.browserAnnotations,
-              });
+              retireSentWholeDraft(sourceWholeDraftId, clientActionId, userId);
           }
           placeLandedEpic(settlement);
           draftRuntimeRegistry.complete(attempt);
@@ -1195,7 +1196,7 @@ export function useLandingComposerActions(
    */
   const dispatchByHashSubmission = useCallback(
     (input: {
-      readonly args: LandingComposerSubmitArgs;
+      readonly args: LandingSubmissionArgs;
       readonly attempt: DraftSubmissionAttempt;
       readonly client: HostClient<HostRpcRegistry>;
       readonly editorContent: JsonContent;
@@ -1379,7 +1380,11 @@ export function useLandingComposerActions(
         args.settled,
       );
       if (attempt === null) return false;
-      const exactArgs = { ...args, draftId };
+      const exactArgs = {
+        ...args,
+        draftId,
+        wholeDraft: wholeLandingDraft(draftId),
+      };
 
       // The live editor content is hash-only (landing pastes hashes, never
       // base64). Re-inline each image hash back to base64 so the host ingests it
@@ -1713,18 +1718,6 @@ export function useLandingComposerActions(
       }
       if (args.teamSandboxHarnessBlocked) {
         return { message: TEAM_SANDBOX_HARNESS_UNAVAILABLE };
-      }
-      if (args.browserAnnotations?.length) {
-        const version = readNegotiatedMethodVersion(
-          placement.hostId,
-          "epic.create",
-        );
-        if (!version || version.major !== 1 || version.minor < 5) {
-          return {
-            message:
-              "This needs a newer Traycer host. Update the host to continue.",
-          };
-        }
       }
       const ownerRefusal = refuseTeamOwner(args.owner, placement.hostId);
       if (ownerRefusal !== null) return ownerRefusal;
@@ -2129,14 +2122,6 @@ function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Epic created in the background.");
-}
-
-function wholeDraftSubmission(
-  draftId: string,
-  annotations: ReadonlyArray<BrowserAnnotationRecord> | undefined,
-) {
-  const row = wholeLandingDraft(draftId);
-  return row?.wholeDraftAnnotations === annotations ? row?.id : undefined;
 }
 
 function placementOwnedFocusedRoute(

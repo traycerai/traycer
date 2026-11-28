@@ -6,7 +6,12 @@ import {
 } from "@traycer/protocol/persistence/epic/schemas";
 import { setMobileApp } from "@/lib/mobile-app";
 import { composerCanvasAnnotationsKey } from "@/lib/persist";
-import { useComposerDraftStore } from "../composer-draft-store";
+import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import {
+  installReturnedComposerDraft,
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts";
@@ -237,7 +242,25 @@ describe("canvas annotations without a native window identity", () => {
   const MOBILE_KEY = composerCanvasAnnotationsKey("mobile");
   const SESSION_KEY = composerCanvasAnnotationsKey("session");
 
-  it("the installed phone app keeps a canvas card and its crop across a restart", async () => {
+  function persistedDraftRow(): Record<string, unknown> {
+    const raw = window.localStorage.getItem(STORAGE_KEY) ?? "{}";
+    const parsed: unknown = JSON.parse(raw);
+    const state =
+      typeof parsed === "object" && parsed !== null && "state" in parsed
+        ? parsed.state
+        : null;
+    const drafts =
+      typeof state === "object" && state !== null && "drafts" in state
+        ? state.drafts
+        : null;
+    const row =
+      typeof drafts === "object" && drafts !== null && CHAT_ID in drafts
+        ? drafts[CHAT_ID]
+        : null;
+    return typeof row === "object" && row !== null ? { ...row } : {};
+  }
+
+  it("the installed phone app keeps a canvas card and its crop in the composer draft across a restart", async () => {
     setMobileApp(true);
     const store = useComposerDraftStore.getState();
     store.setSnapshot(CHAT_ID, TYPED, null);
@@ -247,37 +270,52 @@ describe("canvas annotations without a native window identity", () => {
       imageHash: "crop-of-phone",
     });
 
-    expect(window.localStorage.getItem(MOBILE_KEY)).toContain("canvas-ann");
+    const shared = window.localStorage.getItem(STORAGE_KEY) ?? "";
+    expect(shared).toContain("canvas-ann");
+    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
     expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
+
+    setMobileApp(false);
+    await restart(false);
+    setMobileApp(true);
+    expect(annotationIds()).toEqual(["canvas-ann"]);
+    expect(landingLiveImageRootHashes()).toContain("crop-of-phone");
+  });
+
+  it("an interrupted phone return restarts with its text, cards and receipt together, and a replay keeps the newer text", async () => {
+    setMobileApp(true);
+    const expected = readComposerDraftSnapshot(CHAT_ID).revision;
+
+    expect(
+      installReturnedComposerDraft(CHAT_ID, expected, TYPED, {
+        id: "send-1",
+        records: [CANVAS],
+      }),
+    ).toBe(expected + 1);
+    const row = persistedDraftRow();
+    expect(row.returnedSendId).toBe("send-1");
+    expect(JSON.stringify(row.content)).toContain("draft");
+    expect(JSON.stringify(row.browserAnnotations)).toContain("canvas-ann");
+    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
 
     await restart(false);
     expect(annotationIds()).toEqual(["canvas-ann"]);
+    expect(
+      useComposerDraftStore.getState().drafts[CHAT_ID]?.returnedSendId,
+    ).toBe("send-1");
 
-    expect(persistedCanvasAnnotationImageHashes()).toContain("crop-of-phone");
-  });
-
-  it("a phone reads the old session bucket only until it writes its own, and a removal does not bring it back", async () => {
-    const store = useComposerDraftStore.getState();
-    store.setSnapshot(CHAT_ID, TYPED, null);
-    store.addBrowserAnnotation(CHAT_ID, CANVAS);
-    expect(window.sessionStorage.getItem(SESSION_KEY)).toContain("canvas-ann");
-
-    setMobileApp(true);
-    await restart(true);
+    // The person typed more before the pending record was retired; the
+    // replay of the same return changes nothing.
+    useComposerDraftStore.getState().setSnapshot(CHAT_ID, EDITED, null);
+    const replayed = installReturnedComposerDraft(CHAT_ID, expected, TYPED, {
+      id: "send-1",
+      records: [CANVAS],
+    });
+    expect(replayed).not.toBeNull();
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
+      EDITED,
+    );
     expect(annotationIds()).toEqual(["canvas-ann"]);
-    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
-
-    useComposerDraftStore.getState().addBrowserAnnotation(CHAT_ID, BROWSER);
-    expect(window.localStorage.getItem(MOBILE_KEY)).toContain("canvas-ann");
-    expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
-
-    useComposerDraftStore
-      .getState()
-      .removeBrowserAnnotation(CHAT_ID, "canvas-ann");
-    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
-
-    await restart(true);
-    expect(annotationIds()).toEqual(["browser-ann"]);
   });
 
   it("an ordinary web tab keeps its card in session storage only, so a new tab does not see it", async () => {

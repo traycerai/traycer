@@ -322,7 +322,6 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           return {
             ...handoff,
             status: "sending",
-            sourceWholeDraftId: undefined,
             failureReason: null,
             updatedAt: Date.now(),
           };

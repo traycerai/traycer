@@ -1,3 +1,4 @@
+import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   decodePendingSandboxObservation,
@@ -112,6 +113,18 @@ export interface PendingSandboxSendDispatch {
   readonly blocker?: PendingSendBlocker;
 }
 
+export interface PendingSandboxReturnIntent {
+  readonly saveInDrafts: boolean;
+  readonly wholeDraft?: true;
+  readonly destination?: ReturnedSandbox | null;
+  readonly requestedAt?: number;
+  readonly composerRevision?: number;
+  readonly save?: {
+    readonly draftId: string;
+    readonly head: DraftComposerHeadV11;
+  };
+}
+
 /**
  * A message sent to a staged sandbox: the
  * task opened at once and the message waits in it, behind the setup line,
@@ -148,11 +161,7 @@ export interface PendingSandboxSend {
    * withdrawal began: whoever finishes it keeps that decision. Absent on
    * legacy records, which keep no sandbox.
    */
-  readonly returnRequested?: {
-    readonly saveInDrafts: boolean;
-    readonly wholeDraft?: true;
-    readonly destination?: ReturnedSandbox | null;
-  };
+  readonly returnRequested?: PendingSandboxReturnIntent;
   /** Absent on legacy records; once claimed, only the original request may retry. */
   readonly dispatch?: PendingSandboxSendDispatch | null;
   /** An authoritative sandbox or task loss permits recovery of its pending message. */
@@ -176,15 +185,9 @@ interface PendingSandboxSendStoreState {
   readonly sends: Readonly<Record<string, PendingSandboxSend>>;
   readonly add: (send: PendingSandboxSend) => void;
   readonly holdStop: (id: string) => boolean;
-  /**
-   * Records a withdrawal. Its `destination` is decided once: a later begin,
-   * even one that saves to Drafts, keeps the recorded one.
-   */
   readonly beginReturn: (
     id: string,
-    saveInDrafts: boolean,
-    destination: ReturnedSandbox | null,
-    wholeDraft: boolean,
+    intent: PendingSandboxReturnIntent,
   ) => boolean;
   readonly holdObservation: (
     id: string,
@@ -748,7 +751,7 @@ export const usePendingSandboxSendStore =
               sends: { ...state.sends, [id]: { ...send, epicConfirmed: true } },
             };
           }),
-        beginReturn: (id, saveInDrafts, destination, wholeDraft) => {
+        beginReturn: (id, requested) => {
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
@@ -760,24 +763,23 @@ export const usePendingSandboxSendStore =
             ).effects.includes("remove")
           )
             return false;
+          const previous = send.returnRequested;
           if (
-            send.returnRequested !== undefined &&
-            (send.returnRequested.saveInDrafts || !saveInDrafts)
+            previous !== undefined &&
+            (previous.wholeDraft !== true ||
+              previous.save !== undefined ||
+              requested.save === undefined)
           )
             return true;
-          const requested = {
-            saveInDrafts,
-            ...(wholeDraft ? { wholeDraft: true as const } : {}),
-            destination:
-              send.returnRequested === undefined
-                ? destination
-                : (send.returnRequested.destination ?? null),
-          };
+          const intent =
+            previous === undefined
+              ? requested
+              : { ...previous, save: requested.save };
           try {
             set({
               sends: {
                 ...sends,
-                [id]: { ...send, returnRequested: requested },
+                [id]: { ...send, returnRequested: intent },
               },
             });
           } catch {
@@ -785,7 +787,7 @@ export const usePendingSandboxSendStore =
           }
           if (
             JSON.stringify(storedSend(id)?.returnRequested) ===
-            JSON.stringify(requested)
+            JSON.stringify(intent)
           )
             return true;
           try {
@@ -1137,6 +1139,7 @@ registerExtraImageRootSource({
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
+              ...(send.returnRequested?.save?.head.portable.blobHashes ?? []),
               ...(send.request.kind === "message" ||
               send.request.kind === "chat"
                 ? collectAnnotationImageHashes(
