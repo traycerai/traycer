@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -23,7 +23,12 @@ import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-ar
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type {
   ArtifactProjection,
@@ -123,7 +128,9 @@ function setTextFile(object: FileArtifactVersion["object"]): void {
 
 type FileList = (
   before: string | undefined,
-) => EpicListFileArtifactVersionsResponse;
+) =>
+  | EpicListFileArtifactVersionsResponse
+  | Promise<EpicListFileArtifactVersionsResponse>;
 
 const NO_VERSIONS: EpicListFileArtifactVersionsResponse = {
   versions: [],
@@ -146,7 +153,9 @@ function startHost(options: {
   readonly listFiles: FileList;
   readonly htmlPages: (
     before: string | undefined,
-  ) => EpicListHtmlArtifactVersionsResponse;
+  ) =>
+    | EpicListHtmlArtifactVersionsResponse
+    | Promise<EpicListHtmlArtifactVersionsResponse>;
 }) {
   const fileListRequests: Array<{
     readonly artifactId: string;
@@ -234,8 +243,11 @@ function mountTile(node: EpicArtifactRef) {
 /** `preview` mounts the tile outside any view tab, where no pick can be kept. */
 function mountTileIn(node: EpicArtifactRef, surface: "view-tab" | "preview") {
   const tabId = openTab(node);
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+  // The app's own defaults, so a cached list stays fresh as long as it does
+  // there. Without the retry, a failed list settles on its first answer.
+  const queryClient = createAppQueryClient();
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
   });
   const tree = () => (
     <QueryClientProvider client={queryClient}>
@@ -256,12 +268,14 @@ function mountTileIn(node: EpicArtifactRef, surface: "view-tab" | "preview") {
     queryClient,
     /** The projection changed under the open tile. */
     reproject: () => view.rerender(tree()),
-    keptFileVersion: () => {
+    keptTile: () => {
       const tile =
         useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
           INSTANCE_ID
         ];
-      return tile?.type === "file" ? tile.fileVersion : undefined;
+      if (tile?.type !== "file" && tile?.type !== "html")
+        throw new Error("Expected the artifact tile to stay open.");
+      return tile;
     },
   };
 }
@@ -294,6 +308,21 @@ function checkedRowLabels(): string[] {
     .flatMap((row, index) =>
       row.getAttribute("aria-checked") === "true" ? [labels[index]] : [],
     );
+}
+
+/** The open's own read disables paging until it answers. */
+async function showOlderVersions(tile: {
+  readonly user: UserEvent;
+  readonly queryClient: { readonly isFetching: () => number };
+}): Promise<void> {
+  await tile.user.click(
+    screen.getByRole("button", { name: /version history/ }),
+  );
+  await screen.findByRole("menuitem", { name: "Older versions" });
+  await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+  await tile.user.click(
+    screen.getByRole("menuitem", { name: "Older versions" }),
+  );
 }
 
 async function chooseVersion(user: UserEvent, name: RegExp): Promise<void> {
@@ -363,17 +392,17 @@ describe("a file tile's version history", () => {
     );
     await screen.findByText("beta notes, revised");
     expect(versionButton().textContent).toBe("v2 of 3");
-    expect(tile.keptFileVersion()).toEqual(v2);
+    expect(tile.keptTile().fileVersion).toEqual(v2);
 
     await chooseVersion(tile.user, /Version 1/);
     await screen.findByText("alpha notes");
     expect(versionButton().textContent).toBe("v1 of 3");
-    expect(tile.keptFileVersion()).toEqual(v1);
+    expect(tile.keptTile().fileVersion).toEqual(v1);
 
     await chooseVersion(tile.user, /Latest/);
     await screen.findByText("gamma notes, final");
     expect(versionButton().textContent).toBe("Latest");
-    expect(tile.keptFileVersion()).toBeUndefined();
+    expect(tile.keptTile().fileVersion).toBeUndefined();
   });
 
   it("checks the picked row, not another version that holds the same bytes", async () => {
@@ -483,6 +512,135 @@ describe("a file tile's version history", () => {
     expect(checkedRowLabels()).toEqual(["Version 3 · Latest"]);
   });
 
+  it("lists the versions a revert hid once the menu opens, though the reverted bytes' list is still fresh", async () => {
+    const history = [fileVersion(1, ALPHA)];
+    setTextFile(ALPHA);
+    startFileHost(() => singlePage(history.toReversed()));
+    const tile = mountTile(tileRef("file"));
+    await screen.findByText("alpha notes");
+    await openVersionMenu(tile.user);
+    await screen.findByRole("menuitemradio", { name: /Version 1 · Latest/ });
+    await tile.user.keyboard("{Escape}");
+
+    // The history records each state after the file has already changed, so
+    // the list asked for the replacement does not hold it yet.
+    setTextFile(BETA);
+    tile.reproject();
+    await screen.findByText("beta notes, revised");
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+    history.push(fileVersion(2, BETA), fileVersion(3, ALPHA));
+    setTextFile(ALPHA);
+    tile.reproject();
+    await screen.findByText("alpha notes");
+
+    await openVersionMenu(tile.user);
+
+    await screen.findByRole("menuitemradio", { name: /Version 2/ });
+    expect(rowLabels()).toEqual([
+      "Version 3 · Latest",
+      "Version 2",
+      "Version 1",
+    ]);
+  });
+
+  it("moves a pinned button's total when the file is replaced, without the menu being opened", async () => {
+    const pinned = fileVersion(1, ALPHA);
+    const history = [pinned, fileVersion(2, BETA)];
+    setTextFile(BETA);
+    startFileHost(() => singlePage(history.toReversed()));
+    const tile = mountTile({ ...tileRef("file"), fileVersion: pinned });
+    await screen.findByRole("button", {
+      name: "File version history: v1 of 2",
+    });
+
+    history.push(fileVersion(3, GAMMA));
+    setTextFile(GAMMA);
+    tile.reproject();
+
+    await screen.findByRole("button", {
+      name: "File version history: v1 of 3",
+    });
+  });
+
+  it("does not restart a list read still in flight when the menu is opened again", async () => {
+    const page = singlePage([fileVersion(2, BETA), fileVersion(1, ALPHA)]);
+    const held = Promise.withResolvers<EpicListFileArtifactVersionsResponse>();
+    let answered = false;
+    const host = startFileHost(() => {
+      if (answered) return held.promise;
+      answered = true;
+      return page;
+    });
+    setTextFile(BETA);
+    const tile = mountTile(tileRef("file"));
+    await screen.findByText("beta notes, revised");
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+
+    await openVersionMenu(tile.user);
+    await waitFor(() => expect(host.fileListRequests).toHaveLength(2));
+    await tile.user.keyboard("{Escape}");
+    await openVersionMenu(tile.user);
+    held.resolve(page);
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+
+    expect(host.fileListRequests).toHaveLength(2);
+  });
+
+  it("keeps the total on a pinned button while the next page is still loading", async () => {
+    const cursor = "4".repeat(64);
+    const pinned = fileVersion(4, BETA);
+    const older = Promise.withResolvers<EpicListFileArtifactVersionsResponse>();
+    const host = startFileHost((before) =>
+      before === undefined
+        ? {
+            versions: [fileVersion(5, GAMMA), pinned],
+            nextCursor: cursor,
+            currentVersionNumber: 5,
+          }
+        : older.promise,
+    );
+    setTextFile(GAMMA);
+    const tile = mountTile({ ...tileRef("file"), fileVersion: pinned });
+    await screen.findByText("beta notes, revised");
+    await screen.findByRole("button", {
+      name: "File version history: v4 of 5",
+    });
+
+    await showOlderVersions(tile);
+    await waitFor(() =>
+      expect(host.fileListRequests.at(-1)?.before).toBe(cursor),
+    );
+    await tile.user.keyboard("{Escape}");
+
+    expect(versionButton().textContent).toBe("v4 of 5");
+    // The page was still on its way for that reading.
+    expect(tile.queryClient.isFetching()).toBe(1);
+    older.resolve({
+      versions: [fileVersion(3, ALPHA)],
+      nextCursor: null,
+      currentVersionNumber: 5,
+    });
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+  });
+
+  it("opens a saved pin's menu on a host without the method without asking for the list", async () => {
+    recordNegotiatedHostMethods(HOST_ID, ["epic.readArtifactObject"]);
+    const host = startFileHost(() => NO_VERSIONS);
+    setTextFile(GAMMA);
+    const tile = mountTile({
+      ...tileRef("file"),
+      fileVersion: fileVersion(1, ALPHA),
+    });
+    await screen.findByText("alpha notes");
+
+    await openVersionMenu(tile.user);
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+
+    expect(rowLabels()).toEqual(["Latest", "Version 1"]);
+    expect(checkedRowLabels()).toEqual(["Version 1"]);
+    expect(host.fileListRequests).toEqual([]);
+  });
+
   it("plays a saved older recording from the cloud, though the live file is not uploaded yet", async () => {
     const recording = (hex: string): Omit<ArtifactObjectRef, "status"> => ({
       sha256: hex.repeat(64),
@@ -581,7 +739,7 @@ describe("a file tile's version history", () => {
   });
 });
 
-describe("an html tile's pin saved with one host's own version number", () => {
+describe("an html tile's pinned version number", () => {
   function bundle(
     capturedAt: number,
     hex: string,
@@ -615,26 +773,26 @@ describe("an html tile's pin saved with one host's own version number", () => {
 
   const PINNED = bundle(3, "c");
   const LIVE = bundle(4, "d");
+  const CURSOR = "3".repeat(64);
+  const NEWEST_PAGE: EpicListHtmlArtifactVersionsResponse = {
+    versions: [htmlVersion(4, LIVE), htmlVersion(3, PINNED)],
+    nextCursor: CURSOR,
+    currentVersionNumber: 4,
+  };
+  const OLDER_PAGE: EpicListHtmlArtifactVersionsResponse = {
+    versions: [htmlVersion(2, bundle(2, "b")), htmlVersion(1, bundle(1, "a"))],
+    nextCursor: null,
+    currentVersionNumber: 4,
+  };
 
-  it("shows the listed number while the list names the pin, and the saved number on a page that does not", async () => {
-    const cursor = "3".repeat(64);
+  /** A tile on `pin`, over a page whose live bundle is `LIVE`. */
+  function mountHtmlPin(
+    pin: HtmlArtifactVersionSelection,
+    olderPage: () => Promise<EpicListHtmlArtifactVersionsResponse>,
+  ) {
     const host = startHost({
       listFiles: () => NO_VERSIONS,
-      htmlPages: (before) =>
-        before === undefined
-          ? {
-              versions: [htmlVersion(4, LIVE), htmlVersion(3, PINNED)],
-              nextCursor: cursor,
-              currentVersionNumber: 4,
-            }
-          : {
-              versions: [
-                htmlVersion(2, bundle(2, "b")),
-                htmlVersion(1, bundle(1, "a")),
-              ],
-              nextCursor: null,
-              currentVersionNumber: 4,
-            },
+      htmlPages: (before) => (before === undefined ? NEWEST_PAGE : olderPage()),
     });
     setArtifact({
       kind: "html",
@@ -652,27 +810,71 @@ describe("an html tile's pin saved with one host's own version number", () => {
         capturedAt: 4,
       },
     });
-    const tile = mountTile({
-      ...tileRef("html"),
-      htmlVersion: { ...PINNED, versionNumber: 5 },
-    });
-    const button = () =>
-      screen.getByRole("button", { name: /HTML version history/ });
+    const tile = mountTile({ ...tileRef("html"), htmlVersion: pin });
+    return { ...tile, fileListRequests: host.fileListRequests };
+  }
 
+  function htmlButton(): HTMLElement {
+    return screen.getByRole("button", { name: /HTML version history/ });
+  }
+
+  it("numbers the pin as listed on every page, and keeps that number on the tab", async () => {
+    const tile = mountHtmlPin({ ...PINNED, versionNumber: 5 }, () =>
+      Promise.resolve(OLDER_PAGE),
+    );
     await screen.findByRole("button", {
       name: "HTML version history: v3 of 4",
     });
-    await tile.user.click(button());
+    await tile.user.click(htmlButton());
     expect(checkedRowLabels()).toEqual(["Version 3"]);
-
-    await tile.user.click(
-      screen.getByRole("menuitem", { name: "Older versions" }),
-    );
-    await screen.findByRole("menuitemradio", { name: /Version 2/ });
-    expect(checkedRowLabels()).toEqual(["Version 5"]);
     await tile.user.keyboard("{Escape}");
-    expect(button().textContent).toBe("v5 of 4");
+
+    await showOlderVersions(tile);
+    await screen.findByRole("menuitemradio", { name: /Version 2/ });
+    expect(checkedRowLabels()).toEqual(["Version 3"]);
+    await tile.user.keyboard("{Escape}");
+
+    expect(htmlButton().textContent).toBe("v3 of 4");
+    const kept = tile.keptTile();
+    expect(kept.htmlVersion).toEqual({ ...PINNED, versionNumber: 3 });
+    // What a restart would reopen.
+    expect(parseTileRef(serializeTileRef(kept))).toEqual(kept);
     // An html tile has no file versions to ask for.
-    expect(host.fileListRequests).toEqual([]);
+    expect(tile.fileListRequests).toEqual([]);
+  });
+
+  it("leaves a pin no page lists on its saved number", async () => {
+    const unlisted = { ...bundle(0, "e"), versionNumber: 5 };
+    const tile = mountHtmlPin(unlisted, () => Promise.resolve(OLDER_PAGE));
+    await screen.findByRole("button", {
+      name: "HTML version history: v5 of 4",
+    });
+
+    await showOlderVersions(tile);
+    await screen.findByRole("menuitemradio", { name: /Version 2/ });
+    await tile.user.keyboard("{Escape}");
+
+    expect(htmlButton().textContent).toBe("v5 of 4");
+    expect(tile.keptTile().htmlVersion).toEqual(unlisted);
+  });
+
+  it("keeps the total on a pinned button while the next page is still loading", async () => {
+    const older = Promise.withResolvers<EpicListHtmlArtifactVersionsResponse>();
+    const tile = mountHtmlPin(
+      { ...PINNED, versionNumber: 3 },
+      () => older.promise,
+    );
+    await screen.findByRole("button", {
+      name: "HTML version history: v3 of 4",
+    });
+
+    await showOlderVersions(tile);
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(1));
+    await tile.user.keyboard("{Escape}");
+
+    expect(htmlButton().textContent).toBe("v3 of 4");
+    expect(tile.queryClient.isFetching()).toBe(1);
+    older.resolve(OLDER_PAGE);
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
   });
 });

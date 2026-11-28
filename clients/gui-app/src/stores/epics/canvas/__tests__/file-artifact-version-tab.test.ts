@@ -40,22 +40,15 @@ describe("a file tile's pinned version", () => {
     expect(parseTileRef(serializeTileRef(pinned))).toEqual(pinned);
   });
 
-  it.each([
-    ["a version number of 0", { ...PINNED, versionNumber: 0 }],
-    ["an id that is not a revision id", { ...PINNED, id: "not-a-revision" }],
-    ["no object", { ...PINNED, object: undefined }],
-  ])(
-    "refuses a saved tile whose pin has %s instead of reopening it on Latest",
-    (_label, fileVersion) => {
-      const saved = serializeTileRef({
-        ...tileOf("file"),
-        fileVersion: PINNED,
-      });
-      const damaged = { ...(saved as Record<string, unknown>), fileVersion };
+  it("refuses a saved tile whose pin is damaged instead of reopening it on Latest", () => {
+    const saved = serializeTileRef({ ...tileOf("file"), fileVersion: PINNED });
+    const damaged = {
+      ...(saved as Record<string, unknown>),
+      fileVersion: { ...PINNED, versionNumber: 0 },
+    };
 
-      expect(parseTileRef(damaged)).toBeNull();
-    },
-  );
+    expect(parseTileRef(damaged)).toBeNull();
+  });
 
   it("restores a tile saved without a pin as Latest", () => {
     const restored = parseTileRef(serializeTileRef(tileOf("file")));
