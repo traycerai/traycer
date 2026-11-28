@@ -1,3 +1,4 @@
+import { DRAIN_WATCHDOG_MS } from "../runner/exit";
 import type { WindowsRestartIncumbent } from "../host/windows-restart-incumbent";
 import {
   lstat,
@@ -25,6 +26,7 @@ import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powersh
 import { windowsSystemPath } from "../service/windows-system-path";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
+  WINDOWS_RESTART_READINESS_SAMPLE_MAX_MS,
   WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
   WINDOWS_RESTORE_UNCONFIRMED,
 } from "../service/windows-task-restoration";
@@ -1085,9 +1087,9 @@ export const WINDOWS_RESTART_STOP_WAIT_MS =
   HARD_EXIT_DEADLINE_MS;
 
 export const WINDOWS_RESTART_RECOVERY_ADMISSION_MS = 30_000;
-// Give the final readiness sample (including Windows PID checks) time to
-// finish, then let the worker emit its result and exit.
-export const WINDOWS_RESTART_WORKER_EXIT_MARGIN_MS = 15_000;
+// Allow a full readiness sample and the CLI terminator to drain and exit.
+export const WINDOWS_RESTART_WORKER_EXIT_MARGIN_MS =
+  WINDOWS_RESTART_READINESS_SAMPLE_MAX_MS + DRAIN_WATCHDOG_MS;
 export const WINDOWS_RESTART_RECOVERY_MS =
   HELPER_ARM_WAIT_MS +
   WINDOWS_RESTART_RECOVERY_ADMISSION_MS +

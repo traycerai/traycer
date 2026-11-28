@@ -15,6 +15,16 @@ import { Readable } from "node:stream";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
+import { ACTIVITY_PROBE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/host-activity-probe";
+import { WINDOWS_START_IDENTITY_TIMEOUT_MS } from "@traycer-clients/shared/host-lock/process-identity";
+import { HOST_START_ADOPTION_MAX_AGE_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
+import { WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS } from "@traycer/protocol/config/process-liveness";
+import {
+  exerciseWindowsRecoveryReceipt,
+  windowsReceiptTestPowerShell,
+} from "../../__tests__/support/windows-recovery-receipt";
+import { DRAIN_WATCHDOG_MS } from "../../runner/exit";
+
 import { formatWindowsProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartStop } from "../../service";
 import type { CommandContext } from "../../runner/runner";
@@ -27,6 +37,10 @@ import {
   signFeedPayload,
   type FeedSigningKey,
 } from "../../registry/__tests__/signed-feed-test-helpers";
+
+const foreignIdentityBudgetMs =
+  WINDOWS_TASKLIST_LIVENESS_TIMEOUT_MS + 2 * WINDOWS_START_IDENTITY_TIMEOUT_MS;
+const sampleBudgetMs = ACTIVITY_PROBE_TIMEOUT_MS + 2 * foreignIdentityBudgetMs;
 
 // `host restart` is the controlled supervisor restart that owns the
 // pending CLI upgrade finalize step. Between `controller.stop()` and
@@ -58,6 +72,9 @@ const windowsHandoff = vi.hoisted(() => ({
   recoveryVetoes: 0,
   delayAtRecoveryEdge: false,
   monotonicOffsetMs: 0,
+  sampleClockMs: null as number | null,
+  lastSampleRemainingMs: null as number | null,
+  identityChecks: 0,
 }));
 const fsMocks = vi.hoisted(() => ({
   failHelperPreparation: false,
@@ -84,7 +101,10 @@ vi.mock("node:os", async (importOriginal) => {
   return {
     ...actual,
     homedir: () => osHome.current || actual.tmpdir(),
-    uptime: () => actual.uptime() + windowsHandoff.monotonicOffsetMs / 1000,
+    uptime: () =>
+      windowsHandoff.sampleClockMs === null
+        ? actual.uptime() + windowsHandoff.monotonicOffsetMs / 1000
+        : (windowsHandoff.sampleClockMs + 0.25) / 1000,
   };
 });
 vi.mock("../../config", async (importOriginal) => {
@@ -166,12 +186,17 @@ vi.mock("../../host/live-supervisor-run", () => ({
 }));
 vi.mock("../../store/process-identity", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../store/process-identity")>()),
-  getPublishedProcessIdentityVerdict: async (pid: number) =>
-    windowsHandoff.gonePids.includes(pid)
+  getPublishedProcessIdentityVerdict: async (pid: number) => {
+    if (pid === 99003 && windowsHandoff.sampleClockMs !== null) {
+      windowsHandoff.identityChecks += 1;
+      windowsHandoff.sampleClockMs += foreignIdentityBudgetMs;
+    }
+    return windowsHandoff.gonePids.includes(pid)
       ? "dead"
       : windowsHandoff.currentProcess
         ? "current"
-        : "mismatch",
+        : "mismatch";
+  },
 }));
 vi.mock("../../host/pid-metadata", async (importOriginal) => {
   const actual =
@@ -227,12 +252,25 @@ vi.mock("../../host/service-supervisor-relaunch", async (importOriginal) => {
     waitForSupervisorRelaunch: (
       env: import("../../runner/environment").Environment,
       deps: import("../../host/service-supervisor-relaunch").SupervisorRelaunchWaitDeps,
-    ) =>
-      actual.waitForSupervisorRelaunch(env, {
+    ) => {
+      const remaining = windowsHandoff.lastSampleRemainingMs;
+      if (remaining !== null && deps.waitMs >= HOST_START_ADOPTION_MAX_AGE_MS) {
+        const readyUntil = deps.now() + deps.waitMs;
+        windowsHandoff.sampleClockMs = readyUntil - remaining;
+        return actual.waitForSupervisorRelaunch(env, {
+          ...deps,
+          waitMs: remaining,
+          sleep: async (ms) => {
+            windowsHandoff.sampleClockMs = deps.now() + ms;
+          },
+        });
+      }
+      return actual.waitForSupervisorRelaunch(env, {
         ...deps,
         waitMs: Math.min(deps.waitMs, 350),
         pollIntervalMs: 10,
-      }),
+      });
+    },
   };
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -322,6 +360,9 @@ beforeEach(async () => {
   windowsHandoff.recoveryVetoes = 0;
   windowsHandoff.delayAtRecoveryEdge = false;
   windowsHandoff.monotonicOffsetMs = 0;
+  windowsHandoff.sampleClockMs = null;
+  windowsHandoff.lastSampleRemainingMs = null;
+  windowsHandoff.identityChecks = 0;
   signingKey = createFeedSigningKey();
   previousTrustedKeys = config.hostTrustedPubkeys;
   previousEnvironment = config.environment;
@@ -1124,6 +1165,96 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         Object.defineProperty(process, "stdin", originalStdin);
       }
     },
+  );
+
+  it.each([
+    { time: "at the limit", remainingMs: sampleBudgetMs, ready: true },
+    {
+      time: "one millisecond short",
+      remainingMs: sampleBudgetMs - 1,
+      ready: false,
+    },
+  ])(
+    "observes a readiness sample only within the worker deadline ($time)",
+    async ({ remainingMs, ready }) => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const { buildCliFinalizeUpgradeCommand } =
+        await import("../cli-finalize-upgrade");
+      const { writeStopIntent } = await import("../../host/stop-intent");
+      const intent = await writeStopIntent("production", "restart");
+      if (intent === null) throw new Error("Missing restart intent");
+      windowsHandoff.waitingForDemand = true;
+      windowsHandoff.lastSampleRemainingMs = remainingMs;
+      let requests = 0;
+      await useReadinessServer(
+        createServer((_request, response) => {
+          const clock = windowsHandoff.sampleClockMs;
+          if (clock === null) throw new Error("Missing readiness clock");
+          windowsHandoff.sampleClockMs = clock + ACTIVITY_PROBE_TIMEOUT_MS;
+          requests += 1;
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end('{"busy":false}');
+        }),
+      );
+      const frame = Buffer.from(
+        JSON.stringify({ supervisor: null, runtime: null }),
+      ).toString("base64url");
+      const now = Math.floor(uptime() * 1000);
+      const admitUntil = now + 10_000;
+      windowsHandoff.sampleClockMs = now;
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
+      if (stdin === undefined) throw new Error("The stdin property is missing");
+      Object.defineProperty(process, "stdin", {
+        value: Readable.from([
+          `restart start-only ${admitUntil} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
+        ]),
+      });
+      try {
+        const outcome = await buildCliFinalizeUpgradeCommand({
+          expectedStagedPath: join(workHome, "pending.exe"),
+          windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+        })(finalizeContext());
+        const observation = ready
+          ? {
+              status: "endpoint-ready",
+              metadataRuntimeVersion: "1.4.0",
+              pidRecordCurrentBeforeAndAfter: true,
+            }
+          : { status: "not-ready" };
+        expect(outcome.data).toEqual({
+          swapStatus: "deferred",
+          serviceObservation: observation,
+        });
+        expect(windowsHandoff.serviceStartCalls).toBe(1);
+        expect(windowsHandoff.identityChecks).toBe(ready ? 2 : 0);
+        expect(requests).toBe(ready ? 1 : 0);
+        expect(windowsHandoff.sampleClockMs).toBe(
+          admitUntil + HOST_START_ADOPTION_MAX_AGE_MS,
+        );
+        if (ready && windowsReceiptTestPowerShell !== undefined) {
+          const line = JSON.stringify({
+            type: "result",
+            status: "ok",
+            data: outcome.data,
+          });
+          const receipt = await exerciseWindowsRecoveryReceipt({
+            home: workHome,
+            powerShell: windowsReceiptTestPowerShell,
+            waitForExitMargin: true,
+            expectedExitMarginMs: sampleBudgetMs + DRAIN_WATCHDOG_MS,
+            workerCode: `setTimeout(() => console.log(${JSON.stringify(line)}),
+              Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + 50));`,
+          });
+          expect(receipt).toMatchObject({
+            status: "start-only",
+            serviceObservation: observation,
+          });
+        }
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
+      }
+    },
+    20_000,
   );
 
   it.each(["swapped", "swap-failed"] as const)(

@@ -946,11 +946,11 @@ describe("buildHostRestartCommand", () => {
               verifyTimeoutMs: 0,
             });
           mkdirSync(dirname(path), { recursive: true });
-          mocks.schedulerFixturePid = process.pid;
+          mocks.schedulerFixturePid = process.pid + 1;
           writeFileSync(
             path,
             JSON.stringify({
-              pid: process.pid,
+              pid: mocks.schedulerFixturePid,
               hostId: "scheduled-fixture",
               version: "1.4.0",
               websocketUrl: `ws://127.0.0.1:${address.port}/rpc`,

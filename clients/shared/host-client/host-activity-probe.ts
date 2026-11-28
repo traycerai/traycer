@@ -13,7 +13,7 @@
 
 import { timeoutSignal } from "./timeout-signal";
 
-const ACTIVITY_PROBE_TIMEOUT_MS = 1_500;
+export const ACTIVITY_PROBE_TIMEOUT_MS = 1_500;
 
 /**
  * Returns `true` when the host at `websocketUrl` reports work in progress, or

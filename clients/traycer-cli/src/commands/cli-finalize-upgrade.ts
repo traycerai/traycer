@@ -63,6 +63,7 @@ import { publicWindowsCliDiagnostic } from "../upgrade/windows-cli-publication";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
+  WINDOWS_RESTART_READINESS_SAMPLE_MAX_MS,
   WINDOWS_RESTORE_RECEIPT_WRITE_FAILED,
   WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
   WINDOWS_RESTORE_UNCONFIRMED,
@@ -527,6 +528,7 @@ async function observeWindowsReadyRuntime(
   const before = await readHostPidMetadata(environment);
   if (
     before === null ||
+    before.pid === process.pid ||
     !isValidLocalHostWebsocketUrl(before.websocketUrl) ||
     sameIncarnation(incumbent, before.pid, before.processStartIdentity) ||
     (await getPublishedProcessIdentityVerdict(
@@ -589,8 +591,10 @@ async function recoverWindowsService(
   reportSwap: (status: WindowsWorkerSwapStatus) => void,
 ): Promise<WindowsWorkerResult> {
   const now = windowsRecoveryClock;
+  const readyUntil = mode.admissionDeadlineMs + HOST_START_ADOPTION_MAX_AGE_MS;
   const observe = (remaining: number) =>
-    remaining <= 0
+    remaining <= 0 ||
+    readyUntil - now() < WINDOWS_RESTART_READINESS_SAMPLE_MAX_MS
       ? Promise.resolve(null)
       : observeWindowsReadyRuntime(
           environment,
@@ -669,7 +673,6 @@ async function recoverWindowsService(
   )
     return result({ status: "not-ready" });
 
-  const readyUntil = mode.admissionDeadlineMs + HOST_START_ADOPTION_MAX_AGE_MS;
   await waitForSupervisorRelaunch(environment, {
     ...defaultSupervisorRelaunchWaitDeps,
     now,
