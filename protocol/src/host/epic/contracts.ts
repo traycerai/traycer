@@ -1,6 +1,7 @@
 import {
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
+  createChatRequestSchemaV16,
   createEpicRequestSchemaV14,
   createEpicRequestSchemaV15,
   updateChatRunSettingsRequestSchemaV12,
@@ -2829,6 +2830,28 @@ export const epicCreateChatUpgradeV14ToV15 = defineUpgradePath<
   from: epicCreateChatV14.schemaVersion,
   to: epicCreateChatV15.schemaVersion,
   upgradeRequest: (request) => createChatRequestSchemaV15.parse(request),
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `@1.6`: `thread` opens the new chat as a thread of a bot chat in the same
+ * task. The upgrade parses through the `@1.6` schema; a `@1.5` caller never
+ * sends the key, which the host reads as a plain chat. The response is
+ * unchanged.
+ */
+export const epicCreateChatV16 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: createChatRequestSchemaV16,
+  responseSchema: createChatResponseSchemaV12,
+});
+export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicCreateChatV15,
+  typeof epicCreateChatV16
+>({
+  from: epicCreateChatV15.schemaVersion,
+  to: epicCreateChatV16.schemaVersion,
+  upgradeRequest: (request) => createChatRequestSchemaV16.parse(request),
   upgradeResponse: (response) => response,
 });
 export const epicUpdateChatRunSettingsV12 = defineRpcContract({
