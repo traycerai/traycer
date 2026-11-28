@@ -1,4 +1,3 @@
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
@@ -34,7 +33,7 @@ import {
 } from "@/lib/chats/next-handoff-transition";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
-import { retireSentWholeDraft } from "@/lib/drafts/save-unsent-whole-draft";
+import { settleAcceptedWholeDraftHandoff } from "@/lib/drafts/save-unsent-whole-draft";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -90,10 +89,6 @@ export function useInitialChatHandoffDriver(
   } = options;
   const handoff = useInitialChatHandoffStore((state) =>
     selectInitialChatHandoff(state, scope),
-  );
-  // An accepted first turn can outlive the renderer that projected its source.
-  const sourceDraft = useLandingDraftStore((state) =>
-    state.drafts.find((draft) => draft.id === handoff?.sourceWholeDraftId),
   );
   const replaceDraftContent = useComposerDraftStore(
     (state) => state.replaceDraft,
@@ -151,7 +146,10 @@ export function useInitialChatHandoffDriver(
       failedSendRestoration,
       deliveryMessageId,
     });
-    if (step.kind === "consume" && !retireAcceptedWholeDraft(scope, nodeId))
+    if (
+      step.kind === "consume" &&
+      !settleAcceptedWholeDraftHandoff(scope, nodeId)
+    )
       return;
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
@@ -181,7 +179,6 @@ export function useInitialChatHandoffDriver(
     scope,
     sendContent,
     snapshotLoaded,
-    sourceDraft,
   ]);
 }
 
@@ -472,20 +469,4 @@ function applyInitialChatHandoffStep(
       return;
     }
   }
-}
-
-function retireAcceptedWholeDraft(
-  scope: InitialChatHandoffScope,
-  chatId: string,
-): boolean {
-  const store = useInitialChatHandoffStore.getState();
-  const current = selectInitialChatHandoff(store, scope);
-  return (
-    current?.chatId !== chatId ||
-    retireSentWholeDraft(
-      current.sourceWholeDraftId,
-      current.sourceWholeDraftWitness,
-      current.userId,
-    )
-  );
 }

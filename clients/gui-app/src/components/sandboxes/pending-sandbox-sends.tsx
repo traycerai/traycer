@@ -30,7 +30,7 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { v5 as uuidv5 } from "uuid";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isAnnotatedCreateFloorRefusal } from "@/lib/epic-create-admission";
-import { retireSentWholeDraft } from "@/lib/drafts/save-unsent-whole-draft";
+import { settleAcceptedWholeDraftHandoff } from "@/lib/drafts/save-unsent-whole-draft";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -2381,22 +2381,18 @@ function finishDispatchUi(
 ): void {
   if (send.request.kind === "chat") {
     if (response.initialTurnStarted === true) {
-      const started = useInitialChatHandoffStore
-        .getState()
-        .markInitialTurnStarted(
-          {
-            hostId: dispatch.input.hostId,
-            userId: send.userId,
-            epicId: send.epicId,
-          },
-          dispatch.input.chatId,
-        );
-      if (started)
-        retireSentWholeDraft(
-          send.request.sourceWholeDraftId,
-          send.request.sourceWholeDraftWitness,
-          send.userId,
-        );
+      const scope = {
+        hostId: dispatch.input.hostId,
+        userId: send.userId,
+        epicId: send.epicId,
+      };
+      const chatId = dispatch.input.chatId;
+      if (
+        useInitialChatHandoffStore
+          .getState()
+          .markInitialTurnStarted(scope, chatId)
+      )
+        settleAcceptedWholeDraftHandoff(scope, chatId);
     }
     return;
   }

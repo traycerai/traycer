@@ -2712,6 +2712,29 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     ).toEqual({});
   });
 
+  it("saves a rested return once when another window already filled the task box on disk", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(MESSAGE_CONTENT, true);
+    const key = persistKey(STORE_KEYS.newConversationDraft);
+    const otherWindow = localStorage.getItem(key);
+    if (otherWindow === null)
+      throw new Error("expected the other window's task patch");
+    useNewConversationModalStore.getState().resetForTests();
+    localStorage.setItem(key, otherWindow);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toBeUndefined();
+
+    mount();
+    await waitFor(() =>
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+    );
+    expect(localStorage.getItem(key)).toBe(otherWindow);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: pendingSandboxRecoveryDraftId(SEND_ID), content: MESSAGE_CONTENT },
+    ]);
+  });
+
   it("replays a task-box return refused before installation, then installs one durable box", async () => {
     onTestFinished(installImmediateExclusiveLocks());
     seedRestedNewAgent(LOCAL_FILE_MESSAGE, false);
@@ -3335,6 +3358,53 @@ describe("a message for an existing chat whose sandbox rests", () => {
         }
       },
     );
+
+    it("saves a chat return once when another window already filled that chat box on disk", async () => {
+      onTestFinished(installImmediateExclusiveLocks());
+      seedWaking(MESSAGE_CONTENT);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot("existing-chat", OCCUPIED_NEW_CHAT_CONTENT, null);
+      const key = persistKey(STORE_KEYS.composerDraft);
+      const otherWindow = localStorage.getItem(key);
+      if (otherWindow === null)
+        throw new Error("expected the other window's chat draft");
+      useComposerDraftStore.setState({ drafts: {} });
+      localStorage.setItem(key, otherWindow);
+      usePendingSandboxSendStore.setState((state) => ({
+        sends: {
+          ...state.sends,
+          [SEND_ID]: {
+            ...state.sends[SEND_ID],
+            returnRequested: { saveInDrafts: false },
+          },
+        },
+      }));
+      await reloadPendingSandboxStores();
+
+      mountInChat();
+      await waitFor(() =>
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+      );
+      expect(localStorage.getItem(key)).toBe(otherWindow);
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          id: pendingSandboxRecoveryDraftId(SEND_ID),
+          content: {
+            ...MESSAGE_CONTENT,
+            content: [
+              ...(MESSAGE_CONTENT.content ?? []),
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "Unsent — Your message wasn't sent." },
+                ],
+              },
+            ],
+          },
+        },
+      ]);
+    });
 
     it("replays the legacy live-chat marker into its empty chat composer", async () => {
       const restoreLocks = installImmediateExclusiveLocks();

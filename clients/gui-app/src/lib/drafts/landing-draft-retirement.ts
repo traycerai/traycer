@@ -1,3 +1,12 @@
+import { v5 as uuidv5 } from "uuid";
+import { canonicalFoldJson } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
+import {
+  readAcceptedWholeDraftHandoffs,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { notifyDraftLocalDelete } from "./draft-local-edits";
 import { z } from "zod";
 import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -85,6 +94,40 @@ export function retireWholeLandingDraft(
     retract: false,
     wholeOwnerUserId: userId,
   });
+}
+
+export function wholeDraftSourceWitness(row: LandingDraftTab): string {
+  const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
+    row;
+  return uuidv5(
+    `whole-draft-submission:${canonicalFoldJson({
+      content,
+      wholeDraftAnnotations,
+      settings,
+      composerMode,
+      workspace,
+    })}`,
+    uuidv5.URL,
+  );
+}
+
+/** An accepted source is resolved before its arriving projection can be opened. */
+export function admitWholeDraftProjection(
+  draft: LandingDraftTab,
+  userId: string,
+): boolean {
+  const proofs = readAcceptedWholeDraftHandoffs(draft.id, userId);
+  if (proofs.length === 0) return true;
+  const witness = wholeDraftSourceWitness(draft);
+  const matching = proofs.some(
+    (proof) => proof.sourceWholeDraftWitness === witness,
+  );
+  if (matching && !retireWholeLandingDraft(draft.id, POOL_HOST_ID, userId))
+    return false;
+  if (matching) notifyDraftLocalDelete(draft.id);
+  const store = useInitialChatHandoffStore.getState();
+  for (const proof of proofs) store.finishAcceptedWholeDraft(proof);
+  return !matching;
 }
 
 export function pendingWholeLandingDraftDeleteOwner(

@@ -2607,6 +2607,11 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         queryClient.clear();
       }
 
+      expect(
+        landingMocks.request.mock.calls.some(
+          ([method]) => method === "epic.attachEnvironment",
+        ),
+      ).toBe(false);
       expect(await cancelled).toEqual({
         kind: "landing-draft",
         draftId: pendingSandboxRecoveryDraftId(send.id),

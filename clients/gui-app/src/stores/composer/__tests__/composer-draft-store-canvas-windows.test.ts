@@ -284,13 +284,18 @@ describe("canvas annotations without a native window identity", () => {
   it("a returned task draft persists its cards and receipt, and restart does not restore a card the person removed", async () => {
     setMobileApp(true);
 
+    const initialRevision =
+      useComposerDraftStore.getState().drafts[CHAT_ID]?.revision ?? 0;
     const installed = installReturnedComposerDraft(
       CHAT_ID,
       TYPED,
       { id: "send-1", records: [CANVAS, BROWSER] },
       (id) => id === "send-1",
     );
-    expect(installed).toMatchObject({ kind: "applied" });
+    expect(installed).toEqual({
+      kind: "applied",
+      revision: initialRevision + 1,
+    });
     const row = persistedDraftRow();
     expect(row.returnedSendId).toBe("send-1");
     expect(JSON.stringify(row.content)).toContain("draft");
@@ -313,13 +318,15 @@ describe("canvas annotations without a native window identity", () => {
     // The person typed more before the pending record was retired; the
     // replay of the same return changes nothing.
     useComposerDraftStore.getState().setSnapshot(CHAT_ID, EDITED, null);
+    const editedRevision =
+      useComposerDraftStore.getState().drafts[CHAT_ID]?.revision;
     const replayed = installReturnedComposerDraft(
       CHAT_ID,
       TYPED,
       { id: "send-1", records: [CANVAS, BROWSER] },
       (id) => id === "send-1",
     );
-    expect(replayed).toMatchObject({ kind: "applied" });
+    expect(replayed).toEqual({ kind: "applied", revision: editedRevision });
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
       EDITED,
     );

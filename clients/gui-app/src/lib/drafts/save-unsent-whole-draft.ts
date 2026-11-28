@@ -1,5 +1,3 @@
-import { v5 as uuidv5 } from "uuid";
-import { canonicalFoldJson } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -46,10 +44,7 @@ import { readProviderProfiles } from "@/lib/commands/actions/resolve-cloned-chat
 import { queryClient } from "@/lib/query-client";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
-import {
-  useLandingDraftStore,
-  type LandingDraftTab,
-} from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   authorizesCloudCapability,
@@ -58,9 +53,16 @@ import {
 import {
   landingDraftIsRetired,
   retireWholeLandingDraft,
+  wholeDraftSourceWitness,
 } from "./landing-draft-retirement";
 import { notifyDraftLocalDelete } from "./draft-local-edits";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
+
+import {
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
 
 const freshRead = {
   retry: false,
@@ -90,20 +92,7 @@ export function wholeLandingDraft(draftId: string | null | undefined) {
   return row?.wholeDraftAnnotations === undefined ? undefined : row;
 }
 
-export function wholeDraftSourceWitness(row: LandingDraftTab): string {
-  const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
-    row;
-  return uuidv5(
-    `whole-draft-submission:${canonicalFoldJson({
-      content,
-      wholeDraftAnnotations,
-      settings,
-      composerMode,
-      workspace,
-    })}`,
-    uuidv5.URL,
-  );
-}
+export { wholeDraftSourceWitness } from "./landing-draft-retirement";
 
 /** Acceptance consumes the source only after its delete obligation is durable. */
 export function retireSentWholeDraft(
@@ -131,6 +120,28 @@ export function retireSentWholeDraft(
   }
   notifyDraftLocalDelete(draftId);
   return true;
+}
+
+/** Only verified delivery can leave a retirement obligation for projection admission. */
+export function settleAcceptedWholeDraftHandoff(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  const handoff = selectInitialChatHandoff(store, scope);
+  if (handoff?.chatId !== chatId) return true;
+  if (
+    retireSentWholeDraft(
+      handoff.sourceWholeDraftId,
+      handoff.sourceWholeDraftWitness,
+      handoff.userId,
+    )
+  ) {
+    if (handoff.status === "accepted") store.finishAcceptedWholeDraft(handoff);
+    return true;
+  }
+  store.holdAcceptedWholeDraft(scope, chatId);
+  return false;
 }
 
 /** Keep the words a dead machine reference displayed, in the same position. */
