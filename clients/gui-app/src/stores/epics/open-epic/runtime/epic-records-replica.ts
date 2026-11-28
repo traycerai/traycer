@@ -115,6 +115,12 @@ import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
 import { deriveClassFreshness } from "./plane-freshness";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
+import {
+  captureAdoptionBaseline,
+  matchesAdoptionBaseline,
+  type EpicWriteAdoptionBaseline,
+  type EpicWriteAdoptionRawState,
+} from "./epic-write-adoption-baseline";
 
 export const EPIC_RECORDS_PLANE_ID = "epic-records";
 
@@ -127,6 +133,7 @@ const STREAM_ORIGIN = "stream";
 export const LOCAL_ORIGIN = "local";
 
 export interface EpicRecordsReplicaSources {
+  readonly epicId: string;
   readonly onRootDocChanged?: (updateBytes: number) => void;
   readonly onRootDocReplaced?: () => void;
   readonly onRetainedRowsChanged?: (size: RetainedValueSize) => void;
@@ -190,6 +197,13 @@ export interface EpicRecordsReplica extends Replica<
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
   readonly overlay: MetadataOverlayStore;
+  captureWriteAdoptionBaseline(
+    intent: EpicWriteCommandIntent,
+  ): EpicWriteAdoptionBaseline | null;
+  validateWriteAdoption(
+    intent: EpicWriteCommandIntent,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean;
 
   // ── Snapshot sequencing (the runtime orders these against the other planes)
   /**
@@ -1233,6 +1247,61 @@ export function createEpicRecordsReplica(
     return mutated;
   }
 
+  /**
+   * The pool's records lane owns the pre-overlay metadata. Keep its last
+   * authoritative rows available to capture a gesture during reconnect.
+   */
+  function readAdoptionRawState(): EpicWriteAdoptionRawState | null {
+    if (isDisposed() || attachedHead !== "lane") return null;
+    if (laneSlices.epicHeader === EMPTY_LANE_STATE_SLICES.epicHeader)
+      return null;
+    return {
+      taskId: sources.epicId,
+      title: laneSlices.epicHeader.title,
+      artifacts: laneSlices.artifacts,
+    };
+  }
+
+  function captureWriteAdoptionBaseline(
+    intent: EpicWriteCommandIntent,
+  ): EpicWriteAdoptionBaseline | null {
+    if (!isWritablePermissionRole(session.writeGateRole())) return null;
+    const raw = readAdoptionRawState();
+    if (raw === null) return null;
+    const baseline = captureAdoptionBaseline(raw, intent);
+    if (baseline === null || overlay.overlay().size === 0) return baseline;
+    // A gesture may depend on an earlier optimistic move or delete. The
+    // displayed metadata can veto that capture; its values cannot prove it.
+    const displayed = sink.read();
+    const displayedBaseline = captureAdoptionBaseline(
+      {
+        taskId: raw.taskId,
+        title: displayed.epic.title,
+        artifacts: displayed.artifacts,
+      },
+      intent,
+    );
+    return displayedBaseline !== null &&
+      matchesAdoptionBaseline(baseline, displayedBaseline)
+      ? baseline
+      : null;
+  }
+
+  function validateWriteAdoption(
+    intent: EpicWriteCommandIntent,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean {
+    if (
+      !session.hasFreshRootSnapshotForOpenCycle() ||
+      !isWritablePermissionRole(session.permissionRole())
+    )
+      return false;
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    const current = captureAdoptionBaseline(raw, intent);
+    return current !== null && matchesAdoptionBaseline(baseline, current);
+  }
+
   // ── Overlay stamping ──────────────────────────────────────────────────────
 
   /**
@@ -1477,6 +1546,8 @@ export function createEpicRecordsReplica(
     dataClass: "records",
     sink,
     overlay,
+    captureWriteAdoptionBaseline,
+    validateWriteAdoption,
     get doc() {
       return doc;
     },
