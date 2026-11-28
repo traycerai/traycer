@@ -161,6 +161,10 @@ interface TestState {
   >;
   activeAgentIds: ReadonlySet<string>;
   activityTierById: Map<string, "turn" | "background">;
+  /** Subscribers of the tier mock, as the activity store's would be. */
+  activityTierListeners: Set<() => void>;
+  /** The id of every chat row that rendered, one entry per render (the row's `useEpicNodeUpdatedAt` read). */
+  rowRenders: string[];
   chatHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   tuiHarnessIds: Readonly<Partial<Record<string, ProviderId>>>;
   /**
@@ -289,6 +293,8 @@ const testState = vi.hoisted<TestState>(() => ({
   indicatorChatsByHost: {},
   activeAgentIds: new Set<string>(),
   activityTierById: new Map<string, "turn" | "background">(),
+  activityTierListeners: new Set<() => void>(),
+  rowRenders: [],
   chatHarnessIds: {},
   tuiHarnessIds: {},
   tuiAgentById: {},
@@ -319,6 +325,14 @@ const testState = vi.hoisted<TestState>(() => ({
 // it has its own suite: `use-surface-host-stream-binding.test.tsx`.
 // The hook returns the value to PROVIDE: the ambient binding while following
 // (this suite's), the pin's own once built, null while pending. Following here.
+// jsdom lays nothing out: the chat tree is virtualised, so its rows come
+// from the shared layout stand-in (every row fits, at its estimate).
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
 vi.mock("@/hooks/host/use-surface-host-stream-binding", async () => {
   const { use } = await import("react");
   const { StreamRuntimeContext } =
@@ -587,8 +601,9 @@ vi.mock("@/components/ui/sidebar", () => ({
       {props.children}
     </aside>
   ),
-  SidebarContent: (props: { readonly children: ReactNode }) => (
-    <div>{props.children}</div>
+  // Forwards its ref: the chat tree's virtual list scrolls this element.
+  SidebarContent: forwardRef<HTMLDivElement, { readonly children: ReactNode }>(
+    (props, ref) => <div ref={ref}>{props.children}</div>,
   ),
   SidebarGroup: (props: { readonly children: ReactNode }) => (
     <div>{props.children}</div>
@@ -1021,6 +1036,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         prepareOpenTileInBackgroundTabFocusTargetFromSource: recordPreparedOpen,
         closedTilePayloadsByTabId: {},
         discardClosedTilePayload: vi.fn(),
+        markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
+        unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
       }),
     },
   ),
@@ -1028,14 +1045,31 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   useOpenTileContentIds: () => testState.openTileContentIds,
 }));
 
+// Most cases rely on every row re-rendering with the panel, so they read the
+// `testState` they mutate. A case that counts row renders turns `stable` on, so
+// the mocks hand back what the real selectors do while nothing moves: the same
+// actions and the same empty list, not fresh ones per render that would
+// re-mint every row's `expansion` prop and the sharing context.
+const rowRenderMode = vi.hoisted(() => ({ stable: false }));
+const NO_CHAT_IDS = vi.hoisted<readonly string[]>(() => Object.freeze([]));
+const STABLE_EXPANSION_ACTIONS = vi.hoisted(() => ({
+  collapse: vi.fn(),
+  collapseAll: vi.fn(),
+  expand: vi.fn(),
+}));
+
 vi.mock("@/stores/epics/epic-sidebar-expansion-store", () => ({
   useEpicSidebarEffectiveExpanded: () => testState.expandedIds,
   useEpicSidebarExpansionStore: (selector: (state: unknown) => unknown) =>
-    selector({
-      collapse: vi.fn(),
-      collapseAll: vi.fn(),
-      expand: vi.fn(),
-    }),
+    selector(
+      rowRenderMode.stable
+        ? STABLE_EXPANSION_ACTIONS
+        : {
+            collapse: vi.fn(),
+            collapseAll: vi.fn(),
+            expand: vi.fn(),
+          },
+    ),
 }));
 
 // The rail's shape and its per-panel Hide/Show live beside the bijection
@@ -1167,107 +1201,126 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   }),
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useAncestorIds: () => new Set<string>(),
-  useChildIds: (parentId: string) =>
-    testState.tree.childrenByParent[parentId] ?? [],
-  useEpicActiveAgentIds: () => testState.activeAgentIds,
-  useEpicAgentRoleClaims: () => [],
-  // The row's session facet, sourced from the same `tuiAgentById` fixture the
-  // `useEpicStore` mock builds `tuiAgents.byId` from - one source, so the
-  // badge (this selector) and the row's aria-label (which reads the same
-  // facet through `useEpicStore`, per the production comment on that read)
-  // cannot disagree in a fixture.
-  useEpicAgentSessionFacet: (nodeId: string) => {
-    const agent = testState.tuiAgentById[nodeId];
-    return {
-      sessionState: agent?.sessionState ?? null,
-      lastExit: agent?.lastExit ?? null,
+vi.mock("@/lib/epic-selectors", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribeActivityTiers = (listener: () => void): (() => void) => {
+    testState.activityTierListeners.add(listener);
+    return () => {
+      testState.activityTierListeners.delete(listener);
     };
-  },
-  // Awareness reports a tier per working agent. An agent whose host did not
-  // classify it reads as "turn", so tests that only set `activeAgentIds` keep
-  // their pre-tier behaviour.
-  useEpicAgentActivityTiers: () =>
-    new Map(
-      [...testState.activeAgentIds].map((id) => [
-        id,
-        testState.activityTierById.get(id) ?? "turn",
-      ]),
-    ),
-  // ChatProgressIcon reads the REGISTERED (keyed, non-throwing) selector for
-  // the same data, so a whole-module mock has to answer that form too.
-  useRegisteredEpicAgentActivityTiers: () =>
-    new Map(
-      [...testState.activeAgentIds].map((id) => [
-        id,
-        testState.activityTierById.get(id) ?? "turn",
-      ]),
-    ),
-  useEpicArtifact: (artifactId: string | null) => {
-    if (artifactId === null) return null;
-    const node = testState.tree.nodeById[artifactId];
-    if (node === undefined) return null;
-    return {
-      id: node.id,
-      kind: node.type,
-      title: node.title,
-      updatedAt: node.updatedAt,
-    };
-  },
-  useEpicArchivedNodeIds: () => testState.archivedIds,
-  // The sidebar's archive-hidden and chat-order hooks read the tree and the
-  // archived ids through the PROVIDER-OPTIONAL selectors, so the picker can
-  // also resolve on the Start Page where there is no epic session. A
-  // whole-module mock has to answer those forms too, with the same test state
-  // as their strict twins below - a fake that disagreed would make the panel
-  // and the picker read different trees.
-  useMaybeEpicArchivedNodeIds: () => testState.archivedIds,
-  useMaybeEpicTreeIndex: () => testState.tree,
-  useEpicArtifactRecords: () => testState.records,
-  // Dedup input for the cloud-chat section. Empty: this suite is about the
-  // LOCAL tree, and the section hides itself when the cloud list has nothing
-  // to add - which, with no host client bound here, it never does.
-  useEpicChatIds: () => [],
-  useEpicChatRecordListAuthoritative: () =>
-    testState.chatRecordListAuthoritative,
-  useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
-  useEpicChatPublicationRedirectRevision: () =>
-    testState.chatPublicationRedirectRevision,
-  useEpicChatPublicationRedirectRevisionSupported: () =>
-    testState.chatPublicationRedirectRevisionSupported,
-  useEpicChatIdsNamedByCloudRows: () => [],
-  useEpicFileArtifactViewer: () => null,
-  useEpicArtifactStatus: (artifactId: string) =>
-    testState.tree.nodeById[artifactId]?.status ?? null,
-  useEpicChatHarnessId: (nodeId: string) =>
-    testState.chatHarnessIds[nodeId] ?? null,
-  useEpicConnectionStatus: () => "open",
-  useEpicNodeArchived: (nodeId: string) =>
-    testState.archivedIds.includes(nodeId),
-  useEpicNodeHostId: () => testState.rowHostId,
-  useEpicNodeHostIds: (nodeIds: ReadonlyArray<string>) =>
-    nodeIds.map(() => testState.rowHostId ?? "host-1"),
-  useEpicNodeOwnerUserId: () => "user-1",
-  useEpicNodeOwnerKind: () => "chat",
-  // The row's last-activity time. Production reads the chat/TUI PROJECTION
-  // rather than the tree node (the node's copy lags - see the selector's doc),
-  // but these fixtures only ever set it on the node, so the fake sources it
-  // from there. Rows without one read 0, which the row renders as no time.
-  useEpicNodeUpdatedAt: (nodeId: string) =>
-    testState.tree.nodeById[nodeId]?.updatedAt ?? 0,
-  // Stable empty array (reference-stable across renders) so the chat-row seed
-  // effect's dependency never changes and it never seeds in these tests.
-  useEpicNodeWorkspaceFolders: () => EMPTY_WORKSPACE_FOLDERS,
-  useEpicPermissionRole: () => testState.permissionRole,
-  useRegisteredEpicPermissionRole: () => testState.permissionRole,
-  useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
-  useEpicTreeIndex: () => testState.tree,
-  useEpicTreeNode: (nodeId: string) => testState.tree.nodeById[nodeId] ?? null,
-  useMaybeEpicTuiAgentHarnessId: (nodeId: string) =>
-    testState.tuiHarnessIds[nodeId] ?? null,
-  useRootIds: () => testState.tree.rootIds,
-}));
+  };
+  return {
+    useAncestorIds: () => new Set<string>(),
+    useChildIds: (parentId: string) =>
+      testState.tree.childrenByParent[parentId] ?? [],
+    useEpicActiveAgentIds: () => testState.activeAgentIds,
+    useEpicAgentRoleClaims: () => [],
+    // The row's session facet, sourced from the same `tuiAgentById` fixture the
+    // `useEpicStore` mock builds `tuiAgents.byId` from - one source, so the
+    // badge (this selector) and the row's aria-label (which reads the same
+    // facet through `useEpicStore`, per the production comment on that read)
+    // cannot disagree in a fixture.
+    useEpicAgentSessionFacet: (nodeId: string) => {
+      const agent = testState.tuiAgentById[nodeId];
+      return {
+        sessionState: agent?.sessionState ?? null,
+        lastExit: agent?.lastExit ?? null,
+      };
+    },
+    // Awareness reports a tier per working agent. An agent whose host did not
+    // classify it reads as "turn", so tests that only set `activeAgentIds` keep
+    // their pre-tier behaviour.
+    // Subscribed like the real hook, so a tier change re-renders exactly the
+    // components that read it.
+    useEpicAgentActivityTiers: () => {
+      const tierById = useSyncExternalStore(
+        subscribeActivityTiers,
+        () => testState.activityTierById,
+      );
+      return new Map(
+        [...testState.activeAgentIds].map((id) => [
+          id,
+          tierById.get(id) ?? "turn",
+        ]),
+      );
+    },
+    // ChatProgressIcon reads the REGISTERED (keyed, non-throwing) selector for
+    // the same data, so a whole-module mock has to answer that form too.
+    useRegisteredEpicAgentActivityTiers: () =>
+      new Map(
+        [...testState.activeAgentIds].map((id) => [
+          id,
+          testState.activityTierById.get(id) ?? "turn",
+        ]),
+      ),
+    useEpicArtifact: (artifactId: string | null) => {
+      if (artifactId === null) return null;
+      const node = testState.tree.nodeById[artifactId];
+      if (node === undefined) return null;
+      return {
+        id: node.id,
+        kind: node.type,
+        title: node.title,
+        updatedAt: node.updatedAt,
+      };
+    },
+    useEpicArchivedNodeIds: () => testState.archivedIds,
+    // The sidebar's archive-hidden and chat-order hooks read the tree and the
+    // archived ids through the PROVIDER-OPTIONAL selectors, so the picker can
+    // also resolve on the Start Page where there is no epic session. A
+    // whole-module mock has to answer those forms too, with the same test state
+    // as their strict twins below - a fake that disagreed would make the panel
+    // and the picker read different trees.
+    useMaybeEpicArchivedNodeIds: () => testState.archivedIds,
+    useMaybeEpicTreeIndex: () => testState.tree,
+    useEpicArtifactRecords: () => testState.records,
+    // Dedup input for the cloud-chat section. Empty: this suite is about the
+    // LOCAL tree, and the section hides itself when the cloud list has nothing
+    // to add - which, with no host client bound here, it never does.
+    useEpicChatIds: () => (rowRenderMode.stable ? NO_CHAT_IDS : []),
+    useEpicChatRecordListAuthoritative: () =>
+      testState.chatRecordListAuthoritative,
+    useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
+    useEpicChatPublicationRedirectRevision: () =>
+      testState.chatPublicationRedirectRevision,
+    useEpicChatPublicationRedirectRevisionSupported: () =>
+      testState.chatPublicationRedirectRevisionSupported,
+    useEpicChatIdsNamedByCloudRows: () => [],
+    useEpicFileArtifactViewer: () => null,
+    useEpicArtifactStatus: (artifactId: string) =>
+      testState.tree.nodeById[artifactId]?.status ?? null,
+    useEpicChatHarnessId: (nodeId: string) =>
+      testState.chatHarnessIds[nodeId] ?? null,
+    useEpicConnectionStatus: () => "open",
+    useEpicNodeArchived: (nodeId: string) =>
+      testState.archivedIds.includes(nodeId),
+    useEpicNodeHostId: () => testState.rowHostId,
+    useEpicNodeHostIds: (nodeIds: ReadonlyArray<string>) =>
+      nodeIds.map(() => testState.rowHostId ?? "host-1"),
+    useEpicNodeOwnerUserId: () => "user-1",
+    useEpicNodeOwnerKind: () => "chat",
+    // The row's last-activity time. Production reads the chat/TUI PROJECTION
+    // rather than the tree node (the node's copy lags - see the selector's doc),
+    // but these fixtures only ever set it on the node, so the fake sources it
+    // from there. Rows without one read 0, which the row renders as no time.
+    useEpicNodeUpdatedAt: (nodeId: string) => {
+      testState.rowRenders.push(nodeId);
+      return testState.tree.nodeById[nodeId]?.updatedAt ?? 0;
+    },
+    // Stable empty array (reference-stable across renders) so the chat-row seed
+    // effect's dependency never changes and it never seeds in these tests.
+    useEpicNodeWorkspaceFolders: () => EMPTY_WORKSPACE_FOLDERS,
+    useEpicPermissionRole: () => testState.permissionRole,
+    useRegisteredEpicPermissionRole: () => testState.permissionRole,
+    useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
+    useEpicTreeIndex: () => testState.tree,
+    useEpicTreeNode: (nodeId: string) =>
+      testState.tree.nodeById[nodeId] ?? null,
+    useMaybeEpicTuiAgentHarnessId: (nodeId: string) =>
+      testState.tuiHarnessIds[nodeId] ?? null,
+    useRootIds: () => testState.tree.rootIds,
+  };
+});
 
 function fakeEpicStoreState() {
   const tuiAgentEntries = Object.entries(testState.tuiAgentById).flatMap(
@@ -1514,6 +1567,12 @@ function clearLocalChatFailure(chatId: string): void {
 // defaults to `signed-out`, under which every "settled" assertion in this
 // file would fail closed vacuously - stage `signed-in` for the whole file,
 // module-scope, so every describe block below gets it without its own copy.
+/** Moves the agents' tiers and notifies the tier mock's subscribers. */
+function setActivityTiers(next: Map<string, "turn" | "background">): void {
+  testState.activityTierById = next;
+  for (const listener of testState.activityTierListeners) listener();
+}
+
 beforeEach(() => {
   queryClient.clear();
   useAuthStore.setState({ status: "signed-in" });
@@ -1531,9 +1590,9 @@ afterEach(() => {
 describe("epic sidebar selection mode", () => {
   beforeEach(() => {
     testState.archiveMutateAsync.mockResolvedValue({ updated: true });
-    testState.deleteArtifactMutateAsync.mockResolvedValue({});
-    testState.deleteChatMutateAsync.mockResolvedValue({});
-    testState.deleteTuiAgentMutateAsync.mockResolvedValue({});
+    testState.deleteArtifactMutateAsync.mockResolvedValue({ deleted: true });
+    testState.deleteChatMutateAsync.mockResolvedValue({ deleted: true });
+    testState.deleteTuiAgentMutateAsync.mockResolvedValue({ deleted: true });
   });
 
   afterEach(() => {
@@ -1805,7 +1864,7 @@ describe("epic sidebar selection mode", () => {
       (input: { readonly chatId: string }) =>
         input.chatId === "chat-child"
           ? Promise.reject(new Error("host refused"))
-          : Promise.resolve({}),
+          : Promise.resolve({ deleted: true }),
     );
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -1832,6 +1891,45 @@ describe("epic sidebar selection mode", () => {
       chatId: "chat-child",
       hostId: null,
     });
+  });
+
+  it("keeps a refused bulk delete selected when the host replies deleted false", async () => {
+    seedGuiChatTree();
+    testState.deleteChatMutateAsync.mockImplementation(
+      (input: { readonly chatId: string }) =>
+        Promise.resolve({
+          deleted: input.chatId !== "chat-child",
+          outcome: "applied",
+        }),
+    );
+    const toastError = vi.spyOn(toast, "error");
+
+    try {
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
+      fireEvent.click(screen.getByTestId("confirm-action"));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+      expect(
+        screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
+      ).toBe(false);
+      expect(
+        screen
+          .getByTestId("epic-sidebar-select-chat-child")
+          .matches(":checked"),
+      ).toBe(true);
+      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-child",
+      );
+      expect(toastError).toHaveBeenCalledTimes(1);
+    } finally {
+      toastError.mockRestore();
+    }
   });
 
   it("reports one notice naming several hosts when a GUI and terminal agent bulk delete spans two unreachable hosts", async () => {
@@ -2766,6 +2864,66 @@ describe("epic sidebar selection mode", () => {
     );
   });
 
+  it("keeps a rejected chat delete's row and child link after the dialog unmounts", async () => {
+    seedChatTree();
+    const tree = testState.tree;
+    const child = tree.nodeById["chat-child"];
+    if (child === undefined) throw new Error("Missing seeded chat child");
+    const result = Promise.withResolvers<{ readonly deleted: boolean }>();
+    testState.deleteChatMutateAsync.mockReturnValueOnce(result.promise);
+    testState.localDeleteArtifact.mockImplementation(() => {
+      testState.tree = {
+        rootIds: ["chat-child", "agent-root"],
+        childrenByParent: {},
+        nodeById: {
+          "agent-root": tree.nodeById["agent-root"],
+          "chat-child": { ...child, parentId: null },
+        },
+      };
+      return Promise.resolve(true);
+    });
+
+    try {
+      const view = render(
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
+      );
+      fireEvent.click(dropdownItem("delete-chat-root"));
+      const dialog = await screen.findByTestId("confirm-destructive-dialog");
+      fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+      expect(testState.tree.nodeById["chat-child"]?.parentId).toBe("chat-root");
+      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        chatId: "chat-root",
+        hostId: testState.rowHostId,
+      });
+      expect(testState.markArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-root",
+      );
+
+      view.unmount();
+      await act(async () => {
+        result.reject(new Error("Host refused deletion"));
+        await result.promise.catch(() => undefined);
+      });
+      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-root",
+      );
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      expect(
+        screen.queryByTestId("epic-sidebar-item-chat-root"),
+      ).not.toBeNull();
+      expect(
+        screen
+          .getByTestId("epic-sidebar-item-chat-child")
+          .closest('[role="treeitem"]')
+          ?.getAttribute("aria-level"),
+      ).toBe("2");
+    } finally {
+      testState.localDeleteArtifact.mockReset();
+    }
+  });
+
   it("counts only the agents directly under a deleted agent", async () => {
     // A grandchild stays under its own (kept) parent, so it does not move to
     // the top level and is not part of the sentence.
@@ -3323,7 +3481,10 @@ describe("epic sidebar selection mode", () => {
     seedChatTree();
     const toastError = vi.spyOn(toast, "error");
     const toastMessage = vi.spyOn(toast, "message");
-    testState.deleteChatMutateAsync.mockResolvedValue({ outcome: "applied" });
+    testState.deleteChatMutateAsync.mockResolvedValue({
+      deleted: true,
+      outcome: "applied",
+    });
 
     const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
@@ -4101,7 +4262,7 @@ describe("chat descendant status rollup", () => {
     testState.activeAgentIds = new Set(["chat-grandchild"]);
     testState.activityTierById = new Map([["chat-grandchild", "background"]]);
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     const backgroundIcon = screen.getByTestId(
       "chat-descendant-status-background-chat-root",
     );
@@ -4114,12 +4275,18 @@ describe("chat descendant status rollup", () => {
       screen.queryByTestId("chat-descendant-status-running-chat-root"),
     ).toBeNull();
 
-    // Same descendant, now genuinely mid-turn: the busier tier takes the slot.
-    testState.activityTierById = new Map([["chat-grandchild", "turn"]]);
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    // Same descendant, now genuinely mid-turn: the busier tier takes the slot
+    // in the same mounted row, through the tier subscription alone.
+    const row = backgroundIcon.closest('[role="treeitem"]');
+    expect(row).not.toBeNull();
+    act(() => {
+      setActivityTiers(new Map([["chat-grandchild", "turn"]]));
+    });
     expect(
-      screen.getByTestId("chat-descendant-status-running-chat-root"),
-    ).toBeTruthy();
+      screen
+        .getByTestId("chat-descendant-status-running-chat-root")
+        .closest('[role="treeitem"]'),
+    ).toBe(row);
     expect(
       screen.queryByTestId("chat-descendant-status-background-chat-root"),
     ).toBeNull();
@@ -6733,5 +6900,63 @@ describe("chat tree on a mounting surface", () => {
     expect(
       desktop.container.querySelector('[class*="before:-inset-2"]'),
     ).toBeNull();
+  });
+});
+
+describe("chat row re-renders in a task with an archived chat", () => {
+  beforeEach(() => {
+    rowRenderMode.stable = true;
+  });
+
+  afterEach(() => {
+    rowRenderMode.stable = false;
+    cleanup();
+    testState.tree = { rootIds: [], childrenByParent: {}, nodeById: {} };
+    testState.records = [];
+    testState.archivedIds = [];
+    testState.openTileContentIds = new Set<string>();
+    testState.indicatorChats = {};
+    testState.expandedIds = new Set<string>();
+    testState.rowRenders = [];
+  });
+
+  it("re-renders no row body when a plain chat lights in a task with archived chats", () => {
+    const nodes = ["chat-a", "chat-b", "chat-archived", "chat-revealed"].map(
+      (id) => treeNode(id, null, id, "chat"),
+    );
+    testState.rowRenders = [];
+    testState.activePanelId = "chats";
+    testState.expandedIds = new Set<string>();
+    testState.tree = {
+      rootIds: nodes.map((node) => node.id),
+      childrenByParent: {},
+      nodeById: Object.fromEntries(nodes.map((node) => [node.id, node])),
+    };
+    testState.records = nodes.map(recordFromNode);
+    // `chat-revealed` is archived but open in a tile, so the default view
+    // always shows it; `chat-archived` stays hidden.
+    testState.archivedIds = ["chat-archived", "chat-revealed"];
+    testState.openTileContentIds = new Set(["chat-revealed"]);
+    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    expect(screen.getByTestId("epic-sidebar-item-chat-revealed")).toBeTruthy();
+    expect(screen.queryByTestId("epic-sidebar-item-chat-archived")).toBeNull();
+    expect(new Set(testState.rowRenders)).toEqual(
+      new Set(["chat-a", "chat-b", "chat-revealed"]),
+    );
+
+    testState.rowRenders = [];
+    testState.indicatorChats = {
+      "chat-b": {
+        unreadFailure: false,
+        pendingFork: false,
+        pendingApproval: false,
+        pendingInterview: false,
+        unreadDone: true,
+      },
+    };
+    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    expect(leadingStatusKinds("chat-b")).toEqual(["done"]);
+    expect(testState.rowRenders).toEqual([]);
   });
 });

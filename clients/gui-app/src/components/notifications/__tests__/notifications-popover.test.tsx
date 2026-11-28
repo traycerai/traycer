@@ -144,6 +144,17 @@ const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
 }));
 
+const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+    >()),
+    redialRemoteSessionsFor,
+  }),
+);
+
 const notificationFeedMode = vi.hoisted<{ value: "local" | "cloud" }>(() => ({
   value: "local",
 }));
@@ -740,6 +751,37 @@ function applyHostSnapshot(
   });
 }
 
+function hostWorkspaceRecovery(
+  id: string,
+  owner:
+    | { readonly ownerKind: "chat"; readonly chatId: string }
+    | { readonly ownerKind: "terminal-agent"; readonly agentId: string },
+): HostNotificationEntryV23 {
+  const chatId = owner.ownerKind === "chat" ? owner.chatId : null;
+  return {
+    id,
+    updatedAt: 10,
+    readAt: 10,
+    kind: "host.operation.finished",
+    sourceRef: id,
+    severity: "info",
+    outcome: "completed",
+    epicId: "epic-1",
+    chatId,
+    payload: {
+      kind: "workspace_recovery",
+      operation: "workspace.recovery",
+      title: "Missing folder removed",
+      message: "A folder that no longer exists was detached.",
+      ownerKind: owner.ownerKind,
+      ownerId: owner.ownerKind === "chat" ? owner.chatId : owner.agentId,
+      epicId: "epic-1",
+      chatId,
+      removed: [{ workspacePath: "/work/gone", runDirectory: "/work/run" }],
+    },
+  };
+}
+
 function notificationIds(rows: ReadonlyArray<HTMLElement>) {
   return rows.map((row) => row.dataset.notificationId);
 }
@@ -941,6 +983,7 @@ describe("NotificationsPopover", () => {
     useCloudNotificationsStore.getState().reset();
     notificationFeedMode.value = "local";
     readySessionHosts.value.clear();
+    redialRemoteSessionsFor.mockReset();
   });
 
   it("shows loading instead of caught up before the first cloud snapshot", async () => {
@@ -1470,6 +1513,45 @@ describe("NotificationsPopover", () => {
         { observedVersion: 1 },
       );
     });
+  });
+
+  it("asks the notification host to redial when a failed page is retried", async () => {
+    bindHostClient();
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: {
+        entries: [hostDone("entry-local", 100, null)],
+        nextCursor: {
+          kind: "chronological",
+          updatedAt: 100,
+          id: "entry-local",
+        },
+      },
+      summary: { unreadCount: 1, attentionCount: 0 },
+    });
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.list"
+        ? Promise.reject(new Error("host unreachable"))
+        : defaultHostRequest(method),
+    );
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-load-older"));
+    fireEvent.click(
+      await screen.findByTestId("notifications-load-older-retry"),
+    );
+
+    expect(redialRemoteSessionsFor).toHaveBeenCalledWith(
+      mockLocalHostEntry.hostId,
+      "user-retry",
+    );
   });
 
   it("clears every lane the mixed feed renders, not just the cloud one", async () => {
@@ -2152,6 +2234,9 @@ describe("NotificationsPopover", () => {
 
       // Desktop-pass subordination: micro/muted sentence case, not overline caps.
       for (const separator of separators) {
+        expect(separator.className.split(/\s+/)).toContain(
+          "text-muted-foreground/60",
+        );
         expect(separator.className).toContain("text-micro");
         expect(separator.className).toContain("sticky");
         expect(separator.className).toContain("top-5");
@@ -3254,5 +3339,80 @@ describe("NotificationsPopover", () => {
 
     await screen.findByTestId("notification-entry");
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
+  });
+
+  describe("a missing-folder recovery row", () => {
+    async function activateOnlyRow(
+      entries: ReadonlyArray<HostNotificationEntryV23>,
+    ): Promise<{ captured: TargetCapture; onNavigate: () => void }> {
+      applyHostSnapshot(entries, { unreadCount: 0, attentionCount: 0 });
+      const captured = freshCapture();
+      const onNavigate = vi.fn();
+      const { router } = buildRouterWithCapture(captured, onNavigate);
+      renderRouter(router);
+      const row = await screen.findByTestId("notification-entry");
+      fireEvent.click(activateButtonFor(row));
+      // The capture route records epicId, tabId and focusArtifactId in one
+      // render, so a recorded epicId means the cases read that render.
+      await waitFor(() => {
+        expect(onNavigate).toHaveBeenCalled();
+        expect(captured.epicId).not.toBeNull();
+      });
+      return { captured, onNavigate };
+    }
+
+    it("opens the chat in its task when a chat's row is activated from Recent", async () => {
+      const { captured, onNavigate } = await activateOnlyRow([
+        hostWorkspaceRecovery("recovery-chat", {
+          ownerKind: "chat",
+          chatId: "chat-1",
+        }),
+      ]);
+
+      expect(captured.epicId).toBe("epic-1");
+      expect(captured.focusArtifactId).toBe("chat-1");
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens the task, not an agent tile, when a terminal agent's row is activated", async () => {
+      const { captured, onNavigate } = await activateOnlyRow([
+        hostWorkspaceRecovery("recovery-agent", {
+          ownerKind: "terminal-agent",
+          agentId: "agent-1",
+        }),
+      ]);
+
+      expect(captured.epicId).toBe("epic-1");
+      expect(captured.focusArtifactId).toBeNull();
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("stays ungrouped: two recoveries of one chat are two Recent rows", async () => {
+      applyHostSnapshot(
+        [
+          hostWorkspaceRecovery("recovery-a", {
+            ownerKind: "chat",
+            chatId: "chat-1",
+          }),
+          hostWorkspaceRecovery("recovery-b", {
+            ownerKind: "chat",
+            chatId: "chat-1",
+          }),
+        ],
+        { unreadCount: 0, attentionCount: 0 },
+      );
+      const { router } = buildRouterWithCapture(
+        freshCapture(),
+        () => undefined,
+      );
+      renderRouter(router);
+
+      await screen.findAllByTestId("notification-entry");
+      expect(
+        notificationIds(screen.getAllByTestId("notification-entry")).sort(),
+      ).toEqual(["host:recovery-a", "host:recovery-b"]);
+      expect(screen.getByText("Recent activity")).not.toBeNull();
+      expect(screen.queryByText("Needs attention")).toBeNull();
+    });
   });
 });
