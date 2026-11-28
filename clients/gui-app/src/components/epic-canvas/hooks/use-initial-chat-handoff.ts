@@ -129,6 +129,9 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
   const handoffChatId = handoff?.chatId ?? null;
   const handoffStatus = handoff?.status ?? null;
   const handoffPlacement = handoff?.placement ?? null;
+  const handoffOpensNewTask = useInitialChatHandoffStore(
+    (state) => selectInitialChatHandoff(state, scope)?.opensNewTask === true,
+  );
   const handoffCreatedAt = handoff?.createdAt ?? 0;
   const projectedChatId = projectedChat?.id ?? null;
   const projectedChatTitle = projectedChat?.title ?? null;
@@ -233,6 +236,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
       handoffChatId,
       handoffStatus,
       handoffPlacement,
+      handoffOpensNewTask,
       markArtifactPendingCreate,
       openTile,
       navigateNested,
@@ -249,6 +253,7 @@ export function useInitialChatHandoff(epicId: string, tabId: string): void {
     handoffChatId,
     handoffStatus,
     handoffPlacement,
+    handoffOpensNewTask,
     markArtifactPendingCreate,
     openTile,
     navigateNested,
@@ -303,6 +308,7 @@ interface CanvasHandoffTransitionInput {
   readonly handoffChatId: string | null;
   readonly handoffStatus: InitialChatHandoff["status"] | null;
   readonly handoffPlacement: ExplicitTilePlacement | null;
+  readonly handoffOpensNewTask: boolean;
   readonly markArtifactPendingCreate: (artifactId: string) => void;
   readonly openTile: (
     intent: TileOpenIntent,
@@ -389,8 +395,8 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
 
 /**
  * Surface the handoff's chat: in the opener's pane while it is still there,
- * else as a new task's bots pane while the canvas holds no tile, else where
- * the conversation placement setting puts it.
+ * else, for a new task's first chat, as its bots pane while the canvas is
+ * new, else where the conversation placement setting puts it.
  */
 function openHandoffTile(
   input: CanvasHandoffTransitionInput,
@@ -405,7 +411,11 @@ function openHandoffTile(
     placement === null || tabContainsPane(input.tabId, placement.paneId)
       ? placement
       : null;
-  if (effectivePlacement === null && seededAsBotsPane(input, node)) {
+  if (
+    effectivePlacement === null &&
+    input.handoffOpensNewTask &&
+    seededAsBotsPane(input, node)
+  ) {
     return;
   }
   input.openTile(
@@ -430,8 +440,9 @@ function openHandoffTile(
 
 /**
  * Open a new task's first chat as its bots pane, as a landing's bot tabs are:
- * only into a canvas that holds no tile yet, so a chat created beside others
- * keeps the placement setting. `false` when it did not seed.
+ * only into a canvas with no layout yet, or still the empty opener pane this
+ * session seeded in its place, never a pane the person emptied. `false` when
+ * it did not seed.
  */
 function seededAsBotsPane(
   input: CanvasHandoffTransitionInput,
@@ -440,8 +451,14 @@ function seededAsBotsPane(
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[input.tabId];
   const root = canvas?.root ?? null;
-  if (root !== null && (root.kind !== "pane" || root.tabInstanceIds.length > 0))
+  if (
+    root !== null &&
+    (root.kind !== "pane" ||
+      root.id !== store.seededOpenerPaneIdByTabId[input.tabId] ||
+      root.tabInstanceIds.length > 0)
+  ) {
     return false;
+  }
   // Automatic, for the reason `openHandoffTile` gives.
   input.navigateNested(
     input.scope.epicId,

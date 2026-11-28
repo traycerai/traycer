@@ -112,6 +112,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
       settings: args.settings,
       worktreeIntent: args.worktreeIntent,
       placement: args.placement,
+      opensNewTask: false,
       messageId,
       clientActionId,
       createdAt: now,

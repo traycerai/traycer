@@ -243,6 +243,7 @@ function registerWaitingChatHandoff(content: JsonContent): void {
     settings: SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: "msg-1",
     clientActionId: "cai-1",
     createdAt: 1,

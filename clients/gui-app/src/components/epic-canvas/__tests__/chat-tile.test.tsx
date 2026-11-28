@@ -2004,6 +2004,7 @@ function registerWaitingChatHandoff(): void {
     settings: INITIAL_HANDOFF_SETTINGS,
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     messageId: "msg-test",
     clientActionId: "cai-test",
     createdAt: 1,

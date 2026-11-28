@@ -878,6 +878,7 @@ export function useLandingComposerActions(
         settings,
         worktreeIntent: workspaceContext.worktreeIntent,
         placement: null,
+        opensNewTask: true,
         messageId,
         clientActionId,
         createdAt: now,

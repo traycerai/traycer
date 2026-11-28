@@ -82,6 +82,7 @@ describe("initial-chat-handoff store: base64 strip at the persist boundary", () 
       settings: SETTINGS,
       worktreeIntent: null,
       placement: null,
+      opensNewTask: false,
       messageId: "msg-1",
       clientActionId: "cai-1",
       createdAt: 1,

@@ -1770,6 +1770,7 @@ export function NewConversationModalBody(props: {
         settings,
         worktreeIntent,
         placement,
+        opensNewTask: false,
         messageId,
         clientActionId,
         createdAt: now,
