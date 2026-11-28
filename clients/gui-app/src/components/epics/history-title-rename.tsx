@@ -1,6 +1,11 @@
 import { createContext, useCallback, useContext, useRef } from "react";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
+import {
+  readRegisteredTaskTitleBusy,
+  runDirectTaskTitleWrite,
+  useRegisteredTaskTitleBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
 import type { HistoryActionScope } from "@/lib/history-composition/history-row-peer";
 import {
@@ -24,7 +29,9 @@ export const HistoryTitleRenameContext =
 export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
   const route = useContext(HistoryTitleRenameContext);
   const draftScope = useRef<HistoryActionScope | null>(null);
-  const { mutate: renameEpicTitle, isPending } = useEpicUpdateTitle();
+  const { mutateAsync: renameEpicTitle } = useEpicUpdateTitle();
+  const epicId = item.epicId;
+  const titleBusy = useRegisteredTaskTitleBusy(epicId);
   const commit = useCallback(
     (title: string) => {
       const scope = draftScope.current;
@@ -39,22 +46,26 @@ export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
       }
       const requester = route.resolveRequester(scope, item);
       if (requester === null) return;
-      renameEpicTitle({
-        requester,
-        epicDelta: { id: item.epicId, title, updatedAt: Date.now() },
-      });
+      void runDirectTaskTitleWrite(epicId, () =>
+        renameEpicTitle({
+          requester,
+          epicDelta: { id: epicId, title, updatedAt: Date.now() },
+        }),
+      ).catch(() => undefined);
     },
-    [item, renameEpicTitle, route],
+    [epicId, item, renameEpicTitle, route],
   );
   const { startEditing, ...rename } = useInlineRename({
     value: item.title,
-    canEdit: canEdit && !isPending,
+    canEdit,
+    isBlocked: () => readRegisteredTaskTitleBusy(epicId),
     onCommit: commit,
   });
   return {
     ...rename,
-    isPending,
+    titleBusy,
     startEditing: () => {
+      if (rename.isEditing) return;
       draftScope.current = route?.scope ?? null;
       startEditing();
     },

@@ -42,7 +42,8 @@ import {
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { resolveTaskTabTitleRequester } from "@/lib/epic-title-requester";
 import {
-  readWriteFieldBusy,
+  readRegisteredTaskTitleBusy,
+  runDirectTaskTitleWrite,
   useRegisteredTaskTitleBusy,
 } from "@/hooks/epic/use-write-field-busy";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -344,41 +345,38 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
       }
       const hostId = client.getActiveHostId();
       const userId = client.getRequestContextUserId();
-      // RETURNED, not voided: a two-arm `.then` does not catch what its own
-      // handlers throw, so the cache update below - and the toast helper in the
-      // other arm - had no terminal handler at all. Returning the chain routes
-      // that into this callback's own promise, which the commit site now
-      // settles.
-      return client
-        .request("epic.updateTitle", {
-          epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
-        })
-        .then(
-          () => {
-            if (userId === null) return;
-            reconcileAuthoritativeEpicTitleInCloudTaskCaches(
-              queryClient,
-              { hostId, userId },
-              epicId,
-              next,
-            );
-          },
-          (error: unknown) => {
-            if (!(error instanceof HostRpcError)) {
-              reportableErrorToast("Couldn't rename epic.", undefined, {
-                title: "Could not rename Epic",
-                message: null,
-                code: null,
-                source: "Epic tabs",
-              });
-              return;
-            }
-            if (
-              !settleUnknownEpicTitleWrite(error, queryClient, hostId, userId)
-            )
-              toastFromHostError(error, "Couldn't rename epic.");
-          },
-        );
+      return runDirectTaskTitleWrite(epicId, () =>
+        client
+          .request("epic.updateTitle", {
+            epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
+          })
+          .then(
+            () => {
+              if (userId === null) return;
+              reconcileAuthoritativeEpicTitleInCloudTaskCaches(
+                queryClient,
+                { hostId, userId },
+                epicId,
+                next,
+              );
+            },
+            (error: unknown) => {
+              if (!(error instanceof HostRpcError)) {
+                reportableErrorToast("Couldn't rename epic.", undefined, {
+                  title: "Could not rename Epic",
+                  message: null,
+                  code: null,
+                  source: "Epic tabs",
+                });
+                return;
+              }
+              if (
+                !settleUnknownEpicTitleWrite(error, queryClient, hostId, userId)
+              )
+                toastFromHostError(error, "Couldn't rename epic.");
+            },
+          ),
+      );
     },
     // The overlay reveals the authoritative title on failure rather than
     // restoring a captured one, so this callback does not depend on
@@ -390,13 +388,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     // "Untitled task" fallback into the input and persist it as a real title.
     value: resolvedTabName,
     canEdit: canEditTitle,
-    isBlocked: () =>
-      tabEpicId !== null &&
-      readWriteFieldBusy(
-        getOpenEpicRegistry().peek(tabEpicId),
-        "epic-title",
-        null,
-      ),
+    isBlocked: () => readRegisteredTaskTitleBusy(tabEpicId),
     // Wrapped: the property is declared void-returning and the commit is a
     // round trip now. Fire-and-forget, but SETTLED - the enqueue inside can
     // reject on a real bridge fault, and unhandled that is a rename which

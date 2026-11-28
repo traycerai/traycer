@@ -10,7 +10,6 @@ import {
   localHistoryTaskLight,
   historyRenameMessenger,
   stageHistoryRenameMethods,
-  holdHistoryTaskTitle,
   titleUpdateCalls,
   beginDesktopHistoryRename,
   commitHistoryRename,
@@ -44,6 +43,8 @@ import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { resolveHistoryTitleRequester } from "@/lib/epic-title-requester";
 import * as rowPeer from "@/lib/history-composition/history-row-peer";
 import { settledComputerCloudPageAt16 } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { registerEditableEpicSession } from "@/stores/epics/open-epic/test-support/editable-epic-session-fixture";
+import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 describe("History routes its loader, hook, and retained pages through one answering peer", () => {
   it("renames a pool History row through the pool while its home computer is offline", async () => {
@@ -73,10 +74,14 @@ describe("History routes its loader, hook, and retained pages through one answer
     );
     stageHistoryRenameMethods([TEAM_HOST_ID, POOL_HOST_ID]);
     await mountServingPeer({ kind: "pool" }, [], TEAM_HOST_ID);
-    const pendingTitle = await holdHistoryTaskTitle(
-      "pool-offline-title-row",
-      PERSONAL_HOST_ID,
-    );
+    const liveWrites: EpicWriteCommandIntent[] = [];
+    const idleLiveTask = registerEditableEpicSession({
+      epicId: "pool-offline-title-row",
+      title: "Pool offline title row",
+      userId: USER_ID,
+      hostId: PERSONAL_HOST_ID,
+      writes: liveWrites,
+    });
     const renameSuccess = vi.spyOn(toast, "success");
     renderHistoryPanel(queryClient, binding);
 
@@ -93,10 +98,10 @@ describe("History routes its loader, hook, and retained pages through one answer
       id: "pool-offline-title-row",
       title: "Renamed on the pool",
     });
+    expect(liveWrites).toEqual([]);
     expect(
-      pendingTitle.handle.store.getState().occupiedWriteFields["epic-title"],
-    ).toBe(true);
-    expect(pendingTitle.writes).toEqual([pendingTitle.intent]);
+      idleLiveTask.handle.store.getState().occupiedWriteFields["epic-title"],
+    ).toBeUndefined();
     const poolPage = queryClient.getQueryData<ListTasksResponse>(
       cloudEpicTasksQueryKey(POOL_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
     );
@@ -496,14 +501,22 @@ describe("History routes its loader, hook, and retained pages through one answer
       [],
       TEAM_HOST_ID,
     );
-    const poolTitle = await holdHistoryTaskTitle(
-      "pool-phone-title-row",
-      TEAM_HOST_ID,
-    );
-    const computerTitle = await holdHistoryTaskTitle(
-      "computer-phone-title-row",
-      TEAM_HOST_ID,
-    );
+    const poolWrites: EpicWriteCommandIntent[] = [];
+    const computerWrites: EpicWriteCommandIntent[] = [];
+    const idlePoolTask = registerEditableEpicSession({
+      epicId: "pool-phone-title-row",
+      title: "Pool phone title row",
+      userId: USER_ID,
+      hostId: TEAM_HOST_ID,
+      writes: poolWrites,
+    });
+    const idleComputerTask = registerEditableEpicSession({
+      epicId: "computer-phone-title-row",
+      title: "Computer phone title row",
+      userId: USER_ID,
+      hostId: TEAM_HOST_ID,
+      writes: computerWrites,
+    });
     historyViewportState.isMobile = true;
     renderHistoryPanel(queryClient, binding);
 
@@ -523,12 +536,13 @@ describe("History routes its loader, hook, and retained pages through one answer
     await waitFor(() => {
       expect(titleUpdateCalls(messenger)).toHaveLength(2);
     });
-    for (const pending of [poolTitle, computerTitle]) {
+    for (const idle of [idlePoolTask, idleComputerTask]) {
       expect(
-        pending.handle.store.getState().occupiedWriteFields["epic-title"],
-      ).toBe(true);
-      expect(pending.writes).toEqual([pending.intent]);
+        idle.handle.store.getState().occupiedWriteFields["epic-title"],
+      ).toBeUndefined();
     }
+    expect(poolWrites).toEqual([]);
+    expect(computerWrites).toEqual([]);
     expect(titleUpdateCalls(messenger)).toMatchObject([
       {
         hostId: POOL_HOST_ID,

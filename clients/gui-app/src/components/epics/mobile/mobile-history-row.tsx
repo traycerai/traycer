@@ -71,6 +71,7 @@ interface TrayAction {
   readonly icon: ReactNode;
   readonly destructive: boolean;
   readonly unavailableReason: HistoryPinUnavailableReason | null;
+  readonly disabled?: boolean;
   readonly run: () => void;
 }
 
@@ -153,6 +154,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     isEditing: isRenaming,
     startEditing: startRenaming,
     inputProps: renameInputProps,
+    titleBusy,
   } = useHistoryTitleRename(item, canRename);
 
   const setTrayOpen = useCallback(
@@ -169,6 +171,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     displayTitle,
     pinUnavailableReason,
     canRename,
+    titleBusy,
     canDelete,
     isPinPending,
     onSetPinned,
@@ -628,6 +631,7 @@ function RowActionTray(props: {
           <button
             type="button"
             aria-label={action.label}
+            disabled={action.disabled}
             aria-disabled={action.unavailableReason !== null || undefined}
             data-local-home-pin-unavailable={
               action.unavailableReason !== null || undefined
@@ -636,7 +640,9 @@ function RowActionTray(props: {
             style={{ width: `${TRAY_ACTION_PX}px` }}
             className={cn(
               "flex shrink-0 items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-              action.unavailableReason === null && "active:press-scrim",
+              action.unavailableReason === null &&
+                action.disabled !== true &&
+                "active:press-scrim",
               trayActionToneClass(action),
             )}
             onClick={() => {
@@ -658,7 +664,7 @@ function RowActionTray(props: {
  * that cannot run should not still read as dangerous.
  */
 function trayActionToneClass(action: TrayAction): string {
-  if (action.unavailableReason !== null) {
+  if (action.unavailableReason !== null || action.disabled === true) {
     return "cursor-default bg-foreground/8 text-muted-foreground opacity-60";
   }
   if (action.destructive) {
@@ -672,6 +678,7 @@ function buildTrayActions(args: {
   readonly displayTitle: string;
   readonly pinUnavailableReason: HistoryPinUnavailableReason | null;
   readonly canRename: boolean;
+  readonly titleBusy: boolean;
   readonly canDelete: boolean;
   readonly isPinPending: boolean;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
@@ -709,6 +716,7 @@ function buildTrayActions(args: {
   if (args.canRename) {
     actions.push({
       kind: "rename",
+      disabled: args.titleBusy,
       label: `Rename ${displayTitle}`,
       icon: <Pencil className="size-4" />,
       destructive: false,
