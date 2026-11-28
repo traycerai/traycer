@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import {
   RouterProvider,
@@ -20,6 +20,36 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { getCloudEpicTasksClient } from "@/lib/cloud-epic-tasks-query/client-registry";
 import { Route as EpicTabRoute } from "@/routes/epics.$epicId.$tabId";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  defaultTestEpicSessionEnvironment,
+  deliverTestLegacyEpicSnapshot,
+  installTestEpicSessionEnvironment,
+  installTestLegacyEpicStreamFactory,
+  openTestEpicTab,
+  type ControlledTestEpicStream,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import {
+  fakeDurableStreamTransports,
+  resetFakeDurableStreamTransports,
+} from "@/lib/host/test-support/fake-durable-stream-transport";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 const recordViewed = vi.hoisted(() => vi.fn());
 
@@ -162,6 +192,7 @@ vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
 const EPIC_ID = "epic-route-loop";
 const TAB_ID = "tab-route-existing";
 const STALE_TAB_ID = "tab-route-stale";
+const COMPUTER_HOST_ID = "computer-route-existing";
 
 function seedSignedInAuth(): void {
   useAuthStore.getState().setSignedIn(
@@ -193,6 +224,41 @@ function seedOpenEpicTab(): void {
   });
 }
 
+function createNamedComputerRequester(): {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly requester: HostClient<HostRpcRegistry>;
+} {
+  const entry = {
+    ...mockRemoteHostEntry,
+    hostId: COMPUTER_HOST_ID,
+    version: MINIMUM_HOST_VERSION,
+  };
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "epic-tab-route-fixture",
+      handlers: {},
+    }),
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) => (hostId === COMPUTER_HOST_ID ? entry : null),
+  });
+  client.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      identity: {
+        userId: "user-1",
+        username: "User One",
+        providerHandle: "fixture",
+      },
+    }),
+  );
+  return {
+    client,
+    requester: client.createRequesterForHostId(COMPUTER_HOST_ID),
+  };
+}
+
 function renderAt(pathname: string) {
   const router = createRouter({
     routeTree,
@@ -208,11 +274,17 @@ function renderAt(pathname: string) {
 }
 
 describe("/epics/$epicId/$tabId route", () => {
+  let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
+  let routeClient: HostClient<HostRpcRegistry> | null = null;
+
   beforeEach(() => {
     window.localStorage.clear();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     recordViewed.mockReset();
     seedSignedInAuth();
+    previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
+    routeClient = null;
+    resetFakeDurableStreamTransports();
     // Past the one-time tour, so RootComponent's global onboarding gate is inert.
     useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
   });
@@ -222,10 +294,61 @@ describe("/epics/$epicId/$tabId route", () => {
     useAuthStore.getState().setSignedOut();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useOnboardingStore.setState({ completedAt: null });
+    getEpicSessionController().__resetForTests();
+    routeClient?.dispose();
+    routeClient = null;
+    resetHostConnectionRegistryForTest();
+    resetFakeDurableStreamTransports();
+    __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
   });
 
   it("adapts an existing tab route without creating another tab body", async () => {
     seedOpenEpicTab();
+    const streams: ControlledTestEpicStream[] = [];
+    installTestLegacyEpicStreamFactory(streams);
+    const { client, requester } = createNamedComputerRequester();
+    routeClient = client;
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) =>
+          hostId === COMPUTER_HOST_ID
+            ? (requester.getActiveHost() ?? null)
+            : null,
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      openTransport: (hostId) => fakeDurableStreamTransports().opener(hostId),
+      resolveHostClient: (hostId) =>
+        hostId === COMPUTER_HOST_ID ? requester : null,
+    });
+    const controller = getEpicSessionController();
+    const authority = mountTestSelectionAuthority({
+      hosts: [{ hostId: COMPUTER_HOST_ID, kind: "remote", teamOwned: false }],
+      savedPick: COMPUTER_HOST_ID,
+      readyComputers: [COMPUTER_HOST_ID],
+    });
+    authority.connectComputer(COMPUTER_HOST_ID);
+    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    act(() => {
+      openTestEpicTab(TAB_ID, EPIC_ID, "Loop Test Epic");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+    });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const stream = streams[0];
+    act(() => deliverTestLegacyEpicSnapshot(stream, "room-route-existing"));
+    await waitFor(() => {
+      const snapshot = controller.readTabSnapshot(EPIC_ID, TAB_ID);
+      expect(snapshot.presentation).toMatchObject({
+        kind: "ready",
+        targetHostId: COMPUTER_HOST_ID,
+      });
+      expect(snapshot.sessionHostId).toBe(COMPUTER_HOST_ID);
+      expect(snapshot.sessionHostClient).toBe(requester);
+      expect(snapshot.handle).not.toBeNull();
+    });
 
     const router = renderAt(`/epics/${EPIC_ID}/${TAB_ID}`);
 
@@ -238,15 +361,11 @@ describe("/epics/$epicId/$tabId route", () => {
     const state = useEpicCanvasStore.getState();
     expect(state.openTabOrder).toEqual([TAB_ID]);
     expect(Object.keys(state.tabsById)).toEqual([TAB_ID]);
-    // `isLocalHome: false` because no epic session is registered here, so
-    // `useEpicLocalHomeReading` answers `unstated` and the held cloud
-    // verdict decides immediately. The flag is asserted rather than
-    // loosened to `objectContaining`: it is the whole carve-out, and a
-    // route that started sending `true` from an unstated reading would be
-    // claiming a local home nobody stated.
+    await waitFor(() => expect(recordViewed).toHaveBeenCalledTimes(1));
     expect(recordViewed).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       isLocalHome: false,
+      refreshAccountHistory: false,
     });
   });
 
