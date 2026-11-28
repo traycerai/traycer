@@ -41,6 +41,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
+import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -417,6 +419,8 @@ export function TabStrip(props: TabStripProps) {
           <TabStripTools
             taskTools={taskTools}
             taskPane={taskPane}
+            epicId={epicId}
+            activeChatId={activeChatTabId(tabs, activeTabId)}
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
@@ -429,9 +433,21 @@ export function TabStrip(props: TabStripProps) {
   );
 }
 
+function activeChatTabId(
+  tabs: ReadonlyArray<EpicCanvasTileRef>,
+  activeTabId: string | null,
+): string | null {
+  const active = tabs.find((tab) => tab.instanceId === activeTabId);
+  if (active === undefined || active.type !== "chat") return null;
+  return active.id;
+}
+
 function TabStripTools(props: {
   readonly taskTools: boolean;
   readonly taskPane: boolean;
+  readonly epicId: string;
+  /** The chat the strip's active tab shows, null for any other tile. */
+  readonly activeChatId: string | null;
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
@@ -448,6 +464,8 @@ function TabStripTools(props: {
           tiles
         />
         <TaskPaneMoreMenu
+          epicId={props.epicId}
+          activeChatId={props.activeChatId}
           canCloseOtherTiles={props.canCloseOtherTiles}
           onCloseOtherTiles={props.onCloseOtherTiles}
         />
@@ -585,6 +603,8 @@ function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
 }
 
 function TaskPaneMoreMenu(props: {
+  readonly epicId: string;
+  readonly activeChatId: string | null;
   readonly canCloseOtherTiles: boolean;
   readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
@@ -602,6 +622,12 @@ function TaskPaneMoreMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        {props.activeChatId === null ? null : (
+          <BotSettingsMenuItem
+            epicId={props.epicId}
+            chatId={props.activeChatId}
+          />
+        )}
         <DropdownMenuItem
           disabled={!props.canCloseOtherTiles}
           onSelect={() => {
@@ -614,6 +640,25 @@ function TaskPaneMoreMenu(props: {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** A thread's tab opens its bot's settings. */
+function BotSettingsMenuItem(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+}): ReactNode {
+  const botChatId = useOwningBotChatId(props.chatId);
+  return (
+    <DropdownMenuItem
+      disabled={botChatId === null}
+      onSelect={() => {
+        if (botChatId === null) return;
+        openBotSettings(props.epicId, botChatId);
+      }}
+    >
+      Bot settings
+    </DropdownMenuItem>
   );
 }
 
