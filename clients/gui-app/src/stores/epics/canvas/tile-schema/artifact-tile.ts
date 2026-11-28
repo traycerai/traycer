@@ -1,7 +1,6 @@
-import {
-  htmlArtifactVersionSelectionSchema,
-  type HtmlArtifactVersionSelection,
-} from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { z } from "zod";
+import { htmlArtifactVersionSelectionSchema } from "@traycer/protocol/host/epic/html-artifact-versions";
+import { fileArtifactVersionSchema } from "@traycer/protocol/host/epic/file-artifact-versions";
 /**
  * Schema for artifact-backed (`EpicArtifactRef`) and renderer-local
  * terminal (`EpicTerminalRef`) / file-preview (`WorkspaceFileRef`) tiles -
@@ -191,12 +190,40 @@ function parseEpicTerminalNodeRef(
   };
 }
 
-function parseHtmlVersion(
+/** `undefined` for no pin, `null` for a pin that no longer parses. */
+function parsePinnedVersion<Version>(
+  schema: z.ZodType<Version>,
   value: unknown,
-): HtmlArtifactVersionSelection | null | undefined {
+): Version | null | undefined {
   if (value === undefined) return undefined;
-  const parsed = htmlArtifactVersionSelectionSchema.safeParse(value);
+  const parsed = schema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The version a tile of this kind keeps, or `null` when a pin is there but
+ * damaged: a damaged pin must never reopen as a live Latest view.
+ */
+function parsePinnedVersions(
+  value: Record<string, unknown>,
+): Pick<EpicArtifactRef, "htmlVersion" | "fileVersion"> | null {
+  if (value.type === "html") {
+    const htmlVersion = parsePinnedVersion(
+      htmlArtifactVersionSelectionSchema,
+      value.htmlVersion,
+    );
+    if (htmlVersion === null) return null;
+    return htmlVersion === undefined ? {} : { htmlVersion };
+  }
+  if (value.type === "file") {
+    const fileVersion = parsePinnedVersion(
+      fileArtifactVersionSchema,
+      value.fileVersion,
+    );
+    if (fileVersion === null) return null;
+    return fileVersion === undefined ? {} : { fileVersion };
+  }
+  return {};
 }
 
 export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
@@ -238,17 +265,15 @@ export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
   if (!isRecordBackedEpicNodeKind(value.type)) {
     return null;
   }
-  const htmlVersion =
-    value.type === "html" ? parseHtmlVersion(value.htmlVersion) : undefined;
-  // A damaged pinned capture must never reopen as a live Latest view.
-  if (htmlVersion === null) return null;
+  const pinned = parsePinnedVersions(value);
+  if (pinned === null) return null;
   return {
     id: value.id,
     instanceId,
     type: value.type,
     name: value.name,
     hostId: value.hostId,
-    ...(htmlVersion === undefined ? {} : { htmlVersion }),
+    ...pinned,
   };
 }
 
@@ -333,6 +358,9 @@ function serializeEpicNodeRef(node: EpicNodeRef): DesktopJsonValue {
     hostId: node.hostId,
     ...(node.type === "html" && node.htmlVersion !== undefined
       ? { htmlVersion: node.htmlVersion }
+      : {}),
+    ...(node.type === "file" && node.fileVersion !== undefined
+      ? { fileVersion: node.fileVersion }
       : {}),
   };
 }

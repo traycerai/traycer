@@ -1,0 +1,344 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type {
+  EpicListFileArtifactVersionsResponse,
+  FileArtifactVersion,
+} from "@traycer/protocol/host/epic/file-artifact-versions";
+import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
+import { CanvasTile } from "./artifact-version-canvas-tile";
+
+/**
+ * What the version-tile suites share: the real `ObjectArtifactTile` over the
+ * real canvas store, and a fake host behind a real `HostClient`. Each suite
+ * keeps its own `vi.mock`s and hands this the state they read.
+ */
+export interface VersionTileState {
+  artifacts: ArtifactsSlice;
+  client: HostClient<HostRpcRegistry> | null;
+}
+
+const EPIC_ID = "epic-1";
+export const HOST_ID = "host-1";
+const INSTANCE_ID = "instance-1";
+export const ARTIFACT_ID = "artifact-1";
+
+const TEXT_BY_SHA = new Map<string, string>();
+
+function textObject(hex: string, text: string) {
+  const sha256 = hex.repeat(64);
+  TEXT_BY_SHA.set(sha256, text);
+  return { sha256, byteLength: text.length, mediaType: "text/plain" };
+}
+
+export const ALPHA = textObject("a", "alpha notes");
+export const BETA = textObject("b", "beta notes, revised");
+export const GAMMA = textObject("c", "gamma notes, final");
+
+export function fileVersion(
+  versionNumber: number,
+  object: FileArtifactVersion["object"],
+): FileArtifactVersion {
+  return {
+    id: String(versionNumber).repeat(64),
+    versionNumber,
+    object,
+    capturedAt: Date.UTC(2026, 9, versionNumber, 12, 30),
+  };
+}
+
+export type FileListAnswer =
+  | EpicListFileArtifactVersionsResponse
+  | Promise<EpicListFileArtifactVersionsResponse>;
+type FileList = (before: string | undefined) => FileListAnswer;
+
+export const NO_VERSIONS: EpicListFileArtifactVersionsResponse = {
+  versions: [],
+  nextCursor: null,
+  currentVersionNumber: null,
+};
+
+/** One page holding every version, newest first; the newest is current. */
+export function singlePage(
+  versions: FileArtifactVersion[],
+): EpicListFileArtifactVersionsResponse {
+  return {
+    versions,
+    nextCursor: null,
+    currentVersionNumber: versions[0].versionNumber,
+  };
+}
+
+export const NO_HTML_VERSIONS: EpicListHtmlArtifactVersionsResponse = {
+  versions: [],
+  nextCursor: null,
+  currentVersionNumber: null,
+};
+
+function openTab(node: EpicArtifactRef): string {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.openEpicTab(EPIC_ID, "Task");
+  useEpicCanvasStore.getState().openTileInTab(tabId, node);
+  return tabId;
+}
+
+export function tileRef(type: "file" | "html"): EpicArtifactRef {
+  return {
+    id: ARTIFACT_ID,
+    instanceId: INSTANCE_ID,
+    type,
+    name: "node",
+    hostId: HOST_ID,
+  };
+}
+
+export function mountTile(node: EpicArtifactRef) {
+  return mountTileIn(node, "view-tab");
+}
+
+/** `preview` mounts the tile outside any view tab, where no pick can be kept. */
+export function mountTileIn(
+  node: EpicArtifactRef,
+  surface: "view-tab" | "preview",
+) {
+  const tabId = openTab(node);
+  // The app's own defaults, so a cached list stays fresh as long as it does
+  // there. Without the retry, a failed list settles on its first answer.
+  const queryClient = createAppQueryClient();
+  queryClient.setDefaultOptions({
+    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
+  });
+  let shownInstanceId = node.instanceId;
+  const tree = () => (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={0}>
+        <EpicViewTabContext.Provider
+          value={surface === "view-tab" ? tabId : null}
+        >
+          <TabHostContext.Provider value={HOST_ID}>
+            <CanvasTile
+              epicId={EPIC_ID}
+              tabId={tabId}
+              instanceId={shownInstanceId}
+            />
+          </TabHostContext.Provider>
+        </EpicViewTabContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  const view = render(tree());
+  return {
+    user: userEvent.setup(),
+    queryClient,
+    /** The projection changed under the open tile. */
+    reproject: () => view.rerender(tree()),
+    /** The mounted tile is handed another artifact's node. */
+    reuseFor: (next: EpicArtifactRef) => {
+      useEpicCanvasStore.getState().openTileInTab(tabId, next);
+      shownInstanceId = next.instanceId;
+      view.rerender(tree());
+    },
+    keptTile: () => {
+      const tile =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          INSTANCE_ID
+        ];
+      if (tile?.type !== "file" && tile?.type !== "html")
+        throw new Error("Expected the artifact tile to stay open.");
+      return tile;
+    },
+  };
+}
+
+export function versionButton(): HTMLElement {
+  return screen.getByRole("button", { name: /File version history/ });
+}
+
+export async function openVersionMenu(user: UserEvent): Promise<void> {
+  await user.click(versionButton());
+  await screen.findByRole("menu");
+}
+
+/** Each radio row's version line, without its capture time. */
+export function rowLabels(): string[] {
+  return screen
+    .getAllByRole("menuitemradio")
+    .map(
+      (row) =>
+        /Version \d+( · Latest)?|Saved version|Latest/.exec(
+          String(row.textContent),
+        )?.[0] ?? "",
+    );
+}
+
+export function checkedRowLabels(): string[] {
+  const labels = rowLabels();
+  return screen
+    .getAllByRole("menuitemradio")
+    .flatMap((row, index) =>
+      row.getAttribute("aria-checked") === "true" ? [labels[index]] : [],
+    );
+}
+
+export async function showOlderVersions(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("button", { name: /version history/ }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Older versions" }),
+  );
+}
+
+export function versionTileHarness(state: VersionTileState) {
+  function setArtifact(
+    overrides: Partial<ArtifactProjection> &
+      Pick<ArtifactProjection, "kind" | "folderName">,
+  ): void {
+    state.artifacts = {
+      allIds: [ARTIFACT_ID],
+      byId: {
+        [ARTIFACT_ID]: {
+          id: ARTIFACT_ID,
+          title: "Untitled",
+          parentId: null,
+          artifactRoomId: null,
+          createdAt: 0,
+          updatedAt: 0,
+          status: null,
+          createdManually: false,
+          ...overrides,
+        },
+      },
+    };
+  }
+
+  /** A second text file projected beside the first. */
+  function addTextFile(
+    artifactId: string,
+    object: FileArtifactVersion["object"],
+  ): void {
+    const first = state.artifacts.byId[ARTIFACT_ID];
+    state.artifacts = {
+      allIds: [...state.artifacts.allIds, artifactId],
+      byId: {
+        ...state.artifacts.byId,
+        [artifactId]: {
+          ...first,
+          id: artifactId,
+          object: { ...object, status: "published" },
+        },
+      },
+    };
+  }
+
+  function setTextFile(object: FileArtifactVersion["object"]): void {
+    setArtifact({
+      kind: "file",
+      folderName: "notes.txt",
+      object: { ...object, status: "published" },
+    });
+  }
+
+  function startHost(options: {
+    readonly listFiles: (
+      before: string | undefined,
+      artifactId: string,
+    ) => FileListAnswer;
+    readonly htmlPages: (
+      before: string | undefined,
+    ) =>
+      | EpicListHtmlArtifactVersionsResponse
+      | Promise<EpicListHtmlArtifactVersionsResponse>;
+  }) {
+    const fileListRequests: Array<{
+      readonly artifactId: string;
+      readonly before: string | undefined;
+    }> = [];
+    const fixture = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "epic.listFileArtifactVersions": (params) => {
+          fileListRequests.push({
+            artifactId: params.artifactId,
+            before: params.before,
+          });
+          return options.listFiles(params.before, params.artifactId);
+        },
+        "epic.listHtmlArtifactVersions": (params) =>
+          options.htmlPages(params.before),
+        "epic.readArtifactObject": (params) => {
+          if (params.want.kind === "url") {
+            return {
+              kind: "url",
+              url: `https://cdn.example/${params.sha256}`,
+              expiresAt: Date.now() + 60 * 60 * 1000,
+            };
+          }
+          const text = TEXT_BY_SHA.get(params.sha256);
+          if (text === undefined) {
+            return { kind: "unavailable", reason: "missing" };
+          }
+          return {
+            kind: "bytes",
+            bytesBase64: btoa(text),
+            offset: 0,
+            totalBytes: text.length,
+            mediaType: "text/plain",
+          };
+        },
+      },
+    });
+    state.client = fixture.client;
+    return { fileListRequests };
+  }
+
+  function startFileHost(listFiles: FileList) {
+    return startHost({ listFiles, htmlPages: () => NO_HTML_VERSIONS });
+  }
+
+  return {
+    setArtifact,
+    addTextFile,
+    setTextFile,
+    startHost,
+    startFileHost,
+    prepare: (): void => {
+      // jsdom implements neither, and the viewer mints one per file it shows.
+      Object.defineProperty(URL, "createObjectURL", {
+        configurable: true,
+        value: () => "blob:test/file",
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        configurable: true,
+        value: () => undefined,
+      });
+      recordNegotiatedHostMethods(HOST_ID, [
+        "epic.readArtifactObject",
+        "epic.listFileArtifactVersions",
+        "epic.listHtmlArtifactVersions",
+      ]);
+    },
+    reset: (): void => {
+      cleanup();
+      resetNegotiatedManifests();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
+      state.artifacts = { byId: {}, allIds: [] };
+      state.client = null;
+    },
+  };
+}

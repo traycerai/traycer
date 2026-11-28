@@ -691,6 +691,7 @@ describe("<DeletedArtifactsTile />", () => {
       name: "Quarterly numbers",
       object: { ...FILE_OBJECT, status: "published" },
       readSpan: ANY_FUNCTION,
+      toolbarControls: null,
     });
   });
 

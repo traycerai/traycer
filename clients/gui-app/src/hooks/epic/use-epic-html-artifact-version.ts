@@ -1,6 +1,4 @@
-import { useCallback, useState } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useCallback, useEffect, useState } from "react";
 import {
   htmlArtifactVersionSelectionSchema,
   htmlArtifactVersionIdentity,
@@ -16,27 +14,23 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryEntryHash,
+} from "@/hooks/host/use-host-query";
+import {
+  artifactVersionPaging,
+  useVersionPagePlaceholder,
+  type ArtifactVersionState,
+} from "@/hooks/epic/artifact-version-state";
 
-export interface HtmlArtifactVersionState {
+export interface HtmlArtifactVersionState extends ArtifactVersionState<
+  HtmlArtifactVersionSelection,
+  EpicListHtmlArtifactVersionsResponse
+> {
   readonly manifest: ArtifactManifest | null;
   /** null means use the live artifact's entry path. */
   readonly entryPath: string | null;
-  readonly selectedVersion: HtmlArtifactVersionSelection | null;
-  readonly selectedVersionNumber: number | null;
-  readonly currentVersionNumber: number | null;
-  readonly selectionAvailable: boolean;
-  readonly selectVersion: (
-    version: HtmlArtifactVersionSelection | null,
-  ) => void;
-  readonly supported: boolean;
-  readonly history: UseQueryResult<
-    EpicListHtmlArtifactVersionsResponse,
-    HostRpcError
-  >;
-  readonly showOlder: () => void;
-  readonly showNewest: () => void;
-  readonly hasNewer: boolean;
 }
 
 /** A tile's version: the pin its tab holds, which a pick rewrites. */
@@ -59,13 +53,46 @@ export function useEpicHtmlArtifactVersion(props: {
     },
     [viewTabId, props.node.instanceId],
   );
-  return useHtmlArtifactVersion({
+  const pinned = props.node.htmlVersion ?? null;
+  const version = useHtmlArtifactVersion({
     epicId: props.epicId,
     artifactId: props.node.id,
     artifact: props.artifact,
-    pinned: props.node.htmlVersion ?? null,
+    pinned,
     onSelect: pinToTab,
   });
+  // The tab keeps the number the history gives its pin, so the label is the
+  // same on every page of the menu and after a restart.
+  const listedNumber = listedHtmlVersionNumber(
+    pinned,
+    version.history.data?.versions ?? [],
+  );
+  const { instanceId } = props.node;
+  useEffect(() => {
+    if (
+      viewTabId === null ||
+      pinned === null ||
+      listedNumber === null ||
+      pinned.versionNumber === listedNumber
+    )
+      return;
+    // Renumber the pin the tab holds now, and only while it is still this
+    // version: a pick made since this render keeps the version it chose.
+    const store = useEpicCanvasStore.getState();
+    const kept = store.canvasByTabId[viewTabId]?.tilesByInstanceId[instanceId];
+    if (
+      kept?.type !== "html" ||
+      kept.htmlVersion === undefined ||
+      htmlArtifactVersionIdentity(kept.htmlVersion) !==
+        htmlArtifactVersionIdentity(pinned)
+    )
+      return;
+    store.updateHtmlArtifactVersionInTab(viewTabId, instanceId, {
+      ...kept.htmlVersion,
+      versionNumber: listedNumber,
+    });
+  }, [viewTabId, instanceId, pinned, listedNumber]);
+  return version;
 }
 
 /**
@@ -90,23 +117,31 @@ export function useHtmlArtifactVersion(props: {
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = liveHtmlArtifactSelection(props.artifact);
   const selectedVersion = selectedHtmlVersion(props.pinned, props.artifact);
+  const list = {
+    epicId: props.epicId,
+    artifactId: props.artifactId,
+    limit: 20,
+  };
+  const cacheKeyIdentity = [
+    liveSelection === null ? null : htmlArtifactVersionIdentity(liveSelection),
+  ];
+  const placeholderData = useVersionPagePlaceholder(
+    useHostQueryEntryHash({
+      client,
+      method: "epic.listHtmlArtifactVersions",
+      params: { ...list, before: undefined },
+      cacheKeyIdentity,
+    }),
+  );
   const history = useHostQuery({
     client,
     method: "epic.listHtmlArtifactVersions",
-    params: {
-      epicId: props.epicId,
-      artifactId: props.artifactId,
-      before,
-      limit: 20,
-    },
-    cacheKeyIdentity: [
-      liveSelection === null
-        ? null
-        : htmlArtifactVersionIdentity(liveSelection),
-    ],
+    params: { ...list, before },
+    cacheKeyIdentity,
     options: {
       enabled:
         supported && viewTabId !== null && props.artifact?.kind === "html",
+      placeholderData,
     },
   });
   const selectedVersionNumber = numberForHtmlSelection(
@@ -135,13 +170,7 @@ export function useHtmlArtifactVersion(props: {
     selectVersion,
     supported,
     history,
-    hasNewer: before !== undefined,
-    showNewest: () => setBefore(undefined),
-    showOlder: () => {
-      const nextCursor = history.data?.nextCursor;
-      if (nextCursor !== undefined && nextCursor !== null)
-        setBefore(nextCursor);
-    },
+    ...artifactVersionPaging(before, setBefore, history.data?.nextCursor),
   };
 }
 
@@ -184,12 +213,29 @@ function liveHtmlArtifactSelection(
   };
 }
 
+/**
+ * The listed number for the pinned version, else the number the pin was saved
+ * with. A saved number can be one host's own, which the task's history may
+ * number differently, so the list's number wins wherever it names the pin.
+ */
 function numberForHtmlSelection(
   selection: HtmlArtifactVersionSelection | null,
   versions: readonly HtmlArtifactVersion[],
 ): number | null {
   if (selection === null) return null;
-  if (selection.versionNumber !== undefined) return selection.versionNumber;
+  return (
+    listedHtmlVersionNumber(selection, versions) ??
+    selection.versionNumber ??
+    null
+  );
+}
+
+/** The number the listed versions give `selection`, when they list it. */
+function listedHtmlVersionNumber(
+  selection: HtmlArtifactVersionSelection | null,
+  versions: readonly HtmlArtifactVersion[],
+): number | null {
+  if (selection === null) return null;
   const identity = htmlArtifactVersionIdentity(selection);
   return (
     versions.find((item) => htmlArtifactVersionIdentity(item) === identity)
