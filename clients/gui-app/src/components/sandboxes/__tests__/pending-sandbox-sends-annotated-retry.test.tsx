@@ -266,7 +266,9 @@ describe("a pending annotated Send whose create reply was lost", () => {
     expect(durableClaim()).toEqual(claim);
     expect(claim?.status).toBe("uncertain");
     // The original claim still fences a return of the message.
-    expect(await returnPendingSandboxMessage(SEND_ID, false, true)).toEqual({
+    expect(
+      await returnPendingSandboxMessage(SEND_ID, false, true, undefined),
+    ).toEqual({
       kind: "dispatching",
     });
   });

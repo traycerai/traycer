@@ -1,3 +1,4 @@
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -759,20 +760,60 @@ export function readComposerDraftSnapshot(
   return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
 }
 
+function readPersistedComposerBox(chatId: string): unknown {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.composerDraft)) ?? "null",
+  );
+  const saved =
+    isRecord(raw) && hasDraftMap(raw.state)
+      ? raw.state.drafts[chatId]
+      : undefined;
+  return saved;
+}
+
 /** The returned text, cards and receipt share the phone's composer write. */
 export function installReturnedComposerDraft(
   chatId: string,
-  expectedRevision: number,
   content: JsonContent,
   returned: {
     readonly id: string;
     readonly records: ReadonlyArray<BrowserAnnotationRecord>;
+    readonly admitsBox?: boolean;
   },
-): number | null {
+  returnStillPending: (id: string) => boolean,
+):
+  | { readonly kind: "applied"; readonly revision: number }
+  | { readonly kind: "occupied" }
+  | { readonly kind: "storage-failed" } {
   const { drafts } = useComposerDraftStore.getState();
   const current = ensureDraft(drafts, chatId);
-  if (current.returnedSendId === returned.id) return current.revision;
-  if (current.revision !== expectedRevision) return null;
+  try {
+    const saved = readPersistedComposerBox(chatId);
+    if (isRecord(saved)) {
+      if (saved.returnedSendId === returned.id)
+        return { kind: "applied", revision: normalizedLegacyRevision(saved) };
+      if (returned.admitsBox === false) return { kind: "occupied" };
+      if (
+        typeof saved.returnedSendId === "string" &&
+        returnStillPending(saved.returnedSendId)
+      )
+        return { kind: "storage-failed" };
+      if (
+        (isJsonContent(saved.content, 0) &&
+          contentIsSubmittable(saved.content)) ||
+        parseBrowserAnnotationRecords(saved.browserAnnotations).length > 0
+      )
+        return { kind: "occupied" };
+    }
+  } catch {
+    return { kind: "storage-failed" };
+  }
+  if (
+    returned.admitsBox === false ||
+    contentIsSubmittable(current.content) ||
+    current.browserAnnotations.length > 0
+  )
+    return { kind: "occupied" };
   let draftId: string;
   try {
     draftId = touchLocalComposerDraft(chatId, {
@@ -794,10 +835,10 @@ export function installReturnedComposerDraft(
     } catch {
       // The previous snapshot is still on disk.
     }
-    return null;
+    return { kind: "storage-failed" };
   }
   notifyDraftLocalEdit(draftId);
-  return current.revision + 1;
+  return { kind: "applied", revision: current.revision + 1 };
 }
 
 function touchLocalComposerDraft(

@@ -901,6 +901,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             existing !== input.replaceWholeDraft)
         )
           return false;
+        const generation = (existing?.generation ?? 0) + 1;
         const next: LandingDraftTab = {
           id: input.id,
           localAnnotations: input.localAnnotations,
@@ -916,7 +917,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
           // adopts and publishes it on the next sweep.
-          generation: (existing?.generation ?? 0) + 1,
+          generation,
+          syncedGeneration:
+            input.wholeDraftAnnotations === undefined ? 0 : generation,
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null

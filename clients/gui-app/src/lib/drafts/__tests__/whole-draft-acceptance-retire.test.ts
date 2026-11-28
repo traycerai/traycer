@@ -10,8 +10,8 @@ import {
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
-  registerWholeDraftSubmission,
   retireSentWholeDraft,
+  wholeDraftSourceWitness,
   wholeLandingDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -50,7 +50,6 @@ vi.mock("@/lib/host/read-negotiated-method-version", () => ({
 
 const USER = "user-accept";
 const SOURCE_ID = "whole-source";
-const ACTION_ID = "action-1";
 
 const CARD = canvasAnnotationRecordSchema.parse({
   kind: "browser-annotation",
@@ -85,6 +84,12 @@ function installSource(): void {
     namedHostId: null,
     durability: "saved",
   });
+}
+
+function sourceWitness(): string {
+  const source = wholeLandingDraft(SOURCE_ID);
+  if (source === undefined) throw new Error("expected the whole source");
+  return wholeDraftSourceWitness(source);
 }
 
 function deleteRequests(): ReadonlyArray<unknown> {
@@ -134,13 +139,11 @@ describe("an accepted send's whole source draft", () => {
     );
     mountPoolMirror();
     installSource();
-    expect(
-      registerWholeDraftSubmission(wholeLandingDraft(SOURCE_ID), ACTION_ID),
-    ).toBe(SOURCE_ID);
+    const witness = sourceWitness();
     pool.request.mockClear();
     pool.request.mockRejectedValueOnce(new Error("pool offline"));
 
-    expect(retireSentWholeDraft(SOURCE_ID, ACTION_ID, USER)).toBe(true);
+    expect(retireSentWholeDraft(SOURCE_ID, witness, USER)).toBe(true);
 
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     await vi.waitFor(() => expect(deleteRequests()).toHaveLength(1));
@@ -163,10 +166,10 @@ describe("an accepted send's whole source draft", () => {
 
   it("stays when the person edited it after Send, with no delete queued or sent", () => {
     installSource();
-    registerWholeDraftSubmission(wholeLandingDraft(SOURCE_ID), ACTION_ID);
+    const witness = sourceWitness();
     useLandingDraftStore.getState().setDraftComposerMode(SOURCE_ID, "terminal");
 
-    expect(retireSentWholeDraft(SOURCE_ID, ACTION_ID, USER)).toBe(true);
+    expect(retireSentWholeDraft(SOURCE_ID, witness, USER)).toBe(true);
 
     expect(wholeLandingDraft(SOURCE_ID)?.id).toBe(SOURCE_ID);
     expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();

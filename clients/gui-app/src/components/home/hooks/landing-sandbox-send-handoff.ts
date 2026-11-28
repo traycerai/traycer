@@ -1,8 +1,7 @@
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
-  pendingSandboxSendActionId,
-  returnPendingSandboxMessage,
+  beginSetupSandboxMessageReturn,
   type PendingSandboxSendInput,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -10,11 +9,12 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
-  registerWholeDraftSubmission,
+  wholeDraftSourceWitness,
   wholeLandingDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import {
   pendingSendSurfaceKey,
+  pendingSandboxSetupMayApply,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
@@ -45,14 +45,18 @@ export function handLandingSandboxSend(
   },
 ): LandingSandboxSendHandoff | null {
   const source = wholeLandingDraft(input.sourceDraftId);
-  const sourceWholeDraftId = source?.id;
   const id = handPendingSandboxSend({
     ...input,
     request: {
       kind: "chat",
       parentId: null,
       placement: null,
-      ...(sourceWholeDraftId === undefined ? {} : { sourceWholeDraftId }),
+      ...(source === undefined
+        ? {}
+        : {
+            sourceWholeDraftId: source.id,
+            sourceWholeDraftWitness: wholeDraftSourceWitness(source),
+          }),
       ...(input.browserAnnotations?.length
         ? { browserAnnotations: input.browserAnnotations }
         : {}),
@@ -60,11 +64,10 @@ export function handLandingSandboxSend(
     epicConfirmed: false,
   });
   if (id === null) return null;
-  registerWholeDraftSubmission(source, pendingSandboxSendActionId(id));
   const userId = useAuthStore.getState().profile?.userId ?? null;
   const isCurrent = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === userId &&
-    usePendingSandboxSendStore.getState().sends[id]?.delivery === null;
+    pendingSandboxSetupMayApply(id, userId);
   return {
     isCurrent,
     confirm: () => confirmPendingSandboxSendEpic(id),
@@ -76,7 +79,7 @@ export function handLandingSandboxSend(
         readStagedSandbox(pendingSendSurfaceKey(id)) === null
       )
         return null;
-      const saved = await returnPendingSandboxMessage(id, true, true);
+      const saved = await beginSetupSandboxMessageReturn(id);
       if (saved.kind !== "landing-draft") return null;
       const row = useLandingDraftStore
         .getState()

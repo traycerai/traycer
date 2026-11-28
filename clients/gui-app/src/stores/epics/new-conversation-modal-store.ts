@@ -1,3 +1,7 @@
+import {
+  parseBrowserAnnotationRecords,
+  type BrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
 import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -52,6 +56,7 @@ export interface NewConversationModalSeed {
 }
 
 export interface NewConversationModalDraftPatch {
+  readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly content: JsonContent | null;
   // The editor caret, persisted alongside `content` so a focus round-trip that
   // unmounts + remounts the composer body restores the selection, not just the
@@ -108,6 +113,7 @@ export function isNewConversationDraftOccupied(
   return (
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
+      Boolean(draft.browserAnnotations?.length) ||
       draft.settings !== null ||
       draft.workspace !== null ||
       draft.composerMode !== null)
@@ -250,7 +256,7 @@ const mergePatch = (
   readonly draftId: string;
 } => {
   const current = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-  const draftId = current.draftId ?? mintDraftId();
+  const draftId = partial.draftId ?? current.draftId ?? mintDraftId();
   return {
     draftId,
     next: {
@@ -513,6 +519,9 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           if (!isJsonContent(raw.content, 0)) continue;
           const patch: NewConversationModalDraftPatch = {
             content: raw.content,
+            browserAnnotations: parseBrowserAnnotationRecords(
+              raw.browserAnnotations,
+            ),
             selection: parseNewChatSelection(raw.selection),
             settings: parseChatRunSettings(raw.settings),
             composerMode: parsePersistedComposerMode(raw.composerMode),
@@ -612,6 +621,105 @@ function applyNewChatLocalPatch(
     return { draftPatchesByEpicId: merged.next };
   });
   return draftId;
+}
+
+type TaskBoxInstall = "applied" | "occupied" | "storage-failed";
+
+function writeTaskBoxPatch(
+  epicId: string,
+  patch: Partial<NewConversationModalDraftPatch>,
+  publish: boolean,
+): boolean {
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  let draftId: string;
+  try {
+    draftId = applyNewChatLocalPatch(epicId, patch, true);
+  } catch {
+    try {
+      useNewConversationModalStore.setState({ draftPatchesByEpicId });
+    } catch {
+      // The refused write did not replace the persisted patch.
+    }
+    return false;
+  }
+  if (publish) notifyDraftLocalEdit(draftId);
+  return true;
+}
+
+export function setTaskBoxAnnotations(
+  epicId: string,
+  browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>,
+): void {
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (patch === undefined && browserAnnotations.length === 0) return;
+  writeTaskBoxPatch(
+    epicId,
+    {
+      content: patch?.content ?? createEmptyNewConversationContent(),
+      browserAnnotations,
+    },
+    true,
+  );
+}
+
+function storedTaskBoxOccupied(saved: Record<string, unknown>): boolean {
+  return (
+    (isJsonContent(saved.content, 0) &&
+      !isEmptyLandingDraftContent(saved.content)) ||
+    parseChatRunSettings(saved.settings) !== null ||
+    parsePersistedWorkspace(saved.workspace) !== null ||
+    parsePersistedComposerMode(saved.composerMode) !== null ||
+    parseBrowserAnnotationRecords(saved.browserAnnotations).length > 0
+  );
+}
+
+export function installReturnedTaskBox(
+  epicId: string,
+  patch: Pick<
+    NewConversationModalDraftPatch,
+    | "draftId"
+    | "content"
+    | "settings"
+    | "browserAnnotations"
+    | "returnedSandbox"
+  >,
+  returnStillPending: (id: string) => boolean,
+  admitsBox: boolean,
+): TaskBoxInstall {
+  try {
+    const raw: unknown = JSON.parse(
+      localStorage.getItem(persistKey(STORE_KEYS.newConversationDraft)) ??
+        "null",
+    );
+    const state = isRecord(raw) ? raw.state : undefined;
+    const saved =
+      isRecord(state) && isRecord(state.draftPatchesByEpicId)
+        ? state.draftPatchesByEpicId[epicId]
+        : undefined;
+    if (isRecord(saved)) {
+      if (saved.draftId === patch.draftId) return "applied";
+      if (!admitsBox) return "occupied";
+      if (
+        typeof saved.draftId === "string" &&
+        returnStillPending(saved.draftId)
+      )
+        return "storage-failed";
+      if (storedTaskBoxOccupied(saved)) return "occupied";
+    }
+  } catch {
+    return "storage-failed";
+  }
+  if (
+    !admitsBox ||
+    isNewConversationDraftOccupied(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId],
+    )
+  )
+    return "occupied";
+  return writeTaskBoxPatch(epicId, { ...patch, selection: null }, false)
+    ? "applied"
+    : "storage-failed";
 }
 
 export function newChatDraftIsDirty(draftId: string): boolean {

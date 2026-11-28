@@ -87,6 +87,11 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
+type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+  /** A staged setup can lose the right to report a refusal during Create. */
+  readonly mayReportRefusal?: () => boolean;
+};
+
 function taskCreationMode(
   chat: RequestOfMethod<HostRpcRegistry, "epic.create">["chat"],
 ): "chat" | "terminal_agent" {
@@ -113,7 +118,7 @@ export function useEpicCreateForClient(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "epic.create">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "epic.create">,
+  CreateEpicVariables,
   CreateEpicMutationContext
 > {
   const queryClient = useQueryClient();
@@ -123,11 +128,12 @@ export function useEpicCreateForClient(
   return useHostMutation<
     HostRpcRegistry,
     "epic.create",
-    CreateEpicMutationContext
+    CreateEpicMutationContext,
+    CreateEpicVariables
   >({
     client,
     method: "epic.create",
-    mapVariables: (variables) => {
+    mapVariables: ({ mayReportRefusal: _mayReportRefusal, ...variables }) => {
       const clientHostId = client?.getActiveHostId() ?? null;
       const chat = variables.chat ?? null;
       if (chat !== null && chat.hostId !== clientHostId) {
@@ -231,7 +237,8 @@ export function useEpicCreateForClient(
             mode: taskCreationMode(variables.chat),
             blocker: `refused:${response.refusal.kind}`,
           });
-          reportEpicCreateRefusal(response.refusal, ctx.hostId);
+          if (variables.mayReportRefusal?.() !== false)
+            reportEpicCreateRefusal(response.refusal, ctx.hostId);
           return;
         }
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
@@ -277,6 +284,7 @@ export function useEpicCreateForClient(
           mode: taskCreationMode(variables.chat),
           blocker: analyticsBlockerFromError(error),
         });
+        if (variables.mayReportRefusal?.() === false) return;
         // A team create's own refusals say what they are: the host below
         // `@1.3`, and the cloud's `FORBIDDEN`. Nothing was created for either.
         const teamRejection = teamCreateRejectionMessage(

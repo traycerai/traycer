@@ -3826,7 +3826,7 @@ describe("a pending chat create", () => {
 
     try {
       await waitForCreateChats(1);
-      expect(returnPendingSandboxSend(SEND_ID)).toEqual({
+      expect(returnPendingSandboxSend(SEND_ID, undefined)).toEqual({
         kind: "dispatching",
       });
       endPendingSandboxSend(SEND_ID);
@@ -3873,7 +3873,9 @@ describe("a pending chat create", () => {
         expect(
           screen.queryByTestId("sandbox-setup-choose-another-host"),
         ).toBeNull();
-        expect(returnPendingSandboxSend(SEND_ID)).toEqual({ kind: "none" });
+        expect(returnPendingSandboxSend(SEND_ID, undefined)).toEqual({
+          kind: "none",
+        });
         endPendingSandboxSend(SEND_ID);
         expect(
           usePendingSandboxSendStore.getState().sends[SEND_ID],
@@ -3908,7 +3910,7 @@ describe("a pending chat create", () => {
             screen.queryByTestId("sandbox-setup-choose-another-host"),
           ).toBeNull();
           expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
-          expect(returnPendingSandboxSend(SEND_ID)).toEqual({
+          expect(returnPendingSandboxSend(SEND_ID, undefined)).toEqual({
             kind: "dispatching",
           });
           endPendingSandboxSend(SEND_ID);
@@ -3948,7 +3950,7 @@ describe("a pending chat create", () => {
       expect(
         screen.queryByTestId("sandbox-setup-choose-another-host"),
       ).toBeNull();
-      expect(returnPendingSandboxSend(SEND_ID)).toEqual({
+      expect(returnPendingSandboxSend(SEND_ID, undefined)).toEqual({
         kind: "dispatching",
       });
       endPendingSandboxSend(SEND_ID);
@@ -5567,11 +5569,15 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
         await ownership.ready;
       });
       act(() => {
-        returnPendingSandboxSendToSandbox(handed, {
-          kind: "stage",
-          target: RESUME_TARGET,
-          clientRequestId: null,
-        });
+        returnPendingSandboxSendToSandbox(
+          handed,
+          {
+            kind: "stage",
+            target: RESUME_TARGET,
+            clientRequestId: null,
+          },
+          undefined,
+        );
       });
     } finally {
       ownership.release();

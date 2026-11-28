@@ -24,7 +24,7 @@ type RestoredMessage =
       readonly draftId: string | null;
     });
 
-type ReceiptOutcome =
+export type ReceiptOutcome =
   | { readonly kind: "cancelled" }
   | { readonly kind: "recovered" }
   | {
@@ -146,7 +146,7 @@ export function recordRecoveredSandboxSend(
   recordReturnedSandboxSend(send, returned, { kind: "recovered" });
 }
 
-function recordReturnedSandboxSend(
+export function recordReturnedSandboxSend(
   send: PendingSandboxSend,
   returned: ReturnedPendingSandboxSend,
   outcome: ReceiptOutcome,
