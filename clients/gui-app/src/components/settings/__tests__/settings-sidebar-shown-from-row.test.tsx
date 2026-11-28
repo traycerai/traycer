@@ -1,4 +1,5 @@
 import {
+  focusManager,
   hashKey,
   queryOptions,
   QueryClient,
@@ -395,6 +396,8 @@ import {
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
 import { DoorClearStatusRead } from "@/components/host/door-clear-status-read";
+import { createAppQueryClient } from "@/lib/query-client";
+import { subscribeDoorStateClearedByAdmission } from "@/lib/host/host-door-observer";
 
 /** The computer Settings waits on; its row is the use-host-options double's. */
 const X = { hostId: "host-x" } as const;
@@ -1277,6 +1280,123 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(shownFromRow()).toBe("placed");
     expect(harness.statusCalls["host-x"]).toBe(2);
   });
+
+  it.each([
+    { read: "a pending first read", storedError: false },
+    { read: "an errored read's refetch", storedError: true },
+  ] as const)(
+    "reads X's status again while the window is hidden when an admission lands on $read whose retry is paused for focus, and the paused retry never sends",
+    async ({ storedError }) => {
+      // Production's query client: a plain request error gets one retry, and
+      // a retry waits for the window's focus.
+      const queryClient = createAppQueryClient();
+      harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+      makeClients();
+      harness.xItem = registryItemForX();
+      harness.observeStatus = false;
+      mountDoorClearStatusRead(queryClient);
+      if (storedError) {
+        // A refetch keeps `error` only over an earlier answer: with no data
+        // the query goes back to `pending` when it fetches.
+        queryClient.setQueryData(
+          statusKeyOf(X.hostId),
+          environmentStatusFixture({}),
+        );
+        await queryClient
+          .fetchQuery({
+            queryKey: statusKeyOf(X.hostId),
+            queryFn: ({ signal }) =>
+              harness.clients["host-x"].requestWithSignal(
+                "environment.status",
+                {},
+                signal,
+              ),
+            retry: false,
+            staleTime: 0,
+          })
+          .catch(() => undefined);
+        expect(xStatusState(queryClient)?.status).toBe("error");
+        harness.statusCalls["host-x"] = 0;
+      }
+      act(() => {
+        carryViewedHostIntoSettingsScope(X.hostId);
+        appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+      });
+      const first = await pressTryAgainOnDemotedX(queryClient);
+      const statusKey = statusKeyOf(X.hostId);
+      const statusQuery = () =>
+        queryClient.getQueryCache().find({ queryKey: statusKey, exact: true });
+      const fetchesStarted = { count: 0 };
+      onTestFinished(
+        queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            event.action.type === "fetch" &&
+            event.query === statusQuery()
+          )
+            fetchesStarted.count += 1;
+        }),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      focusManager.setFocused(false);
+      onTestFinished(() => {
+        focusManager.setFocused(undefined);
+      });
+
+      // The first attempt fails; its retry waits out its delay, then waits
+      // for focus.
+      act(() => {
+        first.reject(new Error("status read refused"));
+      });
+      while (statusQuery()?.state.fetchStatus !== "paused") {
+        await act(async () => {
+          await vi.advanceTimersToNextTimerAsync();
+        });
+      }
+      expect(statusQuery()?.state.status).toBe(
+        storedError ? "error" : "pending",
+      );
+      expect(harness.statusCalls["host-x"]).toBe(1);
+      const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      harness.statusRead = answer;
+      // Registered after the window's listener, so it runs after it.
+      const heard = Promise.withResolvers<void>();
+      onTestFinished(
+        subscribeDoorStateClearedByAdmission((hostId) => {
+          if (hostId === X.hostId) heard.resolve();
+        }),
+      );
+
+      await act(async () => {
+        onTestFinished(appHostDoorObserver(X.hostId).admitted());
+        await heard.promise;
+      });
+      expect(fetchesStarted.count).toBe(1);
+      while (harness.statusCalls["host-x"] !== 2) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      }
+      await act(async () => {
+        answer.resolve(environmentStatusFixture({}));
+        await answer.promise;
+      });
+
+      expect(statusQuery()?.state.status).toBe("success");
+      expect(shownFromRow()).toBe("placed");
+      act(() => {
+        focusManager.setFocused(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(harness.statusCalls["host-x"]).toBe(2);
+      expect(fetchesStarted.count).toBe(1);
+    },
+  );
 
   it("starts no status read when X is refused again after an admission and before the admission's notice runs", async () => {
     const queryClient = newQueryClient();

@@ -1841,7 +1841,7 @@ describe("<WindowHostModalHost />", () => {
     expect(sessions.closed).not.toHaveBeenCalled();
   });
 
-  it("puts a computer's status read back on the wire when an admission clears its host-claimed state inside the messenger's kept refusal", async () => {
+  it("puts a computer's status read through to its transport's OPEN on the admitted session when an admission clears its host-claimed state inside the messenger's kept refusal", async () => {
     const { hostId, peer, fixture, until } = await startRemoteHost();
     peer.refuseEveryOpen = remoteDoorRefusal(HOST_CLAIMED_CASE);
     const binding = bindingOver(fixture, windowMessenger(fixture));
