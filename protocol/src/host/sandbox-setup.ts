@@ -107,26 +107,58 @@ const toolSourceSchema = lazySchema(() =>
   ]),
 );
 
+/** Wire length bounds. The host checks UTF-8 bytes before accepting a handover. */
+export const SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS = 8 * 1024 * 1024;
+export const SANDBOX_SETUP_HANDOVER_BUILD_LOG_MAX_CHARS = 64 * 1024;
+
+// Two full scripts, at most one prefix per changed character, and up to 48
+// characters per hunk header. Each hunk uses a changed character and each gap
+// uses a matching character on both sides. The final allowance covers the one
+// extra hunk, fixed file headers and both missing-newline markers.
+export const SANDBOX_SETUP_SCRIPT_PATCH_MAX_CHARS =
+  4 * SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS +
+  48 * Math.ceil((2 * SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS) / 3) +
+  256;
+
 const setupPanelSchema = lazySchema(() =>
-  z.object({
-    card: z
-      .discriminatedUnion("kind", [runningCardSchema, versionCardSchema])
-      .nullable(),
-    tools: z.array(toolVersionSchema.extend({ source: toolSourceSchema })),
-    repositoryVersions: z.array(
-      toolVersionSchema.extend({ repository: repositorySchema }),
+  z
+    .object({
+      card: z
+        .discriminatedUnion("kind", [runningCardSchema, versionCardSchema])
+        .nullable(),
+      tools: z.array(toolVersionSchema.extend({ source: toolSourceSchema })),
+      repositoryVersions: z.array(
+        toolVersionSchema.extend({ repository: repositorySchema }),
+      ),
+      repositoryScript: z.string().nullable(),
+      secrets: z.array(z.object({ name: z.string().min(1), set: z.boolean() })),
+      checks: z.array(
+        z.object({
+          command: z.string().min(1),
+          result: z.enum(["running", "passed", "failed", "skipped"]),
+        }),
+      ),
+      /** Host path for the existing editor action. The host rechecks on edits. */
+      workingFile: z.string().min(1).nullable(),
+      /** Zero-context unified script patch for the version shown to its creator. */
+      scriptChange: z
+        .object({
+          versionId: z.uuid(),
+          patch: z.string().max(SANDBOX_SETUP_SCRIPT_PATCH_MAX_CHARS),
+        })
+        .optional(),
+    })
+    .refine(
+      ({ card, scriptChange }) =>
+        scriptChange === undefined ||
+        (card !== null &&
+          "versionId" in card &&
+          card.versionId === scriptChange.versionId),
+      {
+        path: ["scriptChange", "versionId"],
+        message: "The script patch must belong to the panel's version",
+      },
     ),
-    repositoryScript: z.string().nullable(),
-    secrets: z.array(z.object({ name: z.string().min(1), set: z.boolean() })),
-    checks: z.array(
-      z.object({
-        command: z.string().min(1),
-        result: z.enum(["running", "passed", "failed", "skipped"]),
-      }),
-    ),
-    /** Host path for the existing editor action. The host rechecks on edits. */
-    workingFile: z.string().min(1).nullable(),
-  }),
 );
 export type SandboxSetupPanel = z.infer<typeof setupPanelSchema>;
 
@@ -148,10 +180,6 @@ export const sandboxSetupToolSwitchSchema = lazySchema(() =>
 export type SandboxSetupToolSwitch = z.infer<
   typeof sandboxSetupToolSwitchSchema
 >;
-
-/** Wire length bounds. The host checks UTF-8 bytes before accepting a handover. */
-export const SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS = 8 * 1024 * 1024;
-export const SANDBOX_SETUP_HANDOVER_BUILD_LOG_MAX_CHARS = 64 * 1024;
 
 const startSourceSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
