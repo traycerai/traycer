@@ -1212,10 +1212,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Pinning changes a task's persisted ordering preference.
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "epic.skills.list": { ...LATEST_SCHEDULING, poll: null },
-  "epic.skills.read": { ...LATEST_SCHEDULING, poll: null },
-  "epic.skills.write": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "epic.skills.remove": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskStatusLine": {
     mode: "fifo",
