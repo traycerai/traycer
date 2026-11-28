@@ -131,6 +131,15 @@ export function buildCliFinalizeUpgradeCommand(
         detached,
         start,
         workerMode,
+        (status) =>
+          ctx.progress({
+            stage: `windows-finalize-swap-${status}`,
+            message: null,
+            percent: null,
+            bytes: null,
+            totalBytes: null,
+            workUnits: null,
+          }),
       );
       return {
         data,
@@ -295,7 +304,8 @@ type WindowsWorkerSwapStatus =
   | "deferred"
   | "swapped"
   | "manifest-update-failed"
-  | "swap-failed";
+  | "swap-failed"
+  | "unknown";
 
 interface WindowsWorkerResult {
   readonly swapStatus: WindowsWorkerSwapStatus;
@@ -576,14 +586,17 @@ async function recoverWindowsService(
   detached: DetachedFinalizeOptions,
   start: FinalizeStartObservation,
   mode: WindowsWorkerAdmission,
+  reportSwap: (status: WindowsWorkerSwapStatus) => void,
 ): Promise<WindowsWorkerResult> {
   const now = windowsRecoveryClock;
   const observe = (remaining: number) =>
-    observeWindowsReadyRuntime(
-      environment,
-      mode.incumbent.runtime,
-      Math.min(remaining, defaultSupervisorRelaunchWaitDeps.pollIntervalMs),
-    );
+    remaining <= 0
+      ? Promise.resolve(null)
+      : observeWindowsReadyRuntime(
+          environment,
+          mode.incumbent.runtime,
+          Math.min(remaining, defaultSupervisorRelaunchWaitDeps.pollIntervalMs),
+        );
   const incumbentWait = await waitForSupervisorRelaunch(environment, {
     ...defaultSupervisorRelaunchWaitDeps,
     now,
@@ -592,6 +605,7 @@ async function recoverWindowsService(
       (await incumbentMayBeAlive(mode.incumbent)) ? null : "supervisor-gone",
   });
   let swapStatus: WindowsWorkerSwapStatus = "deferred";
+  let swapAttempted = false;
   const result = (
     serviceObservation: WindowsServiceObservation,
   ): WindowsWorkerResult => ({ swapStatus, serviceObservation });
@@ -625,9 +639,12 @@ async function recoverWindowsService(
       environment,
       detached,
       start,
+      mode.allowSwap && !swapAttempted,
       mode,
       (status) => {
+        swapAttempted = true;
         swapStatus = status;
+        reportSwap(status);
       },
     );
     if (start.actuatorRefused === "superseded-by-later-stop")
@@ -639,9 +656,8 @@ async function recoverWindowsService(
           Math.min(remaining, defaultSupervisorRelaunchWaitDeps.pollIntervalMs),
         );
     }
-    // Only a no-op can reacquire the contender after a slot change.
+    // A vetoed demand can retry after the slot clears, without republishing.
   } while (
-    swapStatus === "deferred" &&
     !start.demandIssued &&
     start.actuatorRefused === "slot-changed" &&
     now() < mode.admissionDeadlineMs
@@ -670,6 +686,7 @@ async function completeWindowsRestart(
   environment: Environment,
   detached: DetachedFinalizeOptions,
   start: FinalizeStartObservation,
+  allowSwap: boolean,
   mode: WindowsWorkerAdmission,
   recordSwap: (status: WindowsWorkerSwapStatus) => void,
 ): Promise<void> {
@@ -702,7 +719,7 @@ async function completeWindowsRestart(
           async () => {
             if (!canResumeWindowsRestart(environment, start, mode)) return;
             if (
-              mode.allowSwap &&
+              allowSwap &&
               context.activeAttempt === null &&
               recoveryAdmissionWait(start) > WINDOWS_FINALIZE_FILE_IO_MS
             ) {
@@ -710,17 +727,20 @@ async function completeWindowsRestart(
                 { environment, ...detached, coordinatorOwnsReceipt: true },
                 null,
               ).catch(() => null);
-              if (
-                swap?.status === "swapped" ||
-                swap?.status === "manifest-update-failed" ||
-                swap?.status === "swap-failed"
+              if (swap === null) {
+                recordSwap("unknown");
+              } else if (
+                swap.status === "swapped" ||
+                swap.status === "manifest-update-failed" ||
+                swap.status === "swap-failed"
               ) {
                 recordSwap(swap.status);
-              } else if (
-                swap === null ||
-                swap.status === "staged-binary-missing"
-              ) {
-                recordSwap("swap-failed");
+              } else {
+                recordSwap(
+                  swap.status === "staged-binary-missing"
+                    ? "swap-failed"
+                    : "deferred",
+                );
               }
             }
             // Keep both locks until after the guarded Start uses the same

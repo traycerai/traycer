@@ -1085,10 +1085,14 @@ export const WINDOWS_RESTART_STOP_WAIT_MS =
   HARD_EXIT_DEADLINE_MS;
 
 export const WINDOWS_RESTART_RECOVERY_ADMISSION_MS = 30_000;
+// Give the final readiness sample (including Windows PID checks) time to
+// finish, then let the worker emit its result and exit.
+export const WINDOWS_RESTART_WORKER_EXIT_MARGIN_MS = 15_000;
 export const WINDOWS_RESTART_RECOVERY_MS =
   HELPER_ARM_WAIT_MS +
   WINDOWS_RESTART_RECOVERY_ADMISSION_MS +
   HOST_START_ADOPTION_MAX_AGE_MS +
+  WINDOWS_RESTART_WORKER_EXIT_MARGIN_MS +
   2 * WINDOWS_FINALIZE_FILE_IO_MS;
 
 function renderWindowsRestartCoordinator(
@@ -1117,7 +1121,57 @@ function Read-StopFrame([IO.StreamReader]$Reader, [long]$Until) {
   }
   return $null
 }
-function Invoke-Worker([string]$Mode, [long]$LaunchUntil, [long]$ExitUntil) {
+function Read-WorkerOutcome([Diagnostics.Process]$Child, [long]$Until, [hashtable]$Outcome) {
+  $terminal = $null
+  while ((Read-Remaining $Until) -gt 0) {
+    $read = $Child.StandardOutput.ReadLineAsync()
+    if (-not $read.Wait((Read-Remaining $Until))) { return }
+    $line = $read.Result
+    if ($null -eq $line) { break }
+    try {
+      $event = ConvertFrom-Json -InputObject $line
+      if ($event.type -ceq 'progress' -and
+          $event.stage -cmatch '^windows-finalize-swap-(deferred|swapped|manifest-update-failed|swap-failed|unknown)$') {
+        $Outcome.swapStatus = $Matches[1]
+      } elseif ($event.type -ceq 'result' -and $event.status -ceq 'ok') {
+        $terminal = $event.data
+      }
+    } catch {}
+  }
+
+  if ($null -eq $terminal -or -not $Child.WaitForExit((Read-Remaining $Until)) -or $Child.ExitCode -ne 0) { return }
+  if ($terminal.swapStatus -cmatch '^(deferred|swapped|manifest-update-failed|swap-failed|unknown)$') {
+    $Outcome.swapStatus = $terminal.swapStatus
+  }
+  $Outcome.serviceObservation = $terminal.serviceObservation
+}
+function Get-WorkerReceipt([hashtable]$Restart) {
+  $observation = $Restart.serviceObservation
+  if ($null -eq $observation) { $observation = @{ status = 'not-observed' } }
+  $startError = $null
+  if ($observation.status -ceq 'not-ready' -or $observation.status -ceq 'not-observed') {
+    $startError = ${psString(WINDOWS_RESTORE_UNCONFIRMED)}
+  }
+  $status = 'start-only'
+  $swapError = $null
+  if ($Restart.swapStatus -ceq 'swapped' -or $Restart.swapStatus -ceq 'manifest-update-failed') {
+    $status = 'swapped'
+    if ($Restart.swapStatus -ceq 'manifest-update-failed') { $swapError = 'The CLI upgrade could not finish.' }
+  } elseif ($Restart.swapStatus -ceq 'swap-failed') {
+    $status = 'swap-failed'
+    $swapError = 'The CLI upgrade is still pending.'
+  } elseif ($Restart.swapStatus -ceq 'unknown') {
+    $status = 'swap-unknown'
+    $swapError = 'The CLI upgrade outcome could not be confirmed.'
+  }
+  return @{
+    status = $status
+    errorMessage = $swapError
+    serviceStartError = $startError
+    serviceObservation = $observation
+  }
+}
+function Invoke-Worker([string]$Mode, [long]$LaunchUntil, [long]$ExitUntil, [hashtable]$Outcome) {
   # A late CreateProcess completion never gets an admission line.
   $info = [Diagnostics.ProcessStartInfo]::new(
     $invokeBinary, ${psString(`--json ${workerArguments}`)})
@@ -1133,21 +1187,9 @@ function Invoke-Worker([string]$Mode, [long]$LaunchUntil, [long]$ExitUntil) {
   $launcher.Dispose()
   try {
     if ((Read-Remaining $LaunchUntil) -eq 0) { return $null }
-    $output = $child.StandardOutput.ReadToEndAsync()
     $child.StandardInput.WriteLine($Mode)
     $child.StandardInput.Close()
-    if (-not $output.Wait((Read-Remaining $ExitUntil)) -or
-        -not $child.WaitForExit((Read-Remaining $ExitUntil)) -or $child.ExitCode -ne 0) {
-      return $null
-    }
-    $data = $null
-    foreach ($line in $output.Result.Split([char]10)) {
-      try {
-        $event = ConvertFrom-Json -InputObject $line.Trim()
-        if ($null -ne $event.data) { $data = $event.data }
-      } catch {}
-    }
-    return $data
+    Read-WorkerOutcome $child $ExitUntil $Outcome
   } finally {
     if (-not $child.HasExited) { $child.Kill() }
     $child.Dispose()
@@ -1193,7 +1235,8 @@ try {
   $swapLaunchUntil = $stopMs + ${HELPER_ARM_WAIT_MS}
   $startAdmitUntil = $ownedUntil + ${WINDOWS_RESTART_RECOVERY_ADMISSION_MS}
   $startUntil = $startAdmitUntil + ${HOST_START_ADOPTION_MAX_AGE_MS}
-  $deadline = $startUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
+  $workerExitUntil = $startUntil + ${WINDOWS_RESTART_WORKER_EXIT_MARGIN_MS}
+  $deadline = $workerExitUntil + ${WINDOWS_FINALIZE_FILE_IO_MS}
   $swapMode = 'start-only'
   if ($parent.WaitForExit((Read-Remaining $swapLaunchUntil))) {
     try {
@@ -1213,34 +1256,17 @@ try {
     }
   }
 
-  $observation = @{ status = 'not-observed' }
-  $restart = $null
+  $restart = @{
+    swapStatus = $(if ($swapMode -ceq 'swap') { 'unknown' } else { 'deferred' })
+    serviceObservation = $null
+  }
   try {
     $admission = "restart $swapMode $startAdmitUntil $ownedUntil ${carriedIncumbent} $stopRequestedAt $ParentPid"
-    $restart = Invoke-Worker $admission $startAdmitUntil $startUntil
-    if ($null -ne $restart.serviceObservation) { $observation = $restart.serviceObservation }
+    Invoke-Worker $admission $startAdmitUntil $workerExitUntil $restart
   } catch {}
-  $startError = $null
-  if ($observation.status -ceq 'not-ready' -or $observation.status -ceq 'not-observed') {
-    $startError = ${psString(WINDOWS_RESTORE_UNCONFIRMED)}
-    [Console]::Error.WriteLine($startError)
-  }
-  $receiptStatus = 'start-only'
-  $swapError = $null
-  if ($restart.swapStatus -ceq 'swapped' -or $restart.swapStatus -ceq 'manifest-update-failed') {
-    $receiptStatus = 'swapped'
-    if ($restart.swapStatus -ceq 'manifest-update-failed') {
-      $swapError = 'The CLI upgrade could not finish.'
-    }
-  } elseif ($restart.swapStatus -ceq 'swap-failed') {
-    $receiptStatus = 'swap-failed'
-    $swapError = 'The CLI upgrade is still pending.'
-  }
-  $payload = @{
-    status = $receiptStatus
-    errorMessage = $swapError
-    serviceStartError = $startError
-    serviceObservation = $observation
+  $payload = Get-WorkerReceipt $restart
+  if ($null -ne $payload.serviceStartError) {
+    [Console]::Error.WriteLine($payload.serviceStartError)
   }
   $receiptLive = $LiveBinary
   $receiptStaged = $StagedBinary
@@ -1392,7 +1418,8 @@ export type PostFinalizeMarkerStatus =
   | "swapped"
   | "swap-failed"
   | "parent-still-alive"
-  | "start-only";
+  | "start-only"
+  | "swap-unknown";
 
 export type WindowsServiceObservation =
   | {
@@ -1427,7 +1454,8 @@ function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
     obj.status !== "swapped" &&
     obj.status !== "swap-failed" &&
     obj.status !== "parent-still-alive" &&
-    obj.status !== "start-only"
+    obj.status !== "start-only" &&
+    obj.status !== "swap-unknown"
   ) {
     return false;
   }
@@ -1756,7 +1784,7 @@ async function reconcileFinalizeReceipt(
   markerPath: string,
   parsed: PostFinalizeMarker,
 ): Promise<ReconcileOutcome> {
-  if (parsed.status === "start-only") {
+  if (parsed.status === "start-only" || parsed.status === "swap-unknown") {
     await safeUnlink(markerPath);
     return { status: "no-marker" };
   }

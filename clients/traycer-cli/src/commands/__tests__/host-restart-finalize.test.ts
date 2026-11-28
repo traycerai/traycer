@@ -12,7 +12,7 @@ import { createServer, type Server } from "node:http";
 import type { PathLike } from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { Readable } from "node:stream";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 import { formatWindowsProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
@@ -54,6 +54,8 @@ const windowsHandoff = vi.hoisted(() => ({
   waitingForDemand: false,
   evidenceUnreadable: false,
   gonePids: [] as number[],
+  transientSuccessorPidFile: null as string | null,
+  recoveryVetoes: 0,
   delayAtRecoveryEdge: false,
   monotonicOffsetMs: 0,
 }));
@@ -116,8 +118,29 @@ vi.mock("../../host/update-mutation", async (importOriginal) => {
     ) => {
       if (windowsHandoff.delayAtRecoveryEdge)
         windowsHandoff.monotonicOffsetMs = 11_000;
-      if (args[3].canRunWindowsRecovery?.() === false)
-        throw new Error("The fixture recovery edge refused to run");
+      const pidFile = windowsHandoff.transientSuccessorPidFile;
+      if (pidFile !== null) {
+        windowsHandoff.transientSuccessorPidFile = null;
+        mkdirSync(dirname(pidFile), { recursive: true });
+        writeFileSync(
+          pidFile,
+          JSON.stringify({
+            pid: process.pid,
+            hostId: "transient-successor",
+            version: "1.4.0",
+            websocketUrl: "ws://127.0.0.1:1/rpc",
+            startedAt: "2026-05-01T00:00:00Z",
+          }),
+        );
+      }
+      try {
+        if (args[3].canRunWindowsRecovery?.() === false) {
+          windowsHandoff.recoveryVetoes += 1;
+          throw new Error("The fixture recovery edge refused to run");
+        }
+      } finally {
+        if (pidFile !== null) rmSync(pidFile);
+      }
       windowsHandoff.serviceStartCalls += 1;
       windowsHandoff.hostRunning = true;
       windowsHandoff.serviceCalls.push("start");
@@ -295,6 +318,8 @@ beforeEach(async () => {
   windowsHandoff.waitingForDemand = false;
   windowsHandoff.evidenceUnreadable = false;
   windowsHandoff.gonePids = [];
+  windowsHandoff.transientSuccessorPidFile = null;
+  windowsHandoff.recoveryVetoes = 0;
   windowsHandoff.delayAtRecoveryEdge = false;
   windowsHandoff.monotonicOffsetMs = 0;
   signingKey = createFeedSigningKey();
@@ -1097,6 +1122,85 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         expect([...new Set(statuses)]).toEqual(answers);
       } finally {
         Object.defineProperty(process, "stdin", originalStdin);
+      }
+    },
+  );
+
+  it.each(["swapped", "swap-failed"] as const)(
+    "retries a vetoed Start without repeating the %s swap",
+    async (swapStatus) => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const { buildCliFinalizeUpgradeCommand } =
+        await import("../cli-finalize-upgrade");
+      const { hostPidMetadataPath } = await import("../../store/paths");
+      const { serviceLabelFor } = await import("../../service/label");
+      const { writeStopIntent } = await import("../../host/stop-intent");
+      const intent = await writeStopIntent("production", "restart");
+      if (intent === null) throw new Error("Missing restart intent");
+      const liveBinaryPath = join(workHome, "live.exe");
+      const stagedBinaryPath = join(workHome, "pending.exe");
+      const liveBytes = peImage(Buffer.from("installed CLI"));
+      const stagedBytes = peImage(Buffer.from("staged CLI"));
+      writeFileSync(liveBinaryPath, liveBytes);
+      writeFileSync(stagedBinaryPath, stagedBytes);
+      const digest = createHash("sha256").update(stagedBytes).digest("hex");
+      writeManifest({ liveBinaryPath, stagedBinaryPath, version: "1.5.1" });
+      writeFileSync(
+        `${stagedBinaryPath}.release-evidence.json`,
+        await signedCliEvidence("1.5.1", digest),
+      );
+      if (swapStatus === "swap-failed")
+        fsMocks.failBinaryRenameTarget = liveBinaryPath;
+      windowsHandoff.waitingForDemand = true;
+      windowsHandoff.transientSuccessorPidFile =
+        hostPidMetadataPath("production");
+      await useReadinessServer(
+        createServer((_request, response) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end('{"busy":false}');
+        }),
+      );
+      const frame = Buffer.from(
+        JSON.stringify({ supervisor: null, runtime: null }),
+      ).toString("base64url");
+      const now = Math.floor(uptime() * 1000);
+      const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
+      if (stdin === undefined) throw new Error("The stdin property is missing");
+      Object.defineProperty(process, "stdin", {
+        value: Readable.from([
+          `restart swap ${now + 90_000} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
+        ]),
+      });
+      try {
+        const context = finalizeContext();
+        const outcome = await withBootTaskDefinition(
+          serviceLabelFor("production"),
+          () =>
+            buildCliFinalizeUpgradeCommand({
+              legacyDetached: true,
+              expectedStagedPath: stagedBinaryPath,
+              expectedStagedSha256: digest,
+              windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+            })(context),
+          ["logon"],
+          null,
+        );
+        expect(windowsHandoff.recoveryVetoes).toBe(1);
+        expect(windowsHandoff.serviceStartCalls).toBe(1);
+        expect(context.progress).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            stage: `windows-finalize-swap-${swapStatus}`,
+          }),
+        );
+        expect(outcome.data).toMatchObject({
+          swapStatus,
+          serviceObservation: { status: "endpoint-ready" },
+        });
+        expect(readFileSync(liveBinaryPath)).toEqual(
+          swapStatus === "swapped" ? stagedBytes : liveBytes,
+        );
+      } finally {
+        Object.defineProperty(process, "stdin", stdin);
       }
     },
   );

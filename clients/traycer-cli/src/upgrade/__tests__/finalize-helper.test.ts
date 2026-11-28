@@ -8,8 +8,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 
@@ -314,7 +315,7 @@ describe("scheduleFinalizationHelper", () => {
       "$launch.AsyncWaitHandle.WaitOne((Read-Remaining $LaunchUntil))",
     );
     expect(body).toContain("$child.StandardInput.WriteLine($Mode)");
-    expect(body).toContain("$child.WaitForExit((Read-Remaining $ExitUntil))");
+    expect(body).toContain("Read-WorkerOutcome $child $ExitUntil $Outcome");
     expect(body).not.toContain("$task.Run($null)");
     expect(body).not.toContain("Test-Path -LiteralPath $MarkerPath");
     expect(body).toContain(
@@ -327,6 +328,104 @@ describe("scheduleFinalizationHelper", () => {
     expect(body).not.toContain("Move-Item -Force -LiteralPath $StagedBinary");
     expect(body).not.toContain("Start-Service");
   });
+
+  const testPowerShell =
+    process.platform === "win32"
+      ? "powershell.exe"
+      : process.env.PATH?.split(delimiter)
+          .map((dir) => join(dir, "pwsh"))
+          .find((path) => existsSync(path));
+
+  it.skipIf(testPowerShell === undefined).each([
+    ["hang-after-swap", "swapped", "not-observed"],
+    ["exit-before-swap", "swap-unknown", "not-observed"],
+    ["readiness-timeout", "swapped", "not-ready"],
+  ] as const)(
+    "records a truthful receipt when the worker hits %s",
+    async (mode, status, observation) => {
+      if (testPowerShell === undefined)
+        throw new Error("PowerShell is unavailable");
+      const harness = makeHarness({
+        sentinel: "4321",
+        exited: Promise.resolve(LAUNCHER_OK),
+      });
+      const { scheduleFinalizationHelper } = await import("../finalize-helper");
+      const result = await scheduleFinalizationHelper({
+        ...BASE_OPTIONS,
+        platform: "win32",
+        spawnImpl: harness.spawnImpl,
+        writeImpl: harness.writeImpl,
+        armWait: fakeArmWait(10_000).deps,
+      });
+      expect(result.status).toBe("armed");
+      const body = harness.writeCalls[0]?.body ?? "";
+      const functions =
+        /function Read-WorkerOutcome\([\s\S]+?(?=function Invoke-Worker\()/u.exec(
+          body,
+        )?.[0];
+      const initial = /^  \$restart = @\{[\s\S]+?^  \}$/mu.exec(body)?.[0];
+      const exitDeadline = /^  \$workerExitUntil = .+$/mu.exec(body)?.[0];
+      if (
+        functions === undefined ||
+        initial === undefined ||
+        exitDeadline === undefined
+      )
+        throw new Error("The coordinator's worker protocol was not rendered");
+      const fixture = join(workHome, "worker.cjs");
+      writeFileSync(
+        fixture,
+        [
+          "const { PROOF_MODE, PROOF_START_UNTIL } = process.env;",
+          'if (PROOF_MODE === "exit-before-swap") process.exit(3);',
+          'console.log(JSON.stringify({ type: "progress", stage: "windows-finalize-swap-swapped" }));',
+          'if (PROOF_MODE === "hang-after-swap") setInterval(() => {}, 10_000);',
+          'else setTimeout(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" } } })),',
+          "  Math.max(0, Number(PROOF_START_UNTIL) - Date.now() + 50));",
+        ].join("\n"),
+      );
+      const command = [
+        "$ErrorActionPreference = 'Stop'",
+        "function Read-Remaining([long]$Until) { [int][Math]::Max(0, $Until - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }",
+        functions,
+        "$swapMode = 'swap'",
+        initial,
+        "$startUntil = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 1500",
+        exitDeadline,
+        `$scriptPath = ${powershellSingleQuoted(fixture)}`,
+        `$info = [Diagnostics.ProcessStartInfo]::new(${powershellSingleQuoted(process.execPath)}, ('"' + $scriptPath + '"'))`,
+        "$info.UseShellExecute = $false",
+        "$info.RedirectStandardOutput = $true",
+        "$info.CreateNoWindow = $true",
+        `$info.EnvironmentVariables['PROOF_MODE'] = ${powershellSingleQuoted(mode)}`,
+        "$info.EnvironmentVariables['PROOF_START_UNTIL'] = [string]$startUntil",
+        "$child = [Diagnostics.Process]::Start($info)",
+        "try {",
+        `  $until = ${mode === "readiness-timeout" ? "$workerExitUntil" : "$startUntil"}`,
+        "  Read-WorkerOutcome $child $until $restart",
+        "  Get-WorkerReceipt $restart | ConvertTo-Json -Compress",
+        "} finally {",
+        "  if (-not $child.HasExited) { $child.Kill(); $null = $child.WaitForExit(3000) }",
+        "  $child.Dispose()",
+        "}",
+      ].join("\n");
+      const proof = spawnSync(
+        testPowerShell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-EncodedCommand",
+          Buffer.from(command, "utf16le").toString("base64"),
+        ],
+        { encoding: "utf8", timeout: 15_000, windowsHide: true },
+      );
+      expect(proof.status, proof.stderr).toBe(0);
+      expect(JSON.parse(proof.stdout)).toMatchObject({
+        status,
+        serviceObservation: { status: observation },
+      });
+    },
+    20_000,
+  );
 
   it("refuses to arm with a staged digest and no current Windows runner", async () => {
     const harness = makeHarness({
