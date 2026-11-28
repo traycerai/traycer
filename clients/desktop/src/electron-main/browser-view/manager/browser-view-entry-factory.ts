@@ -11,7 +11,10 @@ import { log } from "../../app/logger";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
-import type { BrowserViewAgentFocus } from "./browser-view-agent-focus";
+import {
+  type BrowserViewAgentFocus,
+  READY_TO_COMMIT_EVENT,
+} from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import type { BrowserViewChords } from "./browser-view-chords";
 import type {
@@ -124,14 +127,42 @@ export class BrowserViewEntryFactory {
         "before-input-event": (event: Event, input: Input): void => {
           this.handleBeforeInputEvent(entry, event, input);
         },
-        "before-mouse-event": (_event: Event, mouse: MouseInputEvent): void => {
-          this.agentFocus.handleGuestMouse(entry, mouse);
+        "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
+          if (this.agentFocus.handleGuestMouse(entry, mouse)) {
+            event.preventDefault();
+          }
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
         },
         "did-navigate": (_event: Event, url: string): void => {
           this.handleCommittedNavigation(entry, url);
+        },
+        "did-frame-navigate": (
+          _event: Event,
+          _url: string,
+          _httpResponseCode: number,
+          _httpStatusText: string,
+          _isMainFrame: boolean,
+          processId: number,
+          routingId: number,
+        ): void => {
+          this.agentFocus.frameCommitted(entry, { processId, routingId });
+        },
+        "did-stop-loading": (): void => {
+          this.agentFocus.loadingStopped(entry);
+        },
+        [READY_TO_COMMIT_EVENT]: (
+          _event: Event,
+          _url: string,
+          isSameDocument: boolean,
+          _isMainFrame: boolean,
+          processId: number,
+          routingId: number,
+        ): void => {
+          if (!isSameDocument) {
+            this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
+          }
         },
         // The page-initiated half of the guest scheme gate (browser security
         // review, root cause C). `navigate` in the manager covers what this
@@ -148,14 +179,18 @@ export class BrowserViewEntryFactory {
         ): void => {
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
         },
-        // Deliberately NOT `did-fail-load` - see `handleFailedLoad`.
+        // Deliberately NOT `did-fail-load` - see `handleFailedLoad`. Electron
+        // reports this only for an error page that committed.
         "did-fail-provisional-load": (
           _event: Event,
           errorCode: number,
           errorDescription: string,
           validatedUrl: string,
           isMainFrame: boolean,
+          processId: number,
+          routingId: number,
         ): void => {
+          this.agentFocus.frameCommitted(entry, { processId, routingId });
           this.handleFailedLoad(
             entry,
             errorCode,

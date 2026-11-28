@@ -11,14 +11,23 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { describeLogError, log } from "../../app/logger";
+import {
+  holdPageDebugger,
+  type PageDebuggerHold,
+} from "../../app/page-debugger-holds";
 import type {
   BrowserDebugLease,
   BrowserDebugSession,
 } from "../debug/browser-debug-session";
-import type { BrowserViewDebugger } from "../browser-view-port";
+import type {
+  BrowserViewDebugger,
+  BrowserViewFocusedFrame,
+  BrowserViewFrame,
+} from "../browser-view-port";
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
+import { heldKeyEvents } from "./held-key-events";
 
 /** The curated commands that inject input, and so can move keyboard focus. */
 export type BrowserCdpInputCommand = Extract<
@@ -41,10 +50,18 @@ export function isBrowserCdpInputCommand(
   );
 }
 
+/**
+ * Electron's own event, missing from its typings but exercised by Electron's
+ * own tests, emitted with `did-start-navigation`'s arguments when a navigation
+ * is ready to commit, just before Chromium sends the commit to the renderer.
+ * Its frame is the host the new document commits in.
+ */
+export const READY_TO_COMMIT_EVENT = "-ready-to-commit-navigation";
+
 export interface BrowserViewFocusHostWebContents {
   readonly debugger: BrowserViewDebugger;
   /** The frame holding the window's keyboard focus, in this page or a tile. */
-  readonly focusedFrame: object | null;
+  readonly focusedFrame: BrowserViewFocusedFrame | null;
   isDestroyed(): boolean;
   on: NodeJS.EventEmitter["on"];
   off: NodeJS.EventEmitter["off"];
@@ -73,11 +90,96 @@ interface BrowserViewAgentFocusOptions {
 /** Where the person's keyboard focus belongs in one window. */
 type FocusOwner = BrowserViewEntry | "app";
 
+/** A page whose navigations the guard follows: a tile, or a window's own page. */
+type NavigatingPage = BrowserViewEntry | BrowserViewFocusHostWebContents;
+
+/** A press moves focus where Chromium delivers it; a key goes where focus is. */
+type InputKind = "press" | "key" | "pointer";
+
+/** What one of the guard's own presses does when Chromium delivers it. */
+interface OwnPressHandlers {
+  /** Before Chromium moves focus for it: true lets it move, false drops it. */
+  readonly delivered: () => boolean;
+  /** After the move it was let through for, in the same task. */
+  readonly moved: () => void;
+  /** Once, when it is answered or its page is gone; `moved` says whether it moved focus. */
+  readonly settled: (moved: boolean) => void;
+}
+
+interface OwnPress {
+  readonly target: FocusOwner;
+  /** The page it was sent to: Chromium delivers it to that page's own widget. */
+  readonly contents: object;
+  readonly handlers: OwnPressHandlers;
+  state: "pending" | "moved" | "settled";
+}
+
+/** A hand-back's two answers, as `WindowFocus.handedBack` and `appHandedBack` read them. */
+interface HandBack {
+  readonly app: Promise<void>;
+  readonly all: Promise<void>;
+}
+
+const SETTLED: HandBack = { app: Promise.resolve(), all: Promise.resolve() };
+
+/** A take-back the app page was asked for (`BrowserViewAgentFocus.reclaim`). */
+interface Reclaim {
+  readonly reclaimId: string;
+  /**
+   * The page said it is moving focus for it (`reclaimStarting`): focus on the
+   * app page is the take-back's from then on. Before, the person's or app
+   * code's.
+   */
+  takingBack: boolean;
+  /**
+   * The hand-backs waiting on it, while focus still has to be taken back:
+   * none once focus has reached the owner some other way.
+   */
+  need: ReclaimNeed | null;
+}
+
+interface ReclaimNeed {
+  /** The tab the last hand-back to join it came from. */
+  from: BrowserViewEntry | null;
+  readonly handBack: HandBack;
+  /** Settles `handBack` with what follows; only the first call counts. */
+  readonly settle: (next: HandBack) => void;
+}
+
+/** A key of the person's, held while focus is on its way to the page it was typed for. */
+interface HeldKey {
+  readonly input: Input;
+  /** The owner when it arrived: it is sent there, or not at all. */
+  readonly owner: FocusOwner;
+  /**
+   * The owner's frame it was typed for (`frameKey`), as `ownerFrame` last
+   * read it there: it is sent only while focus is back in that frame, on
+   * that document, with its renderer live. Null once a new document is about
+   * to commit in that frame, or when focus was never read there: a key no
+   * reading ties to a document goes nowhere.
+   */
+  frame: string | null;
+}
+
+/** The frame holding focus in the owner's page, the last time Chromium read focus there. */
+interface OwnerFrame {
+  readonly owner: FocusOwner;
+  readonly frame: string;
+}
+
 interface WindowFocus {
   readonly windowId: string;
   readonly window: BrowserViewFocusWindow;
   readonly app: BrowserViewFocusHostWebContents;
   owner: FocusOwner;
+  /**
+   * Read wherever Chromium reads focus at the owner: before each agent input,
+   * after each press of the person's, for each key they type there, and when
+   * focus lands back. The keys held for the owner are bound to it. Null from
+   * when a new document is about to commit in its frame, or its renderer is
+   * gone, until the next read.
+   */
+  ownerFrame: OwnerFrame | null;
   /** The tile the person last pressed into: focus there is theirs. */
   personTook: BrowserViewEntry | null;
   /**
@@ -90,12 +192,11 @@ interface WindowFocus {
    */
   parkedIn: BrowserViewEntry | null;
   /**
-   * The host page's debugger is attached only while this window has agent
-   * input to guard: a held attachment would refuse the renderer heap
-   * measurement, which will not share one. False while the guard uses an
-   * attachment someone else made.
+   * The guard's hold on the host page's debugger, only while this window has
+   * agent input to guard. Shared with the renderer heap measurement, so
+   * neither refuses nor detaches under the other.
    */
-  hostAttachedByGuard: boolean;
+  hostHold: PageDebuggerHold | null;
   /** Agent inputs from their preparation to their end; the guard stays attached while any is. */
   inputs: number;
   /**
@@ -119,8 +220,56 @@ interface WindowFocus {
   pageEnded: PromiseWithResolvers<void>;
   appEmulated: boolean;
   readonly pendingBegins: Map<string, PendingBegin>;
-  /** Hand-backs the app page was asked to make itself, until it answers. */
-  readonly reclaims: Map<string, () => void>;
+  /**
+   * The take-back the app page was asked for and has not answered: one at a
+   * time. A hand-back that reads no focused frame meanwhile joins it rather
+   * than asking again, and the guard stays attached. Once the page says it is
+   * moving focus onto itself for it, focus on the app page is the take-back's
+   * until the answer: nothing main sends moves focus off it, and keys that
+   * reach it are held for the owner.
+   */
+  reclaim: Reclaim | null;
+  /**
+   * Focus a take-back put on the app page is on its way on to the owner tile.
+   * App page focus is then the guard's, not the person's or app code's, as it
+   * is while a take-back is unanswered.
+   */
+  handingOn: boolean;
+  /**
+   * The take-back whose focus on the app page the guard is moving on, from
+   * its answer until focus reaches the owner, the person decides, or it can
+   * go no further. Set whenever `handingOn` is. Other focus on the app page
+   * is the person's or app code's.
+   */
+  takenBack: string | null;
+  /**
+   * The guard's own presses sent in this window and not delivered yet, oldest
+   * first. Chromium finds the target of every mouse event in a window in one
+   * queue, in the order they were sent, and moves focus for a press in the
+   * task it delivers it in. A lookup in flight holds every one behind it.
+   */
+  readonly ownPresses: OwnPress[];
+  /** The own press let through where it landed, until its move is seen. */
+  moving: OwnPress | null;
+  /**
+   * The agent tab whose press lies between the guard's marker, delivered,
+   * and its hand-back, not yet: a press there is that agent's. Sent in one
+   * task, the three are delivered in order with nothing between them, so
+   * any other press is the person's.
+   */
+  agentPressIn: BrowserViewEntry | null;
+  /** Hand-backs sent and not yet delivered. */
+  handBacksQueued: number;
+  /**
+   * The person's keys, oldest first, typed while focus waited outside the
+   * owner's page for a hand-back, and any typed after them until it lands.
+   * Each goes on, in order, once focus is at the owner it was typed for, and
+   * nowhere else: one for a page the person or app code has since left is
+   * dropped, and so is one whose frame has since left its document.
+   */
+  readonly heldKeys: HeldKey[];
+  /** A held key's hand-back is to be sent once its own event is over. */
+  handBackDue: boolean;
   readonly removeListeners: () => void;
 }
 
@@ -144,27 +293,13 @@ interface TabFocus {
   inFlight: number;
   /** Agent presses on this tab until CDP answers them. */
   pressesInFlight: number;
-  /** Set only while an agent input is being dispatched, which is synchronous. */
-  injecting: "press" | "input" | null;
-  pressSeen: boolean;
-  /**
-   * Agent presses dispatched without reaching `before-mouse-event` yet. One
-   * aimed at a cross-site frame is routed after the dispatch call returns and
-   * before CDP answers it, which waits for the target page's ack: a press not
-   * seen by then never arrives, so the last answered press clears them.
-   */
-  pressTokens: number;
-  lastPressByAgent: boolean;
-  /**
-   * Agent presses that moved no focus during their dispatch, oldest first,
-   * each with what closes its bracket. Chromium may still deliver one (the
-   * first press into a page after it loads, or one into a cross-site frame),
-   * and nothing in main reports that: the window's page does when focus
-   * leaves it (`tileTookFocus`), and each press's answer bounds the rest.
-   */
-  unsettled: Array<() => void>;
-  /** The debugger attachment the tab's emulation and focused frame were set on. */
+  /** The debugger attachment the tab's emulation was set on. */
   preparedAttachment: number | null;
+  /** The isolated world the guard reads and sets the tab's focused frame in. */
+  focusWorld: {
+    readonly attachment: number;
+    readonly contextId: number;
+  } | null;
   /** Held while this tile, driven by no agent, is the owner a hand-back targets. */
   ownerLease: BrowserDebugLease | null;
   ownerEmulated: boolean;
@@ -181,11 +316,27 @@ const PRESS: readonly ButtonlessMouseEvent[] = [
 /** Moves no focus: Chromium does that only for a press, a touch or a tap. */
 const RELEASE: readonly ButtonlessMouseEvent[] = ["mouseReleased"];
 /**
+ * Chromium's mark on input a debugger sent. Electron passes it on keys
+ * (`_modifiers`), not on mouse events.
+ */
+const FROM_DEBUGGER = 1 << 23;
+/**
  * A page that runs the guard answers a `begin` at once, so this bounds only a
  * page whose main thread is stalled; its input is abandoned.
  */
 const BEGIN_ACK_DEADLINE_MS = 10_000;
 const FOCUS_WORLD_NAME = "traycer-agent-focus";
+/**
+ * Gives the tab's frame tree a focused frame when it has none (a new
+ * document, or a focused iframe removed), and leaves one alone. A move into
+ * a tab with none leaves Chromium reading no focused frame anywhere, so no
+ * press can move focus out again. A tab's own frame focus never takes the
+ * window's focus.
+ */
+const ENSURE_FOCUSED_FRAME = `(() => {
+  const active = document.activeElement;
+  if (active === null || active === document.body || active === document.documentElement) window.focus();
+})()`;
 
 /**
  * Keeps an agent's input in a browser tile from taking the person's keyboard
@@ -201,9 +352,10 @@ const FOCUS_WORLD_NAME = "traycer-agent-focus";
  * Focus emulation keeps the owner's page, and every agent tab, reading as
  * focused while page focus passes through them.
  *
- * A press is the person's when it is not one of these: the guard's own, an
- * agent press being dispatched (`injecting`), or one routed after its dispatch
- * returned while its command is in flight (`pressTokens`).
+ * A press with no button is always the guard's: the person's has one. A press
+ * with one is the agent's when Chromium delivers it between the guard's
+ * marker and its hand-back, sent in the same task as it, and the person's
+ * otherwise.
  */
 export class BrowserViewAgentFocus {
   private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
@@ -220,8 +372,19 @@ export class BrowserViewAgentFocus {
    * meanwhile. A window not listed runs no guard, and is not waited on.
    */
   private readonly guards = new Map<string, "running" | "replaced">();
-  /** True while one of the guard's own buttonless presses is dispatched. */
-  private ownPress = false;
+  /**
+   * The frames of each page a new document is about to commit in, not seen
+   * committed yet: no reading of one binds a key until then. Chromium names
+   * the frame host the document commits in, so a frame that keeps its host
+   * for the new document is here before that document can take a key, and
+   * one whose navigation never commits (a 204, a download, a stop) never is.
+   * Followed from a tile's creation and from its window's page saying it runs
+   * the guard, whether or not an agent has acted in that window yet; until
+   * the commit, or until the page stops loading for one that fails before it.
+   */
+  private readonly committing = new WeakMap<NavigatingPage, Set<string>>();
+  /** Takes each window page's navigation listeners off it, by window. */
+  private readonly appNavigation = new Map<string, () => void>();
 
   constructor(options: BrowserViewAgentFocusOptions) {
     this.entries = options.entries;
@@ -237,6 +400,12 @@ export class BrowserViewAgentFocus {
     target: BrowserCdpTarget,
     command: BrowserCdpInputCommand,
   ): Promise<BrowserCdpResult> {
+    // Blink drops a press with no button before any page sees it, so its only
+    // effect would be Chromium's focus move; and Chromium then delivers no
+    // buttonless press but the guard's own.
+    if (isButtonlessPress(command)) {
+      return { kind: "cdpDispatchMouseEvent", ok: true };
+    }
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
       // A window whose page runs the guard never gets an unguarded input.
@@ -271,12 +440,7 @@ export class BrowserViewAgentFocus {
     // Preparation waits: the tab or its window may have closed meanwhile.
     if (!this.isLive(window, entry)) return notSent(command);
     const tab = this.tabFor(entry);
-    const kind =
-      command.kind !== "cdpDispatchMouseEvent"
-        ? "key"
-        : command.type === "mousePressed"
-          ? "press"
-          : "pointer";
+    const kind = inputKind(command);
     // Resolved once the input has moved focus wherever it will, and moved it back.
     const moved = Promise.withResolvers<void>();
     let closed = Promise.resolve();
@@ -300,16 +464,22 @@ export class BrowserViewAgentFocus {
             this.signal(window, { kind: "end", bracketId });
           });
         if (!opened) throw new Error(NOT_SENT_MESSAGE);
-        return this.inject(window, entry, tab, kind, moved.resolve, send);
+        return this.inject(window, entry, kind, moved.resolve, send);
       });
     } finally {
       if (kind === "press") {
         tab.pressesInFlight -= 1;
-        if (tab.pressesInFlight === 0) tab.pressTokens = 0;
-        const at = tab.unsettled.indexOf(moved.resolve);
-        if (at !== -1) tab.unsettled.splice(at, 1);
-        if (this.isActive(window) && this.mayHoldStray(window, entry)) {
-          this.handBack(window);
+        // Answered after its hand-back is delivered; one lost with its page
+        // leaves no press there the agent's.
+        if (tab.pressesInFlight === 0 && window.agentPressIn === entry) {
+          window.agentPressIn = null;
+        }
+        if (
+          this.isActive(window) &&
+          window.handBacksQueued === 0 &&
+          this.mayHoldStray(window, entry)
+        ) {
+          this.handBack(window, entry, null, null);
         }
       }
       if (this.isStolen(window, entry)) window.parkedIn = entry;
@@ -324,6 +494,7 @@ export class BrowserViewAgentFocus {
     switch (report.kind) {
       case "guardStarted":
         this.guards.set(windowId, "running");
+        this.followAppNavigation(windowId);
         return;
       case "guardStopped":
         this.guards.delete(windowId);
@@ -345,18 +516,28 @@ export class BrowserViewAgentFocus {
           this.handleTileTookFocus(window, report.registrationId);
         }
         return;
+      case "reclaimStarting":
+        if (window?.reclaim?.reclaimId === report.reclaimId) {
+          window.reclaim.takingBack = true;
+        }
+        return;
       case "reclaimed":
-        window?.reclaims.get(report.reclaimId)?.();
-        window?.reclaims.delete(report.reclaimId);
+        if (window !== undefined) {
+          this.answerReclaim(window, report.reclaimId, report.appFocused);
+        }
+        return;
+      case "appFocused":
+        if (window !== undefined) {
+          this.handleAppFocused(window, report.reclaimId);
+        }
         return;
     }
   }
 
   /**
-   * The window's page saw focus leave it for a tile inside a bracket. Acted
-   * on only once Chromium reads focus in that tab, or nowhere: a word about a
-   * press already handed back finds it elsewhere, and leaves a later one
-   * waiting.
+   * The window's page saw focus leave it for the tile of an agent input in
+   * flight. That input's hand-back lands in the task of the move; focus still
+   * there is one it could not take back, and it goes back now.
    */
   private handleTileTookFocus(
     window: WindowFocus,
@@ -367,41 +548,38 @@ export class BrowserViewAgentFocus {
     );
     if (entry === undefined) return;
     const tab = this.tabs.get(entry);
-    if (tab === undefined || tab.unsettled.length === 0) return;
-    if (!this.mayHold(window, entry)) return;
-    if (window.owner !== entry) this.handBackOrPark(window, entry);
-    tab.unsettled.shift()?.();
+    if (tab === undefined || tab.inFlight === 0) return;
+    if (window.handBacksQueued > 0 || !this.mayHoldStray(window, entry)) return;
+    this.handBackOrPark(window, entry, null, noop);
   }
 
-  /** `before-mouse-event` of a guest: classifies a press before focus moves. */
-  handleGuestMouse(entry: BrowserViewEntry, mouse: MouseInputEvent): void {
-    if (mouse.type !== "mouseDown" || this.ownPress) return;
+  /**
+   * `before-mouse-event` of a guest, before Chromium moves focus for a press.
+   * True drops the press, which is only ever one of the guard's own.
+   */
+  handleGuestMouse(entry: BrowserViewEntry, mouse: MouseInputEvent): boolean {
+    if (mouse.type !== "mouseDown") return false;
     const window = this.windows.get(entry.identity.lifecycleWindowId);
-    if (window === undefined) return;
-    const tab = this.tabs.get(entry);
-    if (tab !== undefined) {
-      if (tab.injecting !== null) {
-        tab.pressSeen = true;
-        tab.lastPressByAgent = true;
-        return;
-      }
-      if (tab.pressTokens > 0) {
-        tab.pressTokens -= 1;
-        tab.lastPressByAgent = true;
-        return;
-      }
-      tab.lastPressByAgent = false;
+    if (window === undefined) return false;
+    if (isButtonless(mouse)) {
+      return this.deliverOwnPress(window, entry.webContents);
     }
+    if (window.agentPressIn === entry) return false;
     window.owner = entry;
     window.personTook = entry;
     window.parkedIn = null;
-    // An agent input in flight may still take focus from here, and a hand-back
-    // needs this tile's debugger, which taking the lease attaches at once.
+    window.handingOn = false;
+    window.takenBack = null;
+    // An agent input in flight may still take focus from here, as may the app
+    // page for a take-back it has not answered; a hand-back needs this tile's
+    // debugger, which taking the lease attaches at once, and the emulation
+    // set on it hides the move.
     const held =
-      window.inputs > 0 && !isAgentTab(entry)
+      (window.inputs > 0 || window.reclaim !== null) && !isAgentTab(entry)
         ? this.holdOwner(entry)
         : Promise.resolve();
     // Sent ahead of the move it explains, on the channel the move uses.
+    const tab = this.tabs.get(entry);
     if (tab !== undefined && tab.inFlight > 0) {
       this.signal(window, {
         kind: "personPress",
@@ -409,48 +587,86 @@ export class BrowserViewAgentFocus {
       });
     }
     this.syncThenReleaseIfIdle(window, held);
+    return false;
   }
 
   /**
-   * `input-event` of a guest: an agent press that has moved focus by then
-   * goes back at once. One into a cross-site frame may not have yet. One
-   * still being dispatched is `inject`'s, which reads the move in this task.
+   * `input-event` of a guest: the move one of the guard's own presses made is
+   * done, or the person's press has moved focus to their tile.
    */
   handleGuestInput(entry: BrowserViewEntry, input: InputEvent): void {
-    if (input.type !== "mouseDown" || this.ownPress) return;
-    const tab = this.tabs.get(entry);
-    if (tab?.lastPressByAgent !== true || tab.injecting !== null) return;
+    if (input.type !== "mouseDown") return;
     const window = this.windows.get(entry.identity.lifecycleWindowId);
-    if (window === undefined || !this.isActive(window)) return;
-    if (this.mayHoldStray(window, entry)) this.handBack(window);
+    if (window === undefined) return;
+    if (isButtonless(input)) {
+      this.ownPressMoved(window, entry.webContents);
+      return;
+    }
+    if (window.owner !== entry) return;
+    this.noteOwnerFrame(window);
+    this.landedByPerson(window, entry);
   }
 
   /**
-   * `before-input-event` of a guest. A key the person typed while an agent's
-   * press, or a hand-back that could not land, left focus in this tab goes to
-   * the owner instead, or nowhere while the owner cannot be reached; true
-   * when the key was taken.
+   * `before-input-event` of a guest. A key of the person's that reached an
+   * agent's tab holding focus they did not give it goes to the owner instead,
+   * once focus is back there; so do the keys they type after it until then,
+   * the owner's own included. True when the key was taken.
    */
   redirectStrayKey(entry: BrowserViewEntry, input: Input): boolean {
     if (input.type !== "keyDown" && input.type !== "keyUp") return false;
-    const tab = this.tabs.get(entry);
-    if (tab === undefined || tab.injecting !== null) return false;
+    // An agent's key, or one the guard sent on.
+    if (isFromDebugger(input)) return false;
     const window = this.windows.get(entry.identity.lifecycleWindowId);
-    if (window === undefined || window.personTook === entry) return false;
-    if (tab.pressesInFlight === 0 && window.parkedIn !== entry) return false;
-    if (window.owner === entry) return false;
-    // A detached app page is attached again, as a hand-back would.
-    const reachable = window.owner !== "app" || this.ensureHost(window);
-    const owner = reachable ? this.debuggerFor(window, window.owner) : null;
-    // Meant for the owner, so never for the agent's page: held back.
-    if (owner === null) return true;
-    const parked = window.parkedIn === entry;
-    this.handBack(window);
-    void owner
-      .sendCommand("Input.dispatchKeyEvent", strayKeyParams(input), undefined)
-      .catch(() => undefined);
-    if (parked) this.settleParked(window);
+    if (window === undefined) return false;
+    if (
+      window.heldKeys.length === 0 &&
+      (window.personTook === entry || this.resolveOwner(window) === entry)
+    ) {
+      this.noteOwnerFrame(window);
+      return false;
+    }
+    // Meant for the owner, so never for the agent's page: held back, and
+    // focus handed back once this event is over.
+    this.holdKey(window, input, entry);
     return true;
+  }
+
+  /**
+   * Holds a key of the person's that reached `receivedBy` for the owner it
+   * was typed for, read afresh, behind any held before it. It is bound to the
+   * owner's frame, read now when Chromium reads focus there, else as last read
+   * there; to none when focus was never read there. With no
+   * hand-back on its way, one is sent once the key's own event is over:
+   * Chromium sends the key's character when that returns, to the page focus
+   * is in then, and still in the page that took the key, the character goes
+   * no further. The key is sent on whole, frame checked like any other.
+   */
+  private holdKey(
+    window: WindowFocus,
+    input: Input,
+    receivedBy: FocusOwner,
+  ): void {
+    const owner = this.resolveOwner(window);
+    this.noteOwnerFrame(window);
+    const read = window.ownerFrame;
+    window.heldKeys.push({
+      input,
+      owner,
+      frame: read !== null && read.owner === owner ? read.frame : null,
+    });
+    if (window.handBacksQueued > 0 || window.handBackDue) return;
+    window.handBackDue = true;
+    const from = receivedBy === "app" ? null : receivedBy;
+    setImmediate(() => {
+      window.handBackDue = false;
+      if (this.windows.get(window.windowId) !== window) return;
+      // Sent on, or dropped, since; or a hand-back is on its way.
+      if (window.heldKeys.length === 0 || window.handBacksQueued > 0) return;
+      if (this.handBack(window, from, null, null) === null) {
+        window.heldKeys.length = 0;
+      }
+    });
   }
 
   /** Whether a tile's `focus` came from an agent, so it must not activate its pane. */
@@ -466,18 +682,41 @@ export class BrowserViewAgentFocus {
     );
   }
 
+  /** A frame of a guest is about to commit a new document (`noteReadyToCommit`). */
+  frameReadyToCommit(entry: BrowserViewEntry, frame: BrowserViewFrame): void {
+    const windowId = entry.identity.lifecycleWindowId;
+    this.noteReadyToCommit(windowId, entry, entry, frame);
+  }
+
+  /** A frame of a guest committed a new document, an error page included (`noteCommit`). */
+  frameCommitted(entry: BrowserViewEntry, frame: BrowserViewFrame): void {
+    this.noteCommit(entry.identity.lifecycleWindowId, entry, entry, frame);
+  }
+
+  /** A guest has stopped loading: no navigation of its frames is in flight. */
+  loadingStopped(entry: BrowserViewEntry): void {
+    this.committing.delete(entry);
+  }
+
   forget(entry: BrowserViewEntry): void {
     const tab = this.tabs.get(entry);
     this.tabs.delete(entry);
     tab?.ownerLease?.release();
-    // A closed tab moves no focus.
-    for (const unsettled of tab?.unsettled.splice(0) ?? []) unsettled();
+    this.committing.delete(entry);
     const window = this.windows.get(entry.identity.lifecycleWindowId);
     if (window === undefined) return;
+    // A closed tab's page answers nothing sent to it.
+    this.settleOwnPresses(window, entry.webContents);
+    if (window.agentPressIn === entry) window.agentPressIn = null;
     for (const pending of Array.from(window.pendingBegins.values())) {
       if (pending.entry === entry) pending.finish("abandoned");
     }
-    if (window.owner === entry) window.owner = "app";
+    if (window.owner === entry) {
+      // Focus the guard left on the app page for this tile is the app's now.
+      window.owner = "app";
+      window.handingOn = false;
+      window.takenBack = null;
+    }
     if (window.personTook === entry) window.personTook = null;
     if (window.parkedIn === entry) window.parkedIn = null;
     this.releaseIfIdle(window);
@@ -487,6 +726,7 @@ export class BrowserViewAgentFocus {
     for (const window of Array.from(this.windows.values())) {
       this.disposeWindow(window);
     }
+    for (const remove of Array.from(this.appNavigation.values())) remove();
     for (const tab of this.tabs.values()) tab.ownerLease?.release();
     this.tabs.clear();
   }
@@ -497,18 +737,23 @@ export class BrowserViewAgentFocus {
     session: BrowserDebugSession,
   ): Promise<void> {
     const tab = this.tabFor(entry);
-    const attachment = session.attachment();
-    if (tab.preparedAttachment !== attachment && session.isReady()) {
+    if (session.isReady()) {
+      const attachment = session.attachment();
       try {
         await Promise.all([
-          session.sendCommand(
-            "Emulation.setFocusEmulationEnabled",
-            { enabled: true },
-            undefined,
-          ),
-          giveFocusedFrame(session),
+          tab.preparedAttachment === attachment
+            ? Promise.resolve()
+            : session
+                .sendCommand(
+                  "Emulation.setFocusEmulationEnabled",
+                  { enabled: true },
+                  undefined,
+                )
+                .then(() => {
+                  tab.preparedAttachment = attachment;
+                }),
+          ensureFocusedFrame(tab, session),
         ]);
-        tab.preparedAttachment = attachment;
       } catch (error) {
         // Tried again on the tab's next input.
         log.warn("[browser-view] agent tab focus setup failed", {
@@ -516,11 +761,19 @@ export class BrowserViewAgentFocus {
         });
       }
     }
-    const owner = this.resolveOwner(window);
-    if (owner !== "app" && owner !== entry && !isAgentTab(owner)) {
-      await this.holdOwner(owner);
-    }
+    await this.holdOwnerTile(this.resolveOwner(window), entry);
     await this.syncEmulation(window);
+  }
+
+  /** The owner, when it is a tile other than `entry` that no agent drives, held as `holdOwner` does. */
+  private holdOwnerTile(
+    owner: FocusOwner,
+    entry: BrowserViewEntry,
+  ): Promise<void> {
+    if (owner === "app" || owner === entry || isAgentTab(owner)) {
+      return Promise.resolve();
+    }
+    return this.holdOwner(owner);
   }
 
   /**
@@ -545,8 +798,7 @@ export class BrowserViewAgentFocus {
   private inject(
     window: WindowFocus,
     entry: BrowserViewEntry,
-    tab: TabFocus,
-    kind: "press" | "key" | "pointer",
+    kind: InputKind,
     moved: () => void,
     send: () => Promise<unknown>,
   ): Promise<unknown> {
@@ -555,50 +807,139 @@ export class BrowserViewAgentFocus {
     // Where the person's focus is now, not where it was when this was
     // prepared: a key of theirs may have moved it since.
     const owner = this.resolveOwner(window);
-    if (owner !== "app" && owner !== entry && !isAgentTab(owner)) {
-      void this.holdOwner(owner);
+    this.noteOwnerFrame(window);
+    void this.holdOwnerTile(owner, entry);
+    // Into the owner's own tile: a pointer event moves no focus, and a key
+    // goes straight in while Chromium has focus there. A press still goes
+    // between the marker and the hand-back, so a press of the person's
+    // waiting ahead of it in Chromium's queue stays theirs.
+    if (
+      owner === entry &&
+      (kind === "pointer" ||
+        (kind === "key" && this.focusedTile(window) === entry))
+    ) {
+      const done = send();
+      moved();
+      return done;
     }
     const active = this.isActive(window);
-    tab.injecting = kind === "press" ? "press" : "input";
-    tab.pressSeen = false;
-    let sent = false;
-    let settled = true;
-    try {
-      // A key goes where focus is, and an event injected into a window that is
-      // behind first focuses its page: both start with focus in the tab. Read
-      // from Chromium only: a tab parked as holding focus may have lost it to
-      // app code, and a key sent without moving in lands wherever it went.
-      const moveIn =
-        window.owner !== entry &&
-        (kind === "key" || !active) &&
-        this.focusedTile(window) !== entry;
-      // Not sent where it would land: a key would reach the person's owner.
-      if (moveIn && this.pressWithoutButton(window, entry) === null) {
-        throw new Error(NOT_SENT_MESSAGE);
-      }
+    // A key goes where focus is, and an event injected into a window that is
+    // behind first focuses its page: both start with focus in the tab. Read
+    // from Chromium only: a tab parked as holding focus may have lost it to
+    // app code, and a key sent without moving in lands wherever it went.
+    if ((kind === "key" || !active) && this.focusedTile(window) !== entry) {
+      return this.whileMovedIn(window, entry, () =>
+        this.sendAndHandBack(window, entry, kind, true, moved, send),
+      );
+    }
+    return this.sendAndHandBack(window, entry, kind, false, moved, send);
+  }
+
+  /**
+   * Sends the input and hands focus back. A press goes between two of the
+   * guard's own: a marker before it and the hand-back after it, so Chromium
+   * delivers the three in order with nothing between them, and the hand-back
+   * lands in the task the press moved focus in, whenever that is.
+   */
+  private sendAndHandBack(
+    window: WindowFocus,
+    entry: BrowserViewEntry,
+    kind: InputKind,
+    movedIn: boolean,
+    moved: () => void,
+    send: () => Promise<unknown>,
+  ): Promise<unknown> {
+    if (kind !== "press") {
       const done = send();
-      sent = true;
       // The guard's own press is known to have moved it here, whatever
       // Chromium reads.
-      const tookFocus = moveIn || this.mayHold(window, entry);
-      if (window.owner !== entry && tookFocus)
-        this.handBackOrPark(window, entry);
-      // A press seen to move nothing yet still may: Chromium can deliver it
-      // after this returns.
-      settled = kind !== "press" || tookFocus || window.owner === entry;
+      if (movedIn || this.mayHold(window, entry)) {
+        this.handBackOrPark(window, entry, null, moved);
+      } else {
+        moved();
+      }
       return done;
-    } finally {
-      tab.injecting = null;
-      if (kind === "press" && sent && !tab.pressSeen) tab.pressTokens += 1;
-      if (settled) moved();
-      else tab.unsettled.push(moved);
+    }
+    const marker = this.sendOwnPress(window, "app", {
+      delivered: () => {
+        window.agentPressIn = entry;
+        return false;
+      },
+      moved: noop,
+      settled: noop,
+    });
+    if (marker === null) throw new Error(NOT_SENT_MESSAGE);
+    const done = send();
+    this.handBackOrPark(window, entry, entry, moved);
+    return done;
+  }
+
+  /**
+   * Moves focus into `entry`'s page with the guard's own press and runs
+   * `then` in the same task, while focus is there. Chromium delivers that
+   * press inside the call unless a lookup is in flight; one it holds is
+   * dropped where it lands, and the move is tried again once it is answered.
+   */
+  private async whileMovedIn(
+    window: WindowFocus,
+    entry: BrowserViewEntry,
+    then: () => Promise<unknown>,
+  ): Promise<unknown> {
+    for (;;) {
+      if (!this.isLive(window, entry)) throw new Error(NOT_SENT_MESSAGE);
+      let inCall = true;
+      let deliveredInCall = false;
+      let movedIn = false;
+      const answered = this.sendOwnPress(window, entry, {
+        delivered: () => {
+          deliveredInCall = inCall;
+          return inCall;
+        },
+        moved: () => {
+          movedIn = true;
+        },
+        settled: noop,
+      });
+      inCall = false;
+      // Not sent where it would land: a key would reach the person's owner.
+      if (answered === null) throw new Error(NOT_SENT_MESSAGE);
+      if (movedIn) return then();
+      // Delivered in the call and moving nothing: the page takes no input now.
+      if (deliveredInCall) throw new Error(NOT_SENT_MESSAGE);
+      await answered;
     }
   }
 
-  /** Focus an agent input moved into `entry` goes back, or waits there until it can. */
-  private handBackOrPark(window: WindowFocus, entry: BrowserViewEntry): void {
-    if (this.isActive(window) && this.handBack(window)) return;
+  /**
+   * Focus an agent input moved into `entry` goes back, or waits there until
+   * it can. `closing`: the agent tab whose press this follows, so Chromium
+   * delivers it right after that press.
+   */
+  private handBackOrPark(
+    window: WindowFocus,
+    entry: BrowserViewEntry,
+    closing: BrowserViewEntry | null,
+    decided: () => void,
+  ): void {
+    if (
+      this.isActive(window) &&
+      this.handBack(window, entry, closing, decided) !== null
+    ) {
+      return;
+    }
     window.parkedIn = entry;
+    // Still sent after the press: past it, no press there is the agent's.
+    if (closing !== null) {
+      this.sendOwnPress(window, "app", {
+        delivered: () => {
+          if (window.agentPressIn === closing) window.agentPressIn = null;
+          return false;
+        },
+        moved: noop,
+        settled: noop,
+      });
+    }
+    decided();
   }
 
   private begin(
@@ -687,13 +1028,7 @@ export class BrowserViewAgentFocus {
     if (this.readsNoFocus(window)) return window.owner;
     // Chromium's reading: focus app code moved out of a parked tab is the app's.
     const holder = this.focusedTile(window) ?? "app";
-    const stolen =
-      holder !== "app" &&
-      window.personTook !== holder &&
-      (window.parkedIn === holder ||
-        (isAgentTab(holder) &&
-          (this.tabs.get(holder)?.pressesInFlight ?? 0) > 0));
-    if (!stolen) {
+    if (!this.isStray(window, holder)) {
       window.owner = holder;
       window.parkedIn = null;
       // Focus seen elsewhere, moved there by the person's keyboard or app
@@ -703,41 +1038,387 @@ export class BrowserViewAgentFocus {
     return window.owner;
   }
 
+  /**
+   * Focus at `holder` is not where the person or app code put it, as far as
+   * main can tell yet: an agent's input or the guard did. App page focus is
+   * the guard's once the page says it is taking focus back, until that focus
+   * has gone on to the owner tile.
+   */
+  private isStray(window: WindowFocus, holder: FocusOwner): boolean {
+    if (holder === "app") {
+      return (
+        window.owner !== "app" && (isTakingBack(window) || window.handingOn)
+      );
+    }
+    if (window.personTook === holder) return false;
+    if (window.parkedIn === holder) return true;
+    const tab = this.tabs.get(holder);
+    return (
+      isAgentTab(holder) &&
+      ((tab?.inFlight ?? 0) > 0 || (tab?.pressesInFlight ?? 0) > 0)
+    );
+  }
+
+  /** Chromium reads the window's focus at `at`. */
+  private readsFocusAt(window: WindowFocus, at: FocusOwner): boolean {
+    if (at !== "app") return this.focusedTile(window) === at;
+    return !this.readsNoFocus(window) && this.focusedTile(window) === null;
+  }
+
   private isStolen(window: WindowFocus, entry: BrowserViewEntry): boolean {
     return window.owner !== entry && this.holder(window) === entry;
   }
 
-  /** Moves focus to the owner; false when that could not be sent, and focus stays put. */
-  private handBack(window: WindowFocus): boolean {
-    const reclaiming =
-      this.readsNoFocus(window) &&
-      this.guards.get(window.windowId) === "running";
-    // Another user of the app page's debugger may have detached it mid-input.
-    if ((window.owner === "app" || reclaiming) && !this.ensureHost(window)) {
-      return false;
+  /**
+   * Sends focus back to the owner from `from`, the tab it may have gone to;
+   * null when that could not be sent, and focus stays put. Decided where
+   * Chromium delivers it, which a lookup in flight can make later than now:
+   * focus goes to whoever owns it by then, waits in the tab while the window
+   * is behind, and goes through the app page while Chromium reads no focused
+   * frame. `decided` runs once that is settled; `closing` as in `handBackOrPark`.
+   */
+  private handBack(
+    window: WindowFocus,
+    from: BrowserViewEntry | null,
+    closing: BrowserViewEntry | null,
+    decided: (() => void) | null,
+  ): HandBack | null {
+    const target = window.owner;
+    // Another user of the app page's debugger may have detached it mid-input;
+    // a tile's lease attaches its own at once.
+    const reachable =
+      target === "app" ? this.ensureHost(window) : this.ensureOwner(target);
+    if (!reachable) return this.cannotHandBack(window, target);
+    const app = Promise.withResolvers<void>();
+    const all = Promise.withResolvers<void>();
+    let notify = decided;
+    const decide = (): void => {
+      const run = notify;
+      notify = null;
+      run?.();
+    };
+    let finished = false;
+    const finish = (onward: HandBack | null): void => {
+      if (finished) return;
+      finished = true;
+      app.resolve(onward?.app);
+      all.resolve(onward?.all);
+      decide();
+    };
+    // Counted before it is sent: Chromium usually delivers it inside the
+    // send. The tab stays parked until then, so a key meanwhile is still
+    // read as stray there; where it lands may park a tab again.
+    let queued = true;
+    window.handBacksQueued += 1;
+    const press = this.sendOwnPress(window, target, {
+      delivered: () => {
+        queued = false;
+        window.handBacksQueued -= 1;
+        // Focus moved since by app code or the person's keyboard, which no
+        // press reports, is theirs where it is now; a parked tab is not.
+        this.resolveOwner(window);
+        window.parkedIn = null;
+        if (closing !== null && window.agentPressIn === closing) {
+          window.agentPressIn = null;
+        }
+        const lands = this.handBackLands(window, from, target);
+        if (lands === "move") return true;
+        // Onward through the app page, a tile's reclaim included: brackets
+        // close once the app page has applied it.
+        if (lands !== null) {
+          window.appHandedBack = Promise.race([
+            lands.app,
+            window.pageEnded.promise,
+          ]);
+        }
+        finish(lands);
+        return false;
+      },
+      moved: () => {
+        this.landed(window, target);
+        decide();
+      },
+      settled: (moved) => {
+        if (queued) {
+          window.handBacksQueued -= 1;
+          if (closing !== null && window.agentPressIn === closing) {
+            window.agentPressIn = null;
+          }
+        }
+        // Its page is gone or took no input: focus stays where it is.
+        if (!moved && !finished) {
+          this.cannotHandBack(window, target);
+          this.leaveStray(window, this.stolenFrom(window, from));
+        }
+        finish(null);
+      },
+    });
+    if (press === null) {
+      window.handBacksQueued -= 1;
+      return this.cannotHandBack(window, target);
     }
-    if (reclaiming) {
-      const reclaim = this.reclaim(window);
-      if (reclaim === null) return false;
-      window.handedBack = Promise.race([reclaim.all, window.pageEnded.promise]);
+    window.handedBack = Promise.race([all.promise, window.pageEnded.promise]);
+    if (target === "app") {
       window.appHandedBack = Promise.race([
-        reclaim.app,
+        app.promise,
         window.pageEnded.promise,
       ]);
-    } else {
-      const answered = this.pressWithoutButton(window, window.owner);
-      if (answered === null) return false;
-      if (window.owner === "app") {
-        const applied = Promise.race([answered, window.pageEnded.promise]);
-        window.handedBack = applied;
-        window.appHandedBack = applied;
-      } else {
-        // A tile's closing detaches its debugger, which answers it.
-        window.handedBack = answered;
-      }
     }
+    return { app: app.promise, all: all.promise };
+  }
+
+  /**
+   * Where a hand-back press is delivered: "move" lets it move focus to its
+   * target now; otherwise what was done instead, if anything.
+   */
+  private handBackLands(
+    window: WindowFocus,
+    from: BrowserViewEntry | null,
+    target: FocusOwner,
+  ): "move" | HandBack | null {
+    // Not while the window is behind: the owner's page would read as focused
+    // there. Focus waits in the tab for the window's return.
+    if (!this.isActive(window)) {
+      return this.leaveStray(window, this.stolenFrom(window, from));
+    }
+    if (this.readsNoFocus(window)) {
+      if (this.guards.get(window.windowId) === "running") {
+        const reclaiming = this.reclaim(window, from);
+        if (reclaiming !== null) {
+          // Taken to be in the tab the hand-back came from, as below, until
+          // the take-back moves it.
+          if (from !== null && from !== window.owner) window.parkedIn = from;
+          return reclaiming;
+        }
+      }
+      // Nothing moves focus out now. Chromium names no page holding it, so
+      // it is taken to be in the tab the hand-back came from.
+      return this.leaveStray(window, from === window.owner ? null : from);
+    }
+    const holder = this.focusedTile(window) ?? "app";
+    // Focus the page is taking back moves on once it has answered.
+    if (holder === "app" && window.owner !== "app" && isTakingBack(window)) {
+      return this.reclaim(window, from);
+    }
+    if (window.owner !== target) {
+      // Moved while this waited, by the person's press or app code, which
+      // left focus where they put it; or the owner tile closed. Onward from
+      // here goes to another page's widget.
+      if (holder === window.owner) {
+        this.landed(window, holder);
+        return null;
+      }
+      return (
+        this.handBack(window, from, null, null) ??
+        this.leaveStray(window, this.stolenFrom(window, from))
+      );
+    }
+    if (holder === target) {
+      this.landed(window, target);
+      return null;
+    }
+    return "move";
+  }
+
+  /**
+   * Focus has reached the owner `at`: its held keys go on to it. A take-back
+   * still unanswered is no longer needed, and what waits on it settles now.
+   * The page may still move focus onto itself for it, so the owner stays
+   * emulated until it answers, and that move is not seen there.
+   */
+  private landed(window: WindowFocus, at: FocusOwner): void {
+    window.handingOn = false;
+    window.takenBack = null;
     window.parkedIn = null;
-    return true;
+    const { reclaim } = window;
+    const need = reclaim === null ? null : reclaim.need;
+    if (reclaim !== null && need !== null) {
+      reclaim.need = null;
+      need.settle(SETTLED);
+      const held =
+        at === "app" || isAgentTab(at) ? Promise.resolve() : this.holdOwner(at);
+      void held.then(() => this.syncEmulation(window));
+    }
+    this.sendHeldKeys(window, at);
+    this.noteOwnerFrame(window);
+  }
+
+  /** The person's own press, or a key they typed there, has focus at `at`, their owner. */
+  private landedByPerson(window: WindowFocus, at: FocusOwner): void {
+    const needed = window.reclaim !== null && window.reclaim.need !== null;
+    if (window.heldKeys.length === 0 && !needed && !window.handingOn) return;
+    if (this.readsFocusAt(window, at)) this.landed(window, at);
+  }
+
+  /**
+   * A hand-back to `target` could not be sent, or its page took no input.
+   * Focus the guard left on the app page for the owner is no longer on its
+   * way there: the person's keys reach the app page as usual.
+   */
+  private cannotHandBack(window: WindowFocus, target: FocusOwner): null {
+    if (target === window.owner) {
+      window.handingOn = false;
+      window.takenBack = null;
+    }
+    return null;
+  }
+
+  /** Reads the frame holding focus in the owner's page, while Chromium reads focus there. */
+  private noteOwnerFrame(window: WindowFocus): void {
+    const { owner } = window;
+    if (window.app.isDestroyed() || !this.readsFocusAt(window, owner)) return;
+    const frame = liveFrameKey(
+      (owner === "app" ? window.app : owner.webContents).focusedFrame,
+    );
+    const page = owner === "app" ? window.app : owner;
+    window.ownerFrame =
+      frame === null || this.committing.get(page)?.has(frame) === true
+        ? null
+        : { owner, frame };
+  }
+
+  /**
+   * A frame of `page` is about to commit a new document: Electron reports it
+   * before Chromium sends the commit, naming the frame host it commits in.
+   * Keys held for the document that frame shows never go into another.
+   */
+  private noteReadyToCommit(
+    windowId: string,
+    owner: FocusOwner,
+    page: NavigatingPage,
+    frame: BrowserViewFrame,
+  ): void {
+    const committing = frameKey(frame);
+    const frames = this.committing.get(page) ?? new Set<string>();
+    frames.add(committing);
+    this.committing.set(page, frames);
+    this.unbindFrame(windowId, owner, page, committing);
+  }
+
+  /**
+   * A frame of `page` committed a new document, an error page included; keys
+   * typed from now on are for it. Keys still bound to that frame were held
+   * before the guard heard its ready-to-commit, and are for the old one.
+   */
+  private noteCommit(
+    windowId: string,
+    owner: FocusOwner,
+    page: NavigatingPage,
+    frame: BrowserViewFrame,
+  ): void {
+    const committed = frameKey(frame);
+    this.committing.get(page)?.delete(committed);
+    this.unbindFrame(windowId, owner, page, committed);
+  }
+
+  /**
+   * Keys held for `frame` of `owner`, whose page is `page`, and its last
+   * reading, bind nothing more.
+   */
+  private unbindFrame(
+    windowId: string,
+    owner: FocusOwner,
+    page: NavigatingPage,
+    frame: string,
+  ): void {
+    const window = this.windows.get(windowId);
+    if (window === undefined) return;
+    if (owner === "app" && page !== window.app) return;
+    for (const key of window.heldKeys) {
+      if (key.owner === owner && key.frame === frame) key.frame = null;
+    }
+    const read = window.ownerFrame;
+    if (read !== null && read.owner === owner && read.frame === frame) {
+      window.ownerFrame = null;
+    }
+  }
+
+  /**
+   * Follows the navigations of a window's own page, from when the guard
+   * first knows the window: its page saying it runs the guard, or an agent's
+   * first input there.
+   */
+  private followAppNavigation(windowId: string): void {
+    if (this.appNavigation.has(windowId)) return;
+    const window = this.getWindow(windowId);
+    if (window === null || window.isDestroyed()) return;
+    const app = window.webContents;
+    if (app.isDestroyed()) return;
+    const onReadyToCommit = (
+      _details: unknown,
+      _url: string,
+      isSameDocument: boolean,
+      _isMainFrame: boolean,
+      processId: number,
+      routingId: number,
+    ): void => {
+      if (!isSameDocument) {
+        this.noteReadyToCommit(windowId, "app", app, { processId, routingId });
+      }
+    };
+    // `did-frame-navigate`, and `did-fail-provisional-load`, which Electron
+    // reports only for an error page that committed: both name the frame
+    // after five other arguments.
+    const onCommit = (
+      _event: unknown,
+      _first: unknown,
+      _second: unknown,
+      _third: unknown,
+      _isMainFrame: boolean,
+      processId: number,
+      routingId: number,
+    ): void => {
+      this.noteCommit(windowId, "app", app, { processId, routingId });
+    };
+    const onStopLoading = (): void => {
+      this.committing.delete(app);
+    };
+    const remove = (): void => {
+      this.appNavigation.delete(windowId);
+      window.off("closed", remove);
+      if (app.isDestroyed()) return;
+      app.off(READY_TO_COMMIT_EVENT, onReadyToCommit);
+      app.off("did-frame-navigate", onCommit);
+      app.off("did-fail-provisional-load", onCommit);
+      app.off("did-stop-loading", onStopLoading);
+    };
+    app.on(READY_TO_COMMIT_EVENT, onReadyToCommit);
+    app.on("did-frame-navigate", onCommit);
+    app.on("did-fail-provisional-load", onCommit);
+    app.on("did-stop-loading", onStopLoading);
+    window.on("closed", remove);
+    this.appNavigation.set(windowId, remove);
+  }
+
+  /** `from`, when focus is in it and is not the person's there. */
+  private stolenFrom(
+    window: WindowFocus,
+    from: BrowserViewEntry | null,
+  ): BrowserViewEntry | null {
+    return from !== null && this.isStolen(window, from) ? from : null;
+  }
+
+  /**
+   * Focus stays where a hand-back found it. A tab holding it is parked, so
+   * no later input takes that tab for the person's, and the keys held for
+   * the owner go: they would hold every later one.
+   */
+  private leaveStray(
+    window: WindowFocus,
+    strayIn: BrowserViewEntry | null,
+  ): null {
+    if (strayIn !== null) window.parkedIn = strayIn;
+    window.heldKeys.length = 0;
+    return null;
+  }
+
+  /** An owner tile's lease attaches its debugger at once. */
+  private ensureOwner(owner: BrowserViewEntry): boolean {
+    if (!isAgentTab(owner)) void this.holdOwner(owner);
+    return (
+      !owner.webContents.isDestroyed() &&
+      owner.webContents.debugger.isAttached()
+    );
   }
 
   /**
@@ -748,40 +1429,192 @@ export class BrowserViewAgentFocus {
    * it back whatever the other page holds, and a press into the owner then
    * moves it, to whoever owns it by then. `app` is answered once the app page
    * has applied the page focus these moves set, `all` once the owner's has.
+   * The page holds back the focus events its take-back causes, as it does in
+   * a bracket, until main ends it with the same id.
    */
   private reclaim(
     window: WindowFocus,
-  ): { readonly app: Promise<void>; readonly all: Promise<void> } | null {
-    const reclaimId = randomUUID();
-    const reclaimed = Promise.withResolvers<void>();
-    window.reclaims.set(reclaimId, reclaimed.resolve);
-    if (!this.signal(window, { kind: "reclaim", reclaimId })) {
-      window.reclaims.delete(reclaimId);
-      return null;
+    from: BrowserViewEntry | null,
+  ): HandBack | null {
+    const outstanding = window.reclaim;
+    if (outstanding !== null) {
+      // The page acts on it whenever it gets to it, in the state it is in by
+      // then; an answer that leaves focus where nothing reads it asks again.
+      outstanding.need ??= reclaimNeed(from);
+      outstanding.need.from = from;
+      return outstanding.need.handBack;
     }
-    const moved = reclaimed.promise.then(() => {
-      const owner = window.owner;
-      const toOwner =
-        this.pressWithoutButton(window, owner) ?? Promise.resolve();
-      // The app page took page focus, and a press into a tile takes it away
-      // again. A release moves no focus, and is answered after both.
-      const app =
-        owner === "app"
-          ? toOwner
-          : (this.sendWithoutButton(window, "app", RELEASE) ??
-            Promise.resolve());
-      return { app, all: Promise.all([toOwner, app]).then(() => undefined) };
+    const reclaimId = randomUUID();
+    if (!this.signal(window, { kind: "reclaim", reclaimId })) return null;
+    const need = reclaimNeed(from);
+    window.reclaim = { reclaimId, takingBack: false, need };
+    return need.handBack;
+  }
+
+  /**
+   * The app page answered its take-back, or never will. The page's hold on
+   * the focus events it caused ends once the move on from there is applied.
+   */
+  private answerReclaim(
+    window: WindowFocus,
+    reclaimId: string,
+    appFocused: boolean,
+  ): void {
+    const { reclaim } = window;
+    if (reclaim === null || reclaim.reclaimId !== reclaimId) return;
+    window.reclaim = null;
+    window.takenBack = appFocused ? null : reclaimId;
+    // Focus left the tab it was taken to be in.
+    if (this.readsFocusAt(window, "app")) window.parkedIn = null;
+    const { need } = reclaim;
+    let next: HandBack;
+    if (appFocused) next = this.afterAppFocused(window);
+    else if (need === null) next = this.afterUnneededReclaim(window);
+    else next = this.afterReclaim(window, need.from);
+    // Nothing of the take-back's left to move on.
+    if (next === SETTLED && !window.handingOn) window.takenBack = null;
+    // Where Chromium reads focus now: keys for a page the person has since
+    // left go.
+    if (!this.readsNoFocus(window)) {
+      this.sendHeldKeys(window, this.focusedTile(window) ?? "app");
+    }
+    need?.settle(next);
+    void next.app.then(() => {
+      this.signal(window, { kind: "end", bracketId: reclaimId });
     });
+    this.afterLastHandBack(window, () => {
+      this.releaseIfIdle(window);
+    });
+  }
+
+  /**
+   * The app page took focus back: on to the owner, or back to the tab while
+   * the window is behind.
+   */
+  private afterReclaim(
+    window: WindowFocus,
+    from: BrowserViewEntry | null,
+  ): HandBack {
+    if (!this.isActive(window)) {
+      window.heldKeys.length = 0;
+      return this.parkAway(window, from);
+    }
+    if (window.owner === "app") {
+      this.landed(window, "app");
+      return SETTLED;
+    }
+    return this.handOn(window, from);
+  }
+
+  /**
+   * App code put focus on the app page while a take-back was on its way, so
+   * the page took nothing back: the focus is the app's, unless the person
+   * has pressed elsewhere since, which moved it on.
+   */
+  private afterAppFocused(window: WindowFocus): HandBack {
+    if (!this.readsFocusAt(window, "app")) return SETTLED;
+    this.takeAppFocus(window);
+    this.landed(window, "app");
+    void this.syncEmulation(window);
+    return SETTLED;
+  }
+
+  /**
+   * A take-back answered after focus reached the owner some other way. The
+   * page may have moved focus onto itself for it all the same, from a tile
+   * it still took for its own: that goes on to the owner.
+   */
+  private afterUnneededReclaim(window: WindowFocus): HandBack {
+    if (window.owner === "app" || !this.readsFocusAt(window, "app")) {
+      return SETTLED;
+    }
+    if (!this.isActive(window)) return this.parkAway(window, null);
+    return this.handOn(window, null);
+  }
+
+  /**
+   * The person or app code put focus on an element of the app page inside a
+   * bracket: the focus is theirs while the app page still holds it. Read
+   * elsewhere, a move has decided since, and is not undone here: a hand-back
+   * leaves focus the person or app code put on the app page where it is, and
+   * a take-back's hand-on goes to the tile the person last chose.
+   * `reclaimId`: the take-back the page had last taken focus back for, when
+   * the move came after it.
+   */
+  private handleAppFocused(
+    window: WindowFocus,
+    reclaimId: string | null,
+  ): void {
+    // A take-back still unanswered says so itself.
+    if (window.reclaim !== null || !this.readsFocusAt(window, "app")) return;
+    // Focus a take-back left here is the guard's on its way to the owner:
+    // only a move made after it is the app's.
+    if (window.takenBack !== null && reclaimId !== window.takenBack) return;
+    this.takeAppFocus(window);
+    this.landed(window, "app");
+    void this.syncEmulation(window);
+  }
+
+  /** Focus on the app page is the person's or app code's. */
+  private takeAppFocus(window: WindowFocus): void {
+    window.owner = "app";
+    window.personTook = null;
+    window.parkedIn = null;
+    window.handingOn = false;
+    window.takenBack = null;
+  }
+
+  /**
+   * Focus a take-back put on the app page goes on to the owner tile, attached
+   * first. Keys typed for the app page before the person left it go in
+   * first, while focus is there. The owner's press takes page focus off the
+   * app page again; a release moves no focus, and is answered after it.
+   */
+  private handOn(window: WindowFocus, from: BrowserViewEntry | null): HandBack {
+    this.sendHeldKeys(window, "app");
+    window.handingOn = this.readsFocusAt(window, "app");
+    const toOwner = this.handBack(window, from, null, null);
+    if (toOwner === null) {
+      window.heldKeys.length = 0;
+      return SETTLED;
+    }
+    const release =
+      this.sendWithoutButton(window, "app", RELEASE) ?? Promise.resolve();
     return {
-      app: moved.then(({ app }) => app),
-      all: moved.then(({ all }) => all),
+      app: Promise.all([toOwner.all, release]).then(noop),
+      all: toOwner.all,
     };
   }
 
-  /** Answers every reclaim the app page will not, so each falls through to its press. */
+  /**
+   * The app page took page focus for a take-back while its window is behind:
+   * a press into the tab takes it off again, and focus waits there for the
+   * window's return. With the tab gone it waits on the app page.
+   */
+  private parkAway(
+    window: WindowFocus,
+    from: BrowserViewEntry | null,
+  ): HandBack {
+    if (from === null || !this.isLive(window, from)) {
+      window.handingOn =
+        window.owner !== "app" && this.readsFocusAt(window, "app");
+      return SETTLED;
+    }
+    window.parkedIn = from;
+    const back = this.sendOwnPress(window, from, {
+      delivered: () =>
+        !this.isActive(window) && this.readsFocusAt(window, "app"),
+      moved: noop,
+      settled: noop,
+    });
+    return back === null ? SETTLED : { app: back, all: back };
+  }
+
+  /** Answers the take-back the app page will not, so it falls through to its press. */
   private answerReclaims(window: WindowFocus): void {
-    for (const answer of window.reclaims.values()) answer();
-    window.reclaims.clear();
+    if (window.reclaim !== null) {
+      this.answerReclaim(window, window.reclaim.reclaimId, false);
+    }
   }
 
   /** Runs `then` once the last hand-back, and any made while it is awaited, is applied. */
@@ -799,14 +1632,129 @@ export class BrowserViewAgentFocus {
   }
 
   /**
-   * Moves focus into `target`'s page; answered once that page has handled it.
-   * Null when it could not be sent.
+   * Sends one of the guard's own presses to `target`'s page: buttonless, so
+   * Blink drops it and no page sees it. Chromium moves focus into that page
+   * where it delivers it, unless `delivered` drops it there. Answered once
+   * that page has handled it; null when it could not be sent.
    */
-  private pressWithoutButton(
+  private sendOwnPress(
     window: WindowFocus,
     target: FocusOwner,
+    handlers: OwnPressHandlers,
   ): Promise<void> | null {
-    return this.sendWithoutButton(window, target, PRESS);
+    const press: OwnPress = {
+      target,
+      contents: target === "app" ? window.app : target.webContents,
+      handlers,
+      state: "pending",
+    };
+    window.ownPresses.push(press);
+    const answered = this.sendWithoutButton(window, target, PRESS);
+    if (answered === null) {
+      this.dropQueued(window, press);
+      return null;
+    }
+    return answered.then(() => {
+      this.settleOwnPress(window, press);
+    });
+  }
+
+  /** Where Chromium delivers a buttonless press: true drops it. */
+  private deliverOwnPress(window: WindowFocus, contents: object): boolean {
+    const at = window.ownPresses.findIndex(
+      (press) => press.contents === contents,
+    );
+    // An agent's own buttonless press.
+    if (at === -1) return false;
+    const [press] = window.ownPresses.splice(at, 1);
+    if (press === undefined) return false;
+    if (!press.handlers.delivered()) return true;
+    window.moving = press;
+    return false;
+  }
+
+  /** After Chromium moved focus for the own press let through where it landed. */
+  private ownPressMoved(window: WindowFocus, contents: object): void {
+    const press = window.moving;
+    if (press === null || press.contents !== contents) return;
+    window.moving = null;
+    press.state = "moved";
+    press.handlers.moved();
+  }
+
+  private settleOwnPress(window: WindowFocus, press: OwnPress): void {
+    if (press.state === "settled") return;
+    this.dropQueued(window, press);
+    if (window.moving === press) window.moving = null;
+    const moved = press.state === "moved";
+    press.state = "settled";
+    press.handlers.settled(moved);
+    // The last one to land was what kept an idle guard attached.
+    if (window.ownPresses.length === 0) this.releaseIfIdle(window);
+  }
+
+  private dropQueued(window: WindowFocus, press: OwnPress): void {
+    const at = window.ownPresses.indexOf(press);
+    if (at !== -1) window.ownPresses.splice(at, 1);
+  }
+
+  /** Every own press sent to `contents`, or to any page when null, is settled unmoved. */
+  private settleOwnPresses(window: WindowFocus, contents: object | null): void {
+    const gone = window.ownPresses.filter(
+      (press) => contents === null || press.contents === contents,
+    );
+    if (
+      window.moving !== null &&
+      (contents === null || window.moving.contents === contents)
+    ) {
+      gone.push(window.moving);
+    }
+    for (const press of gone) this.settleOwnPress(window, press);
+  }
+
+  /**
+   * Focus is at `at`: the keys held for it go on, in order, and Chromium
+   * sends an injected key to the frame holding focus. The owner's stay held
+   * while focus only passes through `at`. Any other was typed for a page the
+   * person or app code has since left, and is dropped rather than sent to
+   * another. So is one for a page that has gone, and one whose frame is not
+   * the one focus is back in, on the document it was typed for. A focused
+   * frame whose renderer is gone takes none: Chromium would send them to the
+   * page's root frame instead.
+   */
+  private sendHeldKeys(window: WindowFocus, at: FocusOwner): void {
+    if (window.heldKeys.length === 0) return;
+    const keys = window.heldKeys.splice(0);
+    const { owner } = window;
+    window.heldKeys.push(
+      ...keys.filter((key) => at !== owner && key.owner === owner),
+    );
+    const sending = keys.filter((key) => key.owner === at);
+    if (sending.length === 0 || !this.readsFocusAt(window, at)) return;
+    // The guard lets go of the app page's debugger when idle, and a tile the
+    // person took holds no attachment until a hand-back needs it.
+    const guarded = window.hostHold !== null;
+    const reachable =
+      at === "app" ? this.ensureHost(window) : this.ensureOwner(at);
+    const atDebugger = reachable ? this.debuggerFor(window, at) : null;
+    if (atDebugger === null) return;
+    // Attached for these keys alone: let go again once idle.
+    if (at === "app" && !guarded) {
+      this.syncThenReleaseIfIdle(window, Promise.resolve());
+    }
+    // The frame Chromium sends them to.
+    const into = liveFrameKey(
+      (at === "app" ? window.app : at.webContents).focusedFrame,
+    );
+    if (into === null) return;
+    for (const key of sending) {
+      if (key.frame !== into) continue;
+      for (const params of heldKeyEvents(key.input)) {
+        void atDebugger
+          .sendCommand("Input.dispatchKeyEvent", params, undefined)
+          .catch(() => undefined);
+      }
+    }
   }
 
   /**
@@ -820,7 +1768,6 @@ export class BrowserViewAgentFocus {
   ): Promise<void> | null {
     const browserDebugger = this.debuggerFor(window, target);
     if (browserDebugger === null) return null;
-    this.ownPress = true;
     try {
       const answers = types.map((type) =>
         browserDebugger
@@ -840,8 +1787,6 @@ export class BrowserViewAgentFocus {
         error: describeLogError(error),
       });
       return null;
-    } finally {
-      this.ownPress = false;
     }
   }
 
@@ -858,7 +1803,10 @@ export class BrowserViewAgentFocus {
   private async syncEmulation(window: WindowFocus): Promise<void> {
     const focused = this.isActive(window);
     const work: Promise<unknown>[] = [];
-    const appWanted = focused && window.owner === "app";
+    // Only while the guard holds the page: an attachment another user made
+    // outlives the guard's release, and would keep the emulation with it.
+    const appWanted =
+      focused && window.owner === "app" && window.hostHold !== null;
     if (
       window.appEmulated !== appWanted &&
       this.debuggerFor(window, "app") !== null
@@ -910,17 +1858,50 @@ export class BrowserViewAgentFocus {
     const onClosed = (): void => {
       this.disposeWindow(state);
     };
-    const onAppMouse = (_event: unknown, mouse: MouseInputEvent): void => {
-      if (mouse.type !== "mouseDown" || this.ownPress) return;
-      state.owner = "app";
-      state.personTook = null;
-      state.parkedIn = null;
+    const onAppMouse = (
+      event: { preventDefault: () => void },
+      mouse: MouseInputEvent,
+    ): void => {
+      if (mouse.type !== "mouseDown") return;
+      if (isButtonless(mouse)) {
+        if (this.deliverOwnPress(state, app)) event.preventDefault();
+        return;
+      }
+      this.takeAppFocus(state);
       this.syncThenReleaseIfIdle(state, Promise.resolve());
     };
-    // Detached by someone else, DevTools opening included: what the guard
-    // attached and put on it is gone, and a later attachment is not its own.
+    const onAppInput = (_event: unknown, input: InputEvent): void => {
+      if (input.type !== "mouseDown") return;
+      if (isButtonless(input)) {
+        this.ownPressMoved(state, app);
+      } else if (state.owner === "app") {
+        this.noteOwnerFrame(state);
+        this.landedByPerson(state, "app");
+      }
+    };
+    // Keys the person types after ones held for a hand-back wait behind
+    // them, and so do keys that reach the app page while the guard has focus
+    // there for the owner tile.
+    const onAppKey = (
+      event: { preventDefault: () => void },
+      input: Input,
+    ): void => {
+      if (input.type !== "keyDown" && input.type !== "keyUp") return;
+      if (isFromDebugger(input)) return;
+      if (state.heldKeys.length === 0 && !this.isStray(state, "app")) {
+        // Typed where focus is the person's or app code's: a take-back
+        // answered after it leaves focus there.
+        const owner = this.resolveOwner(state);
+        this.noteOwnerFrame(state);
+        if (owner === "app") this.landedByPerson(state, "app");
+        return;
+      }
+      event.preventDefault();
+      this.holdKey(state, input, "app");
+    };
+    // Detached from outside the holds, DevTools opening included: what the
+    // guard put on that attachment is gone with it.
     const onHostDetach = (): void => {
-      state.hostAttachedByGuard = false;
       state.appEmulated = false;
     };
     // At commit, not at the start: until then the old page still runs, and
@@ -937,6 +1918,8 @@ export class BrowserViewAgentFocus {
     window.on("blur", onBlur);
     window.on("closed", onClosed);
     app.on("before-mouse-event", onAppMouse);
+    app.on("input-event", onAppInput);
+    app.on("before-input-event", onAppKey);
     app.on("did-navigate", onAppCommit);
     app.on("render-process-gone", onAppGone);
     app.debugger.on("detach", onHostDetach);
@@ -945,34 +1928,54 @@ export class BrowserViewAgentFocus {
       window,
       app,
       owner: "app",
+      ownerFrame: null,
       personTook: null,
       parkedIn: null,
-      hostAttachedByGuard: false,
+      hostHold: null,
       inputs: 0,
       handedBack: Promise.resolve(),
       appHandedBack: Promise.resolve(),
       pageEnded: Promise.withResolvers<void>(),
       appEmulated: false,
       pendingBegins: new Map(),
-      reclaims: new Map(),
+      reclaim: null,
+      handingOn: false,
+      takenBack: null,
+      ownPresses: [],
+      moving: null,
+      agentPressIn: null,
+      handBacksQueued: 0,
+      heldKeys: [],
+      handBackDue: false,
       removeListeners: () => {
         window.off("focus", onFocus);
         window.off("blur", onBlur);
         window.off("closed", onClosed);
         if (app.isDestroyed()) return;
         app.off("before-mouse-event", onAppMouse);
+        app.off("input-event", onAppInput);
+        app.off("before-input-event", onAppKey);
         app.off("did-navigate", onAppCommit);
         app.off("render-process-gone", onAppGone);
         app.debugger.off("detach", onHostDetach);
       },
     };
     this.windows.set(windowId, state);
+    this.followAppNavigation(windowId);
     return state;
   }
 
   /** Back from another app: focus goes to the owner before any key arrives. */
   private handleWindowFocus(window: WindowFocus): void {
-    if (this.strayHolder(window) !== null) this.handBack(window);
+    const stray = this.strayHolder(window);
+    // Moved on from the app page while away, by app code: no longer the guard's.
+    if (window.handingOn && !this.readsFocusAt(window, "app")) {
+      window.handingOn = false;
+      window.takenBack = null;
+    }
+    if (window.handBacksQueued === 0 && (stray !== null || window.handingOn)) {
+      this.handBack(window, stray, null, null);
+    }
     this.settleParked(window);
   }
 
@@ -1013,54 +2016,45 @@ export class BrowserViewAgentFocus {
   /** Attaches the host page's debugger; false leaves the window unguarded. */
   private ensureHost(window: WindowFocus): boolean {
     if (window.app.isDestroyed()) return false;
-    const browserDebugger = window.app.debugger;
-    if (browserDebugger.isAttached()) return true;
-    try {
-      browserDebugger.attach("1.3");
-    } catch (error) {
-      log.warn("[browser-view] agent focus guard could not attach", {
-        error: describeLogError(error),
-      });
-      return false;
-    }
-    window.hostAttachedByGuard = true;
-    window.appEmulated = false;
-    return true;
+    if (window.hostHold !== null) return window.hostHold.ensureAttached();
+    window.hostHold = holdPageDebugger(window.app.debugger);
+    return window.hostHold !== null;
   }
 
   private releaseIfIdle(window: WindowFocus): void {
     if (this.windows.get(window.windowId) !== window) return;
     if (window.inputs > 0 || window.parkedIn !== null) return;
+    // The guard's presses still to land need the debuggers they were sent on.
+    if (window.ownPresses.length > 0) return;
+    // The app page may still move focus onto itself for a take-back, or has,
+    // on its way to the owner: hidden by emulation, and handed on.
+    if (window.reclaim !== null || window.handingOn) return;
     this.release(window);
   }
 
   private release(window: WindowFocus): void {
     this.releaseOwnerLeases(window);
-    const attachedByGuard = window.hostAttachedByGuard;
+    const hold = window.hostHold;
     const emulated = window.appEmulated;
-    window.hostAttachedByGuard = false;
+    window.hostHold = null;
     window.appEmulated = false;
-    if (window.app.isDestroyed() || !window.app.debugger.isAttached()) return;
-    if (!attachedByGuard) {
-      // Someone else's attachment stays; what the guard put on it comes off.
-      if (emulated) {
-        void window.app.debugger
-          .sendCommand(
-            "Emulation.setFocusEmulationEnabled",
-            { enabled: false },
-            undefined,
-          )
-          .catch(() => undefined);
-      }
-      return;
+    if (hold === null) return;
+    // What the guard put on the page comes off with its hold: another holder
+    // keeps the attachment.
+    if (
+      emulated &&
+      !window.app.isDestroyed() &&
+      window.app.debugger.isAttached()
+    ) {
+      void window.app.debugger
+        .sendCommand(
+          "Emulation.setFocusEmulationEnabled",
+          { enabled: false },
+          undefined,
+        )
+        .catch(() => undefined);
     }
-    try {
-      window.app.debugger.detach();
-    } catch (error) {
-      log.warn("[browser-view] agent focus guard detach failed", {
-        error: describeLogError(error),
-      });
-    }
+    hold.release();
   }
 
   private releaseOwnerLeases(window: WindowFocus): void {
@@ -1092,6 +2086,8 @@ export class BrowserViewAgentFocus {
       this.guards.set(window.windowId, "replaced");
     }
     window.pageEnded.resolve();
+    // Typed for the page that went.
+    window.heldKeys.length = 0;
     this.answerReclaims(window);
     abandonBegins(window);
   }
@@ -1104,6 +2100,8 @@ export class BrowserViewAgentFocus {
     window.pageEnded.resolve();
     this.answerReclaims(window);
     abandonBegins(window);
+    this.settleOwnPresses(window, null);
+    window.heldKeys.length = 0;
     this.release(window);
   }
 
@@ -1140,12 +2138,8 @@ export class BrowserViewAgentFocus {
     const tab: TabFocus = {
       inFlight: 0,
       pressesInFlight: 0,
-      injecting: null,
-      pressSeen: false,
-      pressTokens: 0,
-      lastPressByAgent: false,
-      unsettled: [],
       preparedAttachment: null,
+      focusWorld: null,
       ownerLease: null,
       ownerEmulated: false,
     };
@@ -1154,9 +2148,36 @@ export class BrowserViewAgentFocus {
   }
 }
 
+function inputKind(command: BrowserCdpInputCommand): InputKind {
+  if (command.kind !== "cdpDispatchMouseEvent") return "key";
+  return command.type === "mousePressed" ? "press" : "pointer";
+}
+
 function isAgentTab(entry: BrowserViewEntry): boolean {
   return entry.agentCdpLease !== null;
 }
+
+/** The person's presses always have a button; the guard's never do. */
+function isButtonless(event: MouseInputEvent | InputEvent): boolean {
+  const button: unknown = Reflect.get(event, "button");
+  return button === "none";
+}
+
+/** CDP's default button is none. */
+function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
+  return (
+    command.kind === "cdpDispatchMouseEvent" &&
+    command.type === "mousePressed" &&
+    (command.button === null || command.button === "none")
+  );
+}
+
+function isFromDebugger(input: Input): boolean {
+  const modifiers: unknown = Reflect.get(input, "_modifiers");
+  return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
+}
+
+function noop(): void {}
 
 const NOT_SENT_MESSAGE =
   "Input not sent: the app window was reloading or not responding, or the tab closed";
@@ -1176,13 +2197,44 @@ function abandonBegins(window: WindowFocus): void {
   }
 }
 
+function isTakingBack(window: WindowFocus): boolean {
+  return window.reclaim !== null && window.reclaim.takingBack;
+}
+
+function frameKey(frame: BrowserViewFrame): string {
+  return `${String(frame.processId)}:${String(frame.routingId)}`;
+}
+
+/** Null for no frame, or one whose renderer is gone. */
+function liveFrameKey(frame: BrowserViewFocusedFrame | null): string | null {
+  return frame === null || frame.isDestroyed() ? null : frameKey(frame);
+}
+
+function reclaimNeed(from: BrowserViewEntry | null): ReclaimNeed {
+  const app = Promise.withResolvers<void>();
+  const all = Promise.withResolvers<void>();
+  return {
+    from,
+    handBack: { app: app.promise, all: all.promise },
+    settle: (next) => {
+      app.resolve(next.app);
+      all.resolve(next.all);
+    },
+  };
+}
+
 /**
- * Gives the tab's frame tree a focused frame. A tab focus moves into without
- * a press Blink handles has none, and `focusedFrame` is how the guard tells
- * which tile holds focus. `window.focus()` sets it without taking page focus;
- * an isolated world keeps it out of the page's reach.
+ * Runs `ENSURE_FOCUSED_FRAME` in the tab's main frame, in an isolated world
+ * out of the page's reach, kept for the attachment until its document goes.
  */
-async function giveFocusedFrame(session: BrowserDebugSession): Promise<void> {
+async function ensureFocusedFrame(
+  tab: TabFocus,
+  session: BrowserDebugSession,
+): Promise<void> {
+  const attachment = session.attachment();
+  const known =
+    tab.focusWorld?.attachment === attachment ? tab.focusWorld.contextId : null;
+  if (known !== null && (await evaluateIn(session, known))) return;
   const tree = await session.sendCommand("Page.getFrameTree", {}, undefined);
   const frameId = readMainFrameId(tree);
   if (frameId === null) return;
@@ -1193,11 +2245,25 @@ async function giveFocusedFrame(session: BrowserDebugSession): Promise<void> {
   );
   const contextId = readNumberField(world, "executionContextId");
   if (contextId === null) return;
-  await session.sendCommand(
-    "Runtime.evaluate",
-    { expression: "window.focus()", contextId },
-    undefined,
-  );
+  tab.focusWorld = { attachment, contextId };
+  await evaluateIn(session, contextId);
+}
+
+/** False when the context is gone with its document. */
+async function evaluateIn(
+  session: BrowserDebugSession,
+  contextId: number,
+): Promise<boolean> {
+  try {
+    await session.sendCommand(
+      "Runtime.evaluate",
+      { expression: ENSURE_FOCUSED_FRAME, contextId },
+      undefined,
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readMainFrameId(tree: unknown): string | null {
@@ -1219,19 +2285,4 @@ function readNumberField(value: unknown, field: string): number | null {
   }
   const read: unknown = Reflect.get(value, field);
   return typeof read === "number" ? read : null;
-}
-
-/** A redirected key arrives as a plain key: no repeat, location or keypad bit. */
-function strayKeyParams(input: Input): Record<string, unknown> {
-  const modifiers =
-    (input.alt ? 1 : 0) |
-    (input.control ? 2 : 0) |
-    (input.meta ? 4 : 0) |
-    (input.shift ? 8 : 0);
-  const base = { key: input.key, code: input.code, modifiers };
-  if (input.type === "keyUp") return { type: "keyUp", ...base };
-  const printable = input.key.length === 1 && !input.control && !input.meta;
-  return printable
-    ? { type: "keyDown", text: input.key, ...base }
-    : { type: "rawKeyDown", ...base };
 }

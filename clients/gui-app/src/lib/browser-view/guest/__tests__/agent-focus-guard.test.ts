@@ -38,11 +38,29 @@ function trustedFocusEvent(
   type: string,
   target: EventTarget,
 ): TrustedFocusEvent {
+  return focusEvent(type, target, null);
+}
+
+function trustedPersonFocusEvent(
+  type: string,
+  target: EventTarget,
+): TrustedFocusEvent {
+  return focusEvent(type, target, {});
+}
+
+function focusEvent(
+  type: string,
+  target: EventTarget,
+  sourceCapabilities: object | null,
+): TrustedFocusEvent {
   let stopCalls = 0;
   const event = new Proxy(new Event(type), {
     get: (nativeEvent, property) => {
       if (property === "isTrusted") return true;
       if (property === "target") return target;
+      if (property === "sourceCapabilities" && sourceCapabilities !== null) {
+        return sourceCapabilities;
+      }
       if (property === "stopImmediatePropagation") {
         return () => {
           stopCalls += 1;
@@ -486,7 +504,7 @@ describe("startAgentFocusGuard", () => {
   });
 
   it("does not send focusin after a synthetic focus handler moves focus", () => {
-    const { bridge } = setup();
+    const { bridge, originalFocus } = setup();
     const b = document.createElement("input");
     const c = document.createElement("input");
     document.body.append(b, c);
@@ -500,7 +518,7 @@ describe("startAgentFocusGuard", () => {
       },
       true,
     );
-    b.focus();
+    Reflect.apply(originalFocus, b, []);
     bridge.emitAgentFocusSignal({
       kind: "end",
       bracketId: "b6",
@@ -511,7 +529,7 @@ describe("startAgentFocusGuard", () => {
   });
 
   it("gives focusout a null relatedTarget when a blur handler moves focus", () => {
-    const { input: a, bridge } = setup();
+    const { input: a, bridge, originalFocus } = setup();
     const b = document.createElement("input");
     const c = document.createElement("input");
     document.body.append(b, c);
@@ -521,7 +539,7 @@ describe("startAgentFocusGuard", () => {
     a.addEventListener("focusout", (event) => {
       relatedTarget = event.relatedTarget;
     });
-    b.focus();
+    Reflect.apply(originalFocus, b, []);
     bridge.emitAgentFocusSignal({
       kind: "end",
       bracketId: "b7",
@@ -592,6 +610,7 @@ describe("startAgentFocusGuard", () => {
     expect(bridge.agentFocusReports.at(-1)).toEqual({
       kind: "reclaimed",
       reclaimId: "r2",
+      appFocused: false,
     });
   });
 
@@ -621,6 +640,13 @@ describe("startAgentFocusGuard", () => {
     bridge.emitAgentFocusSignal({ kind: "reclaim", reclaimId: "r3" });
 
     expect(document.activeElement).toBe(input);
+    expect(observed).toEqual([]);
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "reclaimed",
+      reclaimId: "r3",
+      appFocused: false,
+    });
+    bridge.emitAgentFocusSignal({ kind: "end", bracketId: "r3" });
     expect(observed).toEqual([
       { target: "window", type: "focus" },
       { target: "input", type: "focus" },
@@ -731,6 +757,280 @@ describe("startAgentFocusGuard", () => {
     bridge.emitAgentFocusSignal({ kind: "reclaim", reclaimId: "r4" });
 
     expect(activeAtReclaimed).toEqual([document.body]);
+  });
+
+  it("blurs the element last heard when focus moves to another element inside a bracket", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { input: earlier, webview, bridge, originalFocus } = setup();
+    const next = document.createElement("input");
+    document.body.append(next);
+    bridge.emitAgentFocusSignal(beginSignal("hear-move"));
+    Reflect.apply(originalFocus, webview, []);
+    const heard: Array<{ type: string; relatedTarget: EventTarget | null }> =
+      [];
+    earlier.addEventListener("blur", (event) => {
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+    });
+    earlier.addEventListener("focusout", (event) => {
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+    });
+    next.focus();
+
+    expect(heard).toEqual([
+      { type: "blur", relatedTarget: next },
+      { type: "focusout", relatedTarget: next },
+    ]);
+    hasFocus.mockRestore();
+  });
+
+  it("stops a focus inside a bracket when its blur handler moves focus", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { input: earlier, webview, bridge, originalFocus } = setup();
+    const next = document.createElement("input");
+    const elsewhere = document.createElement("input");
+    document.body.append(next, elsewhere);
+    bridge.emitAgentFocusSignal(beginSignal("hear-blur-moves"));
+    Reflect.apply(originalFocus, webview, []);
+    const heard: Array<{ type: string; relatedTarget: EventTarget | null }> =
+      [];
+    earlier.addEventListener("blur", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+      elsewhere.focus();
+    });
+    earlier.addEventListener("focusout", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+    });
+    const trustedOnNext: string[] = [];
+    window.addEventListener(
+      "focus",
+      (event) => {
+        if (event.isTrusted && event.target === next)
+          trustedOnNext.push(event.type);
+      },
+      true,
+    );
+    const heardElsewhere: string[] = [];
+    elsewhere.addEventListener("focus", () => {
+      heardElsewhere.push("focus");
+    });
+    next.focus();
+    bridge.emitAgentFocusSignal({ kind: "end", bracketId: "hear-blur-moves" });
+
+    expect(heard).toEqual([
+      { type: "blur", relatedTarget: next },
+      { type: "focusout", relatedTarget: null },
+    ]);
+    expect(trustedOnNext).toEqual([]);
+    expect(heardElsewhere).toEqual(["focus"]);
+    expect(document.activeElement).toBe(elsewhere);
+    hasFocus.mockRestore();
+  });
+
+  it("runs the nested focus once when a held blur leaves and returns to the target", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { input: earlier, webview, bridge, originalFocus } = setup();
+    const next = document.createElement("input");
+    const elsewhere = document.createElement("input");
+    document.body.append(next, elsewhere);
+    bridge.emitAgentFocusSignal(beginSignal("hear-blur-returns"));
+    Reflect.apply(originalFocus, webview, []);
+    const heard: Array<{ type: string; relatedTarget: EventTarget | null }> =
+      [];
+    earlier.addEventListener("blur", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+      elsewhere.focus();
+      next.focus();
+    });
+    earlier.addEventListener("focusout", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+    });
+    const nextFocusRuns: string[] = [];
+    next.addEventListener("focus", () => {
+      nextFocusRuns.push("focus");
+    });
+    next.focus();
+    bridge.emitAgentFocusSignal({
+      kind: "end",
+      bracketId: "hear-blur-returns",
+    });
+
+    expect(heard).toEqual([
+      { type: "blur", relatedTarget: next },
+      { type: "focusout", relatedTarget: null },
+    ]);
+    expect(nextFocusRuns).toEqual(["focus"]);
+    expect(document.activeElement).toBe(next);
+    hasFocus.mockRestore();
+  });
+
+  it("stops a focus inside a bracket when its focusout handler moves focus", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const { input: earlier, webview, bridge, originalFocus } = setup();
+    const next = document.createElement("input");
+    const elsewhere = document.createElement("input");
+    document.body.append(next, elsewhere);
+    bridge.emitAgentFocusSignal(beginSignal("hear-focusout-moves"));
+    Reflect.apply(originalFocus, webview, []);
+    const heard: Array<{ type: string; relatedTarget: EventTarget | null }> =
+      [];
+    earlier.addEventListener("focusout", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+      elsewhere.focus();
+    });
+    const trustedOnNext: string[] = [];
+    window.addEventListener(
+      "focus",
+      (event) => {
+        if (event.isTrusted && event.target === next)
+          trustedOnNext.push(event.type);
+      },
+      true,
+    );
+    const heardElsewhere: string[] = [];
+    elsewhere.addEventListener("focus", () => {
+      heardElsewhere.push("focus");
+    });
+    next.focus();
+    bridge.emitAgentFocusSignal({
+      kind: "end",
+      bracketId: "hear-focusout-moves",
+    });
+
+    expect(heard).toEqual([{ type: "focusout", relatedTarget: next }]);
+    expect(trustedOnNext).toEqual([]);
+    expect(heardElsewhere).toEqual(["focus"]);
+    expect(document.activeElement).toBe(elsewhere);
+    hasFocus.mockRestore();
+  });
+
+  it("does not stop a trusted focus on an agent tile after the synthetic blur", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const {
+      input: earlier,
+      webview,
+      bridge,
+      guardHandlers,
+    } = setupWithGuardHandlers();
+    bridge.emitAgentFocusSignal(beginSignal("hear-agent-tile"));
+    const focusHandler = guardHandlers.get("focus");
+    if (focusHandler === undefined) {
+      throw new Error("missing guard focus listener");
+    }
+    setActiveElement(webview);
+    const heard: Array<{ type: string; relatedTarget: EventTarget | null }> =
+      [];
+    earlier.addEventListener("blur", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+    });
+    earlier.addEventListener("focusout", (event) => {
+      if (event.isTrusted) return;
+      heard.push({ type: event.type, relatedTarget: event.relatedTarget });
+    });
+    const tileFocus = trustedPersonFocusEvent("focus", webview);
+    const appHeard: string[] = [];
+    passToAppWhenNotStopped(focusHandler, tileFocus, () => {
+      appHeard.push("focus");
+    });
+
+    expect(heard).toEqual([
+      { type: "blur", relatedTarget: webview },
+      { type: "focusout", relatedTarget: webview },
+    ]);
+    expect(tileFocus.stopCalls()).toBe(0);
+    expect(appHeard).toEqual(["focus"]);
+    hasFocus.mockRestore();
+  });
+
+  it("answers a take-back without moving after app code focuses an element", () => {
+    const { input, bridge, guardHandlers } = setupWithGuardHandlers();
+    input.focus();
+    const callsBefore = windowFocus.mock.calls.length;
+    bridge.emitAgentFocusSignal({ kind: "reclaim", reclaimId: "kept" });
+    expect(windowFocus.mock.calls.length).toBe(callsBefore);
+    expect(document.activeElement).toBe(input);
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "reclaimed",
+      reclaimId: "kept",
+      appFocused: true,
+    });
+    expect(
+      bridge.agentFocusReports.some(
+        (report) => report.kind === "reclaimStarting",
+      ),
+    ).toBe(false);
+    const kept = document.createElement("textarea");
+    document.body.append(kept);
+    kept.focus();
+    expect(
+      bridge.agentFocusReports.filter((report) => report.kind === "appFocused"),
+    ).toEqual([{ kind: "appFocused", reclaimId: null }]);
+    const blurHandler = guardHandlers.get("blur");
+    if (blurHandler === undefined) {
+      throw new Error("missing guard blur listener");
+    }
+    blurHandler(trustedFocusEvent("blur", window).event);
+    bridge.emitAgentFocusSignal({ kind: "reclaim", reclaimId: "after-blur" });
+    expect(windowFocus.mock.calls.length).toBe(callsBefore + 1);
+    expect(bridge.agentFocusReports.at(-1)).toEqual({
+      kind: "reclaimed",
+      reclaimId: "after-blur",
+      appFocused: false,
+    });
+  });
+
+  it("reports app focus inside a bracket and not for a tile or the body", () => {
+    const { input, webview, bridge } = setup();
+    bridge.emitAgentFocusSignal(beginSignal("app-focus-report"));
+    input.focus();
+    const appFocused = bridge.agentFocusReports.filter(
+      (report) => report.kind === "appFocused",
+    );
+    expect(appFocused).toEqual([{ kind: "appFocused", reclaimId: null }]);
+    webview.focus();
+    document.body.focus();
+    expect(
+      bridge.agentFocusReports.filter((report) => report.kind === "appFocused"),
+    ).toEqual([{ kind: "appFocused", reclaimId: null }]);
+  });
+
+  it("tags app focus with the take-back that put it there, until the window blurs", () => {
+    const { input, bridge, guardHandlers } = setupWithGuardHandlers();
+    bridge.emitAgentFocusSignal({ kind: "reclaim", reclaimId: "took" });
+    const startingAt = bridge.agentFocusReports.findIndex(
+      (report) => report.kind === "reclaimStarting",
+    );
+    const answeredAt = bridge.agentFocusReports.findIndex(
+      (report) => report.kind === "reclaimed",
+    );
+    expect(bridge.agentFocusReports[startingAt]).toEqual({
+      kind: "reclaimStarting",
+      reclaimId: "took",
+    });
+    expect(answeredAt).toBeGreaterThan(startingAt);
+    input.focus();
+    expect(
+      bridge.agentFocusReports.filter((report) => report.kind === "appFocused"),
+    ).toEqual([{ kind: "appFocused", reclaimId: "took" }]);
+    const blurHandler = guardHandlers.get("blur");
+    if (blurHandler === undefined) {
+      throw new Error("missing guard blur listener");
+    }
+    blurHandler(trustedFocusEvent("blur", window).event);
+    const again = document.createElement("textarea");
+    document.body.append(again);
+    again.focus();
+    expect(
+      bridge.agentFocusReports.filter((report) => report.kind === "appFocused"),
+    ).toEqual([
+      { kind: "appFocused", reclaimId: "took" },
+      { kind: "appFocused", reclaimId: null },
+    ]);
   });
 
   it("leaves a non-agent tile alone when reclaim has no intent", async () => {

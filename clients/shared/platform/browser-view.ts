@@ -89,7 +89,9 @@ export interface BrowserViewGuestDrawHoldApplied {
  * - `reclaim` asks the page to take focus back into its own frame now, and
  *   answer `reclaimed`. Chromium moves the window's focus back for a frame the
  *   page reports focused, even while the guest holding it has no focused frame
- *   of its own, when it moves none for a press.
+ *   of its own, when it moves none for a press. It holds back the focus
+ *   events it causes as a bracket does, until an `end` with its `reclaimId`
+ *   follows, once focus has gone on from the page.
  *
  * `agentRegistrationIds` names every guest an agent drives in this window.
  */
@@ -121,7 +123,17 @@ export type BrowserViewAgentFocusSignal =
  * Main sends no input while a bracket is held, however long that is.
  * `tileTookFocus`: inside a bracket, focus left this page for that tile, which
  * is how main learns of a press Chromium delivered after its dispatch.
+ * `reclaimStarting`: sent just before the page moves focus for that
+ * `reclaim`, on the channel the move uses. Focus on the page before it is the
+ * person's or app code's, and after it the take-back's.
  * `reclaimed`: sent once the page has taken focus back for that `reclaim`.
+ * Its `appFocused`: the person or app code put focus on an element of the
+ * page since it last lost the window's focus, so the page took nothing back:
+ * that focus is theirs. The `appFocused` report says the same of a move made
+ * inside a bracket. Its `reclaimId`: the take-back the page last took focus
+ * back for, when this move came after it with no loss of focus between; null
+ * otherwise. Focus a take-back left on the page is main's until it moves on,
+ * so only a move made after it overrides it.
  */
 export type BrowserViewAgentFocusReport =
   | { readonly kind: "guardStarted" }
@@ -129,7 +141,13 @@ export type BrowserViewAgentFocusReport =
   | { readonly kind: "bracketHeld"; readonly bracketId: string }
   | { readonly kind: "bracketOpened"; readonly bracketId: string }
   | { readonly kind: "tileTookFocus"; readonly registrationId: string }
-  | { readonly kind: "reclaimed"; readonly reclaimId: string };
+  | { readonly kind: "reclaimStarting"; readonly reclaimId: string }
+  | {
+      readonly kind: "reclaimed";
+      readonly reclaimId: string;
+      readonly appFocused: boolean;
+    }
+  | { readonly kind: "appFocused"; readonly reclaimId: string | null };
 
 /** Logical guest sizing only; placement remains the renderer's CSS anchor. */
 export interface BrowserViewGuestViewportRequested {
