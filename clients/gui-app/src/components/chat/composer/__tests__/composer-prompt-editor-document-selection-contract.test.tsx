@@ -40,6 +40,7 @@ interface HarnessProps {
   readonly onSelectionChange: (selection: { from: number; to: number }) => void;
   readonly initialContent: JsonContent;
   readonly initialSelection: { from: number; to: number } | null;
+  readonly onEditorReady: (() => void) | null;
 }
 
 function Harness(props: HarnessProps) {
@@ -49,6 +50,7 @@ function Harness(props: HarnessProps) {
     onSelectionChange,
     initialContent,
     initialSelection,
+    onEditorReady,
   } = props;
   const [pickerStore] = useState(() => createComposerPickerStore());
   return (
@@ -77,7 +79,7 @@ function Harness(props: HarnessProps) {
       interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
-      onEditorReady={null}
+      onEditorReady={onEditorReady}
     />
   );
 }
@@ -99,6 +101,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     const mounted = render(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -117,6 +120,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     // A render may replace the imperative facade, but not the Tiptap Editor.
     mounted.rerender(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -134,6 +138,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     mounted.unmount();
     render(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -157,6 +162,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     render(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -196,6 +202,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     render(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -250,6 +257,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     render(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -310,6 +318,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     render(
       <Harness
+        onEditorReady={null}
         handleRef={handleRef}
         onDocumentChange={onDocumentChange}
         onSelectionChange={onSelectionChange}
@@ -360,9 +369,12 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     const handleRef: { current: ComposerPromptEditorHandle | null } = {
       current: null,
     };
+    const { promise: ready, resolve: markReady } =
+      Promise.withResolvers<void>();
 
     render(
       <Harness
+        onEditorReady={markReady}
         handleRef={handleRef}
         onDocumentChange={vi.fn()}
         onSelectionChange={vi.fn()}
@@ -370,7 +382,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
         initialSelection={null}
       />,
     );
-    await flushEditor();
+    await ready;
     const handle = handleRef.current;
     if (handle === null) throw new Error("editor handle missing");
 
