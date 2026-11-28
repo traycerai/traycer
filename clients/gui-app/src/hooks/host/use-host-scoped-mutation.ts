@@ -53,9 +53,14 @@ interface UseHostScopedMutationArgs<
   /**
    * The failure toast's words. Null when they name what the call was for,
    * which the request does not carry: the caller toasts in its own
-   * `mutate(…, { onError })`.
+   * `mutate(…, { onError })`. A function decides per error, for a caller
+   * that shows some failures inline while it is on screen; it answers null
+   * to skip the toast.
    */
-  readonly errorMessage: string | null;
+  readonly errorMessage:
+    | string
+    | ((error: HostRpcError) => string | null)
+    | null;
   /**
    * Method prefixes to invalidate once the mutation SETTLES. Each entry
    * expands to `["host", servingHostId, method]` (the pool for a pool-only
@@ -134,12 +139,6 @@ interface UseHostScopedMutationArgs<
    * skipped so the user is not told to "stop the run" AND asked to confirm.
    */
   readonly silentCodes?: readonly HostRpcError["code"][];
-  /**
-   * Errors the caller handles inline whose code it shares with failures that
-   * should still toast; the default toast is skipped for each one this
-   * answers `true` for.
-   */
-  readonly silentWhen?: ((error: HostRpcError) => boolean) | undefined;
   /**
    * TanStack mutation scope. Mutations sharing a scope id run one at a time,
    * in the order they were fired.
@@ -255,9 +254,12 @@ export function useHostScopedMutationForClient<
       },
       onError: (error) => {
         if (args.silentCodes?.includes(error.code) === true) return;
-        if (args.silentWhen?.(error) === true) return;
-        if (args.errorMessage === null) return;
-        toastFromHostError(error, args.errorMessage);
+        const message =
+          typeof args.errorMessage === "function"
+            ? args.errorMessage(error)
+            : args.errorMessage;
+        if (message === null) return;
+        toastFromHostError(error, message);
       },
     },
   });

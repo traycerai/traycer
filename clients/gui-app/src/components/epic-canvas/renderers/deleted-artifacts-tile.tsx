@@ -1,9 +1,13 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
-import type { Mutation } from "@tanstack/react-query";
+import { hashKey, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
+  ARTIFACT_RESTORE_PRECONDITION_PREFIX,
+  ARTIFACT_RESTORE_PRECONDITION_REASONS,
+  ARTIFACT_REVIVE_RETRYABLE_PREFIX,
   deletedArtifactsReviveRequestSchema,
+  type ArtifactRestorePreconditionReason,
   type DeletedArtifactEntry,
   type DeletedArtifactsReadResponse,
 } from "@traycer/protocol/host/epic/artifact-versions";
@@ -57,13 +61,13 @@ function deletedArtifactUnavailableCopy(
   return null;
 }
 
+type DeletedObjectKind = "html" | "file" | "canvas";
+
 /**
  * The kinds whose body is the objects their tombstone names, which the host
  * lists without versions. `null` for a markdown entry, and for every entry of
  * a host that names no kinds: those keep the version-backed behaviour.
  */
-type DeletedObjectKind = "html" | "file" | "canvas";
-
 function deletedObjectKind(
   entry: DeletedArtifactEntry,
   namesKinds: boolean,
@@ -76,44 +80,77 @@ function deletedObjectKind(
 
 /**
  * A revive of an HTML or file artifact the host declined, worded for the
- * person. The host names a refusal only by the prefix of its message: a
- * precondition (its answer will not change by asking again) or a revive that
- * could not complete now.
+ * person. `final` when no later attempt on the same deletion can succeed, so
+ * Restore is withdrawn for it.
  */
 interface RestoreRefusal {
-  readonly retryable: boolean;
+  readonly final: boolean;
   readonly copy: string;
 }
 
-const RESTORE_PRECONDITION_PREFIX = "Artifact restore precondition failed: ";
-const RESTORE_DEFERRED_PREFIX = "Artifact revive could not complete now: ";
+const RESTORE_LATER_COPY = "Couldn't restore this artifact.";
 
 function restoreRefusalOf(error: HostRpcError): RestoreRefusal | null {
   if (error.code !== "RPC_ERROR") return null;
-  if (error.message.startsWith(RESTORE_DEFERRED_PREFIX))
+  if (error.message.startsWith(ARTIFACT_REVIVE_RETRYABLE_PREFIX))
     return {
-      retryable: true,
+      final: false,
       copy: "Couldn't restore this artifact right now. Try again.",
     };
-  if (!error.message.startsWith(RESTORE_PRECONDITION_PREFIX)) return null;
-  switch (error.message.slice(RESTORE_PRECONDITION_PREFIX.length)) {
+  if (!error.message.startsWith(ARTIFACT_RESTORE_PRECONDITION_PREFIX))
+    return null;
+  const reason = ARTIFACT_RESTORE_PRECONDITION_REASONS.find(
+    (known) =>
+      error.message === `${ARTIFACT_RESTORE_PRECONDITION_PREFIX}${known}`,
+  );
+  return reason === undefined
+    ? { final: false, copy: RESTORE_LATER_COPY }
+    : preconditionRefusal(reason);
+}
+
+function preconditionRefusal(
+  reason: ArtifactRestorePreconditionReason,
+): RestoreRefusal {
+  switch (reason) {
+    // The host lists by pointer and the cloud decides at revive, so bytes
+    // still uploading make a later attempt succeed.
     case "missing-blob":
-      return { retryable: false, copy: MISSING_BLOB_COPY };
+      return { final: false, copy: MISSING_BLOB_COPY };
     case "missing-scalars":
-      return { retryable: false, copy: MISSING_SCALARS_COPY };
+      return { final: true, copy: MISSING_SCALARS_COPY };
+    case "kind-mismatch":
+      return { final: true, copy: "Cannot restore this artifact." };
     case "artifact-already-live":
     case "artifact-not-deleted":
       return {
-        retryable: false,
+        final: true,
         copy: "This artifact has already been restored.",
       };
-    default:
-      return { retryable: false, copy: "Cannot restore this artifact." };
+    // Refusals of a version restore, which a revive does not give.
+    case "target-not-found":
+    case "artifact-not-live":
+    case "body-unavailable":
+    case "missing-images":
+      return { final: false, copy: RESTORE_LATER_COPY };
   }
 }
 
-function isRestoreRefusal(error: HostRpcError): boolean {
-  return restoreRefusalOf(error) !== null;
+/**
+ * Tiles on screen, counted by the key their HTML and file restores run
+ * under. A refusal one of them shows beside its entry needs no toast; with
+ * none open, the refusal is toasted in the words the row would show.
+ */
+const refusalSurfaces = new Map<string, number>();
+
+function useRefusalSurface(surface: string): void {
+  useEffect(() => {
+    refusalSurfaces.set(surface, (refusalSurfaces.get(surface) ?? 0) + 1);
+    return () => {
+      const left = (refusalSurfaces.get(surface) ?? 1) - 1;
+      if (left === 0) refusalSurfaces.delete(surface);
+      else refusalSurfaces.set(surface, left);
+    };
+  }, [surface]);
 }
 
 interface ObjectRestoreAttempt {
@@ -228,17 +265,22 @@ function DeletedArtifactsTileContent(props: {
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
   const entries = deleted.data?.entries ?? NO_ENTRIES;
-  // An HTML or file restore reports the host's refusals beside its entry, so
-  // only a failure that is not one of them toasts.
+  // An HTML or file restore reports the host's refusals beside its entry
+  // while a tile is open to show them; every other failure toasts.
   const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
     hostId,
     props.node.epicId,
   );
+  const surface = hashKey(objectReviveKey);
+  useRefusalSurface(surface);
   const reviveObject = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: objectReviveKey,
-    errorMessage: RESTORE_FAILED_COPY,
-    silentWhen: isRestoreRefusal,
+    errorMessage: (error) => {
+      const refusal = restoreRefusalOf(error);
+      if (refusal === null) return RESTORE_FAILED_COPY;
+      return refusalSurfaces.has(surface) ? null : refusal.copy;
+    },
     invalidateMethods: ["epic.deletedArtifacts.list"],
     captureContext: (variables) =>
       entries.find((entry) => entry.artifactId === variables.artifactId)
@@ -329,7 +371,7 @@ function DeletedArtifactsHeader(): ReactNode {
       <div className="min-w-0">
         <h1 className="font-semibold">Deleted artifacts</h1>
         <p className="text-ui-sm text-muted-foreground">
-          Restore artifacts retained in this epic&apos;s version history.
+          Restore deleted artifacts.
         </p>
       </div>
     </header>
@@ -351,7 +393,7 @@ function DeletedArtifactPreviewPane(props: {
     );
   return (
     <DeletedObjectPreviewPane
-      key={props.entry.artifactId}
+      key={`${props.entry.artifactId}:${props.entry.deletedAt}`}
       epicId={props.epicId}
       entry={props.entry}
       kind={props.objectKind}
@@ -523,7 +565,7 @@ function DeletedArtifactListEntry(props: {
               !props.canRestore ||
               reason !== null ||
               props.restoring ||
-              (props.refusal !== null && !props.refusal.retryable)
+              props.refusal?.final === true
             }
             onClick={() => props.onRestore(props.entry)}
           >
@@ -651,6 +693,7 @@ function DeletedObjectPreviewPane(props: {
           <DeletedObjectContent
             epicId={props.epicId}
             artifactId={props.entry.artifactId}
+            deletedAt={props.entry.deletedAt}
             title={title}
           />
         ) : null}
@@ -666,6 +709,7 @@ function PreviewNote(props: { readonly copy: string }): ReactNode {
 function DeletedObjectContent(props: {
   readonly epicId: string;
   readonly artifactId: string;
+  readonly deletedAt: number;
   readonly title: string;
 }): ReactNode {
   const client = useTabHostClient();
@@ -673,7 +717,9 @@ function DeletedObjectContent(props: {
     client,
     method: "epic.deletedArtifacts.read",
     params: { epicId: props.epicId, artifactId: props.artifactId },
-    cacheKeyIdentity: undefined,
+    // An artifact restored, changed and deleted again is a new deletion under
+    // the same id, with content of its own.
+    cacheKeyIdentity: [props.deletedAt],
     options: { enabled: true },
   });
   const readSpan = useMemo(
@@ -783,9 +829,10 @@ function ReachableDeletedObject(props: {
     method: "epic.readArtifactObject",
     params: { epicId: props.epicId, sha256: props.sha256, want: props.want },
     // Kept apart from the viewer's own reads of this object, which poll and
-    // renew on their own terms.
+    // renew on their own terms. The first answer decides, so it never polls
+    // beside the viewer it mounts.
     cacheKeyIdentity: ["deleted-artifact-preview"],
-    options: { enabled: true },
+    options: { enabled: true, poll: false },
   });
   const retry = (): void => {
     if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
