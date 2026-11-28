@@ -3,13 +3,14 @@ import {
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import { readDraftBlobsIntoLocalStore } from "@/lib/drafts/draft-blob-transport";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  readSavedWholeDraft,
+  prepareUnsentWholeDraft,
   restoreWholeDraftRunSettings,
   saveUnsentWholeDraft,
-  contentHasLocalDraftReference,
-  wholeDraftMatches,
   wholeDraftSaveClient,
+  contentHasLocalDraftReference,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -25,9 +26,9 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
-  persistReturnedCanvasAnnotations,
+  installReturnedComposerDraft,
+  readComposerDraftSnapshot,
   useComposerDraftStore,
-  type DraftState,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -66,6 +67,7 @@ import {
   pendingSandboxSendFacts,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
+  type PendingSandboxReturnIntent,
   type PendingSandboxSendRequest,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -530,17 +532,6 @@ export function returnPendingSandboxSendToDraft(
   return returnPendingMessage(id, true, null);
 }
 
-/** The landing surface has no chat box when its initial task create fails. */
-export function saveFailedLandingSandboxSend(
-  id: string,
-  destination: ReturnedSandbox | null,
-): Promise<ReturnedPendingSandboxSend> | null {
-  const { sends } = usePendingSandboxSendStore.getState();
-  if (!Object.hasOwn(sends, id) || !newAgentNeedsSavedReturn(sends[id], true))
-    return null;
-  return returnBoundMessageOnce(id, true, destination);
-}
-
 /**
  * A send withdrawn on its own (its window gone before its task was
  * confirmed, or its task deleted) keeps the sandbox its stage names, and
@@ -642,7 +633,6 @@ function newAgentNeedsSavedReturn(
   if (send.request.sourceWholeDraftId !== undefined) return true;
   if (send.returnRequested?.wholeDraft === true) return true;
   if (send.request.browserAnnotations?.length) return true;
-  if (wholeDraftSaveClient() === null) return false;
   return (
     saveInDrafts ||
     send.ended === true ||
@@ -694,6 +684,8 @@ function liveSendDestination(send: PendingSandboxSend): ReturnedSandbox | null {
 export function resumePendingSandboxMessageReturn(
   id: string,
 ): Promise<ReturnedPendingSandboxSend> {
+  const active = messageReturnsInFlight.get(id);
+  if (active !== undefined) return active;
   const { sends } = usePendingSandboxSendStore.getState();
   const requested = Object.hasOwn(sends, id)
     ? sends[id].returnRequested
@@ -706,12 +698,6 @@ export function resumePendingSandboxMessageReturn(
   );
 }
 
-function recordedReturnDestination(id: string): ReturnedSandbox | null {
-  const { sends } = usePendingSandboxSendStore.getState();
-  if (!Object.hasOwn(sends, id)) return null;
-  return sends[id].returnRequested?.destination ?? null;
-}
-
 /** One async hand-back owns the source until the replacement and its reads settle. */
 function returnBoundMessageOnce(
   id: string,
@@ -720,16 +706,21 @@ function returnBoundMessageOnce(
 ): Promise<ReturnedPendingSandboxSend> {
   const existing = messageReturnsInFlight.get(id);
   if (existing !== undefined) return existing;
+  const { sends } = usePendingSandboxSendStore.getState();
+  if (!Object.hasOwn(sends, id)) return Promise.resolve({ kind: "none" });
+  const send = sends[id];
+  if (send.request.kind !== "message" && send.request.kind !== "chat")
+    return Promise.resolve({ kind: "none" });
+  const intent =
+    send.returnRequested ?? newReturnIntent(send, saveInDrafts, destination);
   const ownership = holdPendingSandboxSendOwnership(id);
   const returning = ownsPendingSandboxSend(id)
-    ? returnBoundMessage(id, saveInDrafts, destination)
+    ? returnBoundMessage(send, intent)
     : ownership.ready.then(
         (
           granted,
         ): Promise<ReturnedPendingSandboxSend> | ReturnedPendingSandboxSend =>
-          granted
-            ? returnBoundMessage(id, saveInDrafts, destination)
-            : { kind: "dispatching" },
+          granted ? returnBoundMessage(send, intent) : { kind: "dispatching" },
       );
   messageReturnsInFlight.set(id, returning);
   void returning
@@ -805,126 +796,127 @@ function boundMessageNeedsSavedDraft(
   const current = useComposerDraftStore.getState().drafts[chatId];
   return (
     send.ended === true ||
-    send.returnRequested?.saveInDrafts === true ||
     saveInDrafts ||
-    (wholeDraftSaveClient() !== null && browserReturnGoesToDrafts()) ||
+    browserReturnGoesToDrafts() ||
     (current !== undefined &&
       (contentIsSubmittable(current.content) ||
-        current.browserAnnotations.length > 0)) ||
-    useLandingDraftStore
-      .getState()
-      .drafts.some(
-        (draft) => draft.id === pendingSandboxRecoveryDraftId(send.id),
-      )
+        current.browserAnnotations.length > 0))
   );
 }
 
-async function returnBoundMessage(
-  id: string,
+type ReturnableRequest = Extract<
+  PendingSandboxSendRequest,
+  { kind: "message" | "chat" }
+>;
+
+function newReturnIntent(
+  send: PendingSandboxSend,
   saveInDrafts: boolean,
-  requested: ReturnedSandbox | null,
+  destination: ReturnedSandbox | null,
+): PendingSandboxReturnIntent {
+  const request = send.request;
+  if (
+    request.kind === "message" &&
+    !boundMessageNeedsSavedDraft(send, request.chatId, saveInDrafts)
+  ) {
+    return {
+      saveInDrafts: false,
+      composerRevision: readComposerDraftSnapshot(request.chatId).revision,
+    };
+  }
+  // Web has no local return. Native saves keep machine references in the existing local draft.
+  return {
+    saveInDrafts: true,
+    wholeDraft:
+      browserReturnGoesToDrafts() ||
+      !contentHasLocalDraftReference(send.content) ||
+      (request.kind === "chat" && request.sourceWholeDraftId !== undefined)
+        ? true
+        : undefined,
+    destination,
+    requestedAt: Date.now(),
+  };
+}
+
+async function returnBoundMessage(
+  send: PendingSandboxSend,
+  requested: PendingSandboxReturnIntent,
 ): Promise<ReturnedPendingSandboxSend> {
-  const { sends } = usePendingSandboxSendStore.getState();
-  if (!Object.hasOwn(sends, id)) return { kind: "none" };
-  const send = sends[id];
-  const { request } = send;
+  const { id, request } = send;
   if (request.kind !== "message" && request.kind !== "chat")
     return { kind: "none" };
-  const toDraft =
-    request.kind === "chat" ||
-    boundMessageNeedsSavedDraft(send, request.chatId, saveInDrafts);
-  const wholeDraft = toDraft && shouldReturnWholeDraft(send);
-  if (!boundReturnCurrent(send)) return { kind: "none" };
-  if (
-    !usePendingSandboxSendStore
-      .getState()
-      .beginReturn(id, toDraft, requested, wholeDraft)
-  )
+  const store = usePendingSandboxSendStore.getState();
+  const intent = store.sends[id]?.returnRequested ?? requested;
+  if (!boundReturnCurrent(send) || !store.beginReturn(id, intent))
     return { kind: "dispatching" };
-
-  const destination = recordedReturnDestination(id);
   let returned: ReturnedPendingSandboxSend;
-  if (wholeDraft) {
-    returned = await restoreWholeSandboxMessage(send);
-  } else if (toDraft) {
-    returned = await saveBoundSandboxMessageLocally(send, request, destination);
-  } else {
-    returned = restoreBoundSandboxComposer(send, request);
-  }
+  if (intent.wholeDraft === true)
+    returned = await restoreWholeSandboxMessage(send, intent);
+  else if (intent.saveInDrafts)
+    returned = await saveBoundSandboxMessageLocally(
+      send,
+      request,
+      intent.destination ?? null,
+    );
+  else if (request.kind === "message")
+    returned = restoreBoundSandboxComposer(
+      send,
+      request,
+      intent.composerRevision ?? 0,
+    );
+  else return { kind: "none" };
   if (returned.kind === "none") return returned;
   endPendingSandboxSend(id);
   if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, id))
     return { kind: "none" };
-  recordCancelledSandboxSend(send, returned);
+  if (request.kind === "message") recordCancelledSandboxSend(send, returned);
   return returned;
-}
-
-/** Keep file and host-path references in the native local return and use the whole draft on web. */
-function shouldReturnWholeDraft(send: PendingSandboxSend): boolean {
-  if (send.returnRequested?.saveInDrafts === true)
-    return send.returnRequested.wholeDraft === true;
-  if (
-    send.request.kind === "chat" &&
-    send.request.sourceWholeDraftId !== undefined
-  )
-    return true;
-  return (
-    browserReturnGoesToDrafts() || !contentHasLocalDraftReference(send.content)
-  );
-}
-
-function annotationsFromSend({ request }: PendingSandboxSend) {
-  return request.kind === "chat" || request.kind === "message"
-    ? request.browserAnnotations
-    : undefined;
 }
 
 async function restoreWholeSandboxMessage(
   send: PendingSandboxSend,
+  intent: PendingSandboxReturnIntent,
 ): Promise<ReturnedPendingSandboxSend> {
-  const { request } = send;
-  const source =
-    request.kind === "chat" ? request.sourceWholeDraftId : undefined;
-  const draftId = source ?? pendingSandboxRecoveryDraftId(send.id);
-  const existing = useLandingDraftStore
+  const stillCurrent = () => boundReturnCurrent(send);
+  const draftId =
+    (send.request.kind === "chat"
+      ? send.request.sourceWholeDraftId
+      : undefined) ?? pendingSandboxRecoveryDraftId(send.id);
+  const before = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === draftId);
-  if (existing !== undefined) {
-    if (existing.wholeDraftAnnotations === undefined) return { kind: "none" };
-    // A later local edit owns this row. The staged copy returns under its
-    // original identity without replacing the edit.
-    if (
-      source === undefined ||
-      !wholeDraftMatches(existing, {
-        ...send,
-        browserAnnotations: annotationsFromSend(send),
-      })
-    )
-      return { kind: "landing-draft", draftId };
-  }
-  const stillCurrent = () => boundReturnCurrent(send);
-  const committed =
-    send.returnRequested?.wholeDraft === true
-      ? await readSavedWholeDraft(draftId, send.userId, stillCurrent)
-      : null;
-  if (committed === undefined) return { kind: "none" };
-  const head =
-    committed ??
-    (await saveUnsentWholeDraft({
+  let save = intent.save;
+  if (save === undefined) {
+    const head = await prepareUnsentWholeDraft(
       send,
-      draftId,
-      source: draftImageByteTargetForHost(boundMessageHostId(send)),
+      draftImageByteTargetForHost(boundMessageHostId(send)),
+      intent.requestedAt ?? send.createdAt,
       stillCurrent,
-    }));
-  if (head === null || !boundReturnCurrent(send)) return { kind: "none" };
-  if (existing !== undefined) return { kind: "landing-draft", draftId };
+    );
+    if (head === null || !stillCurrent()) return { kind: "none" };
+    save = { draftId, head };
+    if (
+      !usePendingSandboxSendStore
+        .getState()
+        .beginReturn(send.id, { ...intent, save })
+    )
+      return { kind: "none" };
+  }
+  const head = await saveUnsentWholeDraft(save, send.userId, stillCurrent);
+  if (head === null || !stillCurrent()) return { kind: "none" };
   const settings = await restoreWholeDraftRunSettings(
     head.portable.runSettings,
     send.userId,
   );
   if (!stillCurrent()) return { kind: "none" };
-  const installed = useLandingDraftStore.getState().installLandingDraft({
-    id: draftId,
+  const landing = useLandingDraftStore.getState();
+  const current = landing.drafts.find((draft) => draft.id === draftId);
+  // A server receipt settles the return even when a newer local edit owns the projection.
+  if (current !== undefined && current !== before)
+    return { kind: "landing-draft", draftId: save.draftId };
+  const installed = landing.installLandingDraft({
+    id: save.draftId,
+    replaceWholeDraft: before,
     wholeDraftAnnotations: head.portable.annotations,
     content: head.portable.content,
     selection: null,
@@ -937,18 +929,29 @@ async function restoreWholeSandboxMessage(
     namedHostId: null,
     durability: "saved",
   });
-  return installed ? { kind: "landing-draft", draftId } : { kind: "none" };
+  if (!installed) return { kind: "none" };
+  if (head !== save.head)
+    await readKeptWholeDraftBlobs(head.portable.blobHashes);
+  return stillCurrent()
+    ? { kind: "landing-draft", draftId: save.draftId }
+    : { kind: "none" };
+}
+
+async function readKeptWholeDraftBlobs(
+  hashes: ReadonlyArray<string>,
+): Promise<void> {
+  const client = wholeDraftSaveClient();
+  if (client !== null)
+    await readDraftBlobsIntoLocalStore(POOL_HOST_ID, client, hashes);
 }
 
 async function saveBoundSandboxMessageLocally(
   send: PendingSandboxSend,
-  request: Extract<PendingSandboxSendRequest, { kind: "message" | "chat" }>,
+  request: ReturnableRequest,
   destination: ReturnedSandbox | null,
 ): Promise<ReturnedPendingSandboxSend> {
   const reason =
-    request.kind === "message"
-      ? boundMessageReturnReason(send, request)
-      : "Your message wasn't sent.";
+    request.kind === "message" ? boundMessageReturnReason(send, request) : "";
   const recoveryId = pendingSandboxRecoveryDraftId(send.id);
   const target = draftImageByteTargetForHost(boundMessageHostId(send));
   const records = request.browserAnnotations ?? [];
@@ -974,7 +977,6 @@ async function saveBoundSandboxMessageLocally(
     readHashImage: (hash) => resolveDraftImageBytes(hash, target),
     stillCurrent: () => boundReturnCurrent(send),
     returnedSandbox: destination,
-    // The pending copy stays until the draft is saved.
     durability: "saved",
   });
   // The pending copy and its image roots stay until the reads settle.
@@ -989,28 +991,34 @@ async function saveBoundSandboxMessageLocally(
 function restoreBoundSandboxComposer(
   send: PendingSandboxSend,
   request: Extract<PendingSandboxSendRequest, { kind: "message" }>,
+  expectedRevision: number,
 ): ReturnedPendingSandboxSend {
   const reason = boundMessageReturnReason(send, request);
   const qualified =
     reason === "Your message wasn't sent."
       ? send.content
       : appendPromptQualification(send.content, `Unsent — ${reason}`);
-  const records = request.browserAnnotations ?? [];
-  if (!persistReturnedCanvasAnnotations(request.chatId, records))
-    return { kind: "none" };
-  const drafts = useComposerDraftStore.getState();
-  drafts.restoreBrowserAnnotations(request.chatId, records);
-  drafts.replaceDraft(request.chatId, qualified, null);
-  const restoredDrafts: Readonly<Partial<Record<string, DraftState>>> =
-    useComposerDraftStore.getState().drafts;
-  const restored = restoredDrafts[request.chatId];
-  if (restored === undefined) return { kind: "none" };
-  return { kind: "chat", chatId: request.chatId, revision: restored.revision };
+  const revision = installReturnedComposerDraft(
+    request.chatId,
+    expectedRevision,
+    qualified,
+    {
+      id: send.id,
+      records: request.browserAnnotations ?? [],
+    },
+  );
+  return revision === null
+    ? { kind: "none" }
+    : { kind: "chat", chatId: request.chatId, revision };
 }
 
 /** The saved recovery draft remains addressable after its pending record is removed. */
 export function pendingSandboxRecoveryDraftId(id: string): string {
   return uuidv5(`pending-sandbox-send:${id}:recovered`, uuidv5.URL);
+}
+
+export function pendingSandboxSendActionId(id: string): string {
+  return uuidv5(`pending-sandbox-send:${id}:action`, uuidv5.URL);
 }
 
 /** A stable closed draft makes background give-back repeatable across fallback windows. */

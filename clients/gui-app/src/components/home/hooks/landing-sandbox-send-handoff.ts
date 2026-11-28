@@ -1,17 +1,18 @@
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
-  returnPendingSandboxSend,
-  returnPendingSandboxSendToDraft,
-  saveFailedLandingSandboxSend,
-  stagedSandboxDestination,
+  pendingSandboxSendActionId,
+  returnPendingSandboxMessage,
   type PendingSandboxSendInput,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { wholeLandingDraft } from "@/lib/drafts/save-unsent-whole-draft";
+import {
+  registerWholeDraftSubmission,
+  wholeLandingDraft,
+} from "@/lib/drafts/save-unsent-whole-draft";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -43,7 +44,8 @@ export function handLandingSandboxSend(
     readonly sourceDraftId?: string | null;
   },
 ): LandingSandboxSendHandoff | null {
-  const sourceWholeDraftId = wholeLandingDraft(input.sourceDraftId)?.id;
+  const source = wholeLandingDraft(input.sourceDraftId);
+  const sourceWholeDraftId = source?.id;
   const id = handPendingSandboxSend({
     ...input,
     request: {
@@ -58,6 +60,7 @@ export function handLandingSandboxSend(
     epicConfirmed: false,
   });
   if (id === null) return null;
+  registerWholeDraftSubmission(source, pendingSandboxSendActionId(id));
   const userId = useAuthStore.getState().profile?.userId ?? null;
   const isCurrent = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === userId &&
@@ -65,39 +68,23 @@ export function handLandingSandboxSend(
   return {
     isCurrent,
     confirm: () => confirmPendingSandboxSendEpic(id),
-    giveBack: () => {
+    giveBack: async () => {
       if (!isCurrent()) return null;
       const send = usePendingSandboxSendStore.getState().sends[id];
-      const stage = readStagedSandbox(pendingSendSurfaceKey(id));
-      if (send.epicConfirmed || stage === null) return null;
-      const returnedSandbox = stagedSandboxDestination(stage);
-      const save = saveFailedLandingSandboxSend(id, returnedSandbox);
-      if (save !== null) {
-        return save.then((result) =>
-          result.kind === "landing-draft"
-            ? { kind: "saved", draftId: result.draftId }
-            : null,
-        );
-      }
-      // A reused composer belongs to the newer choice. Keep this send's
-      // only message and destination together in Drafts.
-      if (readStagedSandbox(input.fromSurfaceKey) !== null) {
-        const saved = returnPendingSandboxSendToDraft(id);
-        if (saved.kind !== "landing-draft") return null;
-        useLandingDraftStore
-          .getState()
-          .setDraftReturnedSandbox(saved.draftId, returnedSandbox);
-        return { kind: "saved", draftId: saved.draftId };
-      }
-      const returned = returnPendingSandboxSend(id);
-      if (returned.kind !== "landing-draft") return null;
-      // The draft keeps where its message was going: the composer showing
-      // it stages a fresh stage on that sandbox with the create's key only,
-      // never the send's progress, failure or timing.
-      useLandingDraftStore
+      if (
+        send.epicConfirmed ||
+        readStagedSandbox(pendingSendSurfaceKey(id)) === null
+      )
+        return null;
+      const saved = await returnPendingSandboxMessage(id, true, true);
+      if (saved.kind !== "landing-draft") return null;
+      const row = useLandingDraftStore
         .getState()
-        .setDraftReturnedSandbox(returned.draftId, returnedSandbox);
-      return { kind: "opened", draftId: returned.draftId };
+        .drafts.find((draft) => draft.id === saved.draftId);
+      const opensHere =
+        row?.wholeDraftAnnotations === undefined &&
+        readStagedSandbox(input.fromSurfaceKey) === null;
+      return { kind: opensHere ? "opened" : "saved", draftId: saved.draftId };
     },
   };
 }

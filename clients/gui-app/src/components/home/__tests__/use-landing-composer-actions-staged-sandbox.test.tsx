@@ -50,6 +50,7 @@ import {
 import { useEpicCreateTuiAgentForClient } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { agentMutationKeys, epicMutationKeys } from "@/lib/query-keys";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import { setMobileApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   registerExtraImageRootSource,
@@ -74,10 +75,7 @@ import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
-import {
-  returnPendingSandboxSend,
-  returnPendingSandboxSendToSandbox,
-} from "@/lib/sandboxes/pending-sandbox-send";
+import { returnPendingSandboxMessage } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   recordCancelledSandboxSend,
   useStoppedSandboxSendReceiptStore,
@@ -92,7 +90,7 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
-  MESSAGE_CONTENT,
+  MESSAGE_CONTENT as BASE_MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -360,6 +358,22 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
 const composerLiveImageRoots = new Set<string>();
 registerExtraImageRootSource({ hashes: () => [...composerLiveImageRoots] });
 
+const MESSAGE_CONTENT = {
+  ...BASE_MESSAGE_CONTENT,
+  content: [
+    ...(BASE_MESSAGE_CONTENT.content ?? []),
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "fileAttachment",
+          attrs: { id: "file-1", fileName: "plan.md" },
+        },
+      ],
+    },
+  ],
+};
+
 const SUBMITTED_PROMPT = "Plan the host chat bootstrap";
 const TEST_HOST_ID = "host-landing";
 const PLACEMENT_HOST_ID = "host-placement";
@@ -489,6 +503,7 @@ function newQueryClient(): QueryClient {
 
 describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   beforeEach(async () => {
+    setMobileApp(true);
     attachmentFixture = await createLandingAttachmentFixture({
       userId: "user-landing",
       token: "landing-token-a",
@@ -584,6 +599,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   });
 
   afterEach(() => {
+    setMobileApp(false);
     setSystemTabModalApi(null);
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -1754,17 +1770,13 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       }));
     }
     if (fate === "taken-back") {
-      returnPendingSandboxSend(onlyPendingSend().id);
+      await returnPendingSandboxMessage(onlyPendingSend().id, true, false);
     }
     if (fate === "cancelled") {
       // The setup line's Cancel: the message goes to Drafts on its sandbox
       // while the attachment is held, and the cancellation keeps its receipt.
       const send = onlyPendingSend();
-      const returned = returnPendingSandboxSendToSandbox(send.id, {
-        kind: "stage",
-        target: TEAM_TARGET,
-        clientRequestId: null,
-      });
+      const returned = await returnPendingSandboxMessage(send.id, true, true);
       if (
         !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
       ) {
@@ -2492,7 +2504,9 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       expect(hasEpicCreateRequest()).toBe(true);
     });
     const send = onlyPendingSend();
-    expect(returnPendingSandboxSend(send.id).kind).toBe("landing-draft");
+    expect((await returnPendingSandboxMessage(send.id, true, false)).kind).toBe(
+      "landing-draft",
+    );
 
     await act(async () => {
       created.resolve({ roomInfo: null });

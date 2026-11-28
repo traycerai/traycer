@@ -33,8 +33,12 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { pendingWholeLandingDraftDeleteOwner } from "@/lib/drafts/landing-draft-retirement";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -1208,17 +1212,61 @@ describe("useLandingComposerActions", () => {
         ),
       ).toEqual(["AQID", "BAUG"]);
     });
+  });
 
-    it("refuses on a host below epic.create@1.5 and sends nothing", () => {
-      setSingleWorkspace();
-      recordNegotiatedHostManifest(TEST_HOST_ID, {
-        "epic.create": { major: 1, minor: 4 },
-      });
-
-      expect(submitWithAnnotations(annotationRecords())).not.toBeNull();
-      expect(landingMocks.request).not.toHaveBeenCalled();
-      expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+  it("an accepted Create from a whole landing draft removes it and leaves an id-only delete obligation for its owner", async () => {
+    setSingleWorkspace();
+    const sourceId = "whole-landing-source";
+    useLandingDraftStore.getState().installLandingDraft({
+      id: sourceId,
+      wholeDraftAnnotations: [],
+      content: { type: "doc", content: [] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
     });
+    landingMocks.request.mockImplementation((method) =>
+      Promise.resolve(
+        method === "epic.create"
+          ? { roomInfo: null, initialTurnStarted: true }
+          : {},
+      ),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: sourceId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === sourceId),
+      ).toBe(false);
+    });
+    expect(pendingWholeLandingDraftDeleteOwner(sourceId)).toBe("user-landing");
+    queryClient.clear();
   });
 
   it("threads a non-ambient profileId into the initial chat message's run settings", async () => {

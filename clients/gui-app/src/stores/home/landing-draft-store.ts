@@ -202,6 +202,7 @@ export type LandingDraftDurability = "saved" | "in-memory";
 /** The row {@link LandingDraftStoreState.installLandingDraft} writes. */
 export interface InstallLandingDraftInput {
   readonly id: string;
+  readonly replaceWholeDraft?: LandingDraftTab;
   readonly wholeDraftAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly localAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   readonly content: JsonContent;
@@ -893,7 +894,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
 
       installLandingDraft: (input) => {
         if (landingDraftIsRetired(input.id)) return false;
-        if (get().drafts.some((draft) => draft.id === input.id)) return false;
+        const existing = get().drafts.find((draft) => draft.id === input.id);
+        if (
+          existing !== undefined &&
+          (existing.wholeDraftAnnotations === undefined ||
+            existing !== input.replaceWholeDraft)
+        )
+          return false;
         const next: LandingDraftTab = {
           id: input.id,
           localAnnotations: input.localAnnotations,
@@ -909,7 +916,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...freshLandingMirrorState(),
           // A fresh row with content is dirty by definition: the mirror
           // adopts and publishes it on the next sweep.
-          generation: 1,
+          generation: (existing?.generation ?? 0) + 1,
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -921,7 +928,12 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.
           set((state) => ({
-            drafts: [...uniqueLandingDrafts(state.drafts), next],
+            drafts: [
+              ...uniqueLandingDrafts(state.drafts).filter(
+                (draft) => draft !== existing,
+              ),
+              next,
+            ],
           }));
         } catch (error: unknown) {
           // persist sets memory first, then writes storage, and a refused

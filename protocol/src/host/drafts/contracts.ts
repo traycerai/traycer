@@ -81,8 +81,18 @@ export const wholeDraftMutationSchema = lazySchema(() =>
 export type WholeDraftMutation = z.infer<typeof wholeDraftMutationSchema>;
 
 export const wholeDraftMutationResultSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("saved"), draftId: z.uuid() }),
+  z.union([
+    z.strictObject({
+      kind: z.literal("saved"),
+      draftId: z.uuid(),
+      outcome: z.enum(["written", "replayed"]),
+    }),
+    z.strictObject({
+      kind: z.literal("saved"),
+      draftId: z.uuid(),
+      outcome: z.literal("kept"),
+      head: draftComposerHeadSchemaV11,
+    }),
     z.strictObject({ kind: z.literal("deleted"), draftId: z.uuid() }),
   ]),
 );

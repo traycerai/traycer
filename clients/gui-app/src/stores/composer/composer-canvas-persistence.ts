@@ -33,12 +33,6 @@ function windowStorage(): {
 } | null {
   if (typeof window === "undefined") return null;
   try {
-    if (isMobileApp()) {
-      return {
-        storage: window.localStorage,
-        key: composerCanvasAnnotationsKey("mobile"),
-      };
-    }
     const runnerHost: unknown = Reflect.get(globalThis, "runnerHost");
     const windows: unknown = isRecord(runnerHost) ? runnerHost.windows : null;
     if (
@@ -86,9 +80,9 @@ export function persistWindowCanvasAnnotations(
       { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
     >
   >,
-): boolean {
+): void {
   const target = windowStorage();
-  if (target === null) return false;
+  if (target === null) return;
   const entries = Object.entries(drafts).flatMap(([chatId, draft]) => {
     const records =
       draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
@@ -101,25 +95,19 @@ export function persistWindowCanvasAnnotations(
         target.key,
         JSON.stringify(Object.fromEntries(entries)),
       );
-    if (isMobileApp()) {
-      window.sessionStorage.removeItem(composerCanvasAnnotationsKey("session"));
-    }
-    return true;
   } catch {
     // Storage may be unavailable or full; the in-memory draft remains sendable.
-    return false;
   }
 }
 
-export function readWindowCanvasAnnotations(): CanvasAnnotationsByChat {
+export function readWindowCanvasAnnotations(
+  persistedPhone: boolean,
+): CanvasAnnotationsByChat {
+  if (persistedPhone || isMobileApp()) return {};
   const target = windowStorage();
   if (target === null) return {};
   try {
-    const raw = target.storage.getItem(target.key);
-    if (raw !== null || !isMobileApp()) return parseCanvasAnnotations(raw);
-    return parseCanvasAnnotations(
-      window.sessionStorage.getItem(composerCanvasAnnotationsKey("session")),
-    );
+    return parseCanvasAnnotations(target.storage.getItem(target.key));
   } catch {
     return {};
   }

@@ -11,6 +11,7 @@ const retirementSchema = z.object({
   // own (a foreign row deleted here), not a `drafts.delete`. Receipts
   // written before the field existed are deletes.
   retract: z.boolean().default(false),
+  wholeOwnerUserId: z.string().optional(),
 });
 
 interface LandingDraftRetirement {
@@ -18,6 +19,7 @@ interface LandingDraftRetirement {
   readonly pendingDelete: boolean;
   readonly ownerResolved: boolean;
   readonly retract: boolean;
+  readonly wholeOwnerUserId?: string;
 }
 
 // Desktop disables the landing store's localStorage persistence. Keep its
@@ -50,20 +52,46 @@ function readRetirement(draftId: string): LandingDraftRetirement | undefined {
 function writeRetirement(
   draftId: string,
   retirement: LandingDraftRetirement,
-): void {
+): boolean {
   try {
     window.localStorage.setItem(
       retirementKey(draftId),
       JSON.stringify(retirement),
     );
     volatileRetirements.delete(draftId);
+    return true;
   } catch (error: unknown) {
+    if (retirement.wholeOwnerUserId !== undefined) return false;
     // Storage failure must not reopen the submitted prompt in this renderer.
     volatileRetirements.set(draftId, retirement);
     appLogger.warn("[draft-retirement] could not persist deletion receipt", {
       error: describeLogError(error),
     });
+    return false;
   }
+}
+
+export function retireWholeLandingDraft(
+  draftId: string,
+  hostId: string,
+  userId: string,
+): boolean {
+  const existing = readRetirement(draftId);
+  if (existing !== undefined) return existing.wholeOwnerUserId === userId;
+  return writeRetirement(draftId, {
+    hostId,
+    pendingDelete: true,
+    ownerResolved: true,
+    retract: false,
+    wholeOwnerUserId: userId,
+  });
+}
+
+export function pendingWholeLandingDraftDeleteOwner(
+  draftId: string,
+): string | undefined {
+  const receipt = readRetirement(draftId);
+  return receipt?.pendingDelete ? receipt.wholeOwnerUserId : undefined;
 }
 
 function retiredIds(): string[] {
@@ -140,17 +168,26 @@ export function pendingLandingDraftDeleteHostId(
   draftId: string,
 ): string | null {
   const receipt = readRetirement(draftId);
-  return receipt?.pendingDelete ? receipt.hostId : null;
+  return receipt?.pendingDelete && receipt.wholeOwnerUserId === undefined
+    ? receipt.hostId
+    : null;
 }
 
 /** Every receipt still pending a request through `hostId`, with its kind. */
 export function pendingLandingDraftDeletesForHost(
   hostId: string,
+  wholeOwnerUserId: string | null,
 ): readonly PendingHostDelete[] {
   const out: PendingHostDelete[] = [];
   for (const draftId of retiredIds()) {
     const receipt = readRetirement(draftId);
-    if (receipt?.pendingDelete !== true || receipt.hostId !== hostId) continue;
+    if (!receipt?.pendingDelete) continue;
+    if (
+      receipt.wholeOwnerUserId === undefined
+        ? receipt.hostId !== hostId
+        : receipt.wholeOwnerUserId !== wholeOwnerUserId
+    )
+      continue;
     out.push({ draftId, retract: receipt.retract });
   }
   return out;
