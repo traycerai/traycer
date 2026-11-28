@@ -641,6 +641,7 @@ export function useEpicRouteSynchronization(
         landingAwaitsFirstRecords,
         tabId,
         target,
+        epicState: handle.store.getState(),
       })
     ) {
       return;
@@ -988,10 +989,10 @@ function holdForLandingBotTabs(args: {
 
 /**
  * Whether the auto-open target needs no tile opened for it: it is already the
- * active one, or a landing chose a chat, which opens the task's bots pane
- * with it as the bot-tab seeding does. The landing candidates already leave
- * out threads, agents and unsettled bots; a chat gets here when that seeding
- * had nothing to seed, its chat record not yet arrived or the list failed.
+ * active one, or a landing chose a settled bot, and seeding the task's bots
+ * pane with it, as the bot-tab seeding does, changed the canvas. A bot gets
+ * here when that seeding had nothing to seed. Any other chat (an artifact's,
+ * or one not classified yet) opens as a tile.
  */
 function targetOpenedWithoutTile(args: {
   readonly activeArtifactId: string | null;
@@ -1004,16 +1005,19 @@ function targetOpenedWithoutTile(args: {
     readonly name: string;
     readonly hostId: string;
   };
+  readonly epicState: OpenEpicState;
 }): boolean {
   if (args.activeArtifactId === args.target.id) return true;
   if (
     args.hasExplicitFocus ||
     !args.landingAwaitsFirstRecords ||
-    args.target.type !== "chat"
+    args.target.type !== "chat" ||
+    !isSettledBotChat(args.target.id, args.epicState)
   ) {
     return false;
   }
   const canvasStore = useEpicCanvasStore.getState();
+  const before = canvasStore.canvasByTabId[args.tabId];
   canvasStore.prepareSeedBotTabsFocusTarget(
     args.tabId,
     canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null,
@@ -1027,7 +1031,19 @@ function targetOpenedWithoutTile(args: {
       },
     ],
   );
-  return true;
+  return useEpicCanvasStore.getState().canvasByTabId[args.tabId] !== before;
+}
+
+function isSettledBotChat(chatId: string, epicState: OpenEpicState): boolean {
+  const chats = epicState.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return false;
+  const census = censusOf({
+    chatIds: epicState.chats.allIds,
+    terminalAgentIds: epicState.tuiAgents.allIds,
+    artifactIds: taskArtifactIds(epicState),
+  });
+  const chat = classifiableChat(chats[chatId]);
+  return classifyTaskChat(chat, census) === "bot" && isSettledBot(chat, census);
 }
 
 /**
