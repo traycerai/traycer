@@ -28,6 +28,7 @@ import type {
   WorktreeBindingSelectorRowV12,
 } from "@traycer/protocol/host";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   hostOptionsFixture,
@@ -568,6 +569,25 @@ describe("<NewTerminalPicker />", () => {
     const terminal = launched[0];
     expect(terminal.hostId).toBe("host-1");
     expect(launchedTerminalCwd(terminal)).toBe("/work/traycer");
+  });
+
+  it("offers only directory computers when the pool serves the picker", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: true }],
+      readyComputers: ["host-1"],
+    });
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    hostOptionsInputs.hosts = [teamComputerOption("host-1", "Alpha terminal")];
+
+    openPicker();
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+    expect(
+      screen.getByTestId("settings-host-switcher-option-host-1").textContent,
+    ).toContain("Alpha terminal");
+    expect(
+      screen.queryByTestId(`settings-host-switcher-option-${POOL_HOST_ID}`),
+    ).toBeNull();
   });
 
   it("keeps a ready Team pin selected when the terminal picker opens", () => {

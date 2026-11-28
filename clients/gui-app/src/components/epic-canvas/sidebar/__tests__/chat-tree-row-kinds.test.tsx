@@ -4,6 +4,11 @@ import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import { publishedChatTileId } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   EPIC_ID,
@@ -17,7 +22,11 @@ import {
 } from "./chat-tree-test-support";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import { cloudSummary } from "./chat-tree-row-fixtures";
-import { setCloudChats, setRunningChats } from "./chat-tree-host-mocks";
+import {
+  setCloudChats,
+  setOwnerReachability,
+  setRunningChats,
+} from "./chat-tree-host-mocks";
 
 /**
  * Rows of each kind the tree draws: a collapsed parent's status rollup, a
@@ -29,6 +38,35 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
     importOriginal,
   ),
 );
+const navigation = vi.hoisted(() => ({
+  openedNodes: [] as Array<{
+    type: string;
+    id: string;
+    hostId: string;
+    ownerUserId?: string;
+  }>,
+}));
+const poolOwner = vi.hoisted(() => ({ state: "legacy" as ChatOwnerPoolState }));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({
+    openTile: (intent: TileOpenIntent) => {
+      const node = intent.node;
+      navigation.openedNodes.push({
+        type: node.type,
+        id: node.id,
+        hostId: node.hostId,
+        ...(node.type === "chat" && "ownerUserId" in node
+          ? { ownerUserId: node.ownerUserId }
+          : {}),
+      });
+    },
+  }),
+}));
+vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/chats/chat-owner-pool-state")>();
+  return { ...actual, useChatOwnerPoolState: () => poolOwner.state };
+});
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
   (await import("./chat-tree-host-mocks")).hostClientForHostIdMock(
     importOriginal,
@@ -64,6 +102,9 @@ let session: OpenedStoreForTest | null = null;
 
 beforeEach(() => {
   chatTreeLayout.reset();
+  navigation.openedNodes = [];
+  poolOwner.state = "legacy";
+  setOwnerReachability("reachable", undefined, undefined);
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
@@ -75,6 +116,8 @@ afterEach(() => {
   session?.dispose();
   session = null;
   setCloudChats([]);
+  setOwnerReachability("reachable", undefined, undefined);
+  poolOwner.state = "legacy";
   setRunningChats([]);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useEpicSidebarExpansionStore.setState({
@@ -127,6 +170,59 @@ describe("nested status of a collapsed parent", () => {
       screen.queryByTestId("chat-descendant-status-running-parent"),
     ).toBeNull();
     expect(itemOf("child").getAttribute("aria-level")).toBe("2");
+  });
+});
+
+describe("an unreachable computer chat in the virtualized tree", () => {
+  it("keeps the row mounted and opens its read-only copy on the pool session", () => {
+    const chat = cloudSummary("offline-chat", null, "Offline walkthrough");
+    setCloudChats([chat]);
+    setOwnerReachability("unreachable", "Fixture computer", "remote");
+    session = openChatSession([]);
+    handleHostIds.set(session, POOL_HOST_ID);
+    renderChatTree(session);
+
+    const row = screen.getByTestId("epic-sidebar-cloud-item-offline-chat");
+    expect(row.closest('[role="treeitem"]')).not.toBeNull();
+    expect(
+      screen.getByTestId("epic-sidebar-cloud-lock-offline-chat"),
+    ).toBeTruthy();
+    fireEvent.click(row);
+
+    expect(navigation.openedNodes).toEqual([
+      {
+        type: "published-chat",
+        id: publishedChatTileId(chat.identity),
+        hostId: POOL_HOST_ID,
+      },
+    ]);
+  });
+
+  it("keeps a published computer chat as a live ref when its owner is offline and the pool is eligible", () => {
+    const chat = {
+      ...cloudSummary("pool-offline-chat", null, "Published walkthrough"),
+      headSha256:
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    };
+    setCloudChats([chat]);
+    setOwnerReachability("unreachable", "Fixture computer", "remote");
+    poolOwner.state = "offline";
+    session = openChatSession([]);
+    handleHostIds.set(session, POOL_HOST_ID);
+    renderChatTree(session);
+
+    fireEvent.click(
+      screen.getByTestId("epic-sidebar-cloud-item-pool-offline-chat"),
+    );
+
+    expect(navigation.openedNodes).toEqual([
+      {
+        type: "chat",
+        id: chat.identity.chatId,
+        hostId: chat.ownerHostId,
+        ownerUserId: chat.identity.ownerUserId,
+      },
+    ]);
   });
 });
 

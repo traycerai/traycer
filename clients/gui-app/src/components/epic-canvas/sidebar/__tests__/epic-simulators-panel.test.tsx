@@ -26,6 +26,7 @@ import type {
 } from "@traycer/protocol/host/simulator/schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -532,6 +533,27 @@ describe("Mobile simulators panel", () => {
     expect(
       screen.getByTestId("epic-simulator-ended-row-session-ended").textContent,
     ).toContain("Ended when its agent was archived");
+  });
+
+  it("labels a pooled catalog row with its computer, not the serving pool", async () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [{ hostId: HOST, kind: "remote", teamOwned: false }],
+    });
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    setCatalog([record("session-live", { hostId: HOST })]);
+
+    renderPanel(vi.fn());
+
+    const group = await screen.findByTestId(`simulator-device-group-${HOST}`);
+    expect(group.getAttribute("aria-label")).toBe("Simulators on Studio Mac");
+    expect(
+      screen
+        .getByTestId("epic-simulators-panel-list")
+        .querySelectorAll(":scope > [data-testid^='simulator-device-group-']"),
+    ).toHaveLength(1);
+    expect(
+      screen.queryByTestId(`simulator-device-group-${POOL_HOST_ID}`),
+    ).toBeNull();
   });
 
   it("registers a live row as a simulator tile drag source", async () => {
