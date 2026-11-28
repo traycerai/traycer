@@ -51,7 +51,7 @@ export function ArtifactVersionPicker<
   const status: HistoryStatus = {
     pending: history.isPending,
     failed: history.isError,
-    fetching: history.isFetching,
+    paging: history.isPlaceholderData,
   };
   // The button stays short: the menu names every version with its number and
   // time. An older version is tinted, since reading a stale version without
@@ -195,7 +195,8 @@ function ArtifactVersionLabel(props: {
 interface HistoryStatus {
   readonly pending: boolean;
   readonly failed: boolean;
-  readonly fetching: boolean;
+  /** Another page is loading while the shown one stays. */
+  readonly paging: boolean;
 }
 
 function ArtifactHistoryPages<
@@ -229,7 +230,7 @@ function ArtifactHistoryPages<
       {version.hasNewer || hasOlder ? <DropdownMenuSeparator /> : null}
       {version.hasNewer ? (
         <DropdownMenuItem
-          disabled={status.fetching}
+          disabled={status.paging}
           onSelect={(event) => {
             event.preventDefault();
             version.showNewest();
@@ -240,7 +241,7 @@ function ArtifactHistoryPages<
       ) : null}
       {hasOlder ? (
         <DropdownMenuItem
-          disabled={status.fetching}
+          disabled={status.paging}
           onSelect={(event) => {
             event.preventDefault();
             version.showOlder();

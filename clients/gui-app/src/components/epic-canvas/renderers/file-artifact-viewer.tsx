@@ -137,7 +137,7 @@ export function FileArtifactViewer(props: {
     }
   };
   const actions = (
-    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+    <FileArtifactActions>
       {props.toolbarControls}
       {canDownloadToDevice(fileSave) && (
         <Button
@@ -159,7 +159,7 @@ export function FileArtifactViewer(props: {
           Share
         </Button>
       )}
-    </div>
+    </FileArtifactActions>
   );
   return (
     <div className="flex size-full min-h-0 flex-col">
@@ -170,10 +170,7 @@ export function FileArtifactViewer(props: {
       )}
       {mediaKind !== null && (
         <>
-          <div className="flex items-center justify-between gap-2 border-b p-2">
-            <span className="truncate">{name}</span>
-            {actions}
-          </div>
+          <FileArtifactHeader name={name} actions={actions} />
           <MediaArtifactContent
             key={`${props.hostId}:${props.epicId}:${object.sha256}`}
             epicId={props.epicId}
@@ -196,10 +193,7 @@ export function FileArtifactViewer(props: {
           />
         ) : (
           <>
-            <div className="flex items-center justify-between gap-2 border-b p-2">
-              <span className="truncate">{name}</span>
-              {actions}
-            </div>
+            <FileArtifactHeader name={name} actions={actions} />
             <div
               role="status"
               className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-muted-foreground"
@@ -229,6 +223,35 @@ export function FileArtifactViewer(props: {
             </div>
           </>
         ))}
+    </div>
+  );
+}
+
+/**
+ * The bar over a file shown without a toolbar of its own: its name, then its
+ * actions. One row wherever the actions fit beside a truncated name; they
+ * wrap below it only when they do not.
+ */
+export function FileArtifactHeader(props: {
+  readonly name: string;
+  readonly actions: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b p-2">
+      <span className="min-w-16 grow basis-0 truncate">{props.name}</span>
+      {props.actions}
+    </div>
+  );
+}
+
+/**
+ * A file's actions, at the end of whichever bar holds them. They wrap rather
+ * than run past a narrow tile.
+ */
+export function FileArtifactActions(props: { readonly children: ReactNode }) {
+  return (
+    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+      {props.children}
     </div>
   );
 }
@@ -339,10 +362,7 @@ function FileContent(props: {
   }
   return (
     <>
-      <div className="flex items-center justify-between gap-2 border-b p-2">
-        <span className="truncate">{name}</span>
-        {actions}
-      </div>
+      <FileArtifactHeader name={name} actions={actions} />
       {failed ? (
         <p role="status" className="p-4 text-muted-foreground">
           This file can't be previewed here. Save it to open it.

@@ -11,10 +11,13 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
-import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
+import {
+  useHostQuery,
+  useHostQueryEntryHash,
+} from "@/hooks/host/use-host-query";
 import {
   artifactVersionPaging,
+  useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
 
@@ -42,27 +45,35 @@ export function useEpicFileArtifactVersion(props: {
   const [before, setBefore] = useState<string | undefined>(undefined);
   const isFile = props.artifact?.kind === "file";
   const live = liveFileObject(props.artifact);
+  const list = {
+    epicId: props.epicId,
+    artifactId: props.node.id,
+    limit: 20,
+  };
+  const cacheKeyIdentity = [live?.sha256 ?? null];
+  const placeholderData = useVersionPagePlaceholder(
+    useHostQueryEntryHash({
+      client,
+      method: "epic.listFileArtifactVersions",
+      params: { ...list, before: undefined },
+      cacheKeyIdentity,
+    }),
+  );
   const history = useHostQuery({
     client,
     method: "epic.listFileArtifactVersions",
-    params: {
-      epicId: props.epicId,
-      artifactId: props.node.id,
-      before,
-      limit: 20,
-    },
-    cacheKeyIdentity: [live?.sha256 ?? null],
+    params: { ...list, before },
+    cacheKeyIdentity,
     options: {
       enabled: supported && viewTabId !== null && isFile,
-      // A page fetch keeps the shown page, so the current version's number
-      // never drops out of the button or the menu while it loads.
-      placeholderData: keepPreviousDataForSameHost(hostId),
+      placeholderData,
     },
   });
   const currentVersionNumber = history.data?.currentVersionNumber ?? null;
   const selectedVersion = selectedFileVersion(
     props.node.fileVersion ?? null,
     currentVersionNumber,
+    live,
   );
   const { instanceId } = props.node;
   const selectVersion = useCallback(
@@ -102,13 +113,19 @@ function liveFileObject(
 /**
  * The pin, or `null` for Latest. A pin on the version the file holds now is
  * Latest, so the current version is never tinted or left without a checked
- * row in the menu.
+ * row in the menu. Both the number and the bytes must agree: a list read for
+ * earlier content can still name its own current version.
  */
 function selectedFileVersion(
   pinned: FileArtifactVersion | null,
   currentVersionNumber: number | null,
+  live: ArtifactObjectRef | null,
 ): FileArtifactVersion | null {
-  if (pinned === null || pinned.versionNumber === currentVersionNumber)
+  if (
+    pinned === null ||
+    (pinned.versionNumber === currentVersionNumber &&
+      pinned.object.sha256 === live?.sha256)
+  )
     return null;
   return pinned;
 }

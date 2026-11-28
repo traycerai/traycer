@@ -14,10 +14,13 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
-import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
+import {
+  useHostQuery,
+  useHostQueryEntryHash,
+} from "@/hooks/host/use-host-query";
 import {
   artifactVersionPaging,
+  useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
 
@@ -64,15 +67,31 @@ export function useEpicHtmlArtifactVersion(props: {
     pinned,
     version.history.data?.versions ?? [],
   );
+  const { instanceId } = props.node;
   useEffect(() => {
     if (
+      viewTabId === null ||
       pinned === null ||
       listedNumber === null ||
       pinned.versionNumber === listedNumber
     )
       return;
-    pinToTab({ ...pinned, versionNumber: listedNumber });
-  }, [pinned, listedNumber, pinToTab]);
+    // Renumber the pin the tab holds now, and only while it is still this
+    // version: a pick made since this render keeps the version it chose.
+    const store = useEpicCanvasStore.getState();
+    const kept = store.canvasByTabId[viewTabId]?.tilesByInstanceId[instanceId];
+    if (
+      kept?.type !== "html" ||
+      kept.htmlVersion === undefined ||
+      htmlArtifactVersionIdentity(kept.htmlVersion) !==
+        htmlArtifactVersionIdentity(pinned)
+    )
+      return;
+    store.updateHtmlArtifactVersionInTab(viewTabId, instanceId, {
+      ...kept.htmlVersion,
+      versionNumber: listedNumber,
+    });
+  }, [viewTabId, instanceId, pinned, listedNumber]);
   return version;
 }
 
@@ -98,24 +117,31 @@ export function useHtmlArtifactVersion(props: {
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = liveHtmlArtifactSelection(props.artifact);
   const selectedVersion = selectedHtmlVersion(props.pinned, props.artifact);
+  const list = {
+    epicId: props.epicId,
+    artifactId: props.artifactId,
+    limit: 20,
+  };
+  const cacheKeyIdentity = [
+    liveSelection === null ? null : htmlArtifactVersionIdentity(liveSelection),
+  ];
+  const placeholderData = useVersionPagePlaceholder(
+    useHostQueryEntryHash({
+      client,
+      method: "epic.listHtmlArtifactVersions",
+      params: { ...list, before: undefined },
+      cacheKeyIdentity,
+    }),
+  );
   const history = useHostQuery({
     client,
     method: "epic.listHtmlArtifactVersions",
-    params: {
-      epicId: props.epicId,
-      artifactId: props.artifactId,
-      before,
-      limit: 20,
-    },
-    cacheKeyIdentity: [
-      liveSelection === null
-        ? null
-        : htmlArtifactVersionIdentity(liveSelection),
-    ],
+    params: { ...list, before },
+    cacheKeyIdentity,
     options: {
       enabled:
         supported && viewTabId !== null && props.artifact?.kind === "html",
-      placeholderData: keepPreviousDataForSameHost(hostId),
+      placeholderData,
     },
   });
   const selectedVersionNumber = numberForHtmlSelection(
