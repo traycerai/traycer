@@ -2,6 +2,8 @@ import { useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, MoreHorizontal, Plus } from "lucide-react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
+import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
+import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
@@ -12,14 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
-import {
-  isPublishedChatTileRef,
-  type EpicCanvasTileRef,
-} from "@/stores/epics/canvas/types";
-import {
-  useIsMobileSwitcherMounted,
-  useMobileSwitcherStore,
-} from "@/stores/epics/mobile-switcher-store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -28,7 +23,8 @@ import { useTabsStore } from "@/stores/tabs/store";
  * The tab in front, named in the phone's header in place of the task's name,
  * and the task's menu after the bell. Drawn from inside the task, so both read
  * its state, and placed through the header's two slots while this tab is the
- * surface on screen. A tap on the name opens the task's open tabs.
+ * surface on screen. A tap on the name opens the task's open tabs
+ * ({@link MobileOpenTabsMenu}).
  */
 export function MobileFrontTabInHeader(props: {
   readonly epicId: string;
@@ -65,6 +61,7 @@ export function MobileFrontTabInHeader(props: {
         ? null
         : createPortal(
             <FrontTabButton
+              epicId={epicId}
               tabId={tabId}
               chatId={chatId}
               icon={props.icon}
@@ -87,48 +84,41 @@ export function MobileFrontTabInHeader(props: {
   );
 }
 
-/** The chat a tile shows, live or as its published copy, or `null`. */
-function tileChatId(tile: EpicCanvasTileRef): string | null {
-  if (isPublishedChatTileRef(tile)) return tile.chatId;
-  return tile.type === "chat" ? tile.id : null;
-}
-
 function FrontTabButton(props: {
+  readonly epicId: string;
   readonly tabId: string;
   readonly chatId: string | null;
   readonly icon: ReactNode;
   readonly title: string;
 }): ReactNode {
-  const { tabId, title } = props;
-  const setOpen = useMobileSwitcherStore((state) => state.setOpen);
-  // The task's open tabs mount with its loaded canvas; until then there is
-  // nothing for the press to open.
-  const mounted = useIsMobileSwitcherMounted(tabId);
+  const { title } = props;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      aria-label={`${title}, switch tab`}
-      data-testid="mobile-front-tab"
-      disabled={!mounted}
-      className="min-w-0 flex-1 shrink justify-start"
-      onClick={() => {
-        setOpen(tabId, true);
-      }}
-    >
-      {props.chatId === null ? (
-        props.icon
-      ) : (
-        <FrontChatIcon chatId={props.chatId} icon={props.icon} />
-      )}
-      <span className="min-w-0 truncate font-semibold text-foreground">
-        {title}
-      </span>
-      <ChevronDown
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
-    </Button>
+    <MobileOpenTabsMenu
+      epicId={props.epicId}
+      tabId={props.tabId}
+      trigger={
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label={`${title}, switch tab`}
+          data-testid="mobile-front-tab"
+          className="min-w-0 flex-1 shrink justify-start"
+        >
+          {props.chatId === null ? (
+            props.icon
+          ) : (
+            <FrontChatIcon chatId={props.chatId} icon={props.icon} />
+          )}
+          <span className="min-w-0 truncate font-semibold text-foreground">
+            {title}
+          </span>
+          <ChevronDown
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+        </Button>
+      }
+    />
   );
 }
 

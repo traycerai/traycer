@@ -1,10 +1,11 @@
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
-import type {
-  EpicCanvasState,
-  EpicCanvasTileRef,
-  MobileSecondaryTile,
-  TilePane,
-  TilesByInstanceId,
+import {
+  isPublishedChatTileRef,
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+  type MobileSecondaryTile,
+  type TilePane,
+  type TilesByInstanceId,
 } from "@/stores/epics/canvas/types";
 
 export interface MobileTileSelection {
@@ -19,6 +20,12 @@ export interface MobileEpicTile {
 }
 
 const EMPTY_TILES: ReadonlyArray<MobileEpicTile> = [];
+
+/** The chat a tile shows, live or as its published copy, or `null`. */
+export function tileChatId(tile: EpicCanvasTileRef): string | null {
+  if (isPublishedChatTileRef(tile)) return tile.chatId;
+  return tile.type === "chat" ? tile.id : null;
+}
 
 /**
  * Every open tile across every pane, in tree order, as
