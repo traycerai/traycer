@@ -135,6 +135,7 @@ function connect(version: SchemaVersion): {
     wsStreamClient,
     epicId: "epic-1",
     chatId: "chat-1",
+    expected: null,
     callbacks: noopCallbacks(),
   });
   return { client, session };

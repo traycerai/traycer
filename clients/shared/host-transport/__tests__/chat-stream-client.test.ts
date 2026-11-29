@@ -520,6 +520,7 @@ describe("ChatStreamClient protocol capability getters", () => {
         wsStreamClient,
         epicId: "epic-1",
         chatId: "chat-1",
+        expected: null,
         callbacks: makeNoopCallbacks(() => undefined),
       });
 
@@ -541,6 +542,7 @@ describe("ChatStreamClient protocol capability getters", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks(() => undefined),
     });
 
@@ -560,6 +562,7 @@ describe("ChatStreamClient protocol capability getters", () => {
         wsStreamClient,
         epicId: "epic-1",
         chatId: "chat-1",
+        expected: null,
         callbacks: makeNoopCallbacks(() => undefined),
       });
 
@@ -581,6 +584,7 @@ describe("ChatStreamClient protocol capability getters", () => {
         wsStreamClient,
         epicId: "epic-1",
         chatId: "chat-1",
+        expected: null,
         callbacks: makeNoopCallbacks(() => undefined),
       });
 
@@ -679,6 +683,7 @@ describe("ChatStreamClient", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks,
     });
     // Pinned to the FULL-SNAPSHOT line this test is about. `completeHandshake`
@@ -970,6 +975,7 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
@@ -1001,6 +1007,7 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
@@ -1041,6 +1048,7 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredMessages.push(...frame.snapshot.chat.messages);
       }),
@@ -1102,6 +1110,7 @@ describe("ChatStreamClient shallow-vs-deep snapshot parse gating", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks((frame) => {
         deliveredEvents.push(...frame.snapshot.chat.events);
       }),
@@ -1150,6 +1159,7 @@ describe("ChatStreamClient.sendAction interview projection", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks(() => undefined),
     });
     completeHandshake(sockets[0]);
@@ -1181,6 +1191,7 @@ describe("ChatStreamClient.sendAction interview projection", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: makeNoopCallbacks(() => undefined),
     });
     completeHandshakeAtVersion(sockets[0], { major: 1, minor: 6 });
@@ -1430,6 +1441,7 @@ describe("ChatStreamClient windowed line", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks,
     });
 
@@ -1557,6 +1569,7 @@ describe("ChatStreamClient windowed line", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks,
     });
 
@@ -1584,6 +1597,7 @@ describe("ChatStreamClient windowed line", () => {
       wsStreamClient: windowed.wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks().callbacks,
     });
     windowedClient.requestTranscriptRange({
@@ -1610,6 +1624,7 @@ describe("ChatStreamClient windowed line", () => {
       wsStreamClient: legacy.wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks().callbacks,
     });
     legacyClient.requestTranscriptRange({
@@ -1632,6 +1647,7 @@ describe("ChatStreamClient windowed line", () => {
       wsStreamClient: windowed.wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks().callbacks,
     });
     client.close();
@@ -1789,6 +1805,7 @@ function runBrowserPayloadSession(
     wsStreamClient: makeWsStreamClient(factory),
     epicId: "epic-1",
     chatId: "chat-1",
+    expected: null,
     callbacks: {
       ...makeNoopCallbacks(() => undefined),
       onMessageAccepted: (frame) => {
@@ -1892,6 +1909,7 @@ describe("ChatStreamClient.autoPermissionModeProtocolSupported", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks().callbacks,
     });
 
@@ -1909,6 +1927,7 @@ describe("ChatStreamClient.autoPermissionModeProtocolSupported", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks().callbacks,
     });
 
@@ -1923,6 +1942,7 @@ describe("ChatStreamClient.autoPermissionModeProtocolSupported", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks().callbacks,
     });
 
@@ -1975,6 +1995,7 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks,
     });
     const read = (version: SchemaVersion | null): unknown => {
@@ -1987,6 +2008,7 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       resume: null,
+      expected: null,
     });
     // A reconnect after the chat has filled in describes what it holds NOW.
     held = CLAIM;
@@ -1994,6 +2016,7 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       resume: CLAIM,
+      expected: null,
     });
     // A transport that cannot report the version is on the newest line.
     expect(read(null)).toMatchObject({ resume: CLAIM });
@@ -2018,6 +2041,7 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
         wsStreamClient: makeWsStreamClient(factory),
         epicId: "epic-1",
         chatId: "chat-1",
+        expected: null,
         callbacks: resumeCallbacks(() => CLAIM).callbacks,
       });
       completeHandshakeAtVersion(sockets[0], { major: 1, minor });
@@ -2038,6 +2062,7 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       wsStreamClient: makeWsStreamClient(factory),
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks,
     });
     completeHandshakeAtVersion(sockets[0], { major: 1, minor: 18 });
@@ -2060,6 +2085,7 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: {
         ...makeNoopCallbacks(() => undefined),
         onWindowedSnapshot: () => undefined,
@@ -2080,5 +2106,113 @@ describe("ChatStreamClient skeleton resume (chat.subscribe@1.19)", () => {
     session.deliver(chunkFrame({}));
     expect(received).toEqual([256, undefined]);
     client.close();
+  });
+});
+
+describe("ChatStreamClient open expectation", () => {
+  const EXPECTED = { ownerUserId: "owner-key-1", publicId: "agt-public-1" };
+
+  interface RecordedOpen {
+    readonly method: string;
+    readonly provider: (version: SchemaVersion | null) => unknown;
+  }
+  interface RecordedPinnedOpen extends RecordedOpen {
+    readonly schemaVersion: SchemaVersion;
+  }
+
+  /** What the transport was asked to open, by which of its two subscribe seams. */
+  function recordingClient(): {
+    readonly wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>;
+    readonly subscribes: RecordedOpen[];
+    readonly subscribesAtVersion: RecordedPinnedOpen[];
+  } {
+    const subscribes: RecordedOpen[] = [];
+    const subscribesAtVersion: RecordedPinnedOpen[] = [];
+    const session = new StubStreamSession({ major: 1, minor: 48 });
+    const wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry> = {
+      subscribe: () => {
+        throw new Error("chat.subscribe must open through the params provider");
+      },
+      subscribeWithParamsProvider: (method, provider) => {
+        subscribes.push({ method, provider });
+        return session;
+      },
+      subscribeWithParamsProviderAtVersion: (
+        method,
+        schemaVersion,
+        provider,
+      ) => {
+        subscribesAtVersion.push({ method, schemaVersion, provider });
+        return session;
+      },
+      getMethodSchemaVersion: () => ({ major: 1, minor: 48 }),
+    };
+    return { wsStreamClient, subscribes, subscribesAtVersion };
+  }
+
+  function open(
+    wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry>,
+    expected: typeof EXPECTED | null,
+  ): ChatStreamClient {
+    return new ChatStreamClient({
+      wsStreamClient,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      expected,
+      callbacks: makeNoopCallbacks(() => undefined),
+    });
+  }
+
+  it("opens an expectation through the 1.48 pin, and the provider's params carry it exactly", () => {
+    const { wsStreamClient, subscribes, subscribesAtVersion } =
+      recordingClient();
+
+    const client = open(wsStreamClient, EXPECTED);
+
+    expect(subscribes).toEqual([]);
+    expect(subscribesAtVersion).toHaveLength(1);
+    expect(subscribesAtVersion[0]).toMatchObject({
+      method: "chat.subscribe",
+      schemaVersion: { major: 1, minor: 48 },
+    });
+    expect(subscribesAtVersion[0]?.provider({ major: 1, minor: 48 })).toEqual({
+      epicId: "epic-1",
+      chatId: "chat-1",
+      resume: null,
+      expected: EXPECTED,
+    });
+    client.close();
+  });
+
+  it("opens no expectation through a plain subscribe, with expected null in the params", () => {
+    const { wsStreamClient, subscribes, subscribesAtVersion } =
+      recordingClient();
+
+    const client = open(wsStreamClient, null);
+
+    expect(subscribesAtVersion).toEqual([]);
+    expect(subscribes).toHaveLength(1);
+    expect(subscribes[0]?.method).toBe("chat.subscribe");
+    expect(subscribes[0]?.provider({ major: 1, minor: 48 })).toEqual({
+      epicId: "epic-1",
+      chatId: "chat-1",
+      resume: null,
+      expected: null,
+    });
+    client.close();
+  });
+
+  it("throws for an expectation on a transport that cannot pin a schema version, and still opens an open that expects nothing", () => {
+    const session = new StubStreamSession({ major: 1, minor: 48 });
+    const unpinned: IStreamClient<typeof hostStreamRpcRegistry> = {
+      subscribe: () => session,
+      subscribeWithParamsProvider: () => session,
+      getMethodSchemaVersion: () => ({ major: 1, minor: 48 }),
+    };
+
+    expect(() => open(unpinned, EXPECTED)).toThrow(
+      "This stream transport cannot pin a schema version",
+    );
+    expect(() => open(unpinned, null).close()).not.toThrow();
   });
 });

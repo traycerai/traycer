@@ -1029,6 +1029,7 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: NO_RESET_LANES,
     }),
   },
+  "agent.resolveReference": { ...LATEST_SCHEDULING, poll: null },
   // Sending a message enqueues it in the recipient's inbox.
   "agent.sendMessage": {
     mode: "fifo",

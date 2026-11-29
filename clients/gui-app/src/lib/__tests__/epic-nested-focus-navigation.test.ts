@@ -72,6 +72,7 @@ describe("navigateNestedFocus", () => {
     expect(options.replace).toBe(false);
     expect(options.search({ focusArtifactId: "artifact-1" })).toMatchObject({
       focusArtifactId: "artifact-1",
+      focusAgentPublicId: undefined,
       focusPaneId: "pane-1",
       focusTileInstanceId: "tile-1",
     });

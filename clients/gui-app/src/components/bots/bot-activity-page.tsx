@@ -110,6 +110,7 @@ const NO_WAITING: ReadonlyArray<BotInputNeeded> = [];
 const NO_FOCUS = {
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   migrationSource: undefined,
 };

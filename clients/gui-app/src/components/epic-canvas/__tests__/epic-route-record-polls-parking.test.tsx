@@ -132,6 +132,7 @@ const BODY_PROPS: EpicRouteSessionBodyProps = {
   active: false,
   focusedAt: 123,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   focusPaneId: undefined,
   focusTileInstanceId: undefined,

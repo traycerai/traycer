@@ -282,6 +282,56 @@ export type ChatSubscribeOpenRequestV119 = z.infer<
   typeof chatSubscribeOpenRequestSchemaV119
 >;
 
+/**
+ * What an open states it expects the chat to be (`chat.subscribe@1.48`): the
+ * owner key and the public id an `agent.resolveReference` answer named.
+ * `publicId` is null only on the open of a not-cloud-confirmed answer, which
+ * the client guarantees; the serving host cannot tell why it is missing.
+ *
+ * `ownerUserId` is an account identifier: the host never logs it above DEBUG.
+ */
+export const chatOpenExpectationSchema = lazySchema(() =>
+  z.object({
+    ownerUserId: z.string().min(1),
+    publicId: z.string().min(1).nullable(),
+  }),
+);
+export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
+
+/**
+ * `1.48` and later require an explicit nullable `expected`; `null` is an open
+ * that expects nothing, as every open before it. The serving host checks the
+ * expectation only after its visibility check passes, so a caller with no
+ * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
+ * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
+ * host cannot prove for its chat closes
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A host below 1.48 strips the key,
+ * so a client never opens with an expectation there: it pins the minor.
+ */
+export const chatSubscribeOpenRequestSchemaV148 = lazySchema(() =>
+  chatSubscribeOpenRequestSchemaV119.extend({
+    expected: chatOpenExpectationSchema.nullable(),
+  }),
+);
+export type ChatSubscribeOpenRequestV148 = z.infer<
+  typeof chatSubscribeOpenRequestSchemaV148
+>;
+
+/** The first `chat.subscribe` minor that carries an open's expectation. */
+export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 48;
+
+/**
+ * Fatal close: the chat this host holds is not the one the open expected (its
+ * owner or its public id differs). The message echoes neither.
+ */
+export const CHAT_EXPECTATION_MISMATCH_CODE = "CHAT_EXPECTATION_MISMATCH";
+
+/**
+ * Fatal close: the open expected a public id this host could not prove for its
+ * chat, after one attempt when the cloud was reachable.
+ */
+export const CHAT_EXPECTATION_UNCONFIRMED_CODE = "CHAT_EXPECTATION_UNCONFIRMED";
+
 // Frozen action set of the RELEASED `chat.subscribe@≤1.5` lines. `actionAck`
 // echoes the action kind back, so a new action literal is a host→client
 // surface change and must not reach a released line - the frozen bundles below
@@ -9549,6 +9599,20 @@ export const chatSubscribeV147 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV146.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchema,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/**
+ * 1.48: the open request's `expected` (see
+ * {@link chatSubscribeOpenRequestSchemaV148}). Frames are 1.47's. The two
+ * expectation closes are sent only in reply to an expectation, which only a
+ * client on 1.48 or later sends.
+ */
+export const chatSubscribeV148 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 48 } as const,
+  openRequestSchema: chatSubscribeOpenRequestSchemaV148,
+  serverFrameSchema: chatSubscribeV147.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV147.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasV141 =

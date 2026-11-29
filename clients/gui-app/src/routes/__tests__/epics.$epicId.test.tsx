@@ -97,6 +97,7 @@ function mountPhaseMigrationGate() {
         search={{
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: "phase",
           focusPaneId: undefined,

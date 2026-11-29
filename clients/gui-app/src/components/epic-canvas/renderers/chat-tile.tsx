@@ -320,6 +320,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useQueuedPromptBlobRepair } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import { useChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
 import { useGuiHarnessCatalogForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
@@ -674,6 +675,13 @@ function ChatTileForChat(props: ChatTileProps) {
       (chat) => chat.identity.chatId === node.id && cloudRowIsViewersOwn(chat),
     ) ??
       false);
+  // An open by address is evidence too: the click that filed it had the agent
+  // confirmed by the cloud or found in this task's list, so the chat exists
+  // even when it is not the viewer's own and has no record here. The serving
+  // host still refuses it if it is not the chat the click named.
+  const openedByAddress =
+    useChatOpenExpectation({ epicId, chatId: node.id, hostId: tabHostId }) !==
+    null;
   // Renderer parking: a parked epic holds no
   // `chat.subscribe`, because that subscription claims a VISIBLE lease on the
   // epic through the host's chat session and one survivor pins the slot.
@@ -689,7 +697,11 @@ function ChatTileForChat(props: ChatTileProps) {
   const handle = useChatSessionHandle(
     node.id,
     tabHostId,
-    !epicParked && (chatRecord !== null || isCrossHostOpen || isCloudKnown),
+    !epicParked &&
+      (chatRecord !== null ||
+        isCrossHostOpen ||
+        isCloudKnown ||
+        openedByAddress),
   );
   useEffect(() => {
     if (handle !== null) {

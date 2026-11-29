@@ -649,6 +649,7 @@ describe("bot post --wait", () => {
       epicId: BOT_ID_A,
       chatId: CONVERSATION_ID,
       resume: null,
+      expected: null,
     });
     // The channel names the reply; the reply row itself is on the thread.
     session.pushFrame(resolvedSnapshot(REPLY_MESSAGE_ID, []));
@@ -657,6 +658,7 @@ describe("bot post --wait", () => {
       epicId: BOT_ID_A,
       chatId: THREAD_ID,
       resume: null,
+      expected: null,
     });
     threadSession.pushFrame(
       threadSnapshot([
@@ -700,6 +702,7 @@ describe("bot post --wait", () => {
       epicId: BOT_ID_A,
       chatId: CONVERSATION_ID,
       resume: null,
+      expected: null,
     });
     // The channel holds the resolved post and the reply that resolved it.
     session.pushFrame(
@@ -856,6 +859,7 @@ describe("bot reply --wait", () => {
       epicId: BOT_ID_A,
       chatId: THREAD_ID,
       resume: null,
+      expected: null,
     });
     session.pushFrame(answeredThread(REPLY_MESSAGE_ID));
     const result = await run;
@@ -1340,6 +1344,7 @@ describe("waitForBotReply", () => {
       epicId: BOT_ID_A,
       chatId: CONVERSATION_ID,
       resume: null,
+      expected: null,
     });
     expect(session.sent).toEqual([]);
   });
@@ -1426,11 +1431,16 @@ describe("waitForBotReply", () => {
       ).toEqual([
         [
           "chat.subscribe",
-          { epicId: BOT_ID_A, chatId: CONVERSATION_ID, resume: null },
+          {
+            epicId: BOT_ID_A,
+            chatId: CONVERSATION_ID,
+            resume: null,
+            expected: null,
+          },
         ],
         [
           "chat.subscribe",
-          { epicId: BOT_ID_A, chatId: THREAD_ID, resume: null },
+          { epicId: BOT_ID_A, chatId: THREAD_ID, resume: null, expected: null },
         ],
       ]);
       expect(threadSession.closeCount).toBe(0);

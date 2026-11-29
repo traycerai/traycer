@@ -34,6 +34,14 @@ import {
 } from "@/lib/chats/chat-serving-witness";
 import { useExistingChatSessionFatalClose } from "@/lib/registries/chat-session-registry";
 import {
+  useChatOpenExpectation,
+  type ChatOpenExpectationEntry,
+} from "@/lib/chats/chat-open-expectations";
+import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
+import {
   cloudChatListAuthorizesRecordSweep,
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
@@ -868,6 +876,10 @@ function usePublishedChatFallbackRef(args: {
   readonly cloudListAuthorizesChatAbsence: boolean;
   /** Why a team sandbox's chat is catching up, shown above a substituted copy. */
   readonly catchingUp: ChatCatchingUpReason | null;
+  /** The chat session's fatal close code, for a chat tab. */
+  readonly fatalCode: string | null;
+  /** What this chat tab's open by address expects, while it is held. */
+  readonly addressOpen: ChatOpenExpectationEntry | null;
 } {
   const { activeTab, epicId, liveArtifact, activeHostId } = args;
   const isChat = activeTab.type === "chat";
@@ -918,6 +930,16 @@ function usePublishedChatFallbackRef(args: {
     liveArtifact !== null && "userId" in liveArtifact
       ? liveArtifact.userId
       : null;
+  const addressOpen = useAddressOpenEvidence({
+    activeTab,
+    epicId,
+    client: sessionHostClient,
+    hostId: activeHostId,
+    hostUnreachable: tabServing.servingUnreachable,
+    confirmedAbsent,
+    liveOwnerKnown: liveArtifactOwnerUserId !== null,
+    cloudRowKnown: cloudChatRecord !== null,
+  });
   const decision = resolveChatFallbackDecision({
     isChat,
     isSameHost,
@@ -927,7 +949,8 @@ function usePublishedChatFallbackRef(args: {
     // the tab's host, the live tile opens a fresh stream there.
     indexUnavailable:
       tabServing.servedByPool && fatalCode === CHAT_INDEX_UNAVAILABLE_CODE,
-    cloudChatOwnerUserId: cloudChatRecord?.identity.ownerUserId ?? null,
+    cloudChatOwnerUserId:
+      cloudChatRecord?.identity.ownerUserId ?? addressOpen.ownerUserId,
     liveArtifactOwnerUserId,
   });
   const { substitute, bannerReason, ownerUserId, readsFromPool } = decision;
@@ -975,12 +998,65 @@ function usePublishedChatFallbackRef(args: {
     fallbackRef,
     ownerHostLabel,
     bannerReason,
-    isCloudKnown: cloudChatRecord !== null,
+    isCloudKnown: addressOpen.isCloudKnown,
     cloudListAuthorizesChatAbsence: cloudChatListAuthorizesRecordSweep(
       cloudChats,
       cloudChatsCloudAuthorized,
     ),
     catchingUp: tabServing.catchingUp,
+    fatalCode,
+    addressOpen: addressOpen.entry,
+  };
+}
+
+/**
+ * A chat tab opened by address (memory only): its expectation, whether the
+ * tab counts as cloud-known, and the owner its published copy may be read by.
+ *
+ * - While held, the expectation is existence evidence, as in `chat-tile.tsx`'s
+ *   gate: the chat need not be the viewer's own, so the viewer's cloud rows
+ *   may not hold it.
+ * - Such a chat has no record and no viewer-owned row to give the copy its
+ *   owner, so the expectation's owner stands in, once the method, asked again,
+ *   still names this agent at this address. Asked only when the copy is
+ *   wanted and no other source has an owner.
+ */
+function useAddressOpenEvidence(args: {
+  readonly activeTab: EpicCanvasTileRef;
+  readonly epicId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  /** The host `client` speaks to. */
+  readonly hostId: string | null;
+  readonly hostUnreachable: boolean;
+  readonly confirmedAbsent: boolean;
+  readonly liveOwnerKnown: boolean;
+  readonly cloudRowKnown: boolean;
+}): {
+  readonly entry: ChatOpenExpectationEntry | null;
+  readonly ownerUserId: string | null;
+  readonly isCloudKnown: boolean;
+} {
+  const { activeTab, epicId } = args;
+  const expectation = useChatOpenExpectation({
+    epicId,
+    chatId: activeTab.id,
+    hostId: activeTab.hostId,
+  });
+  const entry = activeTab.type === "chat" ? expectation : null;
+  const ownerUserId = useReconfirmedAddressOwner({
+    client: args.client,
+    hostId: args.hostId,
+    entry,
+    address: { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
+    enabled:
+      (args.hostUnreachable || args.confirmedAbsent) &&
+      !args.liveOwnerKnown &&
+      !args.cloudRowKnown,
+  });
+  return {
+    entry,
+    ownerUserId,
+    isCloudKnown: args.cloudRowKnown || entry !== null,
   };
 }
 
@@ -1052,11 +1128,35 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isCloudKnown,
     cloudListAuthorizesChatAbsence,
     catchingUp,
+    fatalCode,
+    addressOpen,
   } = usePublishedChatFallbackRef({
     activeTab,
     epicId,
     liveArtifact,
     activeHostId: activeHostIdForRecordGate,
+  });
+  const closeRefusedAddressOpen = useCallback(() => {
+    navigateNested(
+      epicId,
+      tabId,
+      () =>
+        prepareCloseCanvasTabFocusTarget(tabId, groupId, activeTab.instanceId),
+      "automatic",
+    );
+  }, [
+    navigateNested,
+    epicId,
+    tabId,
+    prepareCloseCanvasTabFocusTarget,
+    groupId,
+    activeTab.instanceId,
+  ]);
+  useCloseRefusedAddressOpen({
+    address: { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
+    expectation: addressOpen,
+    fatalCode,
+    close: closeRefusedAddressOpen,
   });
   // Per-tab membership selectors: each tab only re-renders when its own
   // entry flips, not when any other tab is marked/unmarked.

@@ -22,7 +22,8 @@ import { cn } from "@/lib/utils";
  * the bot's picture, "thread", and the first words of the post it hangs off -
  * that opens the bot's channel with the thread beside it, unless that post is
  * gone from the channel. Any other token
- * goes on to {@link TaskReferenceChip}: a task's chip, or the id as written.
+ * goes on to {@link TaskReferenceChip}: a task's chip, an agent's found by its
+ * public id, or the id as written.
  */
 export function ThreadReferenceChip(props: {
   readonly referenceId: string;

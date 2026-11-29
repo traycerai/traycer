@@ -488,6 +488,7 @@ function createProtocolChainHarness(
         wsStreamClient: mockWs,
         epicId,
         chatId,
+        expected: null,
         callbacks: nextCallbacks,
       });
       created.client = client;

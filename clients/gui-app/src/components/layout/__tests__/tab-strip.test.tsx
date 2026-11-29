@@ -2338,6 +2338,7 @@ describe("<TabStrip />", () => {
         search: {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: undefined,
           focusPaneId: undefined,
@@ -3234,6 +3235,7 @@ describe("<TabStrip />", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,
@@ -3250,6 +3252,7 @@ describe("<TabStrip />", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,

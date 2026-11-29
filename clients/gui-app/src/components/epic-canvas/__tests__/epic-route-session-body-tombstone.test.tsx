@@ -118,6 +118,7 @@ describe("<EpicRouteSessionBody /> closed-only tombstone without a session handl
         active
         focusedAt={undefined}
         focusArtifactId={undefined}
+        focusAgentPublicId={undefined}
         focusThreadId={undefined}
         focusPaneId={undefined}
         focusTileInstanceId={undefined}

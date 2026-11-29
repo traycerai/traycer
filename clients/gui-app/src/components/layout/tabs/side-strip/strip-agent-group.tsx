@@ -36,6 +36,7 @@ import { useNeedsYouActivation } from "./use-needs-you-activation";
 const NO_FOCUS = {
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   migrationSource: undefined,
 };

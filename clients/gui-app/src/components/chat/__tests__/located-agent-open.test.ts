@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import {
+  decideAgentOpen,
+  decideLocatedAgentClick,
+  listedAgentRecord,
+  sameAgentAddress,
+  type ListedAgentRecord,
+  type OpenTaskView,
+} from "@/components/chat/located-agent-open";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+const noopStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+const TASK = "task-1";
+const HOST = "host-1";
+
+function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
+  return {
+    identity: { taskId: TASK, chatId: "chat-1", ownerUserId: "owner-1" },
+    ownerHostId: HOST,
+    publicId: "agt-public-1",
+    tenantKind: "chat",
+    title: "Fix the build",
+    cloudConfirmed: true,
+    ...overrides,
+  };
+}
+
+function openTask(listed: ListedAgentRecord): OpenTaskView {
+  return { epicId: TASK, listedFor: () => listed };
+}
+
+describe("sameAgentAddress", () => {
+  it("ignores the title", () => {
+    expect(
+      sameAgentAddress(agent({ title: "Before" }), agent({ title: "After" })),
+    ).toBe(true);
+  });
+
+  it("compares the public id letter for letter when both answers carry one", () => {
+    expect(
+      sameAgentAddress(
+        agent({ publicId: "agt-public-1" }),
+        agent({ publicId: "AGT-PUBLIC-1" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is not a difference when either answer carries no public id", () => {
+    expect(sameAgentAddress(agent({}), agent({ publicId: null }))).toBe(true);
+    expect(sameAgentAddress(agent({ publicId: null }), agent({}))).toBe(true);
+  });
+
+  it("is a difference in the kind of agent", () => {
+    expect(
+      sameAgentAddress(agent({}), agent({ tenantKind: "tui-agent" })),
+    ).toBe(false);
+  });
+});
+
+describe("decideAgentOpen in another task", () => {
+  it("opens elsewhere only for a confirmed answer that carries its public id", () => {
+    const elsewhere = {
+      epicId: "another-task",
+      listedFor: () => ({ kind: "absent" as const }),
+    };
+
+    expect(
+      decideAgentOpen({
+        agent: agent({}),
+        openTask: elsewhere,
+        servingChatSubscribeVersion: null,
+      }),
+    ).toMatchObject({ kind: "open-elsewhere" });
+    expect(
+      decideAgentOpen({
+        agent: agent({ publicId: null }),
+        openTask: elsewhere,
+        servingChatSubscribeVersion: null,
+      }),
+    ).toEqual({ kind: "not-checked" });
+    expect(
+      decideAgentOpen({
+        agent: agent({ cloudConfirmed: false }),
+        openTask: null,
+        servingChatSubscribeVersion: null,
+      }),
+    ).toEqual({ kind: "not-checked" });
+  });
+});
+
+describe("decideLocatedAgentClick", () => {
+  it("is not checked when the re-ask could not be asked, and not identified when it answers none", () => {
+    const base = {
+      shown: agent({}),
+      openTask: openTask({ kind: "absent" }),
+      servingChatSubscribeVersion: null,
+    };
+
+    expect(decideLocatedAgentClick({ ...base, now: null })).toEqual({
+      kind: "not-checked",
+    });
+    expect(
+      decideLocatedAgentClick({
+        ...base,
+        now: { result: { match: "none" } },
+      }),
+    ).toEqual({ kind: "not-identified" });
+  });
+
+  it("opens here with the owner alone for an unconfirmed agent the task lists at the whole address", () => {
+    const listed = openTask({ kind: "chat", userId: "owner-1", hostId: HOST });
+
+    expect(
+      decideLocatedAgentClick({
+        shown: agent({}),
+        now: {
+          result: {
+            match: "exact-public",
+            agent: agent({ publicId: null, cloudConfirmed: false }),
+          },
+        },
+        openTask: listed,
+        servingChatSubscribeVersion: null,
+      }),
+    ).toMatchObject({
+      kind: "open-here",
+      expected: { ownerUserId: "owner-1", publicId: null },
+    });
+  });
+});
+
+describe("listedAgentRecord", () => {
+  const NO_HOST_CHAT = {
+    id: "chat-1",
+    title: "Fix the build",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: "owner-1",
+    ownedByViewer: true,
+    hostId: null,
+    isTitleEditedByUser: false,
+    docResident: false,
+    archivedAt: null,
+    settings: null,
+  } satisfies ChatProjection;
+
+  it("serves a chat with no host of its own from the fallback host", () => {
+    const handle = openStoreForTest({
+      epicId: TASK,
+      userId: null,
+      factories: {
+        streamClientFactory: noopStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handle.store.setState({
+      chats: { allIds: ["chat-1"], byId: { "chat-1": NO_HOST_CHAT } },
+    });
+
+    expect(
+      listedAgentRecord(handle.store.getState(), "chat-1", "fallback-host"),
+    ).toEqual({ kind: "chat", userId: "owner-1", hostId: "fallback-host" });
+    expect(
+      listedAgentRecord(handle.store.getState(), "unlisted", "fallback-host"),
+    ).toEqual({ kind: "absent" });
+  });
+});

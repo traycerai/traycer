@@ -665,6 +665,18 @@ export class WsStreamClient<
     );
   }
 
+  subscribeWithParamsProviderAtVersion<Method extends keyof Registry & string>(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    paramsProvider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession {
+    return this.subscribeWithParamsProviderInternal(
+      method,
+      paramsProvider,
+      schemaVersion,
+    );
+  }
+
   private subscribeWithParamsProviderInternal<
     Method extends keyof Registry & string,
   >(

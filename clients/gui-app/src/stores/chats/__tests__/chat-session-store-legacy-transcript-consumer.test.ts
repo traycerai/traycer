@@ -194,6 +194,7 @@ function createConsumerHarness(): ConsumerHarness {
         wsStreamClient: client,
         epicId,
         chatId,
+        expected: null,
         callbacks,
       });
       captured.chatStreamClient = streamClient;

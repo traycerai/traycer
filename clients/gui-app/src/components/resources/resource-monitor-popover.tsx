@@ -4876,6 +4876,7 @@ function focusForOwner(snapshot: OwnerResourceSnapshotWireV15): EpicRouteFocus {
       kind === "terminal" || kind === "managed-command"
         ? undefined
         : snapshot.owner.ownerId,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     migrationSource: undefined,
   };

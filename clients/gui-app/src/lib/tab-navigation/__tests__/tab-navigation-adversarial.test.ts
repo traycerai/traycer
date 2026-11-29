@@ -1291,6 +1291,7 @@ describe("adversarial navigation: permanent observer & hydration queue", () => {
           focus: {
             focusedAt: 123,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: undefined,
           },
@@ -2225,6 +2226,7 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
         focus: {
           focusedAt: 100,
           focusArtifactId: "chat-resource",
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: undefined,
         },
@@ -2292,6 +2294,7 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
         focus: {
           focusedAt: 123,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: undefined,
         },
@@ -2353,6 +2356,7 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
           focus: {
             focusedAt: 123,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: undefined,
           },

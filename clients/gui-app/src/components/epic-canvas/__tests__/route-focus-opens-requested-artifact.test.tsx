@@ -270,6 +270,7 @@ function baseIntent(over: Partial<EpicRouteFocusIntent>): EpicRouteFocusIntent {
     tabId: TAB_ID,
     focusedAt: 1,
     focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     focusPaneId: undefined,
     focusTileInstanceId: undefined,
@@ -985,6 +986,7 @@ describe("route focus opens the requested artifact", () => {
       hook.rerender(
         baseIntent({
           focusArtifactId: REQUESTED_ID,
+          focusAgentPublicId: undefined,
           focusedAt: FOCUSED_AT,
           focusPaneId: nested.focusPaneId,
           focusTileInstanceId: nested.focusTileInstanceId,
@@ -1039,6 +1041,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: REQUESTED_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: nested.focusPaneId,
         focusTileInstanceId: nested.focusTileInstanceId,
@@ -1084,6 +1087,7 @@ describe("route focus opens the requested artifact", () => {
     mountHook(
       baseIntent({
         focusArtifactId: REQUESTED_ID,
+        focusAgentPublicId: undefined,
         focusedAt: 1800,
         focusPaneId: target.paneId,
         focusTileInstanceId: target.tileInstanceId,
@@ -1228,6 +1232,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: PENDING_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: yPaneId,
         focusTileInstanceId: yTileId,
@@ -1245,6 +1250,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: PENDING_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: zPaneId,
         focusTileInstanceId: zTileId,
@@ -1279,6 +1285,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: PENDING_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: yTarget.paneId,
         focusTileInstanceId: yTarget.tileInstanceId,

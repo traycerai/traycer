@@ -496,6 +496,7 @@ class ReplyFollower {
       epicId: this.input.botId,
       chatId: this.input.chatId,
       resume: null,
+      expected: null,
     });
     this.session = session;
     this.timer = setTimeout(() => {

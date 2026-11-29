@@ -290,6 +290,7 @@ describe("<EpicsListPanel /> Phase row activation", () => {
         focus: {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: "phase",
         },
@@ -331,6 +332,7 @@ describe("<EpicsListPanel /> Phase row activation", () => {
         focus: {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: "phase",
         },

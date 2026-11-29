@@ -114,6 +114,7 @@ describe("open-chat notification routing, same-id tile in the same canvas", () =
       params: { epicId: "epic-1", tabId: "view-tab-1" },
       search: {
         focusArtifactId: "chat-1",
+        focusAgentPublicId: undefined,
         focusPaneId: "pane-1",
         focusTileInstanceId: rightHostTile.instanceId,
       },
@@ -225,6 +226,7 @@ describe("open-chat notification routing, an active tile A + a CLOSED same-id ti
         params: { epicId: "epic-1", tabId },
         search: {
           focusArtifactId: "chat-1",
+          focusAgentPublicId: undefined,
           focusPaneId: finalPaneId,
           focusTileInstanceId: reopenedB.instanceId,
         },

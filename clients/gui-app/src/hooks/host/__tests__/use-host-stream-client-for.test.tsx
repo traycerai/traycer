@@ -233,6 +233,9 @@ function controllableSession(): ControllableSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by this test");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),

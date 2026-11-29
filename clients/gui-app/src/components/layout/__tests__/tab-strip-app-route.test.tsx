@@ -379,6 +379,7 @@ describe("app route tab-strip navigation", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,
@@ -397,6 +398,7 @@ describe("app route tab-strip navigation", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,

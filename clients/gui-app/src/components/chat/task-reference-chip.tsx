@@ -19,6 +19,7 @@ import {
   type TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { LocatedAgentReferenceChip } from "@/components/chat/located-agent-reference-chip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
@@ -53,16 +54,20 @@ import {
   type TaskLoss,
 } from "@/stores/epics/task-loss-register-store";
 
-const COMPLETE_TASK_ID =
+/** A complete id: the only form a task or an agent is ever looked up by. */
+const COMPLETE_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * An id-shaped token that named no agent: a chip with the task's title when it
- * is a task the person can open, else the id as written. A complete id names
- * its task; a shorter token names the one task the window holds whose id it
- * begins, and is drawn as written when it begins none or several, with no
- * read of its own (only a complete id is ever looked up). A code span stays
- * code. Until the title is known the token is drawn as written, and markdown
+ * An id-shaped token that named no agent of the open task: a chip with the
+ * task's title when it is a task the person can open, else the agent it is
+ * the public id of in any task the person can read
+ * ({@link LocatedAgentReferenceChip}), else the id as written. A complete id
+ * names its task; a shorter token names the one task the window holds whose
+ * id it begins, and is drawn as written when it begins none or several, with
+ * no read of its own (only a complete id is ever looked up). A code span is
+ * never a task's chip, so a complete id in one is looked up as an agent's
+ * only. Until the title is known the token is drawn as written, and markdown
  * that renders with no host or query client behind it (the layout editor's
  * sample transcript) keeps it.
  */
@@ -71,8 +76,28 @@ export function TaskReferenceChip(props: {
   readonly display: "text" | "code";
 }): ReactNode {
   const { referenceId, display } = props;
-  if (display === "code") return referenceIdAsWritten(referenceId, display);
+  if (display === "code") return <CodeReference referenceId={referenceId} />;
   return <TaskTitleSourcesGate referenceId={referenceId} />;
+}
+
+function CodeReference(props: { readonly referenceId: string }): ReactNode {
+  const queryClient = useContext(QueryClientContext);
+  const hostClient = useOptionalHostClient();
+  const asWritten = referenceIdAsWritten(props.referenceId, "code");
+  if (
+    queryClient === undefined ||
+    hostClient === null ||
+    !COMPLETE_ID.test(props.referenceId)
+  ) {
+    return asWritten;
+  }
+  return (
+    <LocatedAgentReferenceChip
+      publicId={props.referenceId}
+      hostClient={hostClient}
+      fallback={asWritten}
+    />
+  );
 }
 
 function TaskTitleSourcesGate(props: {
@@ -80,15 +105,23 @@ function TaskTitleSourcesGate(props: {
 }): ReactNode {
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
+  const asWritten = referenceIdAsWritten(props.referenceId, "text");
   if (queryClient === undefined || hostClient === null) {
-    return referenceIdAsWritten(props.referenceId, "text");
+    return asWritten;
   }
-  if (COMPLETE_TASK_ID.test(props.referenceId)) {
+  if (COMPLETE_ID.test(props.referenceId)) {
     return (
       <ResolvedTaskReferenceChip
         taskId={props.referenceId}
         referenceId={props.referenceId}
         hostClient={hostClient}
+        notATask={
+          <LocatedAgentReferenceChip
+            publicId={props.referenceId}
+            hostClient={hostClient}
+            fallback={asWritten}
+          />
+        }
       />
     );
   }
@@ -105,12 +138,14 @@ function PrefixTaskReferenceChip(props: {
   readonly hostClient: HostClient<HostRpcRegistry>;
 }): ReactNode {
   const taskId = useHeldTaskIdForPrefix(props.referenceId);
-  if (taskId === null) return referenceIdAsWritten(props.referenceId, "text");
+  const asWritten = referenceIdAsWritten(props.referenceId, "text");
+  if (taskId === null) return asWritten;
   return (
     <ResolvedTaskReferenceChip
       taskId={taskId}
       referenceId={props.referenceId}
       hostClient={props.hostClient}
+      notATask={asWritten}
     />
   );
 }
@@ -162,9 +197,15 @@ function ResolvedTaskReferenceChip(props: {
   readonly referenceId: string;
   /** The app-wide host: a task is the account's, not one machine's. */
   readonly hostClient: HostClient<HostRpcRegistry>;
+  /** Drawn once an answer settles that the id names no task the person can open. */
+  readonly notATask: ReactNode;
 }): ReactNode {
-  const title = useTaskReferenceTitle(props.taskId, props.hostClient);
-  if (title === null) return referenceIdAsWritten(props.referenceId, "text");
+  const reference = useTaskReference(props.taskId, props.hostClient);
+  if (reference.kind === "not-a-task") return props.notATask;
+  if (reference.kind === "unsettled" || reference.title === null) {
+    return referenceIdAsWritten(props.referenceId, "text");
+  }
+  const title = reference.title;
   return (
     <TooltipWrapper
       label={`${title}\n${props.taskId}`}
@@ -222,21 +263,30 @@ function TaskReferenceButton(props: {
 }
 
 /**
- * The task's title, or `null` while nothing has answered and for a task the
- * person cannot open.
+ * What the window knows of the id as a task's: a task with its title (`null`
+ * for one with none), an answer that it names no task the person can open,
+ * or nothing settled yet (no answer, a failed read, an older host).
+ */
+type TaskReference =
+  | { readonly kind: "task"; readonly title: string | null }
+  | { readonly kind: "not-a-task" }
+  | { readonly kind: "unsettled" };
+
+/**
+ * The id as a task's: see {@link TaskReference}.
  *
  * What the window has learned about losing the task comes first: a deletion
- * or an answer that it is out of reach settles it as text, whatever title is
+ * or an answer that it is out of reach settles it as no task, whatever title is
  * still held anywhere. Then what the window holds: a mounted task's live
  * title, the cached task lists, and any cached title lookup (the tab strip's,
  * over the open tabs). Only an id none of them names is looked up, under the
  * chip's own key, which lives for the session; the lookup stops once its
  * answer settles the task, and asks again when the person may have lost it.
  */
-function useTaskReferenceTitle(
+function useTaskReference(
   taskId: string,
   hostClient: HostClient<HostRpcRegistry>,
-): string | null {
+): TaskReference {
   const taskIds = useMemo(() => [taskId], [taskId]);
   const [liveTitle] = useRegisteredEpicTitles(taskIds);
   const queryClient = useQueryClient();
@@ -319,11 +369,15 @@ function useTaskReferenceTitle(
       gcTime: Infinity,
     },
   });
-  if (settledLoss) return null;
+  if (settledLoss) return { kind: "not-a-task" };
   const verdict = verdictOf(ownLookup.data?.tasks[taskId]);
-  if (verdict === null) return windowTitle;
-  if (verdict.kind !== "found") return null;
-  return nonEmptyTitle(liveTitle) ?? verdict.title;
+  if (verdict === null) {
+    return windowTitle === null
+      ? { kind: "unsettled" }
+      : { kind: "task", title: windowTitle };
+  }
+  if (verdict.kind !== "found") return { kind: "not-a-task" };
+  return { kind: "task", title: nonEmptyTitle(liveTitle) ?? verdict.title };
 }
 
 /**

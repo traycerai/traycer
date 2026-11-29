@@ -605,6 +605,7 @@ export function routeNotificationForHost(
           focus: {
             focusedAt: receivedAt,
             focusArtifactId: undefined,
+            focusAgentPublicId: undefined,
             focusThreadId: undefined,
             migrationSource: undefined,
           },
@@ -697,6 +698,7 @@ export function routeNotificationForHost(
           focus: {
             focusedAt: receivedAt,
             focusArtifactId: payload.artifactId,
+            focusAgentPublicId: undefined,
             focusThreadId: payload.threadId,
             migrationSource: undefined,
           },
@@ -734,6 +736,7 @@ function focusTileIntent(input: {
   const focus = {
     focusedAt: input.receivedAt,
     focusArtifactId: input.focusArtifactId,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     migrationSource: undefined,
   };
@@ -1089,6 +1092,7 @@ function routeEpicChatNotification(
       focus: {
         focusedAt: receivedAt,
         focusArtifactId: payload.chatId,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },
@@ -1189,6 +1193,7 @@ function routeOpenChatNotification(
       focus: {
         focusedAt: receivedAt,
         focusArtifactId: chatId,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
       },

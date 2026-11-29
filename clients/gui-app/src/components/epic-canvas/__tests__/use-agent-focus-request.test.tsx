@@ -1,0 +1,385 @@
+import { type ReactNode, useEffect } from "react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
+import {
+  AgentFocusRequestEffects,
+  useRouteFocusRequest,
+  type RouteFocusRequest,
+} from "@/components/epic-canvas/hooks/use-agent-focus-request";
+import {
+  __resetChatOpenExpectationsForTests,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+/**
+ * A route that names an agent by its public id (`focusAgentPublicId`) asks
+ * `agent.resolveReference` itself and publishes what it was told; the route's
+ * focus sync reads that through `useRouteFocusRequest`. Both run for real over
+ * a real open-epic store, with only the host's answer supplied.
+ */
+
+const HOST_ID = "host-1";
+const SIBLING_HOST_ID = "host-sibling";
+const TASK_ID = "task-open";
+const OTHER_TASK_ID = "task-elsewhere";
+const TAB_ID = "tab-1";
+const PUBLIC_ID = "agt-public-1";
+const CHAT_ID = "chat-storage-1";
+const OWNER_KEY = "owner-key-1";
+
+const mocks = vi.hoisted(() => {
+  const request =
+    vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+  return {
+    request,
+    client: {
+      getActiveHostId: () => "host-1",
+      getRequestContextUserId: () => "user-test",
+      onChange: () => () => undefined,
+      request,
+      requestWithSignal: request,
+    },
+  };
+});
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({
+    hostId: "host-1",
+    isReady: true,
+    hasRpcEndpoint: true,
+    canExecute: true,
+    requestContextUserId: "user-test",
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => mocks.client,
+}));
+
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => "host-1",
+}));
+
+const noopStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+function agentAnswer(overrides: { readonly taskId: string }): ReferencedAgent {
+  return {
+    identity: {
+      taskId: overrides.taskId,
+      chatId: CHAT_ID,
+      ownerUserId: OWNER_KEY,
+    },
+    ownerHostId: HOST_ID,
+    publicId: PUBLIC_ID,
+    tenantKind: "chat",
+    title: "Fix the build",
+    cloudConfirmed: true,
+  };
+}
+
+function answerWith(agent: ReferencedAgent | "unchecked" | "pending"): void {
+  mocks.request.mockImplementation((method) => {
+    if (method !== "agent.resolveReference") {
+      return Promise.reject(new Error(`unexpected method: ${method}`));
+    }
+    if (agent === "pending") return new Promise(() => undefined);
+    if (agent === "unchecked") {
+      return Promise.reject(
+        new HostRpcError({
+          code: "AGENT_REFERENCE_UNCHECKED",
+          message: "could not be checked",
+          requestId: "req-1",
+          method: "agent.resolveReference",
+          fatalDetails: null,
+        }),
+      );
+    }
+    return Promise.resolve({
+      result: { match: "exact-public", agent },
+    });
+  });
+}
+
+interface RouteProps {
+  readonly focusArtifactId: string | undefined;
+  readonly focusAgentPublicId: string | undefined;
+  readonly active: EpicCanvasTileRef | null;
+}
+
+let latest: RouteFocusRequest | null = null;
+
+function latestRequest(): RouteFocusRequest {
+  if (latest === null) throw new Error("the route request was never read");
+  return latest;
+}
+
+/** The route's focus sync reading the request, and the asking component mounted beside it. */
+function Route(props: RouteProps): ReactNode {
+  const request = useRouteFocusRequest({
+    epicId: TASK_ID,
+    tabId: TAB_ID,
+    focusArtifactId: props.focusArtifactId,
+    focusAgentPublicId: props.focusAgentPublicId,
+    focusedAt: 1,
+    activeArtifactId: props.active?.id ?? null,
+    activeArtifactRef: props.active,
+  });
+  useEffect(() => {
+    latest = request;
+  });
+  return props.focusAgentPublicId !== undefined &&
+    props.focusArtifactId === undefined ? (
+    <AgentFocusRequestEffects
+      epicId={TASK_ID}
+      tabId={TAB_ID}
+      publicId={props.focusAgentPublicId}
+      focusedAt={1}
+    />
+  ) : null;
+}
+
+function tile(hostId: string): EpicCanvasTileRef {
+  return {
+    id: CHAT_ID,
+    instanceId: "instance-1",
+    type: "chat",
+    name: "Fix the build",
+    hostId,
+  };
+}
+
+let queryClient: QueryClient;
+const toastError = vi.spyOn(toast, "error");
+
+function mount(props: RouteProps): void {
+  const handle = openStoreForTest({
+    epicId: TASK_ID,
+    userId: null,
+    factories: {
+      streamClientFactory: noopStreamClientFactory,
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext value={handle}>
+        <Route {...props} />
+      </EpicSessionContext>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  latest = null;
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  toastError.mockClear();
+  __resetChatOpenExpectationsForTests();
+  recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-test", userName: "U", email: "u@example.com" },
+      { userId: "user-test", username: "U" },
+      [],
+    );
+});
+
+afterEach(() => {
+  cleanup();
+  mocks.request.mockReset();
+  resetNegotiatedManifests();
+  __resetChatOpenExpectationsForTests();
+  useAuthStore.getState().setSignedOut();
+});
+
+describe("a route that names an agent by its public id", () => {
+  it("holds the landing while the question is out, naming the request from the click", async () => {
+    answerWith("pending");
+
+    mount({
+      focusArtifactId: undefined,
+      focusAgentPublicId: PUBLIC_ID,
+      active: null,
+    });
+
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+    expect(latestRequest()).toMatchObject({
+      asking: true,
+      requestKeyId: `agent:${PUBLIC_ID}`,
+      requestedArtifactId: undefined,
+      agentTarget: null,
+    });
+  });
+
+  it("opens the address of an agent of this task, and files the expectation the tile will state", async () => {
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mount({
+      focusArtifactId: undefined,
+      focusAgentPublicId: PUBLIC_ID,
+      active: null,
+    });
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(latestRequest()).toMatchObject({
+      asking: false,
+      requestedArtifactId: CHAT_ID,
+      agentTarget: {
+        id: CHAT_ID,
+        type: "chat",
+        hostId: HOST_ID,
+      },
+    });
+    expect(
+      readChatOpenExpectation({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toMatchObject({
+      expected: { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID },
+      askedText: PUBLIC_ID,
+    });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an answer that names another task, with a notice, and stops waiting", async () => {
+    answerWith(agentAnswer({ taskId: OTHER_TASK_ID }));
+
+    mount({
+      focusArtifactId: undefined,
+      focusAgentPublicId: PUBLIC_ID,
+      active: null,
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "This agent could not be identified",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest()).toMatchObject({
+      asking: false,
+      requestKeyId: undefined,
+      requestedArtifactId: undefined,
+      agentTarget: null,
+    });
+    expect(
+      readChatOpenExpectation({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses with a could-not-check notice when the question cannot be checked", async () => {
+    answerWith("unchecked");
+
+    mount({
+      focusArtifactId: undefined,
+      focusAgentPublicId: PUBLIC_ID,
+      active: null,
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+  });
+
+  it.each([
+    ["the same host", HOST_ID, true],
+    ["another host", SIBLING_HOST_ID, false],
+  ])(
+    "counts an active tab with the same chat id on %s as satisfied: %s",
+    async (_name, activeHostId, satisfied) => {
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+
+      mount({
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: tile(activeHostId),
+      });
+
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(latestRequest().activeSatisfiesRequest).toBe(satisfied);
+    },
+  );
+});
+
+describe("a route that names a bare id", () => {
+  it("behaves as it always did: the bare id is the request, nothing is asked", async () => {
+    answerWith("pending");
+
+    mount({
+      focusArtifactId: "bare-chat-1",
+      focusAgentPublicId: undefined,
+      active: null,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(latestRequest()).toEqual({
+      agentTarget: null,
+      requestedArtifactId: "bare-chat-1",
+      requestKeyId: "bare-chat-1",
+      activeSatisfiesRequest: false,
+      asking: false,
+    });
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("wins over a public id when a route carries both", async () => {
+    answerWith("pending");
+
+    mount({
+      focusArtifactId: "bare-chat-1",
+      focusAgentPublicId: PUBLIC_ID,
+      active: null,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(latestRequest()).toMatchObject({
+      requestedArtifactId: "bare-chat-1",
+      agentTarget: null,
+      asking: false,
+    });
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+});

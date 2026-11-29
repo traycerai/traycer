@@ -124,6 +124,7 @@ describe("parked browser session notification routing", () => {
       params: { epicId: "epic-1", tabId: "view-tab-1" },
       search: {
         focusArtifactId: tile.id,
+        focusAgentPublicId: undefined,
         focusPaneId: "pane-1",
         focusTileInstanceId: tile.instanceId,
       },

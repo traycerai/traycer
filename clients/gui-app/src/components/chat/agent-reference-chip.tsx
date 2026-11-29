@@ -30,9 +30,9 @@ interface AgentReferenceChipProps {
 /**
  * Markdown turns any id-shaped token into one of these. An agent or role
  * claim of the open epic it names wins; otherwise it is a thread's, a task's
- * chip or the id as written ({@link ThreadReferenceChip}), which is also all
- * it can be with no open epic behind it (a bot's channel, the layout editor's
- * sample transcript).
+ * or another task's agent's chip, or the id as written
+ * ({@link ThreadReferenceChip}), which is also all it can be with no open epic
+ * behind it (a bot's channel, the layout editor's sample transcript).
  */
 export function AgentReferenceChip(props: AgentReferenceChipProps) {
   return (

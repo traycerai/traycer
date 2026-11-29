@@ -245,6 +245,7 @@ const INTENT: EpicRouteFocusIntent = {
   tabId: TAB_ID,
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   focusPaneId: undefined,
   focusTileInstanceId: undefined,

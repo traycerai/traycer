@@ -233,6 +233,7 @@ describe("useNotificationActivation", () => {
     expect(navigateArg.search).toEqual({
       focusedAt: 456,
       focusArtifactId: "artifact-1",
+      focusAgentPublicId: undefined,
       focusThreadId: "thread-1",
       migrationSource: undefined,
       focusPaneId: undefined,
@@ -365,6 +366,7 @@ describe("useNotificationActivation", () => {
       search: {
         focusedAt: 901,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: paneId,
@@ -488,6 +490,7 @@ describe("useNotificationActivation", () => {
       search: {
         focusedAt: 902,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusPaneId: canvas.activePaneId,
         focusTileInstanceId: "legacy-terminal-instance",
       },
@@ -559,6 +562,7 @@ describe("useNotificationActivation", () => {
       search: {
         focusedAt: 903,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: paneId,
@@ -613,6 +617,7 @@ describe("useNotificationActivation", () => {
       search: {
         focusedAt: 903,
         focusArtifactId: "chat-notified",
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: paneId,
@@ -830,6 +835,7 @@ describe("useNotificationActivation", () => {
       search: {
         focusedAt: 904,
         focusArtifactId: "tui-notified",
+        focusAgentPublicId: undefined,
         focusPaneId: paneId,
         focusTileInstanceId: "tui-notified-instance",
       },
@@ -876,6 +882,7 @@ describe("useNotificationActivation", () => {
       search: {
         focusedAt: 904,
         focusArtifactId: "chat-hidden",
+        focusAgentPublicId: undefined,
         focusPaneId: paneId,
         focusTileInstanceId: "chat-hidden-instance",
       },

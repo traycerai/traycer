@@ -60,6 +60,7 @@ import { setEpicChatWorkProbe } from "@/stores/epics/open-epic/session-registry"
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import {
   useChatServingHostId,
   useChatServingSettled,
@@ -364,6 +365,10 @@ function useChatSessionHandleInContainer(input: {
   // session's scope follow the serving peer, so a change of peer is a fresh
   // subscribe on the other one.
   const servingHostId = useChatServingHostId({ hostId, epicId, chatId });
+  // What an open by address expects this chat to be (memory only). Its token,
+  // never the owner, is part of the session's scope, so a new expectation is
+  // a fresh subscribe that states it.
+  const expectation = useChatOpenExpectation({ epicId, chatId, hostId });
   // A team sandbox's chat waits for the server's first serving state, so a
   // live chat is never first subscribed on the pool and then moved.
   const servingSettled = useChatServingSettled({ hostId, epicId, chatId });
@@ -460,6 +465,7 @@ function useChatSessionHandleInContainer(input: {
       hostId: servingHostId,
       hostKind,
       ownerIdentityKey,
+      expectationToken: expectation?.token ?? null,
     });
 
     // The session OWNS its transport: the factory builds it (socket + auth +
@@ -501,6 +507,7 @@ function useChatSessionHandleInContainer(input: {
             wsStreamClient: ws,
             epicId: factoryEpicId,
             chatId: factoryChatId,
+            expected: expectation?.expected ?? null,
             callbacks,
           });
         },
@@ -630,6 +637,7 @@ function useChatSessionHandleInContainer(input: {
     openTransport,
     queryClient,
     fatalCloseNotification,
+    expectation,
   ]);
 
   // The desired peer moves before the acquisition effect replaces the handle.
@@ -702,6 +710,7 @@ function chatSessionScopeKey(input: {
   readonly hostId: string;
   readonly hostKind: HostKind | null;
   readonly ownerIdentityKey: string;
+  readonly expectationToken: string | null;
 }): string {
   return [
     input.epicId,
@@ -711,5 +720,6 @@ function chatSessionScopeKey(input: {
     // `null` only on the test-factory seam, which binds no directory entry.
     input.hostKind ?? "none",
     input.ownerIdentityKey,
+    input.expectationToken ?? "no-expectation",
   ].join(CHAT_SESSION_SCOPE_SEPARATOR);
 }

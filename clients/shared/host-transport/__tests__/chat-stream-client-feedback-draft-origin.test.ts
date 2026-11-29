@@ -61,6 +61,7 @@ function openClient() {
     wsStreamClient,
     epicId: "epic-1",
     chatId: "chat-1",
+    expected: null,
     callbacks: noopCallbacks({
       onWindowedSnapshot: (frame) => {
         heard.tail.push(...frame.snapshot.tail.messages);

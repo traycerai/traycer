@@ -131,6 +131,7 @@ describe("ChatStreamClient thinkingTokens frame", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks(readings),
     });
 
@@ -154,6 +155,7 @@ describe("ChatStreamClient thinkingTokens frame", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
       callbacks: recordingCallbacks(readings),
     });
 

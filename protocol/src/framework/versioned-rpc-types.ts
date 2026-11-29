@@ -267,6 +267,11 @@ export const RPC_ERROR_CODES = [
   // on that host; the agent belongs on one of the user's own hosts or a
   // sandbox.
   "PROFILE_REFUSES_AGENTS",
+  // `agent.resolveReference` could not check the text: the answer needed the
+  // cloud and the cloud could not be asked, timed out, or answered unreadably.
+  // Not "no such agent", and not a host fault: a client shows that it could
+  // not check, and may ask again.
+  "AGENT_REFERENCE_UNCHECKED",
   // ─── Sandbox secrets refusals (the egress broker) ───────────────────────
   //
   // Spelled as the broker, the gateway and the forwarder spell them on their

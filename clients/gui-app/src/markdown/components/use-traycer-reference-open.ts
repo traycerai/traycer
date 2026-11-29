@@ -147,6 +147,7 @@ export function useTraycerReferenceOpenHandler(input: {
                 focus: {
                   focusedAt: Date.now(),
                   focusArtifactId: target.focusArtifactId,
+                  focusAgentPublicId: undefined,
                   focusThreadId: undefined,
                   migrationSource: undefined,
                 },
