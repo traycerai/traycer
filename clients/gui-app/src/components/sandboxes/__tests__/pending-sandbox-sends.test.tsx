@@ -103,7 +103,15 @@ import {
 } from "vitest";
 
 import { setMobileApp } from "@/lib/mobile-app";
-import { pendingSandboxRecoveryDraftId } from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  pendingSandboxRecoveryDraftId,
+  resumePendingSandboxMessageReturn,
+} from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  createPendingSendStorage,
+  requestPendingDispatchRetry,
+  requestPendingStageRetry,
+} from "@/lib/sandboxes/pending-stage-storage";
 import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 
@@ -225,15 +233,22 @@ const wholeDraftSaveTransport = vi.hoisted(() => ({
 // Keep the lifecycle stores and mounted consumer real; this is the pool save boundary.
 vi.mock("@/lib/drafts/save-unsent-whole-draft", async (load) => ({
   ...(await load<typeof import("@/lib/drafts/save-unsent-whole-draft")>()),
+  wholeDraftSaveClient: () => ({}),
   saveUnsentWholeDraft: (
     save: WholeDraftSaveRequest["save"],
     userId: string | null,
   ) => {
     const request = { save, userId };
     const queued = wholeDraftSaveTransport.queued.shift();
-    if (queued === undefined) return Promise.resolve(save.head);
-    queued.started(request);
-    return queued.answer;
+    if (queued !== undefined) queued.started(request);
+    return (queued?.answer ?? Promise.resolve(save.head)).then((head) =>
+      head === null
+        ? null
+        : {
+            outcome: head === save.head ? "written" : "kept",
+            head,
+          },
+    );
   },
 }));
 
@@ -270,6 +285,18 @@ function holdWholeDraftSave(): {
     started: (request) => started.resolve(request),
   });
   return { answer, started };
+}
+
+async function finishMountedWholeSave(held: {
+  readonly started: Deferred<WholeDraftSaveRequest>;
+  readonly answer: Deferred<DraftComposerHeadV11 | null>;
+}): Promise<void> {
+  const { save } = await held.started.promise;
+  const returning = resumePendingSandboxMessageReturn(SEND_ID);
+  await act(async () => {
+    held.answer.resolve(save.head);
+    await returning;
+  });
 }
 
 describe("the empty task canvas while its first sandbox send waits", () => {
@@ -1732,6 +1759,117 @@ describe("a send opened in two windows", () => {
     }
   });
 
+  it("does not overwrite or remove a newer durable return from a stale renderer", () => {
+    seed(SEEDED);
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const send = usePendingSandboxSendStore.getState().sends[SEND_ID];
+    const sealed = JSON.stringify({
+      ...send,
+      returnRequested: { saveInDrafts: true, savedLocally: true },
+    });
+    localStorage.setItem(key, sealed);
+    usePendingSandboxSendStore.setState({
+      sends: {
+        [SEND_ID]: { ...send, epicConfirmed: !send.epicConfirmed },
+      },
+    });
+    expect(localStorage.getItem(key)).toBe(sealed);
+    usePendingSandboxSendStore.setState({ sends: {} });
+    expect(localStorage.getItem(key)).toBe(sealed);
+  });
+
+  it("keeps a queued dispatch Retry when a durable return blocks new requests", async () => {
+    const name = persistKey(STORE_KEYS.pendingSandboxSend);
+    const input = {
+      id: SEND_ID,
+      userId: "retry-window",
+      chatId: "waiting-chat",
+      hostId: SANDBOX_HOST,
+    };
+    const sendKey = recordMapStorageKey(name, input.id);
+    const retryKey = recordMapStorageKey(name, `retry-request:${input.id}`);
+    const send = {
+      ...pendingSend({ id: input.id, userId: input.userId }),
+      dispatch: { input: { chatId: input.chatId, hostId: input.hostId } },
+    };
+    localStorage.setItem(sendKey, JSON.stringify(send));
+    const queued = requestPendingDispatchRetry(input);
+    const original = localStorage.getItem(retryKey);
+    if (queued === null || original === null)
+      throw new Error("expected a queued Retry");
+
+    localStorage.setItem(
+      sendKey,
+      JSON.stringify({
+        ...send,
+        returnRequested: { saveInDrafts: true },
+      }),
+    );
+    const storage = createPendingSendStorage();
+    const hydrated = await storage.getItem(name);
+    if (hydrated === null)
+      throw new Error("expected the pending Send snapshot");
+    storage.setItem(name, hydrated);
+
+    expect(JSON.parse(hydrated)).toMatchObject({
+      state: { sends: { [input.id]: { retryRequest: { id: queued } } } },
+    });
+    expect(localStorage.getItem(retryKey)).toBe(original);
+    expect(requestPendingDispatchRetry(input)).toBeNull();
+    expect(localStorage.getItem(retryKey)).toBe(original);
+  });
+
+  it("declines both Retry mailboxes when the return is already durable", () => {
+    const sendKey = persistKey(STORE_KEYS.pendingSandboxSend);
+    const stageKey = persistKey(STORE_KEYS.stagedSandboxSend);
+    const surface = pendingSendSurfaceKey(SEND_ID);
+    const userId = "retry-window";
+    const clientRequestId = "already-returning";
+    const chatId = "waiting-chat";
+    const send = {
+      ...pendingSend({ id: SEND_ID, userId }),
+      returnRequested: { saveInDrafts: true },
+    };
+    localStorage.setItem(
+      recordMapStorageKey(stageKey, surface),
+      JSON.stringify({ clientRequestId }),
+    );
+    localStorage.setItem(
+      recordMapStorageKey(sendKey, SEND_ID),
+      JSON.stringify(send),
+    );
+    expect(
+      requestPendingStageRetry({
+        name: stageKey,
+        surfaceKey: surface,
+        userId,
+        clientRequestId,
+        sendId: SEND_ID,
+        action: "retry-creation",
+      }),
+    ).toBeNull();
+    localStorage.setItem(
+      recordMapStorageKey(sendKey, SEND_ID),
+      JSON.stringify({
+        ...send,
+        dispatch: { input: { chatId, hostId: SANDBOX_HOST } },
+      }),
+    );
+    expect(
+      requestPendingDispatchRetry({
+        id: SEND_ID,
+        chatId,
+        hostId: SANDBOX_HOST,
+        userId,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("a send opened in two windows", () => {
   it("cancels a queued lock when its driver unmounts", async () => {
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
     const locks = {
@@ -2321,7 +2459,9 @@ describe("a send recovered without its message going back to a task", () => {
       created: false,
     });
     await reloadPendingSandboxStores();
+    const save = holdWholeDraftSave();
     mountDriverWithReceipts();
+    await finishMountedWholeSave(save);
     const toastId = `sandbox-stopped:${SEND_ID}`;
     await waitFor(() => {
       expect(toastSpies.activeReceiptToasts.has(toastId)).toBe(true);
@@ -7341,7 +7481,9 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       await seedClaim(kind, "sending", SANDBOX_ID);
       mocks.nullClientHosts.add(SANDBOX_HOST);
       answerSandboxRows(rowsFor(state), FRESH);
+      const save = kind === "chat" ? holdWholeDraftSave() : null;
       mount();
+      if (save !== null) await finishMountedWholeSave(save);
 
       await waitForRelease();
       expectClaimReleased(kind);

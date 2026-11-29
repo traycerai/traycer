@@ -212,7 +212,9 @@ beforeEach(() => {
 
 describe("saveUnsentWholeDraft", () => {
   it("saves the exact head: dead machine references stay as words in place, cards keep their order, blob hashes are the deduplicated union", async () => {
-    const head = await save(MESSAGE_SEND, always);
+    const result = await save(MESSAGE_SEND, always);
+    expect(result?.outcome).toBe("written");
+    const head = result?.head;
 
     expect(head?.portable.content).toEqual(PORTABLE_CONTENT);
     expect(head?.portable.annotations.map((a) => a.annotationId)).toEqual([

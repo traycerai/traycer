@@ -1575,6 +1575,7 @@ beforeEach(() => {
     "epic.createChat": { major: 1, minor: 2 },
   });
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.persist.clearStorage();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
   useInitialChatHandoffStore.getState().resetForTests();

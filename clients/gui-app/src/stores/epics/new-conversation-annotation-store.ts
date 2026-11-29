@@ -1,5 +1,5 @@
 import {
-  setTaskBoxAnnotations,
+  updateTaskBoxAnnotations,
   useNewConversationModalStore,
 } from "./new-conversation-modal-store";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -27,17 +27,17 @@ export function addNewConversationAnnotation(
   epicId: string,
   record: BrowserAnnotationRecord,
 ): void {
-  setTaskBoxAnnotations(epicId, [
-    ...readNewConversationAnnotations(epicId),
-    record,
-  ]);
+  updateTaskBoxAnnotations(epicId, (current) => [...current, record]);
 }
 
 export function removeNewConversationAnnotation(
   epicId: string,
   annotationId: string,
 ): void {
-  const current = readNewConversationAnnotations(epicId);
-  const next = current.filter((record) => record.annotationId !== annotationId);
-  if (next.length !== current.length) setTaskBoxAnnotations(epicId, next);
+  updateTaskBoxAnnotations(epicId, (current) => {
+    const next = current.filter(
+      (record) => record.annotationId !== annotationId,
+    );
+    return next.length === current.length ? null : next;
+  });
 }

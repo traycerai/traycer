@@ -1,3 +1,6 @@
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
+import { readCloudWholeDraftDigest } from "./cloud-draft-reader";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -51,12 +54,17 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
-  landingDraftIsRetired,
-  retireWholeLandingDraft,
-  wholeDraftSourceWitness,
+  acceptedWholeDraftHead,
+  admitWholeDraftProjection,
+  pendingWholeDraftAcceptances,
+  recordWholeDraftAcceptance,
+  settleWholeDraftAcceptance,
+  wholeDraftMatchesAcceptance,
 } from "./landing-draft-retirement";
-import { notifyDraftLocalDelete } from "./draft-local-edits";
-import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  usePendingSandboxSendStore,
+  type PendingSandboxSend,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 
 import {
   selectInitialChatHandoff,
@@ -92,34 +100,121 @@ export function wholeLandingDraft(draftId: string | null | undefined) {
   return row?.wholeDraftAnnotations === undefined ? undefined : row;
 }
 
-export { wholeDraftSourceWitness } from "./landing-draft-retirement";
+export function wholeDraftSubmissionIsSuppressed(
+  draftId: string | undefined | null,
+): boolean {
+  const row = wholeLandingDraft(draftId);
+  const userId = currentDraftBlobOwnerId();
+  return (
+    row !== undefined &&
+    userId !== null &&
+    !admitWholeDraftProjection(row, userId)
+  );
+}
 
-/** Acceptance consumes the source only after its delete obligation is durable. */
+/** The acceptance outlives the handoff map and suppresses only the submitted head. */
 export function retireSentWholeDraft(
   draftId: string | undefined,
   witness: string | undefined,
   userId: string | null,
+  actionId: string | null,
 ): boolean {
   if (draftId === undefined || witness === undefined || userId === null)
     return true;
-  if (currentDraftBlobOwnerId() !== userId) return false;
-  if (landingDraftIsRetired(draftId)) return true;
+  if (
+    actionId === null ||
+    currentDraftBlobOwnerId() !== userId ||
+    !recordWholeDraftAcceptance({ draftId, userId, actionId, witness })
+  )
+    return false;
   const row = wholeLandingDraft(draftId);
-  if (row === undefined) return false;
-  if (wholeDraftSourceWitness(row) !== witness) return true;
-  if (!retireWholeLandingDraft(draftId, POOL_HOST_ID, userId)) return false;
-  draftRuntimeRegistry.close(draftId);
-  try {
-    useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.filter((draft) => draft.id !== draftId),
-      activeDraftId:
-        state.activeDraftId === draftId ? null : state.activeDraftId,
-    }));
-  } catch {
-    // The hidden projection is volatile. Its retirement is already durable.
+  if (row !== undefined && wholeDraftMatchesAcceptance(row, witness)) {
+    draftRuntimeRegistry.close(draftId);
+    try {
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.filter((draft) => draft.id !== draftId),
+        activeDraftId:
+          state.activeDraftId === draftId ? null : state.activeDraftId,
+      }));
+    } catch {
+      // Whole projections are volatile; their acceptance is already durable.
+    }
   }
-  notifyDraftLocalDelete(draftId);
+  void flushAcceptedWholeDraftDeletes(draftId);
   return true;
+}
+
+export async function flushAcceptedWholeDraftDeletes(
+  draftId: string | undefined,
+): Promise<void> {
+  const userId = currentDraftBlobOwnerId();
+  const client = wholeDraftSaveClient();
+  if (userId === null || client === null) return;
+  for (const proof of pendingWholeDraftAcceptances(userId, draftId)) {
+    const expectedHeadSha256 = acceptedWholeDraftHead(proof.witness);
+    if (expectedHeadSha256 === undefined) continue;
+    try {
+      await queryClient
+        .getMutationCache()
+        .build(queryClient, {
+          scope: { id: proof.key },
+          mutationFn: async () => {
+            if (
+              currentDraftBlobOwnerId() !== userId ||
+              !pendingWholeDraftAcceptances(userId, proof.draftId).some(
+                (pending) => pending.key === proof.key,
+              )
+            )
+              return;
+            if (!mayRetireAcceptedHead(proof.draftId, proof.witness)) return;
+            const { scopeId } = await client.request("drafts.list", {});
+            if (scopeId === null || scopeId === undefined) return;
+            const digest = await readCloudWholeDraftDigest({
+              identity: {
+                taskId: scopeId,
+                chatId: proof.draftId,
+                ownerUserId: userId,
+              },
+              port: createHostCloudChatReadPort(
+                client,
+                () =>
+                  currentDraftBlobOwnerId() === userId &&
+                  authorizesCloudCapability(useAuthStore.getState().status),
+              ),
+              sha256Hex: webCryptoSha256Hex,
+            });
+            if (
+              digest === null ||
+              currentDraftBlobOwnerId() !== userId ||
+              !mayRetireAcceptedHead(proof.draftId, proof.witness)
+            )
+              return;
+            if (digest !== expectedHeadSha256) {
+              settleWholeDraftAcceptance(proof, "settled");
+              return;
+            }
+            const result = await client.request("drafts.mutateWhole", {
+              kind: "delete",
+              draftId: proof.draftId,
+            });
+            if (result.kind === "deleted" && result.draftId === proof.draftId)
+              settleWholeDraftAcceptance(proof, "deleted");
+          },
+        })
+        .execute(undefined);
+    } catch {
+      // An unreadable or unconfirmed head leaves the witness for the next mirror read.
+    }
+  }
+}
+
+function mayRetireAcceptedHead(draftId: string, witness: string): boolean {
+  const current = wholeLandingDraft(draftId);
+  if (current !== undefined && !wholeDraftMatchesAcceptance(current, witness))
+    return false;
+  return !Object.values(usePendingSandboxSendStore.getState().sends).some(
+    (send) => send.returnRequested?.save?.draftId === draftId,
+  );
 }
 
 /** Only verified delivery can leave a retirement obligation for projection admission. */
@@ -135,6 +230,7 @@ export function settleAcceptedWholeDraftHandoff(
       handoff.sourceWholeDraftId,
       handoff.sourceWholeDraftWitness,
       handoff.userId,
+      handoff.clientActionId,
     )
   ) {
     if (handoff.status === "accepted") store.finishAcceptedWholeDraft(handoff);
@@ -326,11 +422,16 @@ export async function prepareUnsentWholeDraft(
   return stillCurrent() ? head : null;
 }
 
+export interface WholeDraftSaveResult {
+  readonly outcome: "written" | "replayed" | "kept";
+  readonly head: DraftComposerHeadV11;
+}
+
 export async function saveUnsentWholeDraft(
   save: { readonly draftId: string; readonly head: DraftComposerHeadV11 },
   userId: string | null,
   stillCurrent: () => boolean,
-): Promise<DraftComposerHeadV11 | null> {
+): Promise<WholeDraftSaveResult | null> {
   const client = wholeDraftSaveClient();
   if (client === null || userId === null || !stillCurrent()) return null;
   const { draftId, head } = save;
@@ -357,7 +458,10 @@ export async function saveUnsentWholeDraft(
           });
         if (receipt?.kind !== "saved" || receipt.draftId !== draftId)
           return null;
-        return receipt.outcome === "kept" ? receipt.head : head;
+        return {
+          outcome: receipt.outcome,
+          head: receipt.outcome === "kept" ? receipt.head : head,
+        };
       },
     })
     .execute(undefined);

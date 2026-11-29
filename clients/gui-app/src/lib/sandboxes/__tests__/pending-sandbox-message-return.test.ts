@@ -1,13 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import {
-  canonicalJsonStringify,
-  isJsonValue,
-} from "@traycer/protocol/persistence/chat-sync/json";
-import {
-  utf8Bytes,
-  webCryptoSha256Hex,
-} from "@traycer-clients/shared/cloud-chat/bytes";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
@@ -19,11 +11,7 @@ import { recordMapStorageKey } from "@/lib/persist/keys";
 import { setMobileApp } from "@/lib/mobile-app";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
-import {
-  getImageBytes,
-  putImage,
-  sha256Hex,
-} from "@/lib/composer/landing-image-store";
+import { putImage } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -31,7 +19,6 @@ import {
   wholeDraftMutationSchema,
   type WholeDraftMutationResult,
 } from "@traycer/protocol/host/drafts/contracts";
-import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import {
   pendingSandboxRecoveryDraftId,
   resumePendingSandboxMessageReturn,
@@ -46,7 +33,10 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -238,6 +228,7 @@ beforeEach(() => {
   resetDraftBlobTransportForTests();
   installFreshIndexedDb();
   localStorage.clear();
+  usePendingSandboxSendStore.persist.clearStorage();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -267,11 +258,57 @@ afterEach(() => {
 });
 
 describe("returnPendingSandboxMessage into a free chat composer", () => {
-  it("returns the text and its annotations to that chat, names the chat, and removes the pending record", async () => {
+  it("retains the Send when a write could have landed but the box proof is gone", async () => {
     const release = await ownedMessageSend({
       kind: "message",
       chatId: CHAT_ID,
-      browserAnnotations: [ANNOTATION],
+    });
+    const sendKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const realWrite = Storage.prototype.setItem.bind(localStorage);
+    const blockTombstone = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === sendKey && value === "null")
+          throw new Error("tombstone refused");
+        realWrite(key, value);
+      });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, false, false, undefined),
+      ).toEqual({ kind: "none" });
+      expect(
+        useComposerDraftStore.getState().drafts[CHAT_ID]?.returnedSendId,
+      ).toBe(SEND_ID);
+
+      blockTombstone.mockRestore();
+      // An older window's snapshot write removed the proof before the relaunch.
+      useComposerDraftStore.setState({ drafts: {} });
+      await usePendingSandboxSendStore.persist.rehydrate();
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+        kind: "none",
+      });
+      expect(localStorage.getItem(sendKey)).not.toBe("null");
+      expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      blockTombstone.mockRestore();
+      release();
+    }
+  });
+
+  it("returns the text and its annotations to that chat, names the chat, and removes the pending record", async () => {
+    const annotation = {
+      ...ANNOTATION,
+      imageHash: await putImage(new Uint8Array([1, 2, 3])),
+    };
+    const release = await ownedMessageSend({
+      kind: "message",
+      chatId: CHAT_ID,
+      browserAnnotations: [annotation],
     });
 
     const returned = await returnPendingSandboxMessage(
@@ -284,7 +321,7 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
     const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
     expect(draft?.content).toEqual(MESSAGE_CONTENT);
-    expect(draft?.browserAnnotations).toEqual([ANNOTATION]);
+    expect(draft?.browserAnnotations).toEqual([annotation]);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     release();
@@ -617,12 +654,17 @@ async function restartPendingReturn(id: string): Promise<void> {
   await usePendingSandboxSendStore.persist.rehydrate();
 }
 
-async function ownWholeSend(): Promise<{ release: () => void; crop: string }> {
+const SHARED_WHOLE_SOURCE = "f38d3960-25dc-47a6-aefa-e4879e9745a1";
+
+async function ownWholeSend(
+  sourceDraftId: string | undefined,
+): Promise<{ release: () => void; crop: string }> {
   const crop = await putImage(new Uint8Array([1, 2, 3]));
   const release = await ownedMessageSend({
     kind: "chat",
     parentId: null,
     placement: null,
+    sourceWholeDraftId: sourceDraftId,
     browserAnnotations: [
       { ...CANVAS_CARD, imageFileName: "crop.png", imageHash: crop },
     ],
@@ -632,35 +674,18 @@ async function ownWholeSend(): Promise<{ release: () => void; crop: string }> {
 
 describe("a new agent's whole-draft save", () => {
   it("replaces a clean projection when the acknowledged head has the same timestamp and a larger digest", async () => {
-    const { release } = await ownWholeSend();
-    let winningContent: JsonContent | undefined;
-    pool.mutate.mockImplementationOnce(async (payload) => {
+    const { release } = await ownWholeSend(undefined);
+    pool.mutate.mockImplementationOnce((payload) => {
       const op = wholeDraftMutationSchema.parse(payload);
       if (op.kind !== "save") throw new Error("expected a whole save");
-      const alternate = {
-        ...op.head,
-        portable: { ...op.head.portable, content: OCCUPIED_DOC },
-      };
-      if (!isJsonValue(op.head) || !isJsonValue(alternate))
-        throw new Error("expected decoded JSON heads");
-      const incomingSha = await webCryptoSha256Hex(
-        utf8Bytes(canonicalJsonStringify(op.head)),
-      );
-      const alternateSha = await webCryptoSha256Hex(
-        utf8Bytes(canonicalJsonStringify(alternate)),
-      );
-      const alternateWins = alternateSha > incomingSha;
-      const lower = alternateWins ? op.head : alternate;
-      const winner = alternateWins ? alternate : op.head;
-      winningContent = winner.portable.content;
       expect(
         useLandingDraftStore.getState().installLandingDraft({
           id: op.draftId,
-          wholeDraftAnnotations: lower.portable.annotations,
-          wholeDraftHeadSha256: alternateWins ? incomingSha : alternateSha,
-          content: lower.portable.content,
+          wholeDraftAnnotations: op.head.portable.annotations,
+          wholeDraftHeadSha256: "0".repeat(64),
+          content: OCCUPIED_DOC,
           selection: null,
-          lastTouchedAt: lower.lastTouchedAt,
+          lastTouchedAt: op.head.lastTouchedAt,
           settings: null,
           composerMode: "chat",
           workspace: emptyLandingDraftWorkspaceSnapshot(),
@@ -670,9 +695,11 @@ describe("a new agent's whole-draft save", () => {
           durability: "saved",
         }),
       ).toBe(true);
-      return alternateWins
-        ? { kind: "saved", draftId: op.draftId, outcome: "kept", head: winner }
-        : { kind: "saved", draftId: op.draftId, outcome: "written" };
+      return Promise.resolve({
+        kind: "saved",
+        draftId: op.draftId,
+        outcome: "written",
+      });
     });
     try {
       expect(
@@ -682,7 +709,7 @@ describe("a new agent's whole-draft save", () => {
         draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       });
       expect(useLandingDraftStore.getState().drafts).toMatchObject([
-        { content: winningContent },
+        { content: MESSAGE_CONTENT },
       ]);
       expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     } finally {
@@ -690,90 +717,90 @@ describe("a new agent's whole-draft save", () => {
     }
   });
 
-  it("replays its sealed head after a lost receipt and restart, and installs the pool's newer winner", async () => {
-    const { release, crop } = await ownWholeSend();
+  it("saves a separate draft when the fresh first save loses to another head at the source", async () => {
+    const { release } = await ownWholeSend(SHARED_WHOLE_SOURCE);
     const recoveryId = pendingSandboxRecoveryDraftId(SEND_ID);
-    let committed: DraftComposerHeadV11 | null = null;
     pool.mutate.mockImplementationOnce((payload) => {
       const op = wholeDraftMutationSchema.parse(payload);
-      if (op.kind !== "save") throw new Error("expected a save");
-      expect(op.draftId).toBe(recoveryId);
-      expect(landingLiveImageRootHashes()).toContain(crop);
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID].returnRequested
-          ?.save,
-      ).toEqual({
-        draftId: op.draftId,
-        head: op.head,
-      });
-      committed = op.head;
-      return Promise.reject(new Error("reply lost"));
-    });
-    expect(
-      await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
-    ).toEqual({
-      kind: "none",
-    });
-    expect(useLandingDraftStore.getState().drafts).toEqual([]);
-    expect(landingLiveImageRootHashes()).toContain(crop);
-    await restartPendingReturn(SEND_ID);
-    const editedCrop = await sha256Hex(new Uint8Array([4, 5, 6]));
-    pool.read.mockResolvedValueOnce({ ok: true, bytesBase64: "BAUG" });
-    pool.mutate.mockImplementationOnce((payload) => {
-      const op = wholeDraftMutationSchema.parse(payload);
-      if (op.kind !== "save" || committed === null)
-        throw new Error("expected a replay");
-      expect(op.head).toEqual(committed);
-      expect(op.draftId).toBe(recoveryId);
+      if (op.kind !== "save") throw new Error("expected a whole save");
       return Promise.resolve({
         kind: "saved",
         draftId: op.draftId,
         outcome: "kept",
-        head: {
-          ...op.head,
-          lastTouchedAt: op.head.lastTouchedAt + 1,
-          portable: {
-            ...op.head.portable,
-            content: OCCUPIED_DOC,
-            blobHashes: [editedCrop],
-            annotations: [
-              {
-                ...CANVAS_CARD,
-                imageFileName: "edited-crop.png",
-                imageHash: editedCrop,
-              },
-            ],
-          },
-        },
+        head: { ...op.head, lastTouchedAt: op.head.lastTouchedAt + 1 },
       });
     });
-    expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
-      kind: "landing-draft",
-      draftId: recoveryId,
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+      ).toEqual({ kind: "landing-draft", draftId: recoveryId });
+      const [first, retry] = pool.mutate.mock.calls.map(([input]) =>
+        wholeDraftMutationSchema.parse(input),
+      );
+      expect(first).toMatchObject({
+        kind: "save",
+        draftId: SHARED_WHOLE_SOURCE,
+      });
+      expect(retry).toEqual({ ...first, draftId: recoveryId });
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual([recoveryId]);
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps its original sealed source pending after a lost reply and an intervening edit", async () => {
+    const { release, crop } = await ownWholeSend(SHARED_WHOLE_SOURCE);
+    pool.mutate.mockImplementationOnce((payload) => {
+      expect(landingLiveImageRootHashes()).toContain(crop);
+      const op = wholeDraftMutationSchema.parse(payload);
+      if (op.kind !== "save") throw new Error("expected a whole save");
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID].returnRequested
+          ?.save,
+      ).toEqual({ draftId: SHARED_WHOLE_SOURCE, head: op.head });
+      return Promise.reject(new Error("reply lost"));
     });
-    expect(useLandingDraftStore.getState().drafts).toMatchObject([
-      {
-        id: recoveryId,
-        content: OCCUPIED_DOC,
-        closed: true,
-        wholeDraftAnnotations: [{ imageHash: editedCrop }],
-      },
-    ]);
-    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    expect(pool.read).toHaveBeenCalledExactlyOnceWith({ sha256: editedCrop });
-    expect(Array.from((await getImageBytes(editedCrop)) ?? [])).toEqual([
-      4, 5, 6,
-    ]);
-    expect(landingLiveImageRootHashes()).toContain(editedCrop);
-    useAuthStore.getState().setSignedOut();
-    expect(useLandingDraftStore.getState().drafts).toEqual([]);
-    release();
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+      ).toEqual({ kind: "none" });
+      expect(landingLiveImageRootHashes()).toContain(crop);
+      await restartPendingReturn(SEND_ID);
+      pool.mutate.mockImplementationOnce((payload) => {
+        const op = wholeDraftMutationSchema.parse(payload);
+        if (op.kind !== "save") throw new Error("expected a replay");
+        return Promise.resolve({
+          kind: "saved",
+          draftId: op.draftId,
+          outcome: "kept",
+          head: {
+            ...op.head,
+            lastTouchedAt: op.head.lastTouchedAt + 1,
+            portable: { ...op.head.portable, content: OCCUPIED_DOC },
+          },
+        });
+      });
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+        kind: "none",
+      });
+      expect(pool.mutate).toHaveBeenCalledTimes(2);
+      expect(pool.mutate.mock.calls[1]).toEqual(pool.mutate.mock.calls[0]);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
+          ?.save?.draftId,
+      ).toBe(SHARED_WHOLE_SOURCE);
+    } finally {
+      release();
+    }
   });
 
   it.each(["CHAT_PUBLICATION_STALE_AUTHORITY", "NOT_FOUND"] as const)(
     "uploads its crop again after %s and clears the pending send only after the same save is acknowledged",
     async (code) => {
-      const { release, crop } = await ownWholeSend();
+      const { release, crop } = await ownWholeSend(undefined);
       pool.mutate.mockRejectedValueOnce(
         HostRpcError.fromWireEnvelope(
           { code, message: "unavailable" },
@@ -846,28 +873,102 @@ describe("where a new agent's returned message goes", () => {
     release();
   });
 
-  it("saves a web tab's message with a file node whole, never locally", async () => {
+  it("uses the released local draft when the pool does not negotiate whole saves", async () => {
+    setMobileApp(false);
+    pool.method = false;
+    const release = await ownedMessageSend({
+      kind: "chat",
+      parentId: null,
+      placement: null,
+    });
+    handoff.mockImplementationOnce(
+      (
+        await vi.importActual<
+          typeof import("@/lib/drafts/unrecorded-prompt-handoff")
+        >("@/lib/drafts/unrecorded-prompt-handoff")
+      ).buildUnrecordedPromptHandoff,
+    );
+    try {
+      const draftId = pendingSandboxRecoveryDraftId(SEND_ID);
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+      ).toEqual({ kind: "landing-draft", draftId });
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { id: draftId, content: MESSAGE_CONTENT },
+      ]);
+      expect(
+        useLandingDraftStore.getState().drafts[0].wholeDraftAnnotations,
+      ).toBeUndefined();
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps a native Cancel on its live sandbox when a pool is available", async () => {
+    setMobileApp(true);
+    const release = await ownedMessageSend({
+      kind: "chat",
+      parentId: null,
+      placement: null,
+    });
+    useStagedSandboxStore.getState().stage(pendingSendSurfaceKey(SEND_ID), {
+      kind: "existing",
+      hostId: "sandbox-host",
+      sandboxId: "sandbox-1",
+      name: "build-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    handoff.mockImplementationOnce(
+      (
+        await vi.importActual<
+          typeof import("@/lib/drafts/unrecorded-prompt-handoff")
+        >("@/lib/drafts/unrecorded-prompt-handoff")
+      ).buildUnrecordedPromptHandoff,
+    );
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+      ).toMatchObject({ kind: "landing-draft" });
+      expect(
+        useLandingDraftStore.getState().drafts[0]?.returnedSandbox,
+      ).toMatchObject({
+        target: { kind: "existing", sandboxId: "sandbox-1" },
+      });
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("retries a web return already sealed for the pool without falling back to a local draft", async () => {
     setMobileApp(false);
     const release = await ownedChatSend();
-    pool.method = false;
+    pool.mutate.mockRejectedValueOnce(new Error("save reply lost"));
 
     expect(
       await returnPendingSandboxMessage(SEND_ID, false, true, undefined),
     ).toEqual({
       kind: "none",
     });
-    expect(pool.mutate).not.toHaveBeenCalled();
+    expect(pool.mutate).toHaveBeenCalledTimes(1);
     expect(handoff).not.toHaveBeenCalled();
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
     ).toMatchObject({
       wholeDraft: true,
     });
+    pool.method = false;
+    expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+      kind: "none",
+    });
+    expect(handoff).not.toHaveBeenCalled();
     pool.method = true;
     expect(await resumePendingSandboxMessageReturn(SEND_ID)).toMatchObject({
       kind: "landing-draft",
     });
-    expect(pool.mutate).toHaveBeenCalledTimes(1);
+    expect(pool.mutate).toHaveBeenCalledTimes(2);
     expect(handoff).not.toHaveBeenCalled();
     release();
   });
@@ -929,7 +1030,7 @@ describe("where a new agent's returned message goes", () => {
     expect(await owner.ready).toBe(true);
     pool.mutate.mockRejectedValueOnce(new Error("save failed"));
     expect(
-      await returnPendingSandboxMessage(handed.id, false, true, undefined),
+      await returnPendingSandboxMessage(handed.id, false, false, undefined),
     ).toEqual({
       kind: "none",
     });

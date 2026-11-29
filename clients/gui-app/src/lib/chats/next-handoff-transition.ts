@@ -96,6 +96,10 @@ export function nextHandoffTransition(
     return { kind: "noop" };
   }
 
+  if (handoff.status === "accepted") {
+    return { kind: "consume", clientActionId: handoff.clientActionId };
+  }
+
   if (handoff.status === "waitingChat") {
     if (!ctx.snapshotLoaded) {
       return { kind: "noop" };

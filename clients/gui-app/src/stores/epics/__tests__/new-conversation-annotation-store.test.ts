@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import { useNewConversationModalStore } from "../new-conversation-modal-store";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
@@ -33,6 +34,35 @@ afterEach(() => {
 });
 
 describe("the new-conversation draft cards", () => {
+  it("does not attach a stale window's card to a replacement task draft", () => {
+    const epicId = "epic-1";
+    addNewConversationAnnotation(epicId, record("original-card"));
+    const prior =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (prior === undefined)
+      throw new Error("expected the original task draft");
+    const key = persistKey(STORE_KEYS.newConversationDraft);
+    const replacement = JSON.stringify({
+      state: {
+        draftPatchesByEpicId: {
+          [epicId]: {
+            ...prior,
+            draftId: "replacement-draft",
+            browserAnnotations: [record("its-own-card")],
+          },
+        },
+      },
+      version: 0,
+    });
+    localStorage.setItem(key, replacement);
+    addNewConversationAnnotation(epicId, record("stale-card"));
+    removeNewConversationAnnotation(epicId, "original-card");
+    expect(localStorage.getItem(key)).toBe(replacement);
+    expect(readNewConversationAnnotations(epicId)).toEqual([
+      record("original-card"),
+    ]);
+  });
+
   it("keeps each epic's cards apart and removes one by id", () => {
     addNewConversationAnnotation("epic-1", record("a"));
     addNewConversationAnnotation("epic-1", record("b"));

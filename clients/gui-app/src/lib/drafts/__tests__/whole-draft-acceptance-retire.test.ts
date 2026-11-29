@@ -1,17 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  canonicalJsonStringify,
+  isJsonValue,
+} from "@traycer/protocol/persistence/chat-sync/json";
+import {
+  utf8Bytes,
+  webCryptoSha256Hex,
+} from "@traycer-clients/shared/cloud-chat/bytes";
+import { serializeDraftHeadDocumentV11 } from "@traycer/protocol/persistence/draft/document";
+import {
+  draftComposerHeadSchemaV11,
+  type DraftComposerHeadV11,
+} from "@traycer/protocol/persistence/draft/schemas";
 import {
   acquireDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
-  pendingWholeLandingDraftDeleteOwner,
+  pendingWholeDraftAcceptances,
+  submittedWholeDraftWitness,
+  wholeDraftWasDeleted,
   resetLandingDraftRetirementsForTests,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
   retireSentWholeDraft,
-  wholeDraftSourceWitness,
+  flushAcceptedWholeDraftDeletes,
   wholeLandingDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -49,33 +63,63 @@ vi.mock("@/lib/host/read-negotiated-method-version", () => ({
 }));
 
 const USER = "user-accept";
-const SOURCE_ID = "whole-source";
+const SOURCE_ID = "3f856fd4-f92a-4622-9a51-896bbdc38989";
+const ACTION = "send-action";
 
-const CARD = canvasAnnotationRecordSchema.parse({
-  kind: "browser-annotation",
-  annotationId: "canvas-card",
-  source: {
-    kind: "canvas",
-    artifactId: "artifact-1",
-    boardPath: "boards/home.html",
-    canvasPage: null,
-    artifactTitle: "Study",
+const FIRST_HEAD = draftComposerHeadSchemaV11.parse({
+  dialect: "draft/v1",
+  schemaVersion: { major: 1, minor: 1 },
+  kind: "draft",
+  surfaceKind: "landing",
+  lastTouchedAt: 1,
+  target: { epicId: null, chatId: null, blockId: null },
+  hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+  portable: {
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "submitted" }] },
+      ],
+    },
+    selection: null,
+    composerMode: "chat",
+    runSettings: null,
+    blobHashes: [],
+    closed: true,
+    annotations: [],
   },
-  capturedAt: 1,
-  comment: "note",
-  counts: { elements: 1, regions: 0, strokes: 0 },
-  elements: [],
-  imageFileName: null,
-  imageHash: null,
+});
+const EDITED_HEAD = draftComposerHeadSchemaV11.parse({
+  ...FIRST_HEAD,
+  lastTouchedAt: 2,
+  portable: {
+    ...FIRST_HEAD.portable,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "edited after Send" }],
+        },
+      ],
+    },
+  },
 });
 
-function installSource(): void {
-  useLandingDraftStore.getState().installLandingDraft({
+async function headDigest(head: DraftComposerHeadV11): Promise<string> {
+  if (!isJsonValue(head)) throw new Error("expected a JSON head");
+  return webCryptoSha256Hex(utf8Bytes(canonicalJsonStringify(head)));
+}
+
+async function installSource(head: DraftComposerHeadV11): Promise<boolean> {
+  return useLandingDraftStore.getState().installLandingDraft({
     id: SOURCE_ID,
-    wholeDraftAnnotations: [CARD],
-    content: { type: "doc", content: [] },
+    replaceWholeDraft: wholeLandingDraft(SOURCE_ID),
+    wholeDraftAnnotations: [],
+    wholeDraftHeadSha256: await headDigest(head),
+    content: head.portable.content,
     selection: null,
-    lastTouchedAt: 1,
+    lastTouchedAt: head.lastTouchedAt,
     settings: null,
     composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
@@ -89,7 +133,36 @@ function installSource(): void {
 function sourceWitness(): string {
   const source = wholeLandingDraft(SOURCE_ID);
   if (source === undefined) throw new Error("expected the whole source");
-  return wholeDraftSourceWitness(source);
+  return submittedWholeDraftWitness(source);
+}
+
+async function mockCloudHead(
+  head: DraftComposerHeadV11,
+  failFirstDelete: boolean,
+): Promise<void> {
+  const json = serializeDraftHeadDocumentV11({
+    ...head,
+    operationId: SOURCE_ID,
+    requestSha256: await headDigest(head),
+  });
+  const sha256 = await webCryptoSha256Hex(utf8Bytes(json));
+  let fail = failFirstDelete;
+  pool.request.mockImplementation((method) => {
+    if (method === "drafts.list")
+      return Promise.resolve({
+        drafts: [],
+        tombstones: [],
+        snapshotSeq: 0,
+        scopeId: "drafts-scope",
+      });
+    if (method === "epic.resolveCloudChatHead")
+      return Promise.resolve({
+        outcome: { status: "ok", head: json, headSha256: sha256 },
+      });
+    if (!fail) return Promise.resolve({ kind: "deleted", draftId: SOURCE_ID });
+    fail = false;
+    return Promise.reject(new Error("pool offline"));
+  });
 }
 
 function deleteRequests(): ReadonlyArray<unknown> {
@@ -126,53 +199,57 @@ describe("an accepted send's whole source draft", () => {
     });
   }
 
-  it("is removed at once with a durable delete obligation, and a re-mounted pool mirror's bootstrap completes a delete the pool first refused", async () => {
-    pool.request.mockImplementation((method) =>
-      method === "drafts.list"
-        ? Promise.resolve({
-            drafts: [],
-            tombstones: [],
-            snapshotSeq: 0,
-            scopeId: null,
-          })
-        : Promise.resolve({ kind: "deleted", draftId: SOURCE_ID }),
+  it("suppresses the accepted head and a fresh mirror re-reads it before retrying a refused delete", async () => {
+    await mockCloudHead(FIRST_HEAD, true);
+    expect(await installSource(FIRST_HEAD)).toBe(true);
+    expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
+      true,
     );
-    mountPoolMirror();
-    installSource();
-    const witness = sourceWitness();
-    pool.request.mockClear();
-    pool.request.mockRejectedValueOnce(new Error("pool offline"));
-
-    expect(retireSentWholeDraft(SOURCE_ID, witness, USER)).toBe(true);
-
-    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
     await vi.waitFor(() => expect(deleteRequests()).toHaveLength(1));
-    expect(deleteRequests()[0]).toEqual({ kind: "delete", draftId: SOURCE_ID });
-    // The refusal leaves the id-only obligation durable.
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER);
+    expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toHaveLength(1);
 
-    // A reconnect is a new mirror session; its bootstrap retries the delete.
     resetDraftMirrorCoordinatorForTests();
     mountPoolMirror();
-
     await vi.waitFor(() =>
-      expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined(),
+      expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(true),
     );
     expect(deleteRequests()).toEqual([
       { kind: "delete", draftId: SOURCE_ID },
       { kind: "delete", draftId: SOURCE_ID },
     ]);
+    expect(
+      pool.request.mock.calls.filter(
+        ([method]) => method === "epic.resolveCloudChatHead",
+      ),
+    ).toHaveLength(2);
   });
 
-  it("stays when the person edited it after Send, with no delete queued or sent", () => {
-    installSource();
+  it("keeps a different cloud head visible and suppresses the exact accepted head after the edit", async () => {
+    await mockCloudHead(EDITED_HEAD, false);
+    expect(await installSource(FIRST_HEAD)).toBe(true);
+    expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
+      true,
+    );
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID);
+
+    expect(deleteRequests()).toEqual([]);
+    expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(false);
+    expect(await installSource(EDITED_HEAD)).toBe(true);
+    expect(await installSource(FIRST_HEAD)).toBe(false);
+    expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(
+      EDITED_HEAD.portable.content,
+    );
+  });
+
+  it("does not send a delete when this window already holds a newer edit", async () => {
+    await mockCloudHead(FIRST_HEAD, false);
+    expect(await installSource(FIRST_HEAD)).toBe(true);
     const witness = sourceWitness();
     useLandingDraftStore.getState().setDraftComposerMode(SOURCE_ID, "terminal");
-
-    expect(retireSentWholeDraft(SOURCE_ID, witness, USER)).toBe(true);
-
-    expect(wholeLandingDraft(SOURCE_ID)?.id).toBe(SOURCE_ID);
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
-    expect(pool.request).not.toHaveBeenCalled();
+    expect(retireSentWholeDraft(SOURCE_ID, witness, USER, ACTION)).toBe(true);
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID);
+    expect(wholeLandingDraft(SOURCE_ID)?.composerMode).toBe("terminal");
+    expect(deleteRequests()).toEqual([]);
   });
 });

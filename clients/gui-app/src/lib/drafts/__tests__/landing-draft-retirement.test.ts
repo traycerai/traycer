@@ -37,7 +37,7 @@ describe("landing draft retirement: retract field", () => {
       ownerResolved: true,
     });
 
-    expect(pendingLandingDraftDeletesForHost("host-a", null)).toEqual([
+    expect(pendingLandingDraftDeletesForHost("host-a")).toEqual([
       { draftId, retract: false },
     ]);
   });
@@ -48,20 +48,20 @@ describe("landing draft retirement: retract field", () => {
 
     retireLandingDraftForRetract(draftId, "host-b");
 
-    expect(pendingLandingDraftDeletesForHost("host-a", null)).toEqual([
+    expect(pendingLandingDraftDeletesForHost("host-a")).toEqual([
       { draftId, retract: false },
     ]);
-    expect(pendingLandingDraftDeletesForHost("host-b", null)).toEqual([]);
+    expect(pendingLandingDraftDeletesForHost("host-b")).toEqual([]);
   });
 
   it("retireLandingDraftForRetract turns a completed (owner-unknown) receipt into a pending retract on the given host", () => {
     const draftId = "owner-unknown-then-retract";
     retireLandingDraft(draftId, null);
-    expect(pendingLandingDraftDeletesForHost("host-c", null)).toEqual([]);
+    expect(pendingLandingDraftDeletesForHost("host-c")).toEqual([]);
 
     retireLandingDraftForRetract(draftId, "host-c");
 
-    expect(pendingLandingDraftDeletesForHost("host-c", null)).toEqual([
+    expect(pendingLandingDraftDeletesForHost("host-c")).toEqual([
       { draftId, retract: true },
     ]);
   });

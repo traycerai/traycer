@@ -482,26 +482,6 @@ export function selectInitialChatHandoff(
   return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
 }
 
-/** Read acceptance from the shared handoff snapshot, including another window's proof. */
-export function readAcceptedWholeDraftHandoffs(
-  draftId: string,
-  userId: string,
-): readonly InitialChatHandoff[] {
-  const raw: unknown = JSON.parse(
-    localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)) ?? "null",
-  );
-  if (!isRecord(raw) || !isRecord(raw.state) || !isRecord(raw.state.handoffs))
-    return [];
-  return Object.values(raw.state.handoffs).filter(
-    (handoff): handoff is InitialChatHandoff =>
-      isPersistedHandoff(handoff) &&
-      handoff.status === "accepted" &&
-      handoff.userId === userId &&
-      handoff.sourceWholeDraftId === draftId &&
-      typeof handoff.sourceWholeDraftWitness === "string",
-  );
-}
-
 /**
  * True while a freshly-created epic still has a live (non-terminal) initial-chat
  * handoff. The canvas uses this to render the eager-opened chat optimistically

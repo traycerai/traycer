@@ -33,7 +33,13 @@
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { draftComposerHeadSchemaV11 } from "@traycer/protocol/persistence/draft/schemas";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { readDurablePendingSends } from "@/lib/sandboxes/pending-stage-storage";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { PREPARED_IMAGE_MAX_BYTES } from "@/lib/composer/composer-image-preparation-session";
 import {
@@ -294,6 +300,72 @@ export function landingLiveImageRootHashes(): Set<string> {
       throw new LandingImageRootsUnreadableError(cause);
     }
     for (const hash of hashes) roots.add(hash);
+  }
+  return roots;
+}
+
+function storedRootRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("Unreadable draft image roots");
+  return Object.fromEntries(Object.entries(value));
+}
+
+function addStoredCardRoots(roots: Set<string>, value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) throw new Error("Unreadable stored annotations");
+  for (const entry of value) {
+    const card = parseBrowserAnnotationRecord(entry);
+    if (card === null) throw new Error("Unreadable stored annotation");
+    if (card.imageHash !== null) roots.add(card.imageHash);
+  }
+}
+
+/** These roots can be committed by a renderer this window has not observed. */
+export function landingReclaimImageRootHashes(): Set<string> {
+  const roots = landingLiveImageRootHashes();
+  try {
+    for (const [key, field, cards] of [
+      [STORE_KEYS.composerDraft, "drafts", "browserAnnotations"],
+      [
+        STORE_KEYS.newConversationDraft,
+        "draftPatchesByEpicId",
+        "browserAnnotations",
+      ],
+      [STORE_KEYS.landingDraft, "drafts", "localAnnotations"],
+    ] as const) {
+      const raw = localStorage.getItem(persistKey(key));
+      if (raw === null) continue;
+      const snapshot = storedRootRecord(JSON.parse(raw));
+      const rowsValue = storedRootRecord(snapshot.state)[field];
+      const rows =
+        key === STORE_KEYS.landingDraft && Array.isArray(rowsValue)
+          ? rowsValue
+          : Object.values(storedRootRecord(rowsValue));
+      for (const row of rows)
+        addStoredCardRoots(roots, storedRootRecord(row)[cards]);
+    }
+    for (const value of readDurablePendingSends()) {
+      const send = storedRootRecord(value);
+      if (send.delivery !== null && send.delivery !== undefined) continue;
+      addStoredCardRoots(
+        roots,
+        storedRootRecord(send.request).browserAnnotations,
+      );
+      if (send.returnRequested === undefined) continue;
+      const intent = storedRootRecord(send.returnRequested);
+      if (intent.save === undefined) {
+        // A preparing whole return can have written image bytes before sealing
+        // the hashes that name them. Reclaim can wait until they are knowable.
+        if (intent.wholeDraft === true && intent.boxWriteStarted !== true)
+          throw new Error("Whole return image roots aren't sealed yet");
+        continue;
+      }
+      const save = storedRootRecord(intent.save);
+      const head = draftComposerHeadSchemaV11.parse(save.head);
+      for (const hash of head.portable.blobHashes) roots.add(hash);
+    }
+  } catch (cause) {
+    throw new LandingImageRootsUnreadableError(cause);
   }
   return roots;
 }

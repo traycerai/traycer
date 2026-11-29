@@ -9,9 +9,10 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
-  wholeDraftSourceWitness,
+  wholeDraftSubmissionIsSuppressed,
   wholeLandingDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
+import { submittedWholeDraftWitness } from "@/lib/drafts/landing-draft-retirement";
 import {
   pendingSendSurfaceKey,
   pendingSandboxSetupMayApply,
@@ -44,6 +45,7 @@ export function handLandingSandboxSend(
     readonly sourceDraftId?: string | null;
   },
 ): LandingSandboxSendHandoff | null {
+  if (wholeDraftSubmissionIsSuppressed(input.sourceDraftId)) return null;
   const source = wholeLandingDraft(input.sourceDraftId);
   const id = handPendingSandboxSend({
     ...input,
@@ -55,7 +57,7 @@ export function handLandingSandboxSend(
         ? {}
         : {
             sourceWholeDraftId: source.id,
-            sourceWholeDraftWitness: wholeDraftSourceWitness(source),
+            sourceWholeDraftWitness: submittedWholeDraftWitness(source),
           }),
       ...(input.browserAnnotations?.length
         ? { browserAnnotations: input.browserAnnotations }

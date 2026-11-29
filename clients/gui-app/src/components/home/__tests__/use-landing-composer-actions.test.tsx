@@ -34,7 +34,7 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { pendingWholeLandingDraftDeleteOwner } from "@/lib/drafts/landing-draft-retirement";
+import { admitWholeDraftProjection } from "@/lib/drafts/landing-draft-retirement";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -1092,7 +1092,7 @@ describe("useLandingComposerActions", () => {
     });
   });
 
-  it("an accepted Create from a whole landing draft removes it and leaves an id-only delete obligation for its owner", async () => {
+  it("an accepted Create from a whole landing draft removes it and suppresses only its accepted projection", async () => {
     setSingleWorkspace();
     const sourceId = "whole-landing-source";
     useLandingDraftStore.getState().installLandingDraft({
@@ -1109,6 +1109,10 @@ describe("useLandingComposerActions", () => {
       namedHostId: null,
       durability: "saved",
     });
+    const source = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === sourceId);
+    if (source === undefined) throw new Error("expected the whole source");
     landingMocks.request.mockImplementation((method) =>
       Promise.resolve(
         method === "epic.create"
@@ -1143,7 +1147,7 @@ describe("useLandingComposerActions", () => {
           .drafts.some((draft) => draft.id === sourceId),
       ).toBe(false);
     });
-    expect(pendingWholeLandingDraftDeleteOwner(sourceId)).toBe("user-landing");
+    expect(admitWholeDraftProjection(source, "user-landing")).toBe(false);
     queryClient.clear();
   });
 

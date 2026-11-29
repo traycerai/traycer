@@ -14,13 +14,10 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   isLandingDraftRetirementKey,
-  pendingWholeLandingDraftDeleteOwner,
   resetLandingDraftRetirementsForTests,
-} from "@/lib/drafts/landing-draft-retirement";
-import {
   wholeDraftSourceWitness,
-  wholeLandingDraft,
-} from "@/lib/drafts/save-unsent-whole-draft";
+} from "@/lib/drafts/landing-draft-retirement";
+import { wholeLandingDraft } from "@/lib/drafts/save-unsent-whole-draft";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -748,7 +745,7 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
       ).toHaveLength(0),
     );
     expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
+    expect(projectSource(SOURCE_CONTENT)).toBe(false);
     expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
   });
 
@@ -766,7 +763,6 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
       ).toHaveLength(0),
     );
     expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(edited);
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
     expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
   });
 
@@ -774,24 +770,21 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
     const witness = installSource(SOURCE_CONTENT);
     registerSourceHandoff(witness);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const handoffKey = persistKey(STORE_KEYS.initialChatHandoff);
+    const sendingSnapshot = localStorage.getItem(handoffKey);
+    if (sendingSnapshot === null)
+      throw new Error("expected the sending handoff");
+
     const handle = buildHandle(false);
     handles.push(handle);
     markSnapshotLoadedAndActable(handle, false);
     handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
     const tile = mountDriver(handle, () => false);
-    expect(
-      Object.values(useInitialChatHandoffStore.getState().handoffs),
-    ).toMatchObject([{ status: "accepted", sourceWholeDraftWitness: witness }]);
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
     tile.unmount();
 
-    const handoffKey = persistKey(STORE_KEYS.initialChatHandoff);
-    const acceptedSnapshot = localStorage.getItem(handoffKey);
-    if (acceptedSnapshot === null)
-      throw new Error("expected persisted acceptance");
-    useInitialChatHandoffStore.setState({ handoffs: {} });
-    localStorage.setItem(handoffKey, acceptedSnapshot);
-
+    localStorage.setItem(handoffKey, sendingSnapshot);
     const visible: string[] = [];
     const unsubscribe = useLandingDraftStore.subscribe((state) => {
       visible.push(...state.drafts.map((draft) => draft.id));
@@ -803,8 +796,7 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
       unsubscribe();
     }
     expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
-    expect(localStorage.getItem(handoffKey)).toBe(acceptedSnapshot);
+    expect(localStorage.getItem(handoffKey)).toBe(sendingSnapshot);
   });
 
   it("holds the acceptance and the source while the retirement key cannot be written, then consumes both once it can", async () => {
@@ -831,12 +823,10 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
     ).toHaveLength(1);
     expect(handle.store.getState().acceptedActions["cai-1"]).toBeDefined();
     expect(wholeLandingDraft(SOURCE_ID)?.id).toBe(SOURCE_ID);
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
 
-    // The next projection can finish the durable obligation.
     blocked.mockRestore();
     act(() => {
-      expect(projectSource(SOURCE_CONTENT)).toBe(false);
+      handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
     });
 
     await waitFor(() =>
@@ -845,7 +835,7 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
       ).toHaveLength(0),
     );
     expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
+    expect(projectSource(SOURCE_CONTENT)).toBe(false);
     expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
   });
 });
