@@ -643,7 +643,9 @@ function CourierTextItem({
     );
   return (
     <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
-      <div className="flex w-full min-w-0 flex-col items-start gap-2">
+      {/* Stretched, not start-aligned: the bubble's width cap is a share of
+          this column, so the anchor around it must be as wide as the column. */}
+      <div className="flex w-full min-w-0 flex-col gap-2">
         <ChatBlockNavigationAnchor blockId={id}>
           <CourierBotBubble focusable={actions !== null}>
             <TextSegment
@@ -660,6 +662,7 @@ function CourierTextItem({
             scope={scope}
             anchorId={segment.id}
             anchorText={segment.markdown}
+            side="bot"
           />
         )}
         {pullRequestCards === null
