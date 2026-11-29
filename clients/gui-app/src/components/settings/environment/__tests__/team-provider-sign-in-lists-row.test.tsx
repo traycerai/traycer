@@ -15,7 +15,6 @@ import {
   teamLoginStartedAnswer,
   teamProfileRecord,
   teamProfileRecordHttpBoundary,
-  teamProfileRecordReadCount,
   teamProfileRecordsBody,
   type TeamAwaitLoginWireAnswer,
   type TeamBoundaryPageHarness,
@@ -222,10 +221,11 @@ describe("a team sign-in that closes before its row is listed", () => {
 });
 
 describe("a team Switch account whose new row is not listed yet", () => {
-  it("keeps the dialog open and reads the team records again, because its move needs the row", async () => {
+  it("closes on sign-in and selects the switched profile when its row arrives", async () => {
+    let revision = "10";
     const harness = await mountTeamProviders({
       records: [EXISTING],
-      revision: () => "10",
+      revision: () => revision,
       answerAfterRequest: () =>
         teamAwaitLoginOutcomeAnswer({
           kind: "signed-in",
@@ -243,14 +243,30 @@ describe("a team Switch account whose new row is not listed yet", () => {
       within(dialog).getByRole("button", { name: "Sign in" }),
     );
     await waitFor(() => {
-      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(2);
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
-    const readsBefore = teamProfileRecordReadCount();
-
-    await advance(REASK_MS * 2);
-
-    expect(teamProfileRecordReadCount()).toBeGreaterThan(readsBefore);
-    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBeTruthy();
     expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        EXISTING,
+        teamProfileRecord({
+          profileId: "team-switched-profile",
+          harnessId: "claude",
+          name: "Zelda's team account",
+          readerLabel: "live",
+          kind: "oauth_code",
+        }),
+      ]),
+    };
+    revision = "11";
+    await advance(POLL_MS);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Claude Code profile: Zelda's team account",
+      }),
+    ).toBeTruthy();
   });
 });

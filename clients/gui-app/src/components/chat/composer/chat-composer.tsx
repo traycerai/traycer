@@ -1178,7 +1178,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
         chatId={taskId}
         providersList={profileEligibility.providersList}
         wait={accountWait}
-        client={runHostClient}
         hostId={tabHostId}
         toolbarStore={toolbarStore}
         canAct={fallbackControlsCanAct(sendDisabled)}

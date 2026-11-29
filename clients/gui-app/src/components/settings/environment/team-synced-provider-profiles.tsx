@@ -32,10 +32,7 @@ import {
 } from "./team-provider-records";
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
-import { SwitchAccountMoveDialog } from "@/components/providers/switch-account-move-dialog";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
-import { usePickedTeamLabel } from "./team-pick-label";
 import { TeamReadFailed } from "./team-read-failed";
 
 export function TeamSyncedProviderProfiles(props: {
@@ -48,10 +45,6 @@ export function TeamSyncedProviderProfiles(props: {
   const records = useTeamProviderRecords();
   const source = useConfigurationSource();
   const canEdit = canManageTeamProviderAccounts(source);
-  const [move, setMove] = useState<{
-    readonly source: ProviderProfile;
-    readonly destination: ProviderProfile;
-  } | null>(null);
   const auth = useAuthService();
   const put = useMutation({
     mutationKey: environmentMutationKeys.providersSetEnabled(),
@@ -81,7 +74,7 @@ export function TeamSyncedProviderProfiles(props: {
   const [editing, setEditing] = useState<ProviderProfile | null>(null);
   const [login, setLogin] = useState<{
     readonly profile: ProviderProfile | null;
-    readonly switchSource: ProviderProfile | null;
+    readonly switchSourceProfileId: string | null;
   } | null>(null);
   const [session, setSession] = useState(0);
   // A sign-in the dialog closed on before its row was listed: its picked color
@@ -125,10 +118,10 @@ export function TeamSyncedProviderProfiles(props: {
   );
   const startLogin = (
     profile: ProviderProfile | null,
-    switchSource: ProviderProfile | null,
+    switchSourceProfileId: string | null,
   ): void => {
     setSession((current) => current + 1);
-    setLogin({ profile, switchSource });
+    setLogin({ profile, switchSourceProfileId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
     if (put.isPending || profileId === null) return;
@@ -159,7 +152,7 @@ export function TeamSyncedProviderProfiles(props: {
           onClose={() => setEditing(null)}
           onOutcome={props.onOutcome}
           onSwitch={() => {
-            startLogin(null, edited);
+            startLogin(null, edited.profileId);
             setEditing(null);
           }}
           onSignIn={() => {
@@ -173,11 +166,7 @@ export function TeamSyncedProviderProfiles(props: {
           key={session}
           providerId={props.providerId}
           profile={login.profile}
-          switchSourceProfileId={login.switchSource?.profileId ?? null}
-          onSignedIn={(destination) => {
-            if (login.switchSource !== null)
-              setMove({ source: login.switchSource, destination });
-          }}
+          switchSourceProfileId={login.switchSourceProfileId}
           environmentId={source.environmentId}
           onClose={() => setLogin(null)}
           onSelect={setPickedId}
@@ -186,18 +175,9 @@ export function TeamSyncedProviderProfiles(props: {
             pendingColor.current = { profileId, color };
             setPendingColorAsked((asked) => asked + 1);
           }}
-          onAddAsNew={() => startLogin(null, login.profile)}
+          onAddAsNew={() => startLogin(null, login.profile?.profileId ?? null)}
         />
       ) : null}
-      {move === null ? null : (
-        <TeamProviderSwitchMove
-          providerId={props.providerId}
-          environmentId={source.environmentId}
-          source={move.source}
-          destination={move.destination}
-          onDone={() => setMove(null)}
-        />
-      )}
     </>
   );
 }
@@ -353,27 +333,4 @@ function teamProfileSelection(
             (profile) => profile.profileId === editing.profileId,
           ) ?? editing),
   };
-}
-
-/** The sign-in computer and the computer that can count team work may differ. */
-function TeamProviderSwitchMove(props: {
-  readonly providerId: ProviderId;
-  readonly environmentId: string;
-  readonly source: ProviderProfile;
-  readonly destination: ProviderProfile;
-  readonly onDone: () => void;
-}): ReactNode {
-  const scope = useTeamViewingHost();
-  const teamName = usePickedTeamLabel(props.environmentId);
-  if (teamName === null) return null;
-  return (
-    <SwitchAccountMoveDialog
-      providerId={props.providerId}
-      source={{ profileId: props.source.profileId, label: props.source.label }}
-      destination={props.destination}
-      moveHostId={scope.viewingHost?.hostId ?? null}
-      teamName={teamName}
-      onDone={props.onDone}
-    />
-  );
 }

@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
-import { AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS } from "@/lib/providers/provider-ambient-auth";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
@@ -32,7 +31,6 @@ import {
 
 interface TeamLoginResultOptions {
   readonly switchSourceProfileId: string | null;
-  readonly onSignedIn: (profile: ProviderProfile) => void;
   readonly controls: ProviderTargetLoginControls | null;
   readonly providerId: ProviderId;
   readonly environmentId: string;
@@ -197,7 +195,6 @@ function TeamNamedLoginResult(props: {
   readonly already: boolean;
   readonly legacy: boolean;
   readonly switchSourceProfileId: string | null;
-  readonly onSignedIn: (profile: ProviderProfile) => void;
   readonly controls: ProviderTargetLoginControls | null;
   readonly providerId: ProviderId;
   readonly environmentId: string;
@@ -257,19 +254,13 @@ function TeamNamedLoginResult(props: {
     profile,
     already: props.already,
     controls: props.controls,
-    switchSourceProfileId: props.switchSourceProfileId,
-    providerId,
     profileId,
-    mounted,
-    reread,
-    setRead,
     onCompletedUnlisted: props.onCompletedUnlisted,
     onSelect: props.onSelect,
     onClose: props.onClose,
   });
   const done = (): void => {
     if (mounted.current && profile !== null) {
-      if (props.switchSourceProfileId !== profileId) props.onSignedIn(profile);
       props.onSelect(profileId);
       props.onClose();
     }
@@ -375,53 +366,25 @@ function TeamNamedLoginResult(props: {
   );
 }
 
-/**
- * The host has answered its duplicate check, so a profile the records do not
- * list yet is not waited for: the dialog closes and the picked color waits for
- * the row. A switch needs the row to start its move, so only that reads the
- * records again.
- */
+/** A confirmed sign-in can close before its row arrives. The picked color is saved when the row appears. */
 function useUnlistedTeamSignIn(args: {
   readonly read: NamedProfileRead | null;
   readonly profile: ProviderProfile | null;
   readonly already: boolean;
   readonly controls: ProviderTargetLoginControls | null;
-  readonly switchSourceProfileId: string | null;
-  readonly providerId: ProviderId;
   readonly profileId: string;
-  readonly mounted: { readonly current: boolean };
-  readonly reread: TeamProviderRecords["reread"] | undefined;
-  readonly setRead: (read: NamedProfileRead) => void;
   readonly onCompletedUnlisted: TeamLoginResultOptions["onCompletedUnlisted"];
   readonly onSelect: (profileId: string) => void;
   readonly onClose: () => void;
 }): boolean {
-  const { read, reread, mounted, setRead, providerId, profileId } = args;
-  const unlisted = read !== null && !read.failed && args.profile === null;
-  const holdsForSwitch = unlisted && args.switchSourceProfileId !== null;
-  useEffect(() => {
-    if (!holdsForSwitch || reread === undefined) return;
-    const timer = window.setTimeout(() => {
-      void reread().then((providers) => {
-        if (!mounted.current) return;
-        setRead({
-          profile:
-            providers
-              ?.find((provider) => provider.providerId === providerId)
-              ?.profiles.find((row) => row.profileId === profileId) ?? null,
-          failed: providers === null,
-        });
-      });
-    }, AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [holdsForSwitch, read, reread, mounted, setRead, providerId, profileId]);
-  const completes = unlisted && !holdsForSwitch && !args.already;
+  const unlisted =
+    args.read !== null && !args.read.failed && args.profile === null;
   const completed = useRef(false);
   useEffect(() => {
-    if (!completes || completed.current) return;
+    if (!unlisted || args.already || completed.current) return;
     completed.current = true;
-    args.onCompletedUnlisted(profileId, args.controls?.accentColor);
-    args.onSelect(profileId);
+    args.onCompletedUnlisted(args.profileId, args.controls?.accentColor);
+    args.onSelect(args.profileId);
     args.onClose();
   });
   return unlisted;
