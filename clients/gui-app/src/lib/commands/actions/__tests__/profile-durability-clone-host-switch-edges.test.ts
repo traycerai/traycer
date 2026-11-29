@@ -403,7 +403,7 @@ describe("cloneChatOnHostSwitch: orchestration edges (previously untested)", () 
     expect(createChat).not.toHaveBeenCalled();
   });
 
-  it("ambient source settings pass through when Terminal is enabled", async () => {
+  it("clones inherited Terminal settings without an account catalog", async () => {
     const createChat = vi.fn<CreateChatCommand>();
     const onProfileFallbackToAmbient = vi.fn();
     const onProfileSelectionRequired = vi.fn();
@@ -439,14 +439,7 @@ describe("cloneChatOnHostSwitch: orchestration edges (previously untested)", () 
         onProfileSelectionRequired,
         onCloneFailed,
         sourceSettings: ambientSettings,
-        globalClient: buildClient("target-host", () => ({
-          providers: [
-            claudeState([
-              profile("ambient", "ambient", "Terminal account", "acct-9"),
-            ]),
-          ],
-          native: null,
-        })),
+        globalClient: buildClient("target-host", null),
       }),
     );
 
@@ -457,7 +450,10 @@ describe("cloneChatOnHostSwitch: orchestration edges (previously untested)", () 
     expect(onCloneFailed).not.toHaveBeenCalled();
     expect(createChat).toHaveBeenCalledTimes(1);
     const [request] = createChat.mock.calls[0];
-    expect(request.settings).toEqual(ambientSettings);
+    expect(request.settings).toEqual({
+      ...ambientSettings,
+      profileBinding: undefined,
+    });
   });
 
   it("a null sourceSettings (chat that never ran) never crashes and creates the chat with host defaults", async () => {

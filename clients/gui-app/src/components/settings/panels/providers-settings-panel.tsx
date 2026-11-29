@@ -881,7 +881,20 @@ function ProvidersPanelBody({
   // permissions tab is never one of them, so its gate does not matter here.
   const providers =
     view === "providers"
-      ? query.data.providers
+      ? query.data.providers.map((state) =>
+          state.profiles.some(
+            (profile) =>
+              profile.kind === "managed" &&
+              profile.terminalOnThisComputer === true,
+          )
+            ? {
+                ...state,
+                profiles: state.profiles.filter(
+                  (profile) => profile.kind !== "ambient",
+                ),
+              }
+            : state,
+        )
       : query.data.providers.filter(
           (state) => viewTabs(state, false, view).length > 0,
         );

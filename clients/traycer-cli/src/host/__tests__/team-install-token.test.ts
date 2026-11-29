@@ -333,7 +333,13 @@ describe("withTeamTokenInstall", () => {
         hostId: "0b6f6a3e-6f4c-4a0e-9d6e-0d7a4c1f2a11",
       }),
     );
-    await writeFile(recoveryPath, "{}");
+    await writeFile(
+      recoveryPath,
+      JSON.stringify({
+        tokenHash: createHash("sha256").update("old-token").digest("hex"),
+        environmentId,
+      }),
+    );
 
     await withTeamTokenInstall(
       environment,
@@ -491,6 +497,151 @@ describe("withStagedTeamToken", () => {
       environmentId: resolvedEnvironmentId,
     });
   });
+
+  const RECORD = "team-install-recovery-attempted.json";
+  const stagedHash = createHash("sha256").update(TOKEN).digest("hex");
+  const attempt = {
+    tokenHash: stagedHash,
+    environmentId: resolvedEnvironmentId,
+  };
+
+  async function writeRecord(value: string): Promise<void> {
+    await writeFile(identityFile(environment, RECORD), value, { mode: 0o600 });
+  }
+
+  it.each([
+    {
+      name: "the host's bare record of the redeem",
+      record: () => writeRecord(JSON.stringify(attempt)),
+      kept: true,
+    },
+    {
+      name: "a saved delivery",
+      record: () =>
+        writeRecord(
+          JSON.stringify({
+            ...attempt,
+            delivery: {
+              token: "delivered",
+              rotationPopPublicKey: null,
+              hostId,
+              environmentId: resolvedEnvironmentId,
+            },
+          }),
+        ),
+      kept: true,
+    },
+    {
+      name: "a record that cannot be read",
+      record: async () => {
+        await mkdir(identityFile(environment, RECORD));
+      },
+      kept: true,
+    },
+    {
+      name: "a record that is not JSON",
+      record: () => writeRecord("not json"),
+      kept: true,
+    },
+    { name: "no record", record: async () => undefined, kept: false },
+    {
+      name: "a refusal an older host kept",
+      record: () => writeRecord(JSON.stringify({ ...attempt, refused: true })),
+      kept: false,
+    },
+    {
+      name: "a record of another token",
+      record: () =>
+        writeRecord(JSON.stringify({ ...attempt, tokenHash: "a".repeat(64) })),
+      kept: false,
+    },
+  ])(
+    "decides the stage of a failed install by $name",
+    async ({ record, kept }) => {
+      await expect(
+        withStagedTeamToken(
+          environment,
+          TOKEN,
+          resolvedEnvironmentId,
+          async () => {
+            await record();
+            return { exitCode: 1 as const };
+          },
+        ),
+      ).resolves.toEqual({ exitCode: 1 });
+
+      if (!kept) return expectNoStagedToken(environment);
+      expect(
+        JSON.parse(
+          await readFile(hostTeamInstallTokenPath(environment), "utf8"),
+        ),
+      ).toEqual({ token: TOKEN, environmentId: resolvedEnvironmentId });
+    },
+  );
+
+  it("leaves the old stage, receipt and record untouched when the new stage cannot be published", async () => {
+    const stagePath = hostTeamInstallTokenPath(environment);
+    // A directory in the stage's place refuses the rename.
+    await mkdir(stagePath, { recursive: true });
+    const files = [
+      join(stagePath, "old-stage"),
+      identityFile(environment, "team-install-completed.json"),
+      identityFile(environment, RECORD),
+    ];
+    for (const file of files) await writeFile(file, `earlier ${file}`);
+    const run = vi.fn(async () => null);
+
+    await expect(
+      withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run),
+    ).rejects.toMatchObject({ syscall: "rename" });
+
+    expect(run).not.toHaveBeenCalled();
+    for (const file of files)
+      await expect(readFile(file, "utf8")).resolves.toBe(`earlier ${file}`);
+  });
+
+  it("keeps the host's record when the same attempt is staged again", async () => {
+    const run = async (): Promise<null> => null;
+    await withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run);
+    await writeRecord(JSON.stringify(attempt));
+
+    await withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run);
+
+    await expect(
+      readFile(identityFile(environment, RECORD), "utf8"),
+    ).resolves.toBe(JSON.stringify(attempt));
+  });
+
+  it.each([
+    {
+      name: "the old receipt",
+      file: "team-install-completed.json",
+      stageKept: false,
+    },
+    // A record that cannot be read also keeps the failed install's stage.
+    { name: "the old record", file: RECORD, stageKept: true },
+  ])(
+    "runs the install when $name cannot be removed after the stage is published",
+    async ({ file, stageKept }) => {
+      const blocked = identityFile(environment, file);
+      await mkdir(blocked, { recursive: true });
+      const run = vi.fn(async () => ({ exitCode: 1 as const }));
+
+      await expect(
+        withStagedTeamToken(environment, TOKEN, resolvedEnvironmentId, run),
+      ).resolves.toEqual({ exitCode: 1 });
+
+      expect(run).toHaveBeenCalledTimes(1);
+      // The stage counted as staged: its own failure cleanup ran.
+      expect(
+        await stat(hostTeamInstallTokenPath(environment)).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(stageKept);
+      expect((await stat(blocked)).isDirectory()).toBe(true);
+    },
+  );
 });
 
 describe("waitForTeamTokenInstall", () => {

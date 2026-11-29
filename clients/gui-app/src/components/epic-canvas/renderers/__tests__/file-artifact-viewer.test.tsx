@@ -273,6 +273,7 @@ function viewer(
       name={name}
       object={object}
       readSpan={readSpan}
+      toolbarControls={null}
     />
   );
 }

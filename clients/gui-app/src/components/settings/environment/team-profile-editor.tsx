@@ -11,7 +11,6 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import { ProfileOtherNamesControl } from "@/components/settings/panels/provider-profile-other-names";
-import { SWITCH_ACCOUNT_TEXT } from "@/components/providers/switch-account-move-dialog";
 import { Button } from "@/components/ui/button";
 import { ProfilePersonActionConfirmation } from "@/components/settings/panels/profile-person-action-confirmation";
 import { profilePersonActionLabel } from "@/components/settings/panels/profile-person-action-copy";
@@ -162,7 +161,7 @@ export function TeamProfileEditor(props: {
           disabled={busy}
           onClick={props.onSwitch}
         >
-          {SWITCH_ACCOUNT_TEXT}
+          Switch account
         </Button>
         <TeamProfileApiKeyForm
           providerId={props.providerId}

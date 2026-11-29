@@ -451,31 +451,6 @@ describe("Add a profile around one sign-in", () => {
     ).toBeNull();
   });
 
-  it("keeps the switching dialog it opened when a refetch stops offering sign-ins", async () => {
-    const harness = renderAddFlow({
-      ...ADD_FLOW_DEFAULTS,
-      offers: true,
-      profilesBefore: [],
-      profilesAfter: [],
-      outcome: null,
-    });
-    act(() => {
-      useProviderProfileAddFlowStore.setState({
-        switchSource: { profileId: PROFILE_ID, label: "Work" },
-      });
-    });
-    expect(
-      await screen.findByRole("heading", { name: "Add a profile" }),
-    ).toBeTruthy();
-
-    stopOfferingSignIns(harness.queryClient);
-
-    expect(screen.getByRole("heading", { name: "Add a profile" })).toBeTruthy();
-    expect(
-      screen.queryByRole("heading", { name: "Add new Claude Code profile" }),
-    ).toBeNull();
-  });
-
   it("rereads sign-in offers when the Add dialog reopens", async () => {
     const harness = renderAddFlow({
       ...ADD_FLOW_DEFAULTS,
