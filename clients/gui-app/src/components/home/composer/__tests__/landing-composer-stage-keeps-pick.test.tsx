@@ -458,15 +458,26 @@ import {
 } from "@/stores/composer/commit-selection";
 import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
 import { chipModelName } from "@/stores/composer/composer-toolbar-store";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
+  adoptLandingDraft,
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
+import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 
 // The person's own pick, as their last run left it.
 const PICK: ChatRunSettings = {
@@ -1400,5 +1411,87 @@ describe("a signed-out Terminal login on the landing composer", () => {
     if (draft === undefined) throw new Error("the draft is gone");
     expect(draft.accountFollowsDefault).toBe(true);
     expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE);
+  });
+});
+
+describe("a setup draft this window forks by an edit", () => {
+  const ORIGIN = {
+    hostId: "origin-host",
+    epicId: "origin-task",
+    environmentId: "environment-1",
+    repository: { owner: "acme", repo: "api" },
+  };
+
+  afterEach(() => {
+    setLandingPlacementHostReader(null);
+    resetLandingDraftRetirementsForTests();
+  });
+
+  /** The offer's draft, its sandbox staged, adopted on a host the placement left. */
+  function installAdoptedSetupDraft(): string {
+    const draftId = "setup-draft";
+    const installed = useLandingDraftStore.getState().installLandingDraft({
+      id: draftId,
+      content: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Set up" }] },
+        ],
+      },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      sandboxSetupOrigin: ORIGIN,
+      durability: "in-memory",
+    });
+    if (!installed) throw new Error("expected the setup draft to install");
+    useStagedSandboxStore
+      .getState()
+      .stage(landingDraftOwnSurfaceKey(draftId), NEW_STAGE);
+    adoptLandingDraft(draftId, "host-left-behind");
+    setLandingPlacementHostReader(() => HOST_ID);
+    return draftId;
+  }
+
+  it("sends the fork on the sandbox staged for the setup draft, with its origin", async () => {
+    const draftId = installAdoptedSetupDraft();
+    const original = mount(draftId, null);
+    await waitFor(() => expect(host.editContent).not.toBeNull());
+    act(() => {
+      host.editContent?.(TYPED, { from: 1, to: 1 });
+    });
+    const fork = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.supersedes === draftId);
+    if (fork === undefined) throw new Error("expected the edit to fork");
+    original.unmount();
+
+    mount(fork.id, fork.settings);
+    await waitFor(() => expect(host.toolbar).not.toBeNull());
+    act(() => {
+      host.installEditor?.();
+      host.snapshot?.();
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Submit landing" }),
+    );
+
+    await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
+    expect(host.submit).not.toHaveBeenCalled();
+    expect(host.startTask.mock.calls[0]?.[0]).toMatchObject({
+      draftId: fork.id,
+    });
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends).toHaveLength(1);
+    expect(
+      readStagedSandbox(pendingSendSurfaceKey(sends[0]?.id ?? "")),
+    ).toMatchObject({ target: NEW_STAGE });
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(draftId))).toBeNull();
+    expect(fork.sandboxSetupOrigin).toEqual(ORIGIN);
   });
 });

@@ -857,6 +857,11 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           // The fork is the same draft to the person: a host its opener
           // named stays named.
           namedHostId: source.namedHostId,
+          // A task started from the fork still links to the task that
+          // offered setup.
+          ...(source.sandboxSetupOrigin === undefined
+            ? {}
+            : { sandboxSetupOrigin: source.sandboxSetupOrigin }),
         };
         set((state) => ({
           drafts: [...uniqueLandingDrafts(state.drafts), next],
@@ -2256,6 +2261,18 @@ function keptNamedHostId(existing: LandingDraftTab | undefined): string | null {
 }
 
 /**
+ * A host document never carries the setup offer's origin: it lives only in
+ * this session's row, which keeps it.
+ */
+function keptSandboxSetupOrigin(
+  existing: LandingDraftTab | undefined,
+): Pick<LandingDraftTab, "sandboxSetupOrigin"> {
+  return existing?.sandboxSetupOrigin === undefined
+    ? {}
+    : { sandboxSetupOrigin: existing.sandboxSetupOrigin };
+}
+
+/**
  * A host document's frozen settings carry no Ultracode request; the row's own
  * same-draft Claude request survives the echo.
  */
@@ -2338,6 +2355,7 @@ export function applyLandingHostDocument(
     returnedSandbox: keptReturnedSandbox(existing),
     accountFollowsDefault: keptAccountFollowsDefault(existing, document),
     namedHostId: keptNamedHostId(existing),
+    ...keptSandboxSetupOrigin(existing),
   };
   useLandingDraftStore.setState((state) => {
     const without = state.drafts.filter((draft) => draft.id !== next.id);

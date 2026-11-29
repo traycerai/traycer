@@ -1,7 +1,14 @@
 import { v4 as uuidv4 } from "uuid";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  readStagedSandbox,
+  stagedCreateNeedsFreshKey,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { appLogger, describeLogError } from "@/lib/logger";
+import type { StagedSandboxRunner } from "@/components/composer/use-staged-sandbox-send";
 import type { TabRef } from "@/stores/tabs/types";
 
 /**
@@ -18,11 +25,17 @@ import type { TabRef } from "@/stores/tabs/types";
  * (or re-mints) its local row from there. The retirement receipt keeps the
  * original from being ingested back onto this device as a duplicate.
  *
+ * `runner` drives a sandbox the original's stage was still creating, now
+ * under the fork's key ({@link carryLandingDraftStage}).
+ *
  * Returns the new draft id, or `null` when the source no longer exists (or
  * the fork was refused mid-transaction, which leaves the source and its
  * tab exactly as they were).
  */
-export function forkLandingDraftInPlace(sourceId: string): string | null {
+export function forkLandingDraftInPlace(
+  sourceId: string,
+  runner: StagedSandboxRunner,
+): string | null {
   const nextId = uuidv4();
   let replaced: TabRef | null;
   try {
@@ -37,11 +50,45 @@ export function forkLandingDraftInPlace(sourceId: string): string | null {
     });
     return null;
   }
-  if (replaced !== null) return nextId;
-  // No strip item for the source (a surface outside the strip): the store
-  // alone carries the fork, and the active draft follows it.
-  const store = useLandingDraftStore.getState();
-  if (!store.forkDraft(sourceId, nextId)) return null;
-  store.applyHostDelete(sourceId);
+  if (replaced === null) {
+    // No strip item for the source (a surface outside the strip): the store
+    // alone carries the fork, and the active draft follows it.
+    const store = useLandingDraftStore.getState();
+    if (!store.forkDraft(sourceId, nextId)) return null;
+    store.applyHostDelete(sourceId);
+  }
+  carryLandingDraftStage(sourceId, nextId, runner);
   return nextId;
+}
+
+/**
+ * The fork is the same draft to the person, so what was staged for the
+ * original goes with it in every phase. A handoff the original sent is the
+ * fork's to resubmit, and the stage under the original's own key moves to
+ * the fork's. A create on its way is driven again under the fork's key with
+ * the same create key, so the server answers with the row it already made,
+ * and the run under the original's key stops at its next check.
+ */
+function carryLandingDraftStage(
+  sourceId: string,
+  nextId: string,
+  runner: StagedSandboxRunner,
+): void {
+  const stages = useStagedSandboxStore.getState();
+  for (const [surfaceKey, stage] of Object.entries(stages.bySurface)) {
+    if (stage?.ownerId === sourceId) {
+      stages.report(surfaceKey, { ownerId: nextId });
+    }
+  }
+  const from = landingDraftOwnSurfaceKey(sourceId);
+  const stage = readStagedSandbox(from);
+  if (stage === null) return;
+  const to = landingDraftOwnSurfaceKey(nextId);
+  stages.adopt(from, to);
+  if (stage.phase === "creating" && stage.failure === null) {
+    runner(to, stagedCreateNeedsFreshKey(stage), {
+      taskId: null,
+      resume: true,
+    });
+  }
 }

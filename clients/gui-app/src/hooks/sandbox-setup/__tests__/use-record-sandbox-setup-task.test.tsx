@@ -21,10 +21,16 @@ import {
   sandboxSetupRepository,
   sandboxSetupSetupEpicId,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import type { DraftDocument } from "@traycer/protocol/host";
 import { useRecordSandboxSetupTask } from "../use-record-sandbox-setup-task";
+import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
+import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  adoptLandingDraft,
+  applyLandingHostDocument,
   emptyLandingDraftWorkspaceSnapshot,
+  landingDraftRememberSynced,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
@@ -151,15 +157,15 @@ function queryWrapper(queryClient: QueryClient) {
   };
 }
 
+const ORIGIN_DRAFT_CONTENT = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "Set up" }] }],
+};
+
 function installOriginDraft(): void {
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: DRAFT_ID,
-    content: {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "Set up" }] },
-      ],
-    },
+    content: ORIGIN_DRAFT_CONTENT,
     selection: null,
     lastTouchedAt: 1,
     settings: null,
@@ -239,45 +245,98 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  resetLandingDraftRetirementsForTests();
   useAuthStore.getState().setSignedOut();
 });
+
+/** Starts the setup task from `draftId` and waits for its origin record. */
+async function expectOriginRecordedFrom(draftId: string): Promise<void> {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  const { result } = renderHook(() => useRecordSandboxSetupTask(draftId), {
+    wrapper: queryWrapper(queryClient),
+  });
+  const onCreated = result.current(STAGE);
+
+  expect(onCreated).toBeTypeOf("function");
+  if (onCreated === undefined)
+    throw new Error(
+      "expected an origin record callback for the matching stage",
+    );
+  act(() => onCreated(sandboxSetupSetupEpicId));
+
+  await waitFor(() => {
+    expect(state.recordRequest).toHaveBeenCalledWith(
+      "sandboxSetup.recordTaskStarted",
+      {
+        epicId: ORIGIN.epicId,
+        repository: ORIGIN.repository,
+        setupEpicId: sandboxSetupSetupEpicId,
+      },
+      undefined,
+      {
+        method: "sandboxSetup.recordTaskStarted",
+        version: { major: 1, minor: 0 },
+      },
+    );
+  });
+  queryClient.clear();
+}
+
+/** The host's copy of the offered draft, as a session bootstrap lists it. */
+function originDraftHostDocument(): DraftDocument {
+  return {
+    draftId: DRAFT_ID,
+    kind: "landing",
+    target: { epicId: null, chatId: null, blockId: null },
+    revision: 1,
+    lastTouchedAt: 1,
+    workspace: null,
+    supersedes: null,
+    ownerHostId: ORIGIN.hostId,
+    origin: "own",
+    adoption: { state: "adopted", hostId: ORIGIN.hostId },
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: ORIGIN_DRAFT_CONTENT,
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
 
 describe("useRecordSandboxSetupTask", () => {
   it("records the exact origin against the created setup task after the callback is invoked", async () => {
     installOriginDraft();
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(() => useRecordSandboxSetupTask(DRAFT_ID), {
-      wrapper: queryWrapper(queryClient),
-    });
-    const onCreated = result.current(STAGE);
-
-    expect(onCreated).toBeTypeOf("function");
-    if (onCreated === undefined)
-      throw new Error(
-        "expected an origin record callback for the matching stage",
-      );
-    act(() => onCreated(sandboxSetupSetupEpicId));
-
-    await waitFor(() => {
-      expect(state.recordRequest).toHaveBeenCalledWith(
-        "sandboxSetup.recordTaskStarted",
-        {
-          epicId: ORIGIN.epicId,
-          repository: ORIGIN.repository,
-          setupEpicId: sandboxSetupSetupEpicId,
-        },
-        undefined,
-        {
-          method: "sandboxSetup.recordTaskStarted",
-          version: { major: 1, minor: 0 },
-        },
-      );
-    });
+    await expectOriginRecordedFrom(DRAFT_ID);
     expect(state.originSignIn).toHaveBeenCalledOnce();
     expect(state.requestedHostIds).toEqual([ORIGIN.hostId]);
-    queryClient.clear();
+  });
+
+  it("records the origin against a task started from the draft's fork", async () => {
+    installOriginDraft();
+    const forkId = forkLandingDraftInPlace(DRAFT_ID, () => undefined);
+    if (forkId === null) throw new Error("expected the setup draft to fork");
+    await expectOriginRecordedFrom(forkId);
+  });
+
+  it("records the origin after the host's copy of the published draft is applied", async () => {
+    installOriginDraft();
+    adoptLandingDraft(DRAFT_ID, ORIGIN.hostId);
+    landingDraftRememberSynced(DRAFT_ID, 1, 1, ORIGIN.hostId);
+    expect(
+      applyLandingHostDocument(originDraftHostDocument(), ORIGIN_DRAFT_CONTENT),
+    ).toBe(true);
+    await expectOriginRecordedFrom(DRAFT_ID);
   });
 
   it("tells the person when linking the created task to its setup fails", async () => {
