@@ -15,6 +15,7 @@ import {
   type ArtifactCommentAction,
   type CollabUser,
 } from "@/editor-core";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
@@ -44,6 +45,10 @@ import {
 } from "@/lib/artifacts/node-display";
 import { consumeArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  captureDraftRelativeRange,
+  draftQuoteMatchesBody,
+} from "@/lib/comments/draft-body-projection";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
   useChildIdsOf,
@@ -77,10 +82,13 @@ import {
 } from "@/lib/layout-overrides";
 import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 import type { Editor } from "@tiptap/core";
+import type { Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { EditorContent } from "@tiptap/react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -174,6 +182,16 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     props.node.id,
   );
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const epicId = useOpenEpicId();
+  const { tileId, node } = props;
+  useEffect(() => {
+    if (!bodySubscribeAnswered || bodyAvailability !== "unavailable") return;
+    const store = useCommentThreadsStore.getState();
+    const draft = store.draftByEpicId[epicId] ?? null;
+    if (draftRangeOwnedByTile(draft, tileId, node.id) !== null) {
+      store.clearDraft(epicId);
+    }
+  }, [bodyAvailability, bodySubscribeAnswered, epicId, node.id, tileId]);
   const fragmentDoc = fragment?.doc ?? null;
 
   /**
@@ -423,41 +441,82 @@ function useOwnedDraftForBody(args: {
     editor === null || ownedDraft === null
       ? null
       : commentDraftEditorIdentity(editor);
+  const draftId = ownedDraft?.draftId ?? null;
   const needsValidation =
     ownedDraft !== null &&
     (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const store = useCommentThreadsStore.getState();
-    if (commentsUnavailable || (bodyReadOnly && ownedDraft !== null)) {
-      store.clearDraft(epicId);
+    if (draftId === null) return;
+    if (!needsValidation) {
+      if (commentsUnavailable || bodyReadOnly) {
+        store.clearDraft(epicId);
+      }
       return;
     }
-    if (!needsValidation || editor === null || editorIdentity === null) return;
-    if (store.draftByEpicId[epicId] !== ownedDraft) return;
-    const { from, to, quotedText, draftId } = ownedDraft;
-    const body = editor.state.doc;
-    if (
-      from < 0 ||
-      to <= from ||
-      to > body.content.size ||
-      body.textBetween(from, to, " ") !== quotedText
-    ) {
-      store.clearDraft(epicId);
-      return;
-    }
-    store.updateDraft(epicId, draftId, {
-      bodyDoc: doc,
-      bodyEditor: editorIdentity,
+    if (editor === null || editorIdentity === null) return;
+
+    const restoreDraft = () => {
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        current?.draftId !== draftId ||
+        current.bodyEditor === editorIdentity ||
+        commentsUnavailable ||
+        bodyReadOnly ||
+        editor.isDestroyed ||
+        !draftQuoteMatchesBody(editor.state.doc, current)
+      )
+        return;
+
+      store.updateDraft(epicId, current.draftId, {
+        bodyDoc: doc,
+        bodyEditor: editorIdentity,
+        bodyRelativeRange: captureDraftRelativeRange(editor, doc, current),
+      });
+      // This transaction does not focus or scroll the body. The draft
+      // decoration keeps the selection visible while the composer owns focus.
+      editor.commands.setTextSelection({ from: current.from, to: current.to });
+    };
+
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) return;
+      if (transaction.getMeta(ySyncPluginKey) !== undefined) {
+        restoreDraft();
+        return;
+      }
+      if (
+        transaction.getMeta("addToHistory") === false ||
+        transaction.getMeta(AUTOMATIC_BODY_EDIT_META) === true ||
+        transaction.before.eq(transaction.doc)
+      )
+        return;
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        current?.draftId === draftId &&
+        current.bodyEditor !== editorIdentity
+      ) {
+        store.clearDraft(epicId);
+      }
+    };
+
+    // A readable seed can still be an older local copy. Keep the saved
+    // offsets until an incoming projection matches, or the draft is retired.
+    return observeMountedEditorView(editor, () => {
+      editor.on("transaction", onTransaction);
+      restoreDraft();
+      return () => {
+        editor.off("transaction", onTransaction);
+      };
     });
   }, [
     bodyReadOnly,
     commentsUnavailable,
     doc,
+    draftId,
     editor,
     editorIdentity,
     epicId,
     needsValidation,
-    ownedDraft,
   ]);
 
   const from = ownedDraft?.from ?? null;
