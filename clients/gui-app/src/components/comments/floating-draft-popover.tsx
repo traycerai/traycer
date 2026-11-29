@@ -48,6 +48,7 @@ function retainsDraftQuoteOnYjsReplacement(
     step instanceof ReplaceStep &&
     step.from === 0 &&
     step.to === transaction.before.content.size &&
+    draft.quotedText.trim().length > 0 &&
     draft.from >= 0 &&
     draft.to <= transaction.doc.content.size &&
     transaction.doc.textBetween(draft.from, draft.to, " ") === draft.quotedText
