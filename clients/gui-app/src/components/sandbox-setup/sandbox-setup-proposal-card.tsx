@@ -206,9 +206,15 @@ function ApprovedSandboxSetup(props: {
   const missingBuildPill =
     known !== null && isCurrentApproval ? "building" : null;
   const pill = build === undefined ? missingBuildPill : buildPill(build);
+  const failureKind =
+    build?.state === "failed"
+      ? knownSandboxSetupFailureKind(build.failureKind)
+      : undefined;
+  // A kind this app does not know is an ordinary failure: its log opens too.
   const failedBuild =
-    build?.state === "failed" &&
-    (build.failureKind === "script" || build.failureKind === "platform")
+    failureKind === "script" ||
+    failureKind === "platform" ||
+    failureKind === null
       ? build
       : undefined;
   const canFix = isCurrentApproval && failedBuild?.failureKind === "script";

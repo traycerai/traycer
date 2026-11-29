@@ -2092,6 +2092,7 @@ describe("sandbox setup Settings boundary", () => {
     renderStampedProposal(queryClient());
 
     expect(await screen.findByText("Build failed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open log" })).toBeTruthy();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
   });
 

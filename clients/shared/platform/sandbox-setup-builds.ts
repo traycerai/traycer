@@ -47,9 +47,7 @@ const sandboxSetupFailureKindSchema = z.enum([
   "replaced",
   "stopped",
 ]);
-export type SandboxSetupFailureKind = z.infer<
-  typeof sandboxSetupFailureKindSchema
->;
+type SandboxSetupFailureKind = z.infer<typeof sandboxSetupFailureKindSchema>;
 
 /** A failed build's kind if this app knows it, else null. */
 export function knownSandboxSetupFailureKind(
