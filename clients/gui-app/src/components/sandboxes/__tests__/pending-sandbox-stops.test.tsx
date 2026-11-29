@@ -20,6 +20,7 @@ import {
   mount,
   mountInChat,
   createChatCalls,
+  expectPendingSandboxSendsReturned,
   listAnswers,
   type Deferred,
   deferred,
@@ -27,10 +28,12 @@ import {
   userSignedIn,
   settleAsyncWork,
   reloadPendingSandboxStores,
+  reloadTaskDrafts,
   openTask,
 } from "./pending-sandbox-send-fixture";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -69,6 +72,7 @@ import {
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setMobileApp } from "@/lib/mobile-app";
 
 import {
   readStagedSandbox,
@@ -76,12 +80,17 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  readNewConversationAnnotations,
+  removeNewConversationAnnotation,
+} from "@/stores/epics/new-conversation-annotation-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { pendingSandboxRecoveryDraftId } from "@/lib/sandboxes/pending-sandbox-send";
 import {
-  recordCancelledSandboxSend,
+  recordReturnedSandboxSend,
   useStoppedSandboxSendReceiptStore,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
@@ -94,11 +103,50 @@ import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
+  PendingSandboxSendForChat,
   PendingSandboxSendStrip,
   PendingSandboxSendsDriver,
 } from "../pending-sandbox-sends";
 
 import { StoppedSandboxSendReceiptStrip } from "../stopped-sandbox-send-receipts";
+
+function canvasCard(annotationId: string) {
+  return canvasAnnotationRecordSchema.parse({
+    kind: "browser-annotation",
+    annotationId,
+    source: {
+      kind: "canvas",
+      artifactId: "artifact-1",
+      boardPath: "boards/home.html",
+      canvasPage: null,
+      artifactTitle: "Study",
+    },
+    capturedAt: 1,
+    comment: annotationId,
+    counts: { elements: 1, regions: 0, strokes: 0 },
+    elements: [],
+    imageFileName: null,
+    imageHash: null,
+  });
+}
+
+const FIRST_TASK_CARD = canvasCard("task-card-first");
+const SECOND_TASK_CARD = canvasCard("task-card-second");
+const LOCAL_FILE_MESSAGE_CONTENT: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "fix the login bug " },
+        {
+          type: "fileAttachment",
+          attrs: { id: "local-file", fileName: "notes.txt" },
+        },
+      ],
+    },
+  ],
+};
 
 describe("choosing Stop on an unclaimed send", () => {
   const FRESH = Date.now() + 60_000;
@@ -112,6 +160,7 @@ describe("choosing Stop on an unclaimed send", () => {
   });
   afterEach(() => {
     restoreLocks();
+    setMobileApp(false);
   });
 
   async function chooseStop(): Promise<void> {
@@ -137,11 +186,11 @@ describe("choosing Stop on an unclaimed send", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    const tree = (withStrip: boolean) => (
+    const tree = (withChat: boolean) => (
       <RunnerHostContext.Provider value={RUNNER_HOST}>
         <QueryClientProvider client={client}>
           <PendingSandboxSendsDriver />
-          {withStrip ? (
+          {withChat ? (
             <PendingSandboxSendStrip epicId="epic-1" tabId="tab-1" />
           ) : null}
         </QueryClientProvider>
@@ -178,9 +227,7 @@ describe("choosing Stop on an unclaimed send", () => {
       ],
       FRESH,
     );
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
   }
 
   async function chooseStopAndConfirmRest(): Promise<void> {
@@ -204,9 +251,7 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "stopped" });
       await answer.promise;
     });
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     await screen.findByTestId("sandbox-stopped-line");
   }
 
@@ -228,9 +273,7 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "stopped" });
       await answer.promise;
     });
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
   }
 
   async function createBackgroundStoppedReceipt() {
@@ -262,8 +305,8 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "stopped" });
       await answer.promise;
     });
+    await expectPendingSandboxSendsReturned();
     await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       expect(
         useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
       ).toBeDefined();
@@ -378,9 +421,7 @@ describe("choosing Stop on an unclaimed send", () => {
 
     mocks.listReadSentAt = boundary + 1;
     answerSandboxRows([resting], FRESH + 1);
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(createChatCalls()).toEqual([]);
     await act(async () => {
       answer.resolve({ kind: "settled", state: "stopped" });
@@ -391,13 +432,192 @@ describe("choosing Stop on an unclaimed send", () => {
   it("stops the sandbox exactly once, then returns the send once it is at rest", async () => {
     await chooseStop();
 
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
     expect(mocks.stopSandbox).toHaveBeenCalledWith("stop");
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(createChatCalls()).toEqual([]);
+  });
+
+  it("returns a stopped chat with its cards under the Send id, and a removed card stays gone after task-draft rehydration", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    const answer = deferred<SandboxVerbOutcome>();
+    mocks.verbAnswer = answer.promise;
+    seed({
+      ...SEEDED,
+      elapsedSeconds: 120,
+      send: {
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          browserAnnotations: [FIRST_TASK_CARD, SECOND_TASK_CARD],
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "settings", code: "SBX-0520" },
+      });
+    });
+    fireEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+    await waitFor(() => {
+      expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      answer.resolve({ kind: "settled", state: "stopped" });
+      await answer.promise;
+    });
+    await expectPendingSandboxSendsReturned();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: SEND_ID,
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [FIRST_TASK_CARD, SECOND_TASK_CARD],
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([
+      FIRST_TASK_CARD,
+      SECOND_TASK_CARD,
+    ]);
+
+    act(() => {
+      removeNewConversationAnnotation("epic-1", FIRST_TASK_CARD.annotationId);
+    });
+    await reloadTaskDrafts();
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: SEND_ID,
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [SECOND_TASK_CARD],
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([
+      SECOND_TASK_CARD,
+    ]);
+  });
+
+  it("keeps a stopped receipt through a refused background Drafts save and its Retry", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    const answer = deferred<SandboxVerbOutcome>();
+    const refusedWrite = deferred<void>();
+    mocks.verbAnswer = answer.promise;
+    seed({
+      ...SEEDED,
+      elapsedSeconds: 120,
+      send: {
+        request: { kind: "message", chatId: "existing-chat" },
+        content: LOCAL_FILE_MESSAGE_CONTENT,
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const tree = (withStrip: boolean) => (
+      <RunnerHostContext.Provider value={RUNNER_HOST}>
+        <QueryClientProvider client={client}>
+          <PendingSandboxSendsDriver />
+          {withStrip ? (
+            <PendingSandboxSendForChat
+              epicId="epic-1"
+              chatId="existing-chat"
+              tabId="tab-1"
+            />
+          ) : null}
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>
+    );
+    const view = render(tree(true));
+    await screen.findByTestId("sandbox-setup-line");
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "settings", code: "SBX-0520" },
+      });
+    });
+    fireEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+    await waitFor(() => {
+      expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
+    });
+    act(() => view.rerender(tree(false)));
+
+    let refuseDraftWrites = true;
+    const writeStorage = Storage.prototype.setItem.bind(window.localStorage);
+    const writeRefusal = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === persistKey(STORE_KEYS.landingDraft) && refuseDraftWrites) {
+          refusedWrite.resolve(undefined);
+          throw new Error("quota exceeded");
+        }
+        writeStorage.call(this, key, value);
+      });
+    onTestFinished(() => writeRefusal.mockRestore());
+
+    await act(async () => {
+      answer.resolve({ kind: "settled", state: "stopped" });
+      await answer.promise;
+    });
+    await refusedWrite.promise;
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+    ).toMatchObject({
+      saveInDrafts: true,
+      savedLocally: true,
+      receipt: { kind: "stopped", sandboxId: SANDBOX_ID },
+    });
+
+    answerSandboxRows(
+      [
+        sandboxSummaryFixture({
+          id: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          state: "stopped",
+        }),
+      ],
+      FRESH,
+    );
+    act(() => view.rerender(tree(true)));
+    await screen.findByText(
+      "Couldn't return your message. It is still kept here.",
+    );
+    const requested =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested;
+    expect(requested).toMatchObject({
+      saveInDrafts: true,
+      savedLocally: true,
+      receipt: { kind: "stopped", sandboxId: SANDBOX_ID },
+    });
+
+    refuseDraftWrites = false;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel the message" }));
+    await expectPendingSandboxSendsReturned();
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      {
+        id: pendingSandboxRecoveryDraftId(SEND_ID),
+        closed: true,
+      },
+    ]);
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toMatchObject({
+      kind: "stopped",
+      sandboxId: SANDBOX_ID,
+      returned: {
+        kind: "landing-draft",
+        draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      },
+    });
+    expect(screen.getByTestId("sandbox-stopped-line").textContent).toContain(
+      SAVED_DRAFT_RECEIPT,
+    );
   });
 
   it("keeps the message, the stage and Stop, and says why, when the stop fails", async () => {
@@ -473,9 +693,7 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "stopped" });
       await answer.promise;
     });
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(createChatCalls()).toEqual([]);
   });
 
@@ -705,7 +923,7 @@ describe("choosing Stop on an unclaimed send", () => {
         ],
         1,
       );
-      recordCancelledSandboxSend(
+      recordReturnedSandboxSend(
         pendingSend({ id: SEND_ID, epicConfirmed: true }),
         {
           kind: "task",
@@ -713,6 +931,7 @@ describe("choosing Stop on an unclaimed send", () => {
           parentId: null,
           placement: null,
         },
+        { kind: "cancelled" },
       );
       mount();
       await screen.findByTestId("sandbox-stopped-line");
@@ -1067,9 +1286,7 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "stopped" });
       await answer.promise;
     });
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(useLandingDraftStore.getState().drafts).toMatchObject([
       { content: MESSAGE_CONTENT, settings: PICKED_SETTINGS, closed: true },
     ]);
@@ -1135,8 +1352,8 @@ describe("choosing Stop on an unclaimed send", () => {
       Date.now() + 60_000,
     );
 
+    await expectPendingSandboxSendsReturned();
     await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
       expect(toastSpies.show).toHaveBeenCalledTimes(1);
     });
     const [toastContent, toastOptions] = toastSpies.show.mock.calls[0] ?? [];
@@ -1235,9 +1452,7 @@ describe("choosing Stop on an unclaimed send", () => {
         answer.resolve({ kind: "settled", state: "stopped" });
         await answer.promise;
       });
-      await waitFor(() => {
-        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      });
+      await expectPendingSandboxSendsReturned();
       expect(createChatCalls()).toEqual([]);
       expect(mocks.createSandbox).not.toHaveBeenCalled();
     },
@@ -1290,9 +1505,7 @@ describe("choosing Stop on an unclaimed send", () => {
       FRESH + 1,
     );
 
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.createSandbox).not.toHaveBeenCalled();
@@ -1355,9 +1568,7 @@ describe("choosing Stop on an unclaimed send", () => {
       ],
       FRESH + 1,
     );
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(createChatCalls()).toEqual([]);
     expect(mocks.wake).not.toHaveBeenCalled();
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
@@ -1400,9 +1611,7 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "stopped" });
       await answer.promise;
     });
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(createChatCalls()).toEqual([]);
   });
 
@@ -1456,9 +1665,7 @@ describe("choosing Stop on an unclaimed send", () => {
         ],
         FRESH,
       );
-      await waitFor(() => {
-        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      });
+      await expectPendingSandboxSendsReturned();
       expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
     },
   );
@@ -1500,9 +1707,7 @@ describe("choosing Stop on an unclaimed send", () => {
       ],
       FRESH,
     );
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     return answer;
   }
 
@@ -1575,9 +1780,7 @@ describe("choosing Stop on an unclaimed send", () => {
       answer.resolve({ kind: "settled", state: "suspended" });
       await answer.promise;
     });
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     // The receipt reads the row; the earlier read was too old to return the send itself.
     answerSandboxRows(
       [
@@ -1623,9 +1826,7 @@ describe("choosing Stop on an unclaimed send", () => {
       ],
       FRESH,
     );
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
 
     const line = await screen.findByTestId("sandbox-stopped-line");
     expect(line.textContent).toContain(SAVED_DRAFT_RECEIPT);
@@ -1671,9 +1872,7 @@ describe("choosing Stop on an unclaimed send", () => {
       ],
       FRESH,
     );
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
 
     expect(document.body.textContent).not.toContain("Stopped ");
     expect(screen.getByTestId("sandbox-stopped-line").textContent).toBe(
@@ -1798,9 +1997,7 @@ describe("choosing Stop on an unclaimed send", () => {
       recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), SURFACE),
     );
 
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     await vi.advanceTimersByTimeAsync(0);
     expect(raised).toEqual([]);
     expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
@@ -1827,9 +2024,7 @@ describe("choosing Stop on an unclaimed send", () => {
       ],
       FRESH,
     );
-    await waitFor(() => {
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-    });
+    await expectPendingSandboxSendsReturned();
     expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
   });
 });

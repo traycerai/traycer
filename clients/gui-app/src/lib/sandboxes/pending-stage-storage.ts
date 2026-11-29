@@ -2,6 +2,7 @@ import type { StateStorage } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
 import {
   recordMapStorageKey,
+  recordMapStoragePrefix,
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist/keys";
@@ -47,7 +48,11 @@ function createPendingRetryStorage(
   field: "bySurface" | "sends",
   matches: (item: Record<string, unknown>, retry: unknown) => boolean,
 ): StateStorage<void> {
-  const storage = createRecordMapStorage(field);
+  const storage = createRecordMapStorage(
+    field === "sends"
+      ? { field, prepareWrite: preparePendingSendWrite }
+      : field,
+  );
   return {
     getItem: (name) => {
       const snapshot: unknown = parse(storage.getItem(name));
@@ -111,6 +116,70 @@ export function createPendingSendStorage(): StateStorage<void> {
   return createPendingRetryStorage("sends", dispatchRetryFor);
 }
 
+function preparePendingSendWrite(
+  id: string,
+  observed: string | null,
+  stored: string,
+  replacement: string,
+): string | null {
+  if (id.startsWith(RETRY_REGISTER_PREFIX)) return replacement;
+  const before = parse(observed);
+  const current = parse(stored);
+  if (current === null) return replacement === "null" ? replacement : null;
+  if (!record(before) || !record(current)) return null;
+  if (
+    observed !== stored &&
+    [
+      "returnRequested",
+      "delivery",
+      "ended",
+      "stopRequested",
+      "stopRequestedAt",
+    ].some(
+      (field) =>
+        JSON.stringify(before[field]) !== JSON.stringify(current[field]),
+    )
+  )
+    return null;
+  const presence = current.createdSandbox;
+  if (replacement === "null" || !record(presence)) return replacement;
+  const next = parse(replacement);
+  if (!record(next)) return null;
+  const incoming = next.createdSandbox;
+  return incoming === undefined ||
+    (record(incoming) &&
+      incoming.sandboxId === presence.sandboxId &&
+      presence.rowSeen === true)
+    ? JSON.stringify({ ...next, createdSandbox: presence })
+    : replacement;
+}
+
+/** Read live Send roots without hydrating, migrating or touching the Retry mailbox. */
+export function readDurablePendingSends(): readonly unknown[] {
+  const name = persistKey(STORE_KEYS.pendingSandboxSend);
+  const header = parse(localStorage.getItem(name));
+  const sends = new Map<string, unknown>();
+  if (header !== null) {
+    if (!record(header) || !record(header.state) || !record(header.state.sends))
+      throw new Error("Unreadable pending Send snapshot");
+    if (header.recordStorage !== true) {
+      for (const [id, send] of Object.entries(header.state.sends))
+        sends.set(id, send);
+    }
+  }
+  const prefix = recordMapStoragePrefix(name);
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key === null || !key.startsWith(prefix)) continue;
+    const id = decodeURIComponent(key.slice(prefix.length));
+    if (id.startsWith(RETRY_REGISTER_PREFIX)) continue;
+    const value = parse(localStorage.getItem(key));
+    if (value === null) sends.delete(id);
+    else sends.set(id, value);
+  }
+  return [...sends.values()];
+}
+
 function dispatchRetryFor(
   send: Record<string, unknown>,
   value: unknown,
@@ -141,13 +210,19 @@ export function requestPendingDispatchRetry(input: {
   const key = recordMapStorageKey(name, `${RETRY_REGISTER_PREFIX}${input.id}`);
   try {
     const before: unknown = parse(localStorage.getItem(recordKey));
-    if (!record(before) || !dispatchRetryFor(before, request)) return null;
+    if (
+      !record(before) ||
+      before.returnRequested !== undefined ||
+      !dispatchRetryFor(before, request)
+    )
+      return null;
     localStorage.setItem(key, JSON.stringify(request));
     const saved: unknown = parse(localStorage.getItem(key));
     const after: unknown = parse(localStorage.getItem(recordKey));
     return record(saved) &&
       saved.id === request.id &&
       record(after) &&
+      after.returnRequested === undefined &&
       dispatchRetryFor(after, request)
       ? request.id
       : null;
@@ -178,7 +253,8 @@ export function requestPendingStageRetry(input: {
       send.delivery !== null ||
       (send.dispatch !== null && send.dispatch !== undefined) ||
       send.ended === true ||
-      send.stopRequested === true
+      send.stopRequested === true ||
+      send.returnRequested !== undefined
     )
       return null;
     const stage: unknown = parse(

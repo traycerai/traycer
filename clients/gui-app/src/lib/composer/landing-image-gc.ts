@@ -33,7 +33,7 @@ import {
   releaseSession,
   sessionHashKeys,
 } from "@/lib/composer/landing-image-store";
-import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { landingReclaimImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { appLogger, describeLogError } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
@@ -162,7 +162,7 @@ export async function reconcile(): Promise<void> {
   const stored = await imageHashKeys();
   // Throws where a root source cannot be read, as the read after the reclaims
   // below does: nothing is deleted or released on a partial set.
-  const liveRoots = landingLiveImageRootHashes();
+  const liveRoots = landingReclaimImageRootHashes();
   const sessionKeys = sessionHashKeys();
   const protectedFromDelete = new Set(sessionKeys);
   const orphans = stored.filter(
@@ -192,7 +192,7 @@ export async function reconcile(): Promise<void> {
   let kept = 0;
   for (const hash of orphans) {
     const outcome = await reclaimImageBytes(hash, () =>
-      landingLiveImageRootHashes().has(hash),
+      landingReclaimImageRootHashes().has(hash),
     );
     if (outcome === "reclaimed") reclaimed += 1;
     if (outcome === "kept") kept += 1;
@@ -210,7 +210,7 @@ export async function reconcile(): Promise<void> {
   // await, and releasing a session entry revokes an object-URL a live <img> may
   // be painting from. The release is synchronous from here on, so this read is
   // the current one when it is used.
-  const rootsAfterReclaim = landingLiveImageRootHashes();
+  const rootsAfterReclaim = landingReclaimImageRootHashes();
   let releasedUnreferenced = false;
   for (const hash of sessionKeys) {
     if (!rootsAfterReclaim.has(hash)) {

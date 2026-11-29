@@ -150,7 +150,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes exactly the four pool-only streams to the pool", () => {
+  it("routes the whole-draft mutation and pool-only streams to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -160,6 +160,7 @@ describe("host RPC routing table", () => {
       .sort();
     expect(poolOnly).toEqual([
       "chat.serving.subscribe",
+      "drafts.mutateWhole",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
       "environment.plainTerminals.subscribe",
@@ -401,6 +402,19 @@ describe("decideHostRpcDispatch", () => {
               );
               let expected: typeof result;
               switch (route) {
+                case "pool-only":
+                  expected =
+                    plan.pool !== null
+                      ? { kind: "dispatch", entry: poolEntry }
+                      : target === null
+                        ? {
+                            kind: "refuse",
+                            code: "RPC_ERROR",
+                            message:
+                              "Cannot call host RPC without an active host",
+                          }
+                        : { kind: "dispatch", entry: target };
+                  break;
                 case "account-wide":
                   if (plan.pool === null) {
                     expected =

@@ -9,12 +9,14 @@ import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 
 export type InitialChatHandoffStatus =
   | "pending"
   | "waitingProjection"
   | "waitingChat"
   | "sending"
+  | "accepted"
   | "failed";
 
 export interface InitialChatHandoffScope {
@@ -31,6 +33,9 @@ export interface InitialChatHandoff {
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
   readonly content: JsonContent;
+  readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly sourceWholeDraftId?: string;
+  readonly sourceWholeDraftWitness?: string;
   readonly settings: ChatRunSettings;
   /**
    * Resolved worktree intent captured at landing-composer Send time. The
@@ -62,6 +67,9 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
    */
   readonly chatId: string;
   readonly content: JsonContent;
+  readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly sourceWholeDraftId?: string;
+  readonly sourceWholeDraftWitness?: string;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
@@ -94,6 +102,11 @@ interface InitialChatHandoffStore {
     scope: InitialChatHandoffScope,
     chatId: string,
   ) => boolean;
+  holdAcceptedWholeDraft: (
+    scope: InitialChatHandoffScope,
+    chatId: string,
+  ) => void;
+  finishAcceptedWholeDraft: (handoff: InitialChatHandoff) => void;
   markFailed: (scope: InitialChatHandoffScope, reason: string) => boolean;
   markFailedByAction: (
     scope: InitialChatHandoffScope,
@@ -125,7 +138,14 @@ interface InitialChatHandoffPersistedState {
 // turns the rehydration test into `expected null not to be null`, never a
 // ReferenceError.
 const HANDOFF_STATUSES: ReadonlySet<string> = new Set<InitialChatHandoffStatus>(
-  ["pending", "waitingProjection", "waitingChat", "sending", "failed"],
+  [
+    "pending",
+    "waitingProjection",
+    "waitingChat",
+    "sending",
+    "accepted",
+    "failed",
+  ],
 );
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -235,7 +255,7 @@ export function migrateInitialChatHandoffState(
 
 export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       handoffs: {},
       register: (input) => {
         const key = initialChatHandoffKey(input);
@@ -250,6 +270,15 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               chatId: input.chatId,
               status: "pending",
               content: input.content,
+              ...(input.browserAnnotations?.length
+                ? { browserAnnotations: input.browserAnnotations }
+                : {}),
+              ...(input.sourceWholeDraftId === undefined
+                ? {}
+                : {
+                    sourceWholeDraftId: input.sourceWholeDraftId,
+                    sourceWholeDraftWitness: input.sourceWholeDraftWitness,
+                  }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,
@@ -264,7 +293,8 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
-          if (handoff.status === "failed") return null;
+          if (handoff.status === "failed" || handoff.status === "accepted")
+            return null;
           if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
           return {
             ...handoff,
@@ -301,7 +331,11 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           // Allow from any pre-send, non-terminal status: `epic.create` resolves
           // (and calls this) while the handoff may still be `pending`, or the
           // projection-driven adoption may have already advanced it.
-          if (handoff.status === "sending" || handoff.status === "failed") {
+          if (
+            handoff.status === "sending" ||
+            handoff.status === "accepted" ||
+            handoff.status === "failed"
+          ) {
             return null;
           }
           if (handoff.chatId !== chatId) return null;
@@ -310,22 +344,54 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           }
           return {
             ...handoff,
-            status: "sending",
+            status:
+              handoff.sourceWholeDraftId !== undefined &&
+              handoff.sourceWholeDraftWitness !== undefined
+                ? "accepted"
+                : "sending",
             failureReason: null,
             updatedAt: Date.now(),
           };
         }),
+      holdAcceptedWholeDraft: (scope, chatId) => {
+        updateHandoff(set, scope, (handoff) => {
+          if (handoff.chatId !== chatId || handoff.status === "accepted")
+            return null;
+          return { ...handoff, status: "accepted" };
+        });
+      },
+      finishAcceptedWholeDraft: (proof) => {
+        const handoff = selectInitialChatHandoff(get(), proof);
+        // A window that only read the proof from disk must not write its stale handoff bucket.
+        if (
+          handoff?.status !== "accepted" ||
+          handoff.chatId !== proof.chatId ||
+          handoff.clientActionId !== proof.clientActionId ||
+          handoff.sourceWholeDraftId !== proof.sourceWholeDraftId ||
+          handoff.sourceWholeDraftWitness !== proof.sourceWholeDraftWitness
+        )
+          return;
+        updateHandoff(set, proof, () => ({ ...handoff, status: "sending" }));
+      },
       markFailed: (scope, reason) =>
-        updateHandoff(set, scope, (handoff) => ({
-          ...handoff,
-          status: "failed",
-          failureReason: reason,
-          updatedAt: Date.now(),
-        })),
+        updateHandoff(set, scope, (handoff) =>
+          handoff.status === "accepted"
+            ? null
+            : {
+                ...handoff,
+                status: "failed",
+                failureReason: reason,
+                updatedAt: Date.now(),
+              },
+        ),
       markFailedByAction: (scope, chatId, clientActionId, reason) =>
         updateHandoff(set, scope, (handoff) => {
           if (handoff.chatId !== chatId) return null;
-          if (handoff.clientActionId !== clientActionId) return null;
+          if (
+            handoff.clientActionId !== clientActionId ||
+            handoff.status === "accepted"
+          )
+            return null;
           return {
             ...handoff,
             status: "failed",
@@ -409,6 +475,26 @@ export function selectInitialChatHandoff(
 ): InitialChatHandoff | null {
   const key = initialChatHandoffKey(scope);
   return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
+}
+
+/** Read acceptance from the shared handoff snapshot, including another window's proof. */
+export function readAcceptedWholeDraftHandoffs(
+  draftId: string,
+  userId: string,
+): readonly InitialChatHandoff[] {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)) ?? "null",
+  );
+  if (!isRecord(raw) || !isRecord(raw.state) || !isRecord(raw.state.handoffs))
+    return [];
+  return Object.values(raw.state.handoffs).filter(
+    (handoff): handoff is InitialChatHandoff =>
+      isPersistedHandoff(handoff) &&
+      handoff.status === "accepted" &&
+      handoff.userId === userId &&
+      handoff.sourceWholeDraftId === draftId &&
+      typeof handoff.sourceWholeDraftWitness === "string",
+  );
 }
 
 /**

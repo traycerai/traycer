@@ -45,7 +45,7 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useNewConversationAnnotationStore } from "@/stores/epics/new-conversation-annotation-store";
+import { readNewConversationAnnotations } from "@/stores/epics/new-conversation-annotation-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
@@ -435,7 +435,6 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const dispose of hostClientDisposers.splice(0)) dispose();
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
   useNewConversationModalOpenStore.setState({ request: null });
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
   outside.realMenu.current = false;
@@ -776,9 +775,9 @@ describe("the draft box's New chat", () => {
     await waitFor(() => {
       expect(onClosed).toHaveBeenCalledOnce();
     });
-    expect(
-      useNewConversationAnnotationStore.getState().byEpicId[EPIC_ID],
-    ).toMatchObject([{ comment: "make this bolder" }]);
+    expect(readNewConversationAnnotations(EPIC_ID)).toMatchObject([
+      { comment: "make this bolder" },
+    ]);
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
         ?.content?.content,

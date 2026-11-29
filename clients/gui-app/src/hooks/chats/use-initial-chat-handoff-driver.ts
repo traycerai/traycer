@@ -33,6 +33,7 @@ import {
 } from "@/lib/chats/next-handoff-transition";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
+import { settleAcceptedWholeDraftHandoff } from "@/lib/drafts/save-unsent-whole-draft";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -145,6 +146,11 @@ export function useInitialChatHandoffDriver(
       failedSendRestoration,
       deliveryMessageId,
     });
+    if (
+      step.kind === "consume" &&
+      !settleAcceptedWholeDraftHandoff(scope, nodeId)
+    )
+      return;
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
       handoff,
@@ -388,6 +394,7 @@ function applyInitialChatHandoffStep(
         sender,
         settings: input.handoff.settings,
         worktreeIntent: input.handoff.worktreeIntent,
+        browserAnnotations: input.handoff.browserAnnotations,
       });
       if (sent === null) return;
       useInitialChatHandoffStore

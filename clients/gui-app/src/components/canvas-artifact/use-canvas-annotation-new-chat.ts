@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useNewConversationAnnotationStore } from "@/stores/epics/new-conversation-annotation-store";
+import { addNewConversationAnnotation } from "@/stores/epics/new-conversation-annotation-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import { prepareCanvasAnnotationCrop } from "./canvas-annotation-attach";
@@ -58,7 +58,7 @@ export function useCanvasAnnotationNewChat(
       // Capture first, before the modal opens over the element.
       const crop = await captureCanvasAnnotationCrop(input);
       const record = await prepareCanvasAnnotationCrop(input.record, crop);
-      useNewConversationAnnotationStore.getState().add(epicId, record);
+      addNewConversationAnnotation(epicId, record);
       openModal({
         epicId,
         tabId: viewTabId,

@@ -1,6 +1,7 @@
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   collectAnnotationImageHashes,
+  mergeBrowserAnnotationRecords,
   parseBrowserAnnotationRecords,
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -8,6 +9,7 @@ import {
   composerCanvasAnnotationsKey,
   composerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
+import { isMobileApp } from "@/lib/mobile-app";
 
 type CanvasAnnotationsByChat = Partial<
   Record<string, ReadonlyArray<CanvasAnnotationRecord>>
@@ -99,7 +101,37 @@ export function persistWindowCanvasAnnotations(
   }
 }
 
-export function readWindowCanvasAnnotations(): CanvasAnnotationsByChat {
+/** A returned box has already committed. Repair just its missing Canvas row. */
+export function restoreReturnedCanvasAnnotations(
+  chatId: string,
+  missing: ReadonlyArray<BrowserAnnotationRecord>,
+): void {
+  const target = windowStorage();
+  if (target === null) return;
+  const raw: unknown = JSON.parse(target.storage.getItem(target.key) ?? "{}");
+  if (!isRecord(raw)) return;
+  const records = raw[chatId] ?? [];
+  if (!Array.isArray(records)) return;
+  const saved: readonly unknown[] = records;
+  const current = canvasAnnotations(parseBrowserAnnotationRecords(saved));
+  const next = mergeBrowserAnnotationRecords(
+    current,
+    canvasAnnotations(missing),
+  );
+  if (next === current) return;
+  target.storage.setItem(
+    target.key,
+    JSON.stringify({
+      ...raw,
+      [chatId]: [...saved, ...next.slice(current.length)],
+    }),
+  );
+}
+
+export function readWindowCanvasAnnotations(
+  persistedPhone: boolean,
+): CanvasAnnotationsByChat {
+  if (persistedPhone || isMobileApp()) return {};
   const target = windowStorage();
   if (target === null) return {};
   try {
