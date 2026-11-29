@@ -275,9 +275,11 @@ function TaskBotBlock(props: {
     threads.map((thread) => thread.chat.id),
   );
   // A bot with threads, the bot or one of them in front, is one filled
-  // block, and the row in front draws its own fill over it, a shade brighter.
-  // With no threads the bot's row is the block, so its own fill is all.
+  // block: its fill says the bot is in front, and only a thread in front
+  // draws its own fill over it, a shade brighter. With no threads the bot's
+  // row is the block and carries the fill itself.
   const grouped = threads.length > 0 && (props.front || threadInFront);
+  const botRowFilled: boolean = props.front && !grouped;
   return (
     <div className="mb-px flex flex-col">
       <div
@@ -287,7 +289,7 @@ function TaskBotBlock(props: {
           epicId={epicId}
           sessionHostId={props.sessionHostId}
           bot={bot}
-          front={props.front}
+          filled={botRowFilled}
           contact={props.contact}
           line={line}
           startsThreads={startsThreads}
@@ -324,7 +326,8 @@ function TaskBotRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
-  readonly front: boolean;
+  /** Whether the row draws the in-front fill itself, outside a filled block. */
+  readonly filled: boolean;
   readonly contact: boolean;
   readonly line: string;
   readonly startsThreads: boolean;
@@ -339,7 +342,7 @@ function TaskBotRow(props: {
       className={cn(
         "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
         SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-        props.front && "bg-foreground/6",
+        props.filled && "bg-foreground/6",
       )}
     >
       <BotMascot
