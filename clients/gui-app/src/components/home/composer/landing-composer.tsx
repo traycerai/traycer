@@ -1465,15 +1465,19 @@ export function LandingComposer(props: LandingComposerProps) {
           </>
         }
         draftsControl={
-          <ComposerDraftsControl
-            scope={{ surface: "landing", activeDraftId: draftId }}
-            hostId={resolvedHostId}
-            pickerStore={pickerStore}
-            editorRef={editorRef}
-            // The rail is no longer chat-mode-only, so the Cmd+S owner is
-            // the surface being edited, whichever composer mode it is in.
-            active={activityEnabled}
-          />
+          // A new task or factory is nothing until its first message, and
+          // closing it discards it, so it keeps no drafts.
+          greeting ? null : (
+            <ComposerDraftsControl
+              scope={{ surface: "landing", activeDraftId: draftId }}
+              hostId={resolvedHostId}
+              pickerStore={pickerStore}
+              editorRef={editorRef}
+              // The rail is no longer chat-mode-only, so the Cmd+S owner is
+              // the surface being edited, whichever composer mode it is in.
+              active={activityEnabled}
+            />
+          )
         }
         attachmentsStrip={
           <LandingComposerAttachmentStrip

@@ -256,7 +256,7 @@ export function LandingDraftSurface() {
             </div>
           ) : null}
         </div>
-        <CustomizeStartPageButton />
+        <CustomizeStartPageButton greeting={intro !== null} />
       </div>
       {draftId === null ? null : (
         <LandingTerminalPaneAnchor draftId={draftId} />
@@ -404,12 +404,13 @@ function useComposerFocusPoint(
  * (wallpaper, greeting, recent tasks) lives in Settings, so this is a shortcut
  * into that panel rather than a second editor. It sits in the surface's
  * bottom-left corner, out of the composer's way. Phones have no room for it and
- * reach the same panel through the drawer.
+ * reach the same panel through the drawer. A new task's or factory's
+ * `greeting` is not the start page, so it has none of its settings.
  */
-function CustomizeStartPageButton() {
+function CustomizeStartPageButton(props: { readonly greeting: boolean }) {
   const { openSettings } = useSystemTabModalActions();
   const isMobile = useIsMobileViewport();
-  if (isMobile || isMobileApp()) return null;
+  if (props.greeting || isMobile || isMobileApp()) return null;
   return (
     <div className="absolute bottom-3 left-3 z-10">
       <TooltipWrapper
