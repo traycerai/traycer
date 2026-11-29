@@ -1666,9 +1666,6 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
       services.desktopStateStore.flush().catch((err) => {
         log.warn("[desktop] per-window state flush failed", err);
       }),
-      services.desktopStateService.flush().catch((err) => {
-        log.error("[desktop] desktop state flush failed", err);
-      }),
       services.windowGeometryPersistence.flushLatest().catch((err) => {
         log.warn("[desktop] window-geometry flush failed", err);
       }),
@@ -1679,6 +1676,10 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   // short-circuit so `app.quit()` can complete.
   const quitGate = new QuitGate({
     flushState: flushShellState,
+    flushDesktopState: () =>
+      services.desktopStateService.flush().catch((err) => {
+        log.error("[desktop] desktop state flush failed", err);
+      }),
     flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
     schedule: (delayMs, callback) => {
       const handle = setTimeout(callback, delayMs);
@@ -1689,9 +1690,13 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
       };
     },
     onFlushTimeout: () => {
-      log.error("[desktop] state flush did not finish - quitting anyway", {
-        desktopStateUnsaved: services.desktopStateService.unsavedStores(),
-      });
+      log.error(
+        "[desktop] desktop state flush did not finish - quitting anyway",
+        {
+          desktopStateDrained: services.desktopStateService.isDrained(),
+          desktopStateUnsaved: services.desktopStateService.unsavedStores(),
+        },
+      );
     },
     quit: () => {
       app.quit();
