@@ -1065,6 +1065,49 @@ describe("NotificationsPopover", () => {
     expect(screen.queryByText("You're all caught up")).toBeNull();
   });
 
+  it("shows reconnecting, not unavailable, over the rows a reconnect kept", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    expect(await screen.findByTestId("notification-entry")).toBeDefined();
+    const status = screen.getByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Reconnecting to cloud notifications");
+    expect(status.textContent).not.toContain("unavailable");
+  });
+
+  it("shows unavailable while the relay is reconnecting with nothing to show", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Cloud notifications unavailable");
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
+  });
+
   it("keeps the last cloud snapshot visible while showing reconnecting", async () => {
     notificationFeedMode.value = "cloud";
     useCloudNotificationsStore.getState().applySnapshot({

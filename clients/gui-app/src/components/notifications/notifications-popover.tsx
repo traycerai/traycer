@@ -346,6 +346,9 @@ export function NotificationsPopover(
   const cloudHasSnapshot = useCloudNotificationsStore(
     (state) => state.hasSnapshot,
   );
+  const cloudIsPainted = useCloudNotificationsStore(
+    (state) => state.paintedFrom !== "none",
+  );
   // Cloud-lane total, kept separate from the merged occurrence order so the
   // cloud-only "Clear all" can be gated on the rows it would actually clear.
   const cloudTotalCount = useCloudNotificationsStore(
@@ -359,6 +362,7 @@ export function NotificationsPopover(
     feedMode,
     connectionState: cloudConnectionState,
     hasSnapshot: cloudHasSnapshot,
+    isPainted: cloudIsPainted,
   });
   // Distinguishes a permanent condition (this host's stream mirror-compat
   // check has already confirmed it will never support the notifications
@@ -966,6 +970,8 @@ function notificationFeedStatus(input: {
   readonly feedMode: NotificationFeedMode;
   readonly connectionState: CloudNotificationsConnectionState;
   readonly hasSnapshot: boolean;
+  /** Rows from a snapshot or the replica are on screen, possibly none. */
+  readonly isPainted: boolean;
 }): NotificationFeedStatusPresentation | null {
   if (input.feedMode === "local") return null;
   // Every non-bootstrap branch below is worded about the CLOUD feed, not
@@ -984,7 +990,13 @@ function notificationFeedStatus(input: {
     };
   }
   if (input.connectionState === "connected" && input.hasSnapshot) return null;
-  if (!input.hasSnapshot && input.connectionState === "connecting") {
+  // `connected` here has no snapshot yet: the relay is up and the first page
+  // is still on its way.
+  if (
+    !input.isPainted &&
+    (input.connectionState === "connecting" ||
+      input.connectionState === "connected")
+  ) {
     return {
       title: "Loading notifications",
       detail: "Fetching your notification history.",
@@ -992,7 +1004,7 @@ function notificationFeedStatus(input: {
       tone: "neutral",
     };
   }
-  if (input.hasSnapshot && input.connectionState !== "unavailable") {
+  if (input.isPainted && input.connectionState !== "unavailable") {
     return {
       title: "Reconnecting to cloud notifications",
       detail: "Showing notifications already on this device until it’s back.",
