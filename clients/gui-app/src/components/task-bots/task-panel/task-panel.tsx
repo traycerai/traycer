@@ -1,4 +1,10 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   BookOpen,
   Bot,
@@ -10,6 +16,24 @@ import {
   Share2,
   type LucideIcon,
 } from "lucide-react";
+import {
+  EpicConnectionStatusDot,
+  EpicConnectionStatusLine,
+  EpicConnectionStatusReader,
+  type EpicConnectionStatus,
+} from "@/components/epic-canvas/panels/epic-connection-pill";
+import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { EpicDurabilityRemediesMenuItem } from "@/components/epic-canvas/panels/epic-durability-remedies";
+import {
+  EpicSweepMenuFlow,
+  EpicSweepMenuItem,
+} from "@/components/epic-canvas/panels/epic-sweep-action";
+import {
+  EpicUsageMenuDialog,
+  EpicUsageMenuItem,
+} from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
+import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
@@ -21,12 +45,15 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
+import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -313,73 +340,170 @@ function TaskPanelHeader(props: {
   );
 }
 
+/** A dialog the More menu opens, which outlives the menu closing. */
+type TaskPanelDialog = "usage" | "sweep" | "write-commands";
+
+/**
+ * The task's views beyond the six tabs, and the task's own upkeep: how its
+ * changes are syncing, first and read rather than pressed, then Usage,
+ * worktree cleanup, outstanding changes, the paused export and the music. A
+ * status that wants a person to look marks the button too.
+ */
 function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
   /** The body a chosen view shows in, which takes the focus the menu gives back. */
   readonly moreRegion: RefObject<HTMLElement | null>;
 }): ReactNode {
+  // Usage and cleanup read host data the snapshot makes valid, and before it
+  // loads the durability legs are unset: "Storage status unknown" for the
+  // second a task takes to open would be a warning about nothing.
+  const snapshotLoaded = useEpicSnapshotLoaded();
+  const durability = useEpicDurabilityPlane();
+  return (
+    <EpicConnectionStatusReader
+      epicId={props.epicId}
+      durability={snapshotLoaded ? durability : null}
+    >
+      {(status) => (
+        <TaskPanelMoreMenuBody
+          epicId={props.epicId}
+          tabId={props.tabId}
+          moreRegion={props.moreRegion}
+          snapshotLoaded={snapshotLoaded}
+          status={status}
+        />
+      )}
+    </EpicConnectionStatusReader>
+  );
+}
+
+function TaskPanelMoreMenuBody(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly moreRegion: RefObject<HTMLElement | null>;
+  readonly snapshotLoaded: boolean;
+  readonly status: EpicConnectionStatus;
+}): ReactNode {
+  const { epicId, tabId, snapshotLoaded, status } = props;
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
   const chose = useRef(false);
+  const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
+  const alerting =
+    status.severity === "warning" || status.severity === "danger";
+  const closeDialog = (open: boolean): void => {
+    if (!open) setDialog(null);
+  };
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) chose.current = false;
-      }}
-    >
-      <TooltipWrapper
-        label="More"
-        side="bottom"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="muted"
-            size="icon-sm"
-            aria-label="More"
-            data-testid="task-panel-more"
-          >
-            <MoreHorizontal />
-          </Button>
-        </DropdownMenuTrigger>
-      </TooltipWrapper>
-      <DropdownMenuContent
-        side={placement?.side ?? "bottom"}
-        align={placement?.align ?? "end"}
-        sideOffset={8}
-        onCloseAutoFocus={(event) => {
-          // A chosen body takes the focus, so the next Tab reads it rather
-          // than crossing the icon row, whose tabs show what they focus.
-          if (!chose.current) return;
-          chose.current = false;
-          const region = props.moreRegion.current;
-          if (region === null) return;
-          event.preventDefault();
-          region.focus();
+    <>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) chose.current = false;
         }}
       >
-        {MORE_VIEW_ORDER.map((view) => {
-          const { label, icon: Icon } = MORE_VIEWS[view];
-          return (
-            <DropdownMenuItem
-              key={view}
-              onSelect={() => {
-                chose.current = true;
-                showView(props.tabId, view);
-              }}
+        <TooltipWrapper
+          label={alerting ? status.text : "More"}
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="More"
+              data-testid="task-panel-more"
+              className="relative"
             >
-              <Icon />
-              {label}
-            </DropdownMenuItem>
-          );
-        })}
-        <ShowArchivedBotsItem epicId={props.epicId} tabId={props.tabId} />
-        <FactoryMenuItem />
-      </DropdownMenuContent>
-    </DropdownMenu>
+              <MoreHorizontal />
+              {alerting ? (
+                <EpicConnectionStatusDot
+                  severity={status.severity}
+                  className="absolute top-1 right-1"
+                  testId="task-panel-more-status"
+                />
+              ) : null}
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipWrapper>
+        <DropdownMenuContent
+          side={placement?.side ?? "bottom"}
+          align={placement?.align ?? "end"}
+          sideOffset={8}
+          className="w-max max-w-64"
+          onCloseAutoFocus={(event) => {
+            // A chosen body takes the focus, so the next Tab reads it rather
+            // than crossing the icon row, whose tabs show what they focus.
+            if (!chose.current) return;
+            chose.current = false;
+            const region = props.moreRegion.current;
+            if (region === null) return;
+            event.preventDefault();
+            region.focus();
+          }}
+        >
+          <EpicConnectionStatusLine status={status} />
+          <DropdownMenuSeparator />
+          {MORE_VIEW_ORDER.map((view) => {
+            const { label, icon: Icon } = MORE_VIEWS[view];
+            return (
+              <DropdownMenuItem
+                key={view}
+                onSelect={() => {
+                  chose.current = true;
+                  showView(tabId, view);
+                }}
+              >
+                <Icon />
+                {label}
+              </DropdownMenuItem>
+            );
+          })}
+          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
+          <FactoryMenuItem />
+          {snapshotLoaded ? (
+            <>
+              <DropdownMenuSeparator />
+              <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
+              <EpicSweepMenuItem
+                epicId={epicId}
+                tabId={tabId}
+                onSelect={() => setDialog("sweep")}
+              />
+            </>
+          ) : null}
+          <EpicWriteCommandsMenuItem
+            onSelect={() => setDialog("write-commands")}
+          />
+          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
+          <SoundtrackMenuItems />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span className="sr-only" role="status" aria-live="polite">
+        {status.announcement}
+      </span>
+      {snapshotLoaded ? (
+        <>
+          <EpicUsageMenuDialog
+            epicId={epicId}
+            open={dialog === "usage"}
+            onOpenChange={closeDialog}
+          />
+          <EpicSweepMenuFlow
+            epicId={epicId}
+            tabId={tabId}
+            open={dialog === "sweep"}
+            onClose={() => setDialog(null)}
+          />
+        </>
+      ) : null}
+      <EpicWriteCommandsDialog
+        open={dialog === "write-commands"}
+        onOpenChange={closeDialog}
+      />
+    </>
   );
 }
 

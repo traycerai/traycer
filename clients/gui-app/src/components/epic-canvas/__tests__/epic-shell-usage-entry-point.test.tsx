@@ -1,3 +1,4 @@
+import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -20,7 +21,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicUsageEntryPoint } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -28,6 +29,7 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
@@ -36,10 +38,9 @@ import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/
  * coverage this replaces): the AMBIENT badge is gone by design, so
  * its "renders a stuck-pending query self-heals via poll" scenario no
  * longer has a subject. What survives is the mount-composition discipline
- * that test existed to prove - a real `<EpicShell>` / `<EpicSessionProvider>`
- * tree over a real `HostClient` + `MockHostMessenger`, not a module-mocked
- * substitute - now applied to the numberless entry point and the dialog it
- * opens on demand.
+ * that test existed to prove - a real `<EpicSessionProvider>` tree over a real
+ * `HostClient` + `MockHostMessenger`, not a module-mocked substitute - now
+ * applied to the numberless entry point and the dialog it opens on demand.
  */
 
 const HOST_ID = mockLocalHostEntry.hostId;
@@ -223,18 +224,6 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
   }),
 }));
 
-vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
-  EpicConnectionPill: () => <div data-testid="epic-connection-pill" />,
-}));
-
-vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
-  EpicConnectionToasts: () => null,
-}));
-
-vi.mock("@/components/epic-canvas/canvas/tile-canvas", () => ({
-  TileCanvas: () => <div data-testid="tile-canvas-stub" />,
-}));
-
 interface ControlledStream {
   readonly callbacks: EpicStreamCallbacks;
   closeCount: number;
@@ -327,19 +316,37 @@ function installControlledFactory(): {
   return { streams: () => streams };
 }
 
-function renderShell(queryClient: QueryClient) {
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
-        </TestEpicSessionTab>
-      </TooltipProvider>
-    </QueryClientProvider>,
+/** The entry point, beside a mark of whether the task's session is live. */
+function EntryPointInSession(): ReactNode {
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  return (
+    <>
+      <div
+        data-testid="session-ready"
+        data-ready={sessionReady ? "true" : "false"}
+      />
+      <EpicUsageEntryPoint epicId={EPIC_ID} />
+    </>
   );
 }
 
-describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
+function renderEntryPointTree(queryClient: QueryClient): ReactElement {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+          <EntryPointInSession />
+        </TestEpicSessionTab>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+function renderEntryPoint(queryClient: QueryClient) {
+  return render(renderEntryPointTree(queryClient));
+}
+
+describe("<EpicUsageEntryPoint /> - real host RPC round trip", () => {
   beforeEach(() => {
     window.localStorage.clear();
     __getOpenEpicRegistryForTests().disposeAll();
@@ -365,7 +372,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
       },
     });
 
-    renderShell(queryClient);
+    renderEntryPoint(queryClient);
 
     controlled
       .streams()[0]
@@ -395,7 +402,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
     // which is exactly what a slow or failed re-point looks like. Through all
     // of it the A handle stays registered and RENDERED, and only the canvas is
     // made inert (`epic-shell.tsx` passes `readOnly` to the tile subtree
-    // alone), so this status row remains interactive.
+    // alone), so the entry point outside it remains interactive.
     //
     // Note the test could not create this state by starting at B: the session's
     // host is derived FROM the effective host, so the two only diverge once a
@@ -414,7 +421,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
       },
     });
 
-    const view = renderShell(queryClient);
+    const view = renderEntryPoint(queryClient);
 
     controlled
       .streams()[0]
@@ -432,15 +439,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
     await screen.findByTestId("epic-usage-entry-point");
 
     effectiveHostId.current = "host-elsewhere";
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
-          </TestEpicSessionTab>
-        </TooltipProvider>
-      </QueryClientProvider>,
-    );
+    view.rerender(renderEntryPointTree(queryClient));
 
     // The replacement really was started and really has not settled - a
     // re-point that never began would leave this passing for the wrong reason.
@@ -461,7 +460,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
       },
     });
 
-    renderShell(queryClient);
+    renderEntryPoint(queryClient);
 
     controlled
       .streams()[0]
@@ -474,7 +473,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
       );
 
     await waitFor(() => {
-      expect(screen.getByTestId("epic-connection-pill")).not.toBeNull();
+      expect(screen.getByTestId("session-ready").dataset.ready).toBe("true");
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
@@ -492,7 +491,7 @@ describe("<EpicShell /> usage entry point - real host RPC round trip", () => {
     });
     const user = userEvent.setup();
 
-    renderShell(queryClient);
+    renderEntryPoint(queryClient);
 
     controlled
       .streams()[0]
