@@ -329,6 +329,19 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       count: 2,
     },
   },
+  "task.invited": {
+    ...ENTRY_BASE,
+    kind: "task.invited",
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "task_invited",
+      taskId: "task-1",
+      taskTitle: "Design review",
+      invitationId: "invite-1",
+      inviterName: "Ada",
+    },
+  },
   "feedback.drafted": {
     ...ENTRY_BASE,
     kind: "feedback.drafted",

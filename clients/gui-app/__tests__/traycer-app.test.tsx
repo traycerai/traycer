@@ -515,6 +515,7 @@ describe("<TraycerApp />", () => {
         kind: NOTIFICATION_EVENT_TYPES.INVITED,
         epicId: "stale-epic",
         actorName: "Alice",
+        invitationId: null,
       },
     };
 

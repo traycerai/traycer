@@ -1797,6 +1797,7 @@ describe("NotificationsPopover", () => {
                 kind: NOTIFICATION_EVENT_TYPES.INVITED,
                 epicId: "epic-alpha",
                 actorName: "Alice",
+                invitationId: null,
               },
             },
           ]);

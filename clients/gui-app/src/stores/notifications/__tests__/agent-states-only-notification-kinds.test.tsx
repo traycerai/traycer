@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { HostNotificationsCloudFeedRowV18 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV19 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { projectNotificationFeedDisplay } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { NotificationShowRequest } from "@/hooks/notifications/use-notifications";
@@ -10,6 +10,7 @@ import {
   displayHostChannelEmission,
   resetNotificationFeedDisplayReceiptsForTests,
 } from "@/lib/notifications/notification-display";
+import { isLiveAnnouncedNotification } from "@/lib/notifications/dropped-notification-kinds";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -61,7 +62,7 @@ const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
   entry: HostNotificationFeedEntry,
-): HostNotificationsCloudFeedRowV18 {
+): HostNotificationsCloudFeedRowV19 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",
@@ -457,6 +458,24 @@ function droppedEntries(): HostNotificationFeedEntry[] {
  * The one non-agent kind the center still carries: a member is told their own
  * role moved, the way a task's collaborators are told theirs did.
  */
+function taskInvitedEntry(id: string): HostNotificationFeedEntry {
+  return {
+    ...BASE,
+    id,
+    kind: "task.invited",
+    sourceRef: id,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "task_invited",
+      taskId: "task-1",
+      taskTitle: "Design review",
+      invitationId: "invite-1",
+      inviterName: "Ada",
+    },
+  };
+}
+
 function roleChangedEntry(id: string): HostNotificationFeedEntry {
   return {
     ...BASE,
@@ -741,6 +760,35 @@ describe("live emission shows agent states only", () => {
       expect(target.showNotification).not.toHaveBeenCalled();
       expect(target.playChime).not.toHaveBeenCalled();
     }
+    expect(toastCalls).toHaveLength(0);
+  });
+
+  it("keeps a cloud task invitation in the center and does not announce it", async () => {
+    resetStores();
+    const invited = taskInvitedEntry("task-invited");
+    const row = cloudRow(invited);
+    expect(isLiveAnnouncedNotification(invited, row.entryId)).toBe(false);
+
+    const rows = [agentFailureEntry(AGENT_ID), invited];
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: rows.map(cloudRow),
+      summary: {
+        totalCount: rows.length,
+        unreadCount: rows.length,
+        attentionCount: attentionCount(rows),
+      },
+      version: 3,
+    });
+    expect(readCenter()).toEqual({
+      sourceIds: [AGENT_ID, "task-invited"],
+      bell: { kind: "attention", count: 2 },
+      unread: 2,
+    });
+
+    const fromCloud = displayTarget();
+    await displayCloudSnapshotArrivals([row], fromCloud);
+    expect(fromCloud.showNotification).not.toHaveBeenCalled();
+    expect(fromCloud.playChime).not.toHaveBeenCalled();
     expect(toastCalls).toHaveLength(0);
   });
 

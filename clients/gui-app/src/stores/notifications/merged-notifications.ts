@@ -98,7 +98,7 @@ import {
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationsCloudFeedRowV19,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   type HostNotificationsSummary,
@@ -362,7 +362,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(cloudRows)
           .filter(
-            (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
+            (row): row is HostNotificationsCloudFeedRowV19 => row !== undefined,
           )
           .filter((row) => !isAutomaticAgentRecovery(row.entry))
           .map(rowFromCloudFeedRow),
@@ -582,7 +582,7 @@ function rowFromLocalFeedId(input: {
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV18 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV19 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -1744,7 +1744,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           if (cloudState.version !== cloudVersion) return;
           const fallbackEntryIds = Object.values(cloudState.rows)
             .filter(
-              (row): row is HostNotificationsCloudFeedRowV18 =>
+              (row): row is HostNotificationsCloudFeedRowV19 =>
                 row !== undefined && row.entry.readAt === null,
             )
             .map((row) => row.entryId);
@@ -2187,7 +2187,7 @@ export function rowFromGlobalEntry(
 }
 
 export function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV18,
+  row: HostNotificationsCloudFeedRowV19,
 ): MergedNotificationRow {
   const fallback = formatHostNotificationPresentation(row.entry);
   const title =
@@ -2479,15 +2479,27 @@ function navigationPayloadFromKnown(
     // the detached folder is a fact about the task's workspace, and the row
     // never names the agent's tile.
     case "workspace_recovery":
-      return known.chatId === null
-        ? { kind: "epic", epicId: known.epicId }
-        : { kind: "chat", epicId: known.epicId, chatId: known.chatId };
+      return navigationPayloadForWorkspaceRecovery(known);
     // A grant request is about a sandbox agent's chat when the host could name
     // one, and about nothing navigable otherwise: the decision is complete on
     // the row itself.
     case "secret_grant_request":
       return navigationPayloadForSecretsRow(known.epicId, known.chatId);
+    // An invitation opens the task it gave, as the room's invitation does.
+    case "task_invited":
+      return { kind: "epic", epicId: known.taskId };
   }
+}
+
+function navigationPayloadForWorkspaceRecovery(
+  known: Extract<
+    HostNotificationKnownPayload,
+    { readonly kind: "workspace_recovery" }
+  >,
+): NotificationPayload {
+  return known.chatId === null
+    ? { kind: "epic", epicId: known.epicId }
+    : { kind: "chat", epicId: known.epicId, chatId: known.chatId };
 }
 
 type BotRowPayload = Extract<

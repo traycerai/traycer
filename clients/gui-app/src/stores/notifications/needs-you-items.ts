@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import {
   parseKnownHostNotificationPayloadForKind,
-  type HostNotificationCloudEntryV28,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationCloudEntryV29,
+  type HostNotificationsCloudFeedRowV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   useRegisteredEpicLiveAgents,
@@ -97,7 +97,7 @@ export function groupNeedsYouByEpic(
 
 /** The chat title a prompt entry carries, for the item's "task · agent" line. */
 function agentTitleOfEntry(
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): string | null {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -109,7 +109,7 @@ function agentTitleOfEntry(
 }
 
 function cloudAgentTitle(
-  row: HostNotificationsCloudFeedRowV18 | undefined,
+  row: HostNotificationsCloudFeedRowV19 | undefined,
 ): string | null {
   if (row === undefined) return null;
   const title = row.presentation.chatTitle;

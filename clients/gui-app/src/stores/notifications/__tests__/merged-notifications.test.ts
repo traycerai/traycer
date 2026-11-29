@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV18,
+  HostNotificationsCloudFeedRowV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -61,6 +61,7 @@ function globalEntry(
       kind: NOTIFICATION_EVENT_TYPES.INVITED,
       epicId: "epic-1",
       actorName: "Alice",
+      invitationId: null,
     },
   };
 }
@@ -969,7 +970,7 @@ describe("merged notifications feed", () => {
 
     function cloudRowOf(
       entry: HostNotificationFeedEntry,
-    ): HostNotificationsCloudFeedRowV18 {
+    ): HostNotificationsCloudFeedRowV19 {
       return {
         entryId: entry.id,
         originHostId: "host-a",
