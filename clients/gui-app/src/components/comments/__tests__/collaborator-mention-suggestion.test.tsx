@@ -1,9 +1,36 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
-import { MentionSuggestionList } from "../collaborator-mention-suggestion";
+import {
+  CommentMentionPortal,
+  MentionSuggestionList,
+} from "../collaborator-mention-suggestion";
+
+function MountedMentionPortal() {
+  const editor = useEditor({
+    extensions: [StarterKit],
+    content: "<p>Comment text</p>",
+    editorProps: {
+      attributes: { "data-testid": "comment-editor" },
+    },
+  });
+
+  return (
+    <>
+      <EditorContent editor={editor} />
+      <CommentMentionPortal
+        editor={editor}
+        items={[{ userId: "u1", displayName: "Alice", email: "a@x.io" }]}
+        command={() => undefined}
+        getReferenceClientRect={() => new DOMRect(0, 0, 0, 0)}
+      />
+    </>
+  );
+}
 
 afterEach(() => cleanup());
 
@@ -15,26 +42,29 @@ async function flush(): Promise<void> {
   });
 }
 
-describe("MentionSuggestionList portal routing (HIGH3)", () => {
-  // The mention list is nested inside the (otherwise fixed) comment composer but
-  // escaped to `document.body`; hiding the parent portal host did not hide it.
-  // It must render into the pane portal host so it is hidden + inert with a
-  // background split pane. `thread-anchor-hover-popover.tsx` uses the identical
-  // `usePanePortalContainer()` routing.
-  it("renders into the pane portal host, not document.body", () => {
+describe("CommentMentionPortal pane routing (HIGH3)", () => {
+  // Exercise the production portal owner with an attached Tiptap view. The
+  // presentational list alone does not install the editor attachment or pane
+  // portal context used by a real comment composer.
+  it("renders into the pane portal host with a mounted comment editor", async () => {
     render(
       <SurfacePresentationBoundary visible focused>
         <QueryClientProvider client={new QueryClient()}>
-          <MentionSuggestionList
-            items={[{ userId: "u1", displayName: "Alice", email: "a@x.io" }]}
-            command={() => undefined}
-            getReferenceClientRect={() => new DOMRect(0, 0, 0, 0)}
-          />
+          <MountedMentionPortal />
         </QueryClientProvider>
       </SurfacePresentationBoundary>,
     );
-    const list = screen.getByRole("listbox");
-    expect(list.closest("[data-slot='pane-portal-host']")).not.toBeNull();
+    const editorContent = await screen.findByTestId("comment-editor");
+    expect(editorContent.isConnected).toBe(true);
+
+    const list = await screen.findByRole("listbox");
+    await waitFor(() => {
+      const panePortalHost = document.querySelector(
+        "[data-slot='pane-portal-host']",
+      );
+      expect(panePortalHost).not.toBeNull();
+      expect(list.parentElement).toBe(panePortalHost);
+    });
   });
 });
 

@@ -1,19 +1,28 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
 import type { EditorView } from "@tiptap/pm/view";
-import { useEditorState } from "@tiptap/react";
-import { useCallback, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { shallow } from "zustand/shallow";
 import {
   mountedEditorView,
   observeMountedEditorView,
 } from "./observe-mounted-editor-view";
 
+type OverlayEditorEvent = "selectionUpdate" | "transaction";
+type OverlayEditorEventPayload = EditorEvents[OverlayEditorEvent];
+
 interface EditorOverlayAttachment {
   readonly id: number;
   /** Reads the anchor only during the same connected attachment. */
   read<T>(readAnchor: (view: EditorView) => T): T | null;
-  on<Event extends keyof EditorEvents>(
-    event: Event,
-    listener: (payload: EditorEvents[Event]) => void,
+  on(
+    event: OverlayEditorEvent,
+    listener: (payload: OverlayEditorEventPayload) => void,
   ): () => void;
   listen<Event extends string>(
     event: Event,
@@ -225,17 +234,27 @@ export function onEditorOverlayDetach(editor: Editor, close: () => void) {
   return unsubscribe;
 }
 
-/** Select toolbar state without observing transactions from a detached view. */
+/** Select state immediately on attach, then only when its editor changes. */
 export function useEditorOverlayState<T>(
   editor: Editor,
   select: (input: { editor: Editor }) => T,
 ): T | null {
-  const attachment = useEditorOverlayAttachment(editor);
-  return useEditorState({
-    editor: attachment === null ? null : editor,
-    selector: ({ editor: current }) =>
-      current === null
-        ? null
-        : (attachment?.read(() => select({ editor: current })) ?? null),
+  const [selection, setSelection] = useState<T | null>(null);
+  const refresh = useEffectEvent(() => {
+    const next = select({ editor });
+    setSelection((prior) => (shallow(prior, next) ? prior : next));
   });
+  useLayoutEffect(
+    () =>
+      observeEditorOverlay(editor, (attachment) => {
+        refresh();
+        const stop = attachment.on("transaction", refresh);
+        return () => {
+          stop();
+          setSelection(null);
+        };
+      }),
+    [editor],
+  );
+  return selection;
 }
