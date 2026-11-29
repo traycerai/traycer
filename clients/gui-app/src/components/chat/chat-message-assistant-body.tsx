@@ -63,19 +63,16 @@ import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_FILL,
   CourierBotBubble,
-  CourierPersonLine,
   CourierSettledApprovalCard,
 } from "@/components/courier/courier-cards";
+import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   courierGroupStampClassName,
   useCourierThreadMarks,
 } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
-import {
-  courierSegmentTime,
-  isCourierPersonSegment,
-} from "@/components/courier/courier-transcript-projection";
+import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
@@ -522,6 +519,13 @@ export function AssistantMessageBody({
               </ChatBlockNavigationAnchor>
             );
           }
+          if (courierSkin && item.segment.kind === "interview") {
+            return (
+              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+                <CourierAnsweredQuestionCard segment={item.segment} />
+              </ChatBlockNavigationAnchor>
+            );
+          }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
               <AssistantSegment
@@ -597,9 +601,8 @@ export function AssistantMessageBody({
 }
 
 /**
- * A text block in a bot's conversation: the bot's bubble, or a line of the
- * person's on the right, with the group's time after it when the group ends
- * inside the turn.
+ * A text block in a bot's conversation: the bot's bubble and the thread opened
+ * from it, with the group's time after it when the group ends inside the turn.
  */
 function CourierTextItem({
   id,
@@ -628,7 +631,6 @@ function CourierTextItem({
       imageContext={segment.assistantImageContext}
     />
   );
-  const mine = isCourierPersonSegment(segment);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -642,18 +644,10 @@ function CourierTextItem({
     );
   return (
     <>
-      {mine ? (
-        <CourierPersonLine>
-          <ChatBlockNavigationAnchor blockId={id}>
-            {text}
-          </ChatBlockNavigationAnchor>
-        </CourierPersonLine>
-      ) : (
-        <ChatBlockNavigationAnchor blockId={id}>
-          <CourierBotBubble actions={actions}>{text}</CourierBotBubble>
-        </ChatBlockNavigationAnchor>
-      )}
-      {mine || scope === null ? null : (
+      <ChatBlockNavigationAnchor blockId={id}>
+        <CourierBotBubble actions={actions}>{text}</CourierBotBubble>
+      </ChatBlockNavigationAnchor>
+      {scope === null ? null : (
         <CourierThreadChip
           scope={scope}
           anchorId={segment.id}

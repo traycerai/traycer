@@ -91,24 +91,6 @@ export function CourierBotBubble(props: {
   );
 }
 
-/**
- * A line of the person's inside a bot turn (an answer to a question, a
- * decision on a file edit), on the right like their messages. A direct child
- * of the turn's column, which lines its children up at the start.
- */
-export function CourierPersonLine(props: { readonly children: ReactNode }) {
-  return (
-    <div
-      className={cn(
-        "w-fit min-w-0 max-w-[86%] self-end rounded-2xl px-3.75 py-2.5 [overflow-wrap:anywhere]",
-        COURIER_PERSON_FILL,
-      )}
-    >
-      {props.children}
-    </div>
-  );
-}
-
 /** A decided approval, under the bubble of the turn that asked for it. */
 export function CourierSettledApprovalCard(props: {
   readonly segment: ApprovalSegment;

@@ -1,7 +1,4 @@
-import {
-  courierSegmentTime,
-  isCourierPersonSegment,
-} from "@/components/courier/courier-transcript-projection";
+import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
   courierClockLabel,
   courierDayLabel,
@@ -67,12 +64,6 @@ export function courierSegmentKey(
   segmentId: string,
 ): string {
   return `${messageId}:${segmentId}`;
-}
-
-function segmentSide(segment: MessageSegment): Side {
-  return segment.kind === "text" && isCourierPersonSegment(segment)
-    ? "you"
-    : "bot";
 }
 
 function closeGroup(group: OpenGroup | null, marks: MutableMarks): void {
@@ -154,7 +145,7 @@ function walkTurn(
   for (const segment of message.segments) {
     const at = segmentTime(segment, walk.floor);
     walk.floor = at;
-    const side = segmentSide(segment);
+    const side: Side = "bot";
     if (group === null || group.side !== side) {
       closeGroup(group, marks);
       group = openGroup(side, rowAnchor, at, message.id);
