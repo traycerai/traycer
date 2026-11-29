@@ -3,7 +3,7 @@ import {
   connectionManifestSchema,
   schemaVersionSchema,
   fatalErrorDetailsSchema,
-  hostInstanceIdSchema,
+  hostInstanceIdWireFieldSchema,
   type ConnectionManifest,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
@@ -370,7 +370,7 @@ export const clientStreamFatalErrorFrameSchema = z.object({
 export const hostStreamOpenAckFrameSchema = z.object({
   kind: z.literal("openAck"),
   manifest: connectionManifestSchema,
-  hostInstanceId: hostInstanceIdSchema.optional().catch(undefined),
+  hostInstanceId: hostInstanceIdWireFieldSchema,
   // Backward-compat: an older host omits `capabilities`; default to none so a
   // newer client parsing an older host's ack still succeeds and treats every
   // capability as unsupported.

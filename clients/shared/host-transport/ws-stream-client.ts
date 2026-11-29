@@ -3388,7 +3388,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       hostId,
       sessionId,
       "local-ws",
-      this.acknowledgedHostInstanceId,
+      this.acknowledgedHostInstanceId ?? null,
     );
   }
 

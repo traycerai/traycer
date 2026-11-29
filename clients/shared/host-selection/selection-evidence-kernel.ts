@@ -275,7 +275,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void {
     const session = {
       hostId,

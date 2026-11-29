@@ -459,7 +459,7 @@ export interface SelectionAuthorityEngineOptions {
 interface LiveSessionRecord {
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
-  readonly hostInstanceId: string | undefined;
+  readonly hostInstanceId: string | null | undefined;
 }
 
 /**
@@ -546,7 +546,6 @@ interface HostEvidence {
   compat: CompatRecord | null;
   /** Authority-local deadline of the current tombstone episode, if any. */
   restartEpisodeEndsAt: number | null;
-  latestHostInstanceId: string | undefined;
   finalStop: boolean;
   /** Retain terminal IDs through recovery so delayed proof cannot revive them. */
   readonly stoppedHostInstanceIds: Set<string>;
@@ -586,7 +585,6 @@ function emptyHostEvidence(): HostEvidence {
     refusalStreak: 0,
     compat: null,
     restartEpisodeEndsAt: null,
-    latestHostInstanceId: undefined,
     finalStop: false,
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
@@ -1394,7 +1392,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         announcement.hostId,
         announcement.sessionId,
       );
-      this.onHostProvedAlive(announcement.hostId, announcement.hostInstanceId);
+      this.onHostProvedAlive(
+        announcement.hostId,
+        announcement.hostInstanceId,
+        true,
+      );
     }
   }
 
@@ -1469,12 +1471,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
 
   /** Whether ANY window currently holds a live session for the host. */
   private hasLiveSession(hostId: string): boolean {
-    return this.hasMatchingLiveSession(hostId, undefined);
+    return this.hasMatchingLiveSession(
+      hostId,
+      this.evidence.get(hostId)?.finalStop === true,
+    );
   }
 
   private hasMatchingLiveSession(
     hostId: string,
-    matchesInstance: ((instanceId: string | undefined) => boolean) | undefined,
+    requireAuthenticated: boolean,
   ): boolean {
     const stopped = this.evidence.get(hostId)?.stoppedHostInstanceIds;
     for (const record of this.reporters.values()) {
@@ -1483,9 +1488,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       for (const session of attachment.sessions.values()) {
         if (
           session.hostId === hostId &&
-          (matchesInstance === undefined ||
-            matchesInstance(session.hostInstanceId)) &&
-          (session.hostInstanceId === undefined ||
+          (!requireAuthenticated || session.hostInstanceId !== undefined) &&
+          (typeof session.hostInstanceId !== "string" ||
             !stopped?.has(session.hostInstanceId))
         ) {
           return true;
@@ -1585,14 +1589,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private onHostProvedAlive(
     hostId: string,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
+    sessionEstablished: boolean,
   ): boolean {
     const evidence = this.hostEvidence(hostId);
-    if (hostInstanceId !== undefined) {
-      if (evidence.stoppedHostInstanceIds.has(hostInstanceId)) return false;
-      evidence.latestHostInstanceId = hostInstanceId;
+    if (
+      typeof hostInstanceId === "string" &&
+      evidence.stoppedHostInstanceIds.has(hostInstanceId)
+    ) {
+      return false;
     }
-    evidence.finalStop = false;
+    // A raw connection can still open while a stopping host retires its
+    // listeners. Only an authenticated replacement session clears the stop.
+    if (sessionEstablished && hostInstanceId !== undefined) {
+      evidence.finalStop = false;
+    }
     // The latch, set at the one funnel every proof kind already passes
     // through, so no producer has to remember it separately.
     evidence.provedAliveAtLeastOnce = true;
@@ -1644,7 +1655,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     attachment.seenAttemptIds.add(key);
     if (report.outcome === "success") {
-      const accepted = this.onHostProvedAlive(hostId, report.hostInstanceId);
+      const accepted = this.onHostProvedAlive(
+        hostId,
+        report.hostInstanceId,
+        false,
+      );
       this.recordDialDisposition(
         report,
         accepted ? "cleared-by-success" : "dropped-stopped-instance",
@@ -1806,7 +1821,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     this.observeSession(attachment, report.hostId, report.sessionId);
-    this.onHostProvedAlive(report.hostId, report.hostInstanceId);
+    this.onHostProvedAlive(report.hostId, report.hostInstanceId, true);
   }
 
   private ingestCompat(
@@ -1904,22 +1919,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const evidence = this.hostEvidence(hostId);
     if (evidence.stoppedHostInstanceIds.has(hostInstanceId)) return;
-    const heldLiveSession = this.hasMatchingLiveSession(
-      hostId,
-      (instanceId) => instanceId === hostInstanceId,
-    );
     evidence.stoppedHostInstanceIds.add(hostInstanceId);
-    // Untagged live sessions still win lease derivation until they end. An
-    // identified live replacement also prevents latching an outage beneath it.
-    if (
-      (heldLiveSession ||
-        evidence.latestHostInstanceId === undefined ||
-        evidence.latestHostInstanceId === hostInstanceId) &&
-      !this.hasMatchingLiveSession(
-        hostId,
-        (instanceId) => instanceId !== undefined,
-      )
-    ) {
+    // Only a currently authenticated replacement can outweigh the notice.
+    // The order in which earlier dials and tear-down reports arrived is inert.
+    if (!this.hasMatchingLiveSession(hostId, true)) {
       evidence.finalStop = true;
     }
   }
@@ -3202,7 +3205,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // the stale refusal streak would keep the lease `dead` until something
       // happened to dial the host - and while a remote is serving, nothing
       // would.
-      this.onHostProvedAlive(token.hostId, undefined);
+      this.onHostProvedAlive(token.hostId, undefined, false);
       // F5: STABILITY STARTS AT PROOF OF LIFE, not at the request.
       // `trackUsability` refreshes the mark on every transaction while the
       // ensure is in flight, so the last refresh sits at whichever transaction

@@ -6,7 +6,7 @@ import type {
 import {
   connectionManifestSchema,
   fatalErrorDetailsSchema,
-  hostInstanceIdSchema,
+  hostInstanceIdWireFieldSchema,
   schemaVersionSchema,
 } from "../framework/ws-protocol";
 import type { SchemaVersion } from "../framework/versioned-rpc-types";
@@ -491,7 +491,7 @@ export const sessionOpenAckPayloadSchema: z.ZodType<SessionOpenAckPayload> =
     z.object({
       manifest: sessionManifestsSchema,
       capabilities: z.array(z.string()),
-      hostInstanceId: hostInstanceIdSchema.optional().catch(undefined),
+      hostInstanceId: hostInstanceIdWireFieldSchema,
     }),
   );
 

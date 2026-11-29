@@ -10,7 +10,7 @@ export type RecordedTransportEvidence =
       readonly hostId: string;
       readonly sessionId: string;
       readonly transportKind: SelectionTransportKind;
-      readonly hostInstanceId?: string;
+      readonly hostInstanceId?: string | null;
     }
   | {
       readonly kind: "sessionLost";
@@ -67,7 +67,7 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void {
     this.events.push({
       kind: "sessionEstablished",

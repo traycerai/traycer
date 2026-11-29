@@ -265,8 +265,8 @@ export interface SelectionSessionEvidence {
   sessionId: string;
   transition: "established" | "lost";
   transportKind: SelectionTransportKind;
-  /** The process authenticated by this session, when its host supplies an ID. */
-  hostInstanceId?: string;
+  /** Null means a legacy host was authenticated. Absence is unscoped proof. */
+  hostInstanceId?: string | null;
   /** Same caveat as dial `at`. */
   at: number;
 }
@@ -443,7 +443,8 @@ export function parseSelectionEvidenceReport(
         sessionId,
         transition,
         transportKind,
-        ...(transition === "established" && isHostInstanceId(hostInstanceId)
+        ...(transition === "established" &&
+        (hostInstanceId === null || isHostInstanceId(hostInstanceId))
           ? { hostInstanceId }
           : {}),
         at,
@@ -1106,7 +1107,7 @@ export interface LiveSessionAnnouncement {
   hostId: string;
   sessionId: string;
   transportKind: SelectionTransportKind;
-  hostInstanceId?: string;
+  hostInstanceId?: string | null;
 }
 
 /**
@@ -1173,7 +1174,9 @@ export function parseSelectionAttachRequest(
       hostId,
       sessionId,
       transportKind: parseTransportKind(entry["transportKind"]),
-      ...(isHostInstanceId(hostInstanceId) ? { hostInstanceId } : {}),
+      ...(hostInstanceId === null || isHostInstanceId(hostInstanceId)
+        ? { hostInstanceId }
+        : {}),
     });
   }
   return {

@@ -50,7 +50,7 @@ export interface TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void;
   sessionLost(
     hostId: string,
@@ -190,7 +190,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     {
       readonly hostId: string;
       readonly transportKind: SelectionTransportKind;
-      readonly hostInstanceId: string | undefined;
+      readonly hostInstanceId: string | null | undefined;
     }
   >();
   private readonly pendingFinalStops: Array<{
@@ -300,7 +300,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void {
     this.liveSessions.set(sessionId, { hostId, transportKind, hostInstanceId });
     // Newest established wins outright: a host that opens a second session

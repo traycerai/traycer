@@ -388,7 +388,7 @@ export interface RemoteSessionEvidence<
     hostId: string,
     sessionId: string,
     transportKind: Kind,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void;
   sessionLost(hostId: string, sessionId: string, transportKind: Kind): void;
   reportDialSuccess(
@@ -621,7 +621,7 @@ interface BoundSessionEvidence {
   established(
     hostId: string,
     sessionId: string,
-    hostInstanceId: string | undefined,
+    hostInstanceId: string | null | undefined,
   ): void;
   lost(hostId: string, sessionId: string): void;
   dialSuccess(
@@ -7546,7 +7546,11 @@ export class RemoteSession<
     // Retract first rather than leaking the previous id.
     this.retractSession();
     this.announcedSessionId = sessionId;
-    this.evidence?.established(this.options.hostId, sessionId, hostInstanceId);
+    this.evidence?.established(
+      this.options.hostId,
+      sessionId,
+      this.dial.kind === "relay" ? (hostInstanceId ?? null) : undefined,
+    );
   }
 
   private retractSession(): void {

@@ -16,6 +16,7 @@ import {
   type EnvironmentStaleWrite,
 } from "./environment-stale-write";
 import { doorReasonWireFieldSchema } from "./door-reason";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * Wire-level frame types for the local WebSocket RPC protocol.
@@ -176,8 +177,12 @@ export const CLIENT_CAPABILITY_FINAL_STOP = "host.finalStop/1";
 /** Retryable close carrying evidence of this process's final clean stop. */
 export const HOST_STOPPING_FATAL_CODE = "HOST_STOPPING";
 
+const hostInstanceIdSchema = lazySchema(() => z.string().min(1).max(64));
+
 /** Opaque ID of one host process, sent on the session's successful OPEN_ACK. */
-export const hostInstanceIdSchema = z.string().min(1).max(64);
+export const hostInstanceIdWireFieldSchema = lazySchema(() =>
+  hostInstanceIdSchema.optional().catch(undefined),
+);
 
 /**
  * The restart tombstone a host publishes to every client attached to it, at

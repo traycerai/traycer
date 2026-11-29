@@ -725,6 +725,171 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     authority.dispose();
   });
 
+  it("a delayed dial proof cannot displace the authenticated instance whose final-stop arrives after its last session", () => {
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+    });
+    const { engine } = authority;
+    const attachA = engine.attach(
+      "A",
+      attachRequest(engine.allocateAttachSeq("A"), []),
+    );
+    const attachB = engine.attach(
+      "B",
+      attachRequest(engine.allocateAttachSeq("B"), []),
+    );
+    if (!attachA.ok || !attachB.ok)
+      throw new Error("expected both windows to attach");
+
+    const ingest = (
+      windowId: string,
+      incarnationId: string,
+      raw: unknown,
+    ): void => {
+      const report = parseSelectionEvidenceReport(raw);
+      expect(report).toEqual(raw);
+      if (report === null) throw new Error("expected evidence to parse");
+      engine.ingestEvidence(windowId, incarnationId, report);
+    };
+
+    ingest("B", attachB.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "instance-b-session",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "instance-b",
+      at: 1,
+    });
+    // This was an older dial from A whose success reached the authority after
+    // B's authenticated OPEN_ACK had already established the current process.
+    ingest("A", attachA.incarnationId, {
+      kind: "dial",
+      hostId: "H",
+      attemptId: "delayed-instance-a-dial",
+      outcome: "success",
+      transportKind: "remote-relay",
+      hostInstanceId: "instance-a",
+      at: 2,
+    });
+    ingest("B", attachB.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "instance-b-session",
+      transition: "lost",
+      transportKind: "remote-relay",
+      at: 3,
+    });
+    ingest("B", attachB.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "instance-b",
+      at: 4,
+    });
+
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    authority.dispose();
+  });
+
+  it.each([true, false])(
+    "unscoped raw evidence cannot revive a final-stopped host (opened before stop: %s)",
+    (rawBeforeStop) => {
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [fleetHost("H", "remote")],
+        },
+        initialIdentityKey: "acct-1",
+        clock: createFakeAuthorityClock(0),
+      });
+      const { engine } = authority;
+      const attach = engine.attach(
+        "A",
+        attachRequest(engine.allocateAttachSeq("A"), []),
+      );
+      if (!attach.ok) throw new Error("expected the window to attach");
+
+      const ingest = (raw: unknown): void => {
+        const report = parseSelectionEvidenceReport(raw);
+        expect(report).not.toBeNull();
+        if (report === null) throw new Error("expected evidence to parse");
+        engine.ingestEvidence("A", attach.incarnationId, report);
+      };
+
+      ingest({
+        kind: "session",
+        hostId: "H",
+        sessionId: "instance-a-session",
+        transition: "established",
+        transportKind: "remote-relay",
+        hostInstanceId: "instance-a",
+        at: 1,
+      });
+      const publishRawEvidence = () => {
+        ingest({
+          kind: "dial",
+          hostId: "H",
+          attemptId: "unscoped-raw-dial",
+          outcome: "success",
+          transportKind: "local-ws",
+          at: 3,
+        });
+        ingest({
+          kind: "session",
+          hostId: "H",
+          sessionId: "unscoped-raw-session",
+          transition: "established",
+          transportKind: "local-ws",
+          at: 4,
+        });
+      };
+      if (rawBeforeStop) publishRawEvidence();
+      ingest({
+        kind: "final-stop",
+        hostId: "H",
+        hostInstanceId: "instance-a",
+        at: 2,
+      });
+      expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+
+      if (!rawBeforeStop) {
+        publishRawEvidence();
+        expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+      }
+      ingest({
+        kind: "session",
+        hostId: "H",
+        sessionId: "unscoped-raw-session",
+        transition: "lost",
+        transportKind: "local-ws",
+        at: 5,
+      });
+      expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+
+      // A present null is the authenticated OPEN_ACK shape from an older host
+      // that predates process instance IDs; absent metadata above is unscoped.
+      ingest({
+        kind: "session",
+        hostId: "H",
+        sessionId: "legacy-authenticated-replacement",
+        transition: "established",
+        transportKind: "remote-relay",
+        hostInstanceId: null,
+        at: 6,
+      });
+      expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+
+      authority.dispose();
+    },
+  );
+
   it("SEAM: two windows contributing one refusal each is the same evidence as one window contributing two", () => {
     const clock = createFakeAuthorityClock(0);
     const twoWindow = createTestAuthority({
