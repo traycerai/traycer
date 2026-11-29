@@ -1044,7 +1044,10 @@ function ownStageDraftOpen(surfaceKey: string, draftId: string): boolean {
   return true;
 }
 
-/** Whether no run is on its way for the stage: it is staged, or it failed. */
+/**
+ * Whether a stage left this way is the release's to end: it is staged, or it
+ * failed. Whether a run is still on its way is `stagedRunActive`'s to say.
+ */
 function ownStageReleasable(stage: StagedSandbox): boolean {
   return stage.phase === "staged" || stage.failure !== null;
 }
