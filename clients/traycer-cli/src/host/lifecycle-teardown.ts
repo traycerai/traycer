@@ -409,6 +409,9 @@ export function createLifecycleTeardown(
                   await completeParkFence();
                 } catch (cause) {
                   if (isServiceMutationAuthorityError(cause)) throw cause;
+                  if (cause instanceof HostTeardownProcessEvidenceError) {
+                    return retry(classifyTeardownFailure(cause));
+                  }
                   return retry("park-fence-unconfirmed");
                 }
               }

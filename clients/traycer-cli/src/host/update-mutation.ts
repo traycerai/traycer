@@ -44,6 +44,8 @@ import {
   publishedHostProcessGone,
   readHostPidMetadata,
   readHostPidMetadataEvidence,
+  samePublishedHostProcess,
+  type HostPidMetadataEvidence,
 } from "./pid-metadata";
 import {
   forceStopHostProcessReporting,
@@ -276,13 +278,14 @@ export async function stopHostServiceWithAttempt(
 }
 
 interface ParkFence {
-  readonly advance: () => Promise<void>;
+  readonly advance: (verifyPublication: () => Promise<void>) => Promise<void>;
   readonly refuseUnguardedStop: () => Error;
 }
 
 async function captureParkFence(
   capability: UpdateMutationCapability,
   options: WithCliUpdateContenderOptions,
+  restartAfterIncompleteStop: boolean,
 ): Promise<ParkFence | null> {
   const state = await readUpdateAttemptRecord(capability.hostHomeDir);
   if (
@@ -291,30 +294,52 @@ async function captureParkFence(
   ) {
     return null;
   }
-  if (state.kind !== "valid") throw parkFenceIncomplete();
+  if (state.kind !== "valid") throw parkFenceIncomplete(false);
   const expected = attemptIdentityOf(state.value);
   return {
     refuseUnguardedStop: () =>
       nonterminalCliAttemptError(options.reason, "refuse", state.value),
-    advance: async () => {
+    advance: async (verifyPublication) => {
       await requireCliUpdateMutationCapability(capability, options);
+      await verifyPublication();
       const result = await advanceParkSequenceWithCapability(
         capability,
         expected,
-      );
-      if (result.kind !== "advanced") throw parkFenceIncomplete();
+      ).catch(() => {
+        throw parkFenceIncomplete(restartAfterIncompleteStop);
+      });
+      if (result.kind !== "advanced") {
+        throw parkFenceIncomplete(restartAfterIncompleteStop);
+      }
     },
   };
 }
 
-function parkFenceIncomplete(): Error {
+function parkFenceIncomplete(restart: boolean): Error {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "Could not finish pausing the pending host update. Retry the command.",
+    message: restart
+      ? "Traycer couldn't finish pausing the pending host update. Run 'traycer host restart', then try again."
+      : "Could not finish pausing the pending host update. Retry the command.",
     details: null,
     exitCode: 1,
   });
+}
+
+async function verifyTeardownPublication(
+  environment: Environment,
+  checked: HostPidMetadataEvidence,
+  incomplete: () => Error,
+): Promise<void> {
+  const current = await readHostPidMetadataEvidence(environment);
+  if (
+    current.kind === "unreadable" ||
+    (current.kind === "read" &&
+      (checked.kind !== "read" ||
+        !samePublishedHostProcess(checked.metadata, current.metadata)))
+  ) {
+    throw incomplete();
+  }
 }
 
 async function waitForAddressedProcess(
@@ -342,7 +367,11 @@ export async function withParkPreservingServiceTeardown(
   force: boolean,
   teardown: () => Promise<void>,
 ): Promise<void> {
-  const completeParkFence = await captureParkFence(capability, options);
+  const completeParkFence = await captureParkFence(
+    capability,
+    options,
+    operation === "stop",
+  );
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, options);
   const hostHome = capability.hostHomeDir;
@@ -476,8 +505,16 @@ export async function withParkPreservingServiceTeardown(
     ) {
       throw serviceTeardownIncomplete(label);
     }
+    const verifyPublication = (): Promise<void> =>
+      verifyTeardownPublication(label.environment, after, () =>
+        serviceTeardownIncomplete(label),
+      );
+    if (completeParkFence !== null) {
+      await completeParkFence.advance(verifyPublication);
+    } else {
+      await verifyPublication();
+    }
     await clearHostTeardownProcesses(hostHome, retained, verify);
-    if (completeParkFence !== null) await completeParkFence.advance();
   } catch (cause) {
     if (cause instanceof HostTeardownProcessEvidenceError) {
       throw earlierTeardownEvidenceUnavailable();
@@ -1007,7 +1044,7 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
         admission: LIFECYCLE_TEARDOWN_ADMISSION,
       };
       return withCliLifecycleTeardownSegment(options, async (capability) => {
-        const finish = await captureParkFence(capability, options);
+        const finish = await captureParkFence(capability, options, false);
         const verify = (): Promise<void> =>
           requireCliUpdateMutationCapability(capability, options);
         const hostHome = capability.hostHomeDir;
@@ -1101,8 +1138,18 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
               ) {
                 throw incompleteTeardownEvidence();
               }
+              const verifyPublication = (): Promise<void> =>
+                verifyTeardownPublication(
+                  environment,
+                  after,
+                  incompleteTeardownEvidence,
+                );
+              if (finish !== null) {
+                await finish.advance(verifyPublication);
+              } else {
+                await verifyPublication();
+              }
               await clearHostTeardownProcesses(hostHome, retained, verify);
-              if (finish !== null) await finish.advance();
             };
             if (
               finish !== null &&

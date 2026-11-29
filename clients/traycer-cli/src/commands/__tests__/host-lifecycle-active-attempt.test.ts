@@ -646,6 +646,50 @@ afterEach(() => {
 });
 
 describe("CLI lifecycle teardown while a durable update attempt is active", () => {
+  it.each(["waiting-for-work", "matching-activation-park"] as const)(
+    "%s keeps exit proof and directs to Restart if the stopped park cannot advance",
+    async (kind) => {
+      useLinuxPlatform();
+      await seedAttempt(kind, await seedInstall());
+      const before = recordBytes();
+      publishPidMetadata({});
+      state.trackPublishedExit = true;
+      state.publishedPid = PUBLISHED_PID;
+      state.publishedStartIdentity = PUBLISHED_START_IDENTITY;
+      state.hostStopHandshake = "emulate";
+      state.afterTeardownProbe = () => {
+        rmSync(hostPidMetadataPath("production"), { force: true });
+        state.processExited = true;
+        state.afterTeardownProbe = null;
+      };
+      const { __setBeforeRecordRenameHookForTest: setRenameHook } =
+        await import("@traycer-clients/shared/host-update/store");
+      setRenameHook(async () => {
+        throw new Error("fixture cannot write the park sequence");
+      });
+      try {
+        await expect((await cliRoute("stop")).run()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message:
+            "Traycer couldn't finish pausing the pending host update. Run 'traycer host restart', then try again.",
+        });
+      } finally {
+        setRenameHook(null);
+      }
+      expect(
+        await readHostTeardownProcesses(hostHomeDir("production")),
+      ).toEqual([
+        { pid: PUBLISHED_PID, startIdentity: PUBLISHED_START_IDENTITY },
+      ]);
+      expect(existsSync(hostPidMetadataPath("production"))).toBe(false);
+      await expect((await cliRoute("force-stop")).run()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(state.actuatorCalls).toEqual(["stop"]);
+      expect(recordBytes()).toBe(before);
+    },
+  );
+
   it("runs ordinary Stop and Disable beside unreadable evidence when there is no park", async () => {
     useLinuxPlatform();
     await seedInstall();
@@ -1310,5 +1354,36 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({
       kind: "absent",
     });
+  });
+
+  it("full Remove leaves the install, park and proof when a successor publishes during registration proof", async () => {
+    useLinuxPlatform();
+    const install = await seedInstall();
+    const parkBytes = await seedAttempt("waiting-for-work", install);
+    const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
+    state.trackPublishedExit = true;
+    setProcessVerdict(RETAINED_PROCESS, "dead");
+    setProcessVerdict(SUCCESSOR_PROCESS, "current");
+    const entered = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<boolean>();
+    state.linuxTeardownSettled.mockImplementationOnce(() => {
+      entered.resolve();
+      return settled.promise;
+    });
+
+    const removing = runFullHostRemove();
+    await entered.promise;
+    publishPidMetadata({
+      pid: SUCCESSOR_PROCESS.pid,
+      processStartIdentity: SUCCESSOR_PROCESS.startIdentity,
+    });
+    settled.resolve(true);
+
+    await expect(removing).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+    expect(existsSync(install.executablePath)).toBe(true);
+    expect(recordBytes()).toBe(parkBytes);
+    expect(teardownProcessesBytes()).toBe(receiptBytes);
   });
 });

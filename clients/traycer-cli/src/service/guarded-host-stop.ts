@@ -39,15 +39,7 @@ export function withGuardedHostStop<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   const verify = async (allowAbsent: boolean): Promise<void> => {
-    const current = await readHostPidMetadataEvidence(environment);
-    if (allowAbsent && current.kind === "absent") return;
-    if (
-      current.kind !== "read" ||
-      !samePublishedHostProcess(host, current.metadata) ||
-      host.processStartIdentity === null
-    ) {
-      throw refuse();
-    }
+    if (host.processStartIdentity === null) throw refuse();
     let identity: PublishedProcessIdentityVerdict;
     try {
       identity = await getPublishedProcessIdentityVerdict(
@@ -60,6 +52,16 @@ export function withGuardedHostStop<T>(
     if (
       identity !== "current" &&
       !(allowAbsent && (identity === "dead" || identity === "mismatch"))
+    ) {
+      throw refuse();
+    }
+    // The OS probe can await a subprocess. A replacement can publish while
+    // the addressed PID is still alive, so the final observation is the slot.
+    const current = await readHostPidMetadataEvidence(environment);
+    if (allowAbsent && current.kind === "absent") return;
+    if (
+      current.kind !== "read" ||
+      !samePublishedHostProcess(host, current.metadata)
     ) {
       throw refuse();
     }

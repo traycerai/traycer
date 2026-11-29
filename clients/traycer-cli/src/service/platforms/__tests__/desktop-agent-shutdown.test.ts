@@ -28,6 +28,8 @@ import { CLI_ERROR_CODES } from "../../../runner/errors";
 import { withGuardedHostStop } from "../../guarded-host-stop";
 import type { HostPidMetadata } from "../../../host/pid-metadata";
 import { tryCooperativeServiceStop } from "../posix-cooperative-stop";
+import { createLinuxController } from "../linux";
+import { serviceLabelFor } from "../../label";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -325,6 +327,39 @@ describe("parked stop speaks only to a guarded host generation", () => {
       ),
     ).rejects.toBe(refusal);
     expect(signal).not.toHaveBeenCalled();
+  });
+
+  it("refuses Linux Force if a successor publishes during the final kernel identity probe", async () => {
+    const refusal = new Error("guarded stop refused");
+    MOCKS.requireHostRpcCapabilityAtEndpoint.mockResolvedValue(undefined);
+    const identityRead = Promise.withResolvers<void>();
+    const identity = Promise.withResolvers<"current">();
+    const run = vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" }));
+    const controller = createLinuxController(run);
+    const stopping = withGuardedHostStop(
+      "production",
+      host,
+      () => refusal,
+      async () => undefined,
+      true,
+      () => {
+        MOCKS.getPublishedProcessIdentityVerdict.mockImplementationOnce(() => {
+          identityRead.resolve();
+          return identity.promise;
+        });
+        return controller.stop(serviceLabelFor("production"), { force: true });
+      },
+    );
+    await identityRead.promise;
+    // Both generations are live. The old process's current verdict must
+    // not authorize a unit-wide signal after the new publication appears.
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: { ...host, pid: host.pid + 1 },
+    });
+    identity.resolve("current");
+    await expect(stopping).rejects.toBe(refusal);
+    expect(run).not.toHaveBeenCalled();
   });
 });
 

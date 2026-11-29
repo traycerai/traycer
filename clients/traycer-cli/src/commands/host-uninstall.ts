@@ -352,6 +352,7 @@ async function runHostUninstallWithActuators(
   let purgeChannelRuntime = false;
   let retainedAfterAll: ServiceStatus | null = null;
   let registrationClear = false;
+  let verifyRemovalPublication: (() => Promise<void>) | null = null;
   // Captured FIRST, before anything is torn down. The teardown destroys this
   // evidence: on Windows `uninstallService` removes pid metadata once its
   // confirming process scan finds the slot empty, so a probe that runs
@@ -538,17 +539,32 @@ async function runHostUninstallWithActuators(
     liveness = successorRead.answered
       ? foldObservedLiveness(observed.values())
       : "unknown";
+    const guardedRemove = args.all && (overPark || retirement !== null);
     if (
-      retirement !== null &&
+      (guardedRemove || retirement !== null) &&
       (!successorRead.answered ||
         (successor !== null &&
           observed.get(publishedProcessKey(successor)) !== "gone"))
     )
       throw incompleteTeardownEvidence();
-    if (args.all && (overPark || retirement !== null)) {
+    if (guardedRemove) {
       if (!(await serviceTeardownSettled(label, "disable"))) {
         throw incompleteTeardownEvidence();
       }
+      const provedPublication =
+        successor !== null && successor.startIdentity !== null
+          ? publishedProcessKey(successor)
+          : null;
+      verifyRemovalPublication = async () => {
+        const current = await readPublishedHostReadOutcome(deps, ctx);
+        if (
+          !current.answered ||
+          (current.host !== null &&
+            publishedProcessKey(current.host) !== provedPublication)
+        ) {
+          throw incompleteTeardownEvidence();
+        }
+      };
       registrationClear = true;
     } else {
       registrationClear = retainedAfterAll?.state === "not-installed";
@@ -654,19 +670,27 @@ async function runHostUninstallWithActuators(
       retirement.processes,
       deps.probeProcessExited,
     );
-    await clearHostTeardownProcesses(
-      retirement.home,
-      retirement.processes,
-      actuators.verifyMutationCapability,
-    );
   }
-  await actuators.verifyMutationCapability();
+  const verifyRemoval = async (): Promise<void> => {
+    await actuators.verifyMutationCapability();
+    // A publisher may have appeared during deregistration or the kernel
+    // exit probes. Re-read last, at each destructive installer edge.
+    if (verifyRemovalPublication !== null) await verifyRemovalPublication();
+  };
+  await verifyRemoval();
   const result = await deps.uninstallHost({
     environment: ctx.environment,
     purgeChannelRuntime,
-    verifyMutationCapability: actuators.verifyMutationCapability,
+    verifyMutationCapability: verifyRemoval,
     discardAttemptRecord: actuators.discardAttemptRecord,
   });
+  if (retirement !== null) {
+    await clearHostTeardownProcesses(
+      retirement.home,
+      retirement.processes,
+      verifyRemoval,
+    );
+  }
   if (!args.all) {
     // AFTER the removal, deliberately. The default path keeps the service
     // registered, so it or a foreground supervisor can publish a successor
