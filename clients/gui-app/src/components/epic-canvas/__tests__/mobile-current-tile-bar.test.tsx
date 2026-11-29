@@ -301,6 +301,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     render(
       <MobileCurrentTileBar
         epicId="epic-1"
+        tabId="tab-1"
+        inHeader={false}
         tile={SPEC_TILE}
         onSwitch={null}
         trailing={null}
@@ -315,6 +317,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     render(
       <MobileCurrentTileBar
         epicId="epic-1"
+        tabId="tab-1"
+        inHeader={false}
         tile={CHAT_TILE}
         onSwitch={null}
         trailing={null}
@@ -342,6 +346,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
+          inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -359,6 +365,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
+          inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -378,6 +386,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
+          inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -395,6 +405,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
+          inHeader={false}
           tile={TERMINAL_TILE}
           onSwitch={null}
           trailing={null}
@@ -419,6 +431,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         <PersonMembersContext.Provider value={terminalDirectoryResolver}>
           <MobileCurrentTileBar
             epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
             tile={TERMINAL_TILE}
             onSwitch={null}
             trailing={null}
@@ -452,6 +466,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
+          inHeader={false}
 
           tile={input.tile}
           onSwitch={null}
@@ -549,6 +565,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       const view = render(
         <MobileCurrentTileBar
           epicId="epic-1"
+          tabId="tab-1"
+          inHeader={false}
           tile={CHAT_TILE}
           onSwitch={null}
           trailing={null}
@@ -576,6 +594,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         const view = render(
           <MobileCurrentTileBar
             epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
             tile={aTile}
             onSwitch={null}
             trailing={null}
@@ -591,6 +611,8 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
         view.rerender(
           <MobileCurrentTileBar
             epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
             tile={bTile}
             onSwitch={null}
             trailing={null}

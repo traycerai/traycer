@@ -768,7 +768,7 @@ function TaskPaneMoreMenu(props: {
  * Detailed view, as the eye in the chat does; none for any other chat, nor for
  * a new thread nothing has been written in yet.
  */
-function DetailedViewMenuItem(props: {
+export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
 }): ReactNode {
   const { chatId } = props.chat;

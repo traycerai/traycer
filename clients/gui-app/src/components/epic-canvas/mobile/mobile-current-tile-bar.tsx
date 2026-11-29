@@ -12,6 +12,7 @@ import {
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
+import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
 import { Button } from "@/components/ui/button";
 import { SquareStack } from "lucide-react";
 import { useChatStreamSyncState } from "@/hooks/chats/use-chat-stream-sync-state";
@@ -33,7 +34,14 @@ import type {
 
 interface MobileCurrentTileBarProps {
   readonly epicId: string;
+  /** The view (canvas) tab the tile is in. */
+  readonly tabId: string;
   readonly tile: EpicCanvasTileRef;
+  /**
+   * Names the tile in the phone's header instead of in a row of its own: the
+   * `bar` form's one tile, under the phone header.
+   */
+  readonly inHeader: boolean;
   /**
    * Opens the task's list for this tile, from the Switch tab control and from
    * the tile's name. `null` in the phone's `bar` form, where the app header's
@@ -50,11 +58,12 @@ interface MobileCurrentTileBarProps {
  * It is also what reports a chat's stream to the app shell, so it renders in
  * every form of level 2.
  *
- * In the `bar` form it is the tile bar: switching tabs is the header's switcher
- * trigger, so it carries no BETWEEN-tile navigation; the minimap moves within
- * the tile already on screen, and the title is a label, never a control: a tap
- * on this bar is almost always a reach for the tile below it. Renaming a tile
- * lives in the switcher row's actions menu.
+ * In the `bar` form under the phone's header it draws no row: the header names
+ * the tile, and the name opens the task's open tabs. In the `bar` form under
+ * the desktop chrome it is the tile bar, with no BETWEEN-tile navigation; the
+ * minimap moves within the tile already on screen, and the title is a label,
+ * never a control: a tap on this bar is almost always a reach for the tile
+ * below it. Renaming a tile lives in the switcher row's actions menu.
  *
  * Everywhere wider it is the pane's header, and the sheet is opened from here:
  * a Switch tab control past the minimap, and the name itself.
@@ -132,7 +141,7 @@ function MobileCurrentTileBarBody(
     readonly terminalControl: TerminalTabControl | null;
   },
 ) {
-  const { epicId, tile, onSwitch, trailing } = props;
+  const { epicId, tabId, tile, onSwitch, trailing } = props;
   const { browserPresentation, terminalControl } = props;
   const isTerminal = tile.type === "terminal";
   // Terminal titles resolve against the tab's bound host; `null` for every
@@ -215,6 +224,17 @@ function MobileCurrentTileBarBody(
       browserPresentation={browserPresentation}
     />
   );
+  if (props.inHeader) {
+    return (
+      <MobileFrontTabInHeader
+        epicId={epicId}
+        tabId={tabId}
+        tile={tile}
+        icon={icon}
+        title={displayTitle}
+      />
+    );
+  }
   const title = (
     <span
       data-testid="mobile-current-tile-title"
