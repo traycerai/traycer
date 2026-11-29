@@ -1,3 +1,4 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   FloatingDraftPopover,
   ThreadAnchorHoverPopover,
@@ -575,10 +576,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     if (editor === null) return;
     if (!isActive || !editable) return;
     if (!isMarkdownArtifactKind(node.type)) return;
-    if (!editor.isEmpty) return;
-    if (!consumeArtifactEditorFocus(node.id, node.instanceId)) return;
-    seedArtifactTitleHeading(editor);
-    editor.commands.focus("start");
+    return observeMountedEditorView(editor, () => {
+      if (!editor.isEmpty) return;
+      if (!consumeArtifactEditorFocus(node.id, node.instanceId)) return;
+      seedArtifactTitleHeading(editor);
+      editor.commands.focus("start");
+    });
   }, [editor, isActive, editable, node.id, node.instanceId, node.type]);
 
   const commentAction = useMemo<ArtifactCommentAction | null>(() => {
@@ -617,7 +620,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     }
 
     const handleBackgroundMouseDown = (event: MouseEvent): void => {
-      if (event.target === null) return;
+      if (event.target === null || editor.isDestroyed) return;
       if (
         !shouldHandleArtifactEditorBackgroundFocus({
           editor,
@@ -664,25 +667,29 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;
-    return registerCommentEditor({
-      epicId,
-      artifactId: node.id,
-      tileId,
-      editor,
-      isActive,
-    });
+    return observeMountedEditorView(editor, () =>
+      registerCommentEditor({
+        epicId,
+        artifactId: node.id,
+        tileId,
+        editor,
+        isActive,
+      }),
+    );
   }, [editor, commentsSupported, epicId, node.id, tileId, isActive]);
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;
-    applyCommentDecorationSnapshot(editor, {
-      activeThreadId,
-      hoverThreadId,
-      flashThreadId: flashThread?.threadId ?? null,
-      resolvedThreadIds,
-      liveThreadIds,
-      draftRange: ownedDraftRange,
-    });
+    return observeMountedEditorView(editor, () =>
+      applyCommentDecorationSnapshot(editor, {
+        activeThreadId,
+        hoverThreadId,
+        flashThreadId: flashThread?.threadId ?? null,
+        resolvedThreadIds,
+        liveThreadIds,
+        draftRange: ownedDraftRange,
+      }),
+    );
   }, [
     editor,
     commentsSupported,

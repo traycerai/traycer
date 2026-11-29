@@ -84,6 +84,32 @@ function makeEditorWithAnchor(): { editor: Editor; anchor: HTMLElement } {
   return { editor, anchor };
 }
 
+function makeUnmountedEditor(): Editor {
+  const editor = new Editor({
+    element: null,
+    extensions: [StarterKit],
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+  });
+  editors.push(editor);
+  return editor;
+}
+
+function mountEditor(editor: Editor): HTMLElement {
+  const element = document.createElement("div");
+  document.body.appendChild(element);
+  elements.push(element);
+  act(() => editor.mount(element));
+  return editor.view.dom;
+}
+
+function appendThreadAnchor(root: HTMLElement): HTMLElement {
+  const anchor = document.createElement("span");
+  anchor.dataset.threadId = THREAD_ID;
+  anchor.textContent = QUOTED_TEXT;
+  root.appendChild(anchor);
+  return anchor;
+}
+
 /**
  * The overlap case: a thread anchor sitting ON a link. `ThreadAnchor` sets
  * `excludes: ""`, so commenting on linked text produces exactly this, and the
@@ -147,6 +173,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   queryClient.clear();
   vi.useRealTimers();
   editors.splice(0).forEach((editor) => editor.destroy());
@@ -204,6 +231,73 @@ describe("<ThreadAnchorHoverPopover /> touch", () => {
     });
 
     expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+  });
+});
+
+describe("<ThreadAnchorHoverPopover /> editor mount lifecycle", () => {
+  it("attaches after mount and detaches on editor replacement and component unmount", () => {
+    const editor = makeUnmountedEditor();
+    const replacement = makeUnmountedEditor();
+    const onActivateThread = vi.fn();
+    expect(() => editor.view.dom).toThrow(/editor view is not available/i);
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const view = renderPopover(editor, onActivateThread, null);
+    expect(consoleError).not.toHaveBeenCalled();
+
+    const firstAnchor = appendThreadAnchor(mountEditor(editor));
+    fireEvent.pointerDown(firstAnchor, { pointerType: "touch" });
+    fireEvent.click(firstAnchor);
+    expect(onActivateThread).toHaveBeenCalledExactlyOnceWith(THREAD_ID);
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        {popoverElement(replacement, onActivateThread, null)}
+      </QueryClientProvider>,
+    );
+    fireEvent.pointerDown(firstAnchor, { pointerType: "touch" });
+    fireEvent.click(firstAnchor);
+    expect(onActivateThread).toHaveBeenCalledTimes(1);
+
+    const replacementAnchor = appendThreadAnchor(mountEditor(replacement));
+    fireEvent.pointerDown(replacementAnchor, { pointerType: "touch" });
+    fireEvent.click(replacementAnchor);
+    expect(onActivateThread).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+    fireEvent.pointerDown(replacementAnchor, { pointerType: "touch" });
+    fireEvent.click(replacementAnchor);
+    expect(onActivateThread).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires a visible mouse preview and restores it after the same editor remounts", () => {
+    const { editor, anchor } = makeEditorWithAnchor();
+    renderPopover(editor, vi.fn(), null);
+
+    fireEvent.pointerOver(anchor, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_DELAY_MS);
+    });
+    expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
+    expect(useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID]).toBe(
+      THREAD_ID,
+    );
+
+    act(() => editor.unmount());
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    expect(useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID]).toBeNull();
+
+    const remountedAnchor = appendThreadAnchor(mountEditor(editor));
+    fireEvent.pointerOver(remountedAnchor, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_DELAY_MS);
+    });
+
+    expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
+    expect(useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID]).toBe(
+      THREAD_ID,
+    );
   });
 });
 
