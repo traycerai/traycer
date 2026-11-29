@@ -71,11 +71,14 @@ import {
   cleanup,
   render,
   screen,
+  waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { Editor as TiptapEditor } from "@tiptap/core";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { Awareness } from "y-protocols/awareness";
 import type { Editor } from "@tiptap/react";
 import type {
   ArtifactStreamClientFactory,
@@ -106,26 +109,32 @@ import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dir
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
+import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { CollabTileBody } from "../collab-tile-body";
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
 const EPIC_ID = "epic-collab-tile-reconnect";
+const renderedEditors = new Set<Editor>();
 
 vi.mock("@tiptap/react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tiptap/react")>();
   return {
     ...actual,
-    EditorContent: ({ editor }: { readonly editor: Editor | null }) =>
-      editor === null ? (
-        <div data-testid="editor-content" data-editor-ready="false" />
-      ) : (
+    EditorContent: ({ editor }: { readonly editor: Editor | null }) => {
+      if (editor === null) {
+        return <div data-testid="editor-content" data-editor-ready="false" />;
+      }
+      renderedEditors.add(editor);
+      return (
         <div
           data-testid="editor-content"
           data-editor-ready="true"
           data-editable={editor.isEditable ? "true" : "false"}
         />
-      ),
+      );
+    },
   };
 });
 
@@ -283,6 +292,12 @@ interface BodyRig {
     docGuid: string,
     readOnly: boolean,
   ): Promise<void>;
+  seedDocWithThreadAnchor(
+    artifactId: string,
+    docGuid: string,
+    readOnly: boolean,
+    threadId: string,
+  ): Promise<void>;
 }
 
 interface HostBodySeed {
@@ -384,6 +399,89 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
     await handle.flush();
   }
 
+  async function deliverDoc(
+    artifactId: string,
+    docGuid: string,
+    readOnly: boolean,
+    threadId: string | null,
+  ): Promise<void> {
+    const existingSeed = hostSeeds.get(artifactId);
+    const seed =
+      existingSeed !== undefined && existingSeed.docGuid === docGuid
+        ? existingSeed
+        : (() => {
+            const donor = new Y.Doc();
+            const fragmentName = artifactBodyFragmentName(artifactId);
+            if (threadId === null) {
+              const paragraph = new Y.XmlElement("paragraph");
+              paragraph.insert(0, [new Y.XmlText("hello")]);
+              donor.getXmlFragment(fragmentName).insert(0, [paragraph]);
+            } else {
+              const awareness = new Awareness(donor);
+              const seeder = new TiptapEditor({
+                extensions: buildArtifactExtensions({
+                  doc: donor,
+                  fragment: donor.getXmlFragment(fragmentName),
+                  awareness,
+                  user: deriveCollabUser({
+                    userName: "Tester",
+                    email: "tester@example.invalid",
+                  }),
+                  onCommentShortcut: null,
+                  placeholderText: "Write here",
+                  titlePlaceholderText: "Untitled",
+                }),
+              });
+              seeder.commands.setContent({
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      {
+                        type: "text",
+                        text: "hello",
+                        marks: [
+                          {
+                            type: "threadAnchor",
+                            attrs: { threadId },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              });
+              seeder.destroy();
+              awareness.destroy();
+            }
+            const created = {
+              docGuid,
+              update: Y.encodeStateAsUpdate(donor),
+              stateVectorBase64: encodeDocStateVectorBase64(donor),
+            };
+            donor.destroy();
+            hostSeeds.set(artifactId, created);
+            return created;
+          })();
+    const parsed = artifactSubscribeServerFrameSchemaV13.parse({
+      kind: "doc",
+      hasBinaryPayload: true,
+      authorityEpoch: EPOCH,
+      artifactId,
+      docGuid,
+      stateVectorBase64: seed.stateVectorBase64,
+      ...(readOnly ? { readOnly: true } : {}),
+    });
+    if (parsed.kind !== "doc") {
+      throw new Error(`expected a doc frame, got ${parsed.kind}`);
+    }
+    await act(async () => {
+      liveBody(artifactId).onDoc(parsed, seed.update.slice());
+      await settle();
+    });
+  }
+
   return {
     handle,
     outboundWrites,
@@ -449,42 +547,15 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
       docGuid: string,
       readOnly: boolean,
     ): Promise<void> {
-      const existingSeed = hostSeeds.get(artifactId);
-      const seed =
-        existingSeed !== undefined && existingSeed.docGuid === docGuid
-          ? existingSeed
-          : (() => {
-              const donor = new Y.Doc();
-              const paragraph = new Y.XmlElement("paragraph");
-              paragraph.insert(0, [new Y.XmlText("hello")]);
-              donor
-                .getXmlFragment(artifactBodyFragmentName(artifactId))
-                .insert(0, [paragraph]);
-              const created = {
-                docGuid,
-                update: Y.encodeStateAsUpdate(donor),
-                stateVectorBase64: encodeDocStateVectorBase64(donor),
-              };
-              donor.destroy();
-              hostSeeds.set(artifactId, created);
-              return created;
-            })();
-      const parsed = artifactSubscribeServerFrameSchemaV13.parse({
-        kind: "doc",
-        hasBinaryPayload: true,
-        authorityEpoch: EPOCH,
-        artifactId,
-        docGuid,
-        stateVectorBase64: seed.stateVectorBase64,
-        ...(readOnly ? { readOnly: true } : {}),
-      });
-      if (parsed.kind !== "doc") {
-        throw new Error(`expected a doc frame, got ${parsed.kind}`);
-      }
-      await act(async () => {
-        liveBody(artifactId).onDoc(parsed, seed.update.slice());
-        await settle();
-      });
+      await deliverDoc(artifactId, docGuid, readOnly, null);
+    },
+    async seedDocWithThreadAnchor(
+      artifactId: string,
+      docGuid: string,
+      readOnly: boolean,
+      threadId: string,
+    ): Promise<void> {
+      await deliverDoc(artifactId, docGuid, readOnly, threadId);
     },
   };
 }
@@ -509,6 +580,19 @@ const NODE_B: EpicNodeRef = {
   filePath: "notes-b.md",
 };
 
+const TWO_PANE_NODE_A: EpicNodeRef = {
+  id: "artifact-two-pane",
+  type: "spec",
+  name: "Shared spec",
+  instanceId: "instance-pane-a",
+  hostId: "host-1",
+};
+
+const TWO_PANE_NODE_B: EpicNodeRef = {
+  ...TWO_PANE_NODE_A,
+  instanceId: "instance-pane-b",
+};
+
 function tileElement(
   handle: OpenedStoreForTest,
   node: EpicNodeRef,
@@ -524,6 +608,30 @@ function tileElement(
       />
     </EpicSessionContext.Provider>
   );
+}
+
+function twoPaneTileElement(
+  handle: OpenedStoreForTest,
+  node: EpicNodeRef,
+  paneId: string,
+): ReactElement {
+  return (
+    <EpicSessionContext.Provider value={handle}>
+      <CollabTileBody
+        node={node}
+        viewTabId={`view-${paneId}`}
+        tileId={`tile-${paneId}`}
+        isActive
+        testId={`collab-tile-${paneId}`}
+      />
+    </EpicSessionContext.Provider>
+  );
+}
+
+function insertParagraphAtStart(body: Y.XmlFragment, text: string): void {
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  body.insert(0, [paragraph]);
 }
 
 /**
@@ -554,6 +662,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
   afterEach(() => {
     cleanup();
+    renderedEditors.clear();
     for (const handle of opened.splice(0)) handle.dispose();
     for (const registry of registries.splice(0)) registry.disposeAll();
   });
@@ -606,6 +715,124 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     expect(screen.getByTestId("editor-content")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps a shared anchor when one of two panes closes without a document change", async () => {
+    const rigA = rigUnderTest();
+    const rigB = rigUnderTest();
+    await rigA.announceEpoch("editor");
+    await rigB.announceEpoch("editor");
+    const reports: Map<string, number>[] = [];
+    const originalSetForArtifact =
+      useAnchorPositionsStore.getState().setForArtifact;
+    useAnchorPositionsStore.setState({
+      setForArtifact: (epicId, artifactId, positions) => {
+        if (epicId === EPIC_ID && artifactId === TWO_PANE_NODE_A.id) {
+          reports.push(new Map(positions.positions));
+        }
+        originalSetForArtifact(epicId, artifactId, positions);
+      },
+    });
+
+    const paneA = render(
+      twoPaneTileElement(rigA.handle, TWO_PANE_NODE_A, "pane-a"),
+    );
+    let paneB: RenderResult | undefined;
+
+    try {
+      await settleLeaseAttach(rigA.handle);
+      await rigA.seedDocWithThreadAnchor(
+        TWO_PANE_NODE_A.id,
+        "guid-two-pane-anchor-a",
+        false,
+        "thread-shared",
+      );
+      await screen.findByTestId("editor-content");
+      expect(
+        reports.map((positions) => positions.get("thread-shared")),
+      ).toEqual([1]);
+
+      const bodyA = rigA.handle.store
+        .getState()
+        .getArtifactFragment(TWO_PANE_NODE_A.id);
+      if (bodyA === null || bodyA.doc === null) {
+        throw new Error("pane A's seeded body should be resident");
+      }
+      const paneADoc = bodyA.doc;
+      await act(async () => {
+        insertParagraphAtStart(bodyA, "shift");
+        await settleLeaseAttach(rigA.handle);
+      });
+      expect(
+        reports.map((positions) => positions.get("thread-shared")),
+      ).toEqual([1, 8]);
+
+      paneB = render(
+        twoPaneTileElement(rigB.handle, TWO_PANE_NODE_B, "pane-b"),
+      );
+      await settleLeaseAttach(rigB.handle);
+      await rigB.seedDocWithThreadAnchor(
+        TWO_PANE_NODE_B.id,
+        "guid-two-pane-anchor-b",
+        false,
+        "thread-shared",
+      );
+      await waitFor(() =>
+        expect(screen.getAllByTestId("editor-content")).toHaveLength(2),
+      );
+      const paneEditors = [...renderedEditors];
+      expect(paneEditors).toHaveLength(2);
+      expect(paneEditors.every((editor) => !editor.isDestroyed)).toBe(true);
+      expect(
+        reports.map((positions) => positions.get("thread-shared")),
+      ).toEqual([1, 8, 1]);
+
+      const bodyB = rigB.handle.store
+        .getState()
+        .getArtifactFragment(TWO_PANE_NODE_B.id);
+      if (bodyB === null || bodyB.doc === null) {
+        throw new Error("pane B's seeded body should be resident");
+      }
+      const paneBDoc = bodyB.doc;
+      await act(async () => {
+        insertParagraphAtStart(bodyA, "more");
+        await settleLeaseAttach(rigA.handle);
+      });
+      expect(
+        reports.map((positions) => positions.get("thread-shared")),
+      ).toEqual([1, 8, 1, 14]);
+
+      const paneAStateVector = Y.encodeStateVector(paneADoc);
+      const paneBStateVector = Y.encodeStateVector(paneBDoc);
+      paneA.unmount();
+
+      expect(screen.getAllByTestId("editor-content")).toHaveLength(1);
+      await waitFor(() =>
+        expect(paneEditors.filter((editor) => editor.isDestroyed)).toHaveLength(
+          1,
+        ),
+      );
+      expect(paneEditors.filter((editor) => editor.isDestroyed)).toHaveLength(
+        1,
+      );
+      expect(paneEditors.filter((editor) => !editor.isDestroyed)).toHaveLength(
+        1,
+      );
+      const mapByKey = useAnchorPositionsStore.getState().mapByKey;
+      const anchorKey = `${EPIC_ID}::${TWO_PANE_NODE_A.id}`;
+      expect(Object.hasOwn(mapByKey, anchorKey)).toBe(true);
+      expect(mapByKey[anchorKey].positions).toEqual(
+        new Map([["thread-shared", 1]]),
+      );
+      expect(Y.encodeStateVector(paneADoc)).toEqual(paneAStateVector);
+      expect(Y.encodeStateVector(paneBDoc)).toEqual(paneBStateVector);
+    } finally {
+      paneA.unmount();
+      paneB?.unmount();
+      useAnchorPositionsStore.setState({
+        setForArtifact: originalSetForArtifact,
+      });
+    }
   });
 
   it("a different artifact does not inherit the previous one's bound-once history", async () => {

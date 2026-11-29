@@ -155,11 +155,9 @@ describe("collaboration anchor reports after an editor opens", () => {
 
   it("reports changed positions after a later document transaction", async () => {
     const collaboration = makeDocument(["thread-present"]);
-    useAnchorPositionsStore.getState().setForArtifact(
-      EPIC_ID,
-      ARTIFACT_ID,
-      { positions: new Map([["thread-present", 1]]) },
-    );
+    useAnchorPositionsStore.getState().setForArtifact(EPIC_ID, ARTIFACT_ID, {
+      positions: new Map([["thread-present", 1]]),
+    });
     const mounted = mountCollabEditor(collaboration, true);
 
     try {
@@ -172,9 +170,7 @@ describe("collaboration anchor reports after an editor opens", () => {
         });
       });
 
-      expect(anchorMap()?.positions).toEqual(
-        new Map([["thread-present", 9]]),
-      );
+      expect(anchorMap()?.positions).toEqual(new Map([["thread-present", 9]]));
     } finally {
       mounted.unmount();
       collaboration.awareness.destroy();
@@ -196,10 +192,10 @@ describe("collaboration anchor reports after an editor opens", () => {
       const replacementDocument = makeDocument(["thread-new"]);
       const replacementMount = mountCollabEditor(replacementDocument, false);
       try {
-        await waitFor(() => expect(replacementMount.result.current).not.toBeNull());
-        expect(anchorMap()?.positions).toEqual(
-          new Map([["thread-new", 1]]),
+        await waitFor(() =>
+          expect(replacementMount.result.current).not.toBeNull(),
         );
+        expect(anchorMap()?.positions).toEqual(new Map([["thread-new", 1]]));
       } finally {
         replacementMount.unmount();
         replacementDocument.awareness.destroy();

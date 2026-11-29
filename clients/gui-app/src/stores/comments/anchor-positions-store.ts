@@ -71,7 +71,8 @@ const editorReports = new Map<string, Map<symbol, AnchorPositionMap>>();
 export function openArtifactAnchorReporter(epicId: string, artifactId: string) {
   const key = compositeKey(epicId, artifactId);
   const reporter = Symbol();
-  const reports = editorReports.get(key) ?? new Map<symbol, AnchorPositionMap>();
+  const reports =
+    editorReports.get(key) ?? new Map<symbol, AnchorPositionMap>();
   editorReports.set(key, reports);
 
   return {
