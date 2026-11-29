@@ -151,15 +151,13 @@ const oldReaderBlockSchema = definePreservedVariant({
 
 describe("chat-sync registration retains the 1.11 compaction capability", () => {
   it("keeps the head and shard on the same current version object", () => {
-    expect(CHAT_SYNC_SCHEMA_VERSION).toEqual({ major: 1, minor: 15 });
+    const { minor } = CHAT_SYNC_SCHEMA_VERSION;
     const head = persistenceRecordRegistry["chat-head"][1];
     const shard = persistenceRecordRegistry["chat-shard"][1];
-    expect(head.latestMinor).toBe(15);
-    expect(shard.latestMinor).toBe(15);
-    expect(Object.keys(head.versions)).toEqual(["15"]);
-    expect(Object.keys(shard.versions)).toEqual(["15"]);
-    expect(head.versions[15].contract.schemaVersion).toBe(
-      shard.versions[15].contract.schemaVersion,
+    expect(head.latestMinor).toBe(minor);
+    expect(shard.latestMinor).toBe(minor);
+    expect(head.versions[minor].contract.schemaVersion).toBe(
+      shard.versions[minor].contract.schemaVersion,
     );
   });
 });

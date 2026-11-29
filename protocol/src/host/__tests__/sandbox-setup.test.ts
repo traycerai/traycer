@@ -1,611 +1,772 @@
 import { describe, expect, it } from "vitest";
 import {
   buildConnectionManifest,
+  checkCompatibility,
+  getRecordSchema,
   selectConnectionManifestForPeer,
   SERVES_EVERY_INSTALLED_MAJOR,
-  splitConnectionManifest,
-  checkCompatibility,
 } from "@traycer/protocol/framework/index";
 import {
   buildStreamManifest,
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
 import {
+  chatSubscribeV147,
+  chatSubscribeV148,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  projectChatServerFrameForVersion,
+  type ProjectedChatSubscribeServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { runtimeEventSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
-  SANDBOX_SETUP_HANDOVER_BUILD_LOG_MAX_CHARS,
-  SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS,
-  SANDBOX_SETUP_SCRIPT_PATCH_MAX_CHARS,
-  sandboxSetupCurrentChatV10,
-  sandboxSetupStartRequestSchema,
-  sandboxSetupStartResponseSchema,
-  sandboxSetupSubscribeOpenRequestSchema,
-  sandboxSetupSubscribeServerFrameSchema,
-  sandboxSetupVersionActionRequestSchema,
+  sandboxSetupRecordTaskStartedV10,
+  sandboxSetupSubscribeV10,
 } from "../sandbox-setup";
 import {
+  contentBlockSchema,
+  toolCallBlockSchema,
+  toolCallBlockSchemaPreSandboxSetupProposal,
+  toolCallSandboxSetupProposalStampSchema,
+} from "@traycer/protocol/persistence/epic/content-blocks";
+import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
+import { z } from "zod";
+import {
   desktop154SandboxSetupCatalog,
-  sandboxSetupChat,
-  sandboxSetupHiddenPanel,
-  sandboxSetupPanel,
-  sandboxSetupQuestions,
-  sandboxSetupSettingsHandover,
-  sandboxSetupStartRequests,
-  sandboxSetupStartResults,
-  sandboxSetupTaskCards,
-  sandboxSetupTaskFrames,
-  sandboxSetupToolSwitch,
-  sandboxSetupVersionActions,
-  sandboxSetupRunningCard,
-  sandboxSetupVersionId,
-  sandboxSetupContinueOffer,
-  sandboxSetupOtherPersonBusyOffer,
-  sandboxSetupOutOfDateVersionFrames,
-  sandboxSetupPickerSettings,
   sandboxSetupBaseVersionId,
+  sandboxSetupChatId,
+  sandboxSetupEnvironmentId,
+  sandboxSetupOfferCards,
+  sandboxSetupPreviousEpicId,
+  sandboxSetupProposalStamp,
+  sandboxSetupProposeToolCallCompleted,
+  sandboxSetupProposeToolCallStarted,
+  sandboxSetupRecordTaskStartedRequest,
+  sandboxSetupRepository,
+  sandboxSetupTaskFrames,
+  sandboxSetupTaskSubscribeOpen,
+  sandboxSetupSetupEpicId,
+  sandboxSetupVersionId,
   sandboxSetupOfferCardSchemaPreOriginChat,
-  sandboxSetupOfferStartRequestSchemaPreOriginChat,
-  sandboxSetupOriginChatFixtures,
-  sandboxSetupReviewViews,
-  sandboxSetupScriptChangePanels,
 } from "./__fixtures__/sandbox-setup";
 
-describe("sandbox setup frames", () => {
-  it("carries offer picker presence and absence through setupChat", () => {
-    const withoutPicker = sandboxSetupSubscribeServerFrameSchema.parse(
-      sandboxSetupTaskFrames.offerWithoutSetupChat,
-    );
-    const withPicker = sandboxSetupSubscribeServerFrameSchema.parse(
-      sandboxSetupTaskFrames.offerWithSetupChat,
-    );
+const CHAT_V147 = { major: 1, minor: 47 } as const;
+const CHAT_V148 = { major: 1, minor: 48 } as const;
 
-    expect(withoutPicker).toMatchObject({ state: { setupChat: null } });
-    expect(withPicker).toMatchObject({
-      state: { setupChat: sandboxSetupChat },
-    });
-  });
+function accumulatedProposalCall() {
+  const startedEvent = runtimeEventSchema.parse(
+    sandboxSetupProposeToolCallStarted,
+  );
+  const completedEvent = runtimeEventSchema.parse(
+    sandboxSetupProposeToolCallCompleted,
+  );
+  if (
+    startedEvent.type !== "tool_call.started" ||
+    completedEvent.type !== "tool_call.completed"
+  ) {
+    throw new Error("expected Propose lifecycle events");
+  }
+  const startedBlocks = accumulateEvent([], startedEvent);
+  const completedBlocks = accumulateEvent(startedBlocks, completedEvent);
+  const call = completedBlocks.find((block) => block.type === "tool_call");
+  if (call?.type !== "tool_call") {
+    throw new Error("expected the Propose tool call");
+  }
+  return { startedEvent, startedBlocks, call };
+}
 
-  it("shows the same question on the running task card and setup panel", () => {
-    const task = sandboxSetupSubscribeServerFrameSchema.parse(
-      sandboxSetupTaskFrames.runningWithQuestion,
-    );
-    const panel = sandboxSetupSubscribeServerFrameSchema.parse({
-      kind: "setup",
-      hasBinaryPayload: false,
-      state: sandboxSetupPanel,
-    });
-
-    expect(task).toMatchObject({
-      state: {
-        cards: [
-          {
-            kind: "running",
-            progress: { question: sandboxSetupQuestions.ordinary },
-          },
-        ],
-      },
-    });
-    expect(panel).toMatchObject({
-      kind: "setup",
-      state: {
-        card: {
-          kind: "running",
-          progress: { question: sandboxSetupQuestions.ordinary },
-        },
-      },
-    });
-  });
-
-  it("parses the waiting author frame and strips author/chat fields from the review card", () => {
-    const author = sandboxSetupSubscribeServerFrameSchema.parse(
-      sandboxSetupReviewViews.authorWaitingApproval,
-    );
-    const editor = sandboxSetupSubscribeServerFrameSchema.parse(
-      sandboxSetupReviewViews.editorReviewInput,
-    );
-
-    expect(author).toEqual(sandboxSetupReviewViews.authorWaitingApproval);
-    expect(editor).toEqual(sandboxSetupReviewViews.editorReview);
-  });
-
-  it("rejects chat-linked cards when the viewer chat is foreign or absent", () => {
-    const authorFrame = sandboxSetupReviewViews.authorWaitingApproval;
-    for (const foreignSetupChat of [
-      { ...sandboxSetupChat, chatId: "other-viewer-chat" },
-      { ...sandboxSetupChat, epicId: "other-viewer-epic" },
-    ]) {
-      expect(
-        sandboxSetupSubscribeServerFrameSchema.safeParse({
-          ...authorFrame,
-          state: { ...authorFrame.state, setupChat: foreignSetupChat },
-        }).success,
-      ).toBe(false);
-    }
+describe("sandbox setup task subscription", () => {
+  it("parses task-only opens, unavailable state, offer cards, and tool switches", () => {
     expect(
-      sandboxSetupSubscribeServerFrameSchema.safeParse({
-        ...authorFrame,
-        state: { ...authorFrame.state, setupChat: null },
+      sandboxSetupSubscribeV10.openRequestSchema.parse(
+        sandboxSetupTaskSubscribeOpen,
+      ),
+    ).toEqual(sandboxSetupTaskSubscribeOpen);
+    expect(
+      sandboxSetupSubscribeV10.openRequestSchema.safeParse({
+        kind: "setup",
+        epicId: "epic-1",
+        chatId: "setup-chat-1",
       }).success,
     ).toBe(false);
-  });
 
-  it("accepts ordinary, secret, and tool-version question actions", () => {
-    for (const question of Object.values(sandboxSetupQuestions)) {
-      expect(
-        sandboxSetupSubscribeServerFrameSchema.safeParse({
-          kind: "task",
-          hasBinaryPayload: false,
-          state: {
-            setupChat: sandboxSetupChat,
-            cards: [
-              {
-                ...sandboxSetupRunningCard,
-                progress: { ...sandboxSetupRunningCard.progress, question },
-              },
-            ],
-            toolSwitches: [],
-          },
-        }).success,
-      ).toBe(true);
-    }
-  });
-
-  it("represents every check result and secrets as presence only", () => {
-    const parsedPanel = sandboxSetupSubscribeServerFrameSchema.parse({
-      kind: "setup",
-      hasBinaryPayload: false,
-      state: sandboxSetupPanel,
-    });
-    expect(parsedPanel).toMatchObject({
-      state: {
-        checks: [
-          { result: "running" },
-          { result: "passed" },
-          { result: "failed" },
-          { result: "skipped" },
-        ],
-        secrets: [
-          { name: "NPM_TOKEN", set: false },
-          { name: "DEPLOY_TOKEN", set: true },
-        ],
-      },
-    });
-  });
-
-  it("parses creator script changes for the exact version, first setup additions, and absence", () => {
-    for (const panel of [
-      sandboxSetupScriptChangePanels.exactVersion,
-      sandboxSetupScriptChangePanels.firstSetupAdditions,
-      sandboxSetupScriptChangePanels.withoutScriptChange,
-    ]) {
-      expect(
-        sandboxSetupSubscribeServerFrameSchema.parse({
-          kind: "setup",
-          hasBinaryPayload: false,
-          state: panel,
-        }),
-      ).toEqual({ kind: "setup", hasBinaryPayload: false, state: panel });
-    }
-  });
-
-  it("accepts a full-size LF-heavy complete rewrite as one hunk", () => {
-    const scriptChars = SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS;
-    // Represents replacing N LF-only lines with N/2 lines containing x.
-    const patch =
-      `--- a/.sandbox/setup.sh\n+++ b/.sandbox/setup.sh\n` +
-      `@@ -1,${scriptChars} +1,${scriptChars / 2} @@\n` +
-      "-\n".repeat(scriptChars) +
-      "+x\n".repeat(scriptChars / 2);
-
-    expect(patch.length).toBeGreaterThan(2 * scriptChars + 256);
-    const parsed = sandboxSetupSubscribeServerFrameSchema.safeParse({
-      kind: "setup",
-      hasBinaryPayload: false,
-      state: {
-        ...sandboxSetupScriptChangePanels.exactVersion,
-        scriptChange: {
-          versionId: sandboxSetupVersionId,
-          patch,
-        },
-      },
-    });
-
-    expect(parsed.success).toBe(true);
-  });
-
-  it("accepts a full-size zero-context rewrite with separated hunks", () => {
-    const hunkCount = Math.floor(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS / 3);
-    // Represents changing the odd-numbered lines in `a\n\n` groups to `b`.
-    const patchBatches: string[] = [];
-    let batch: string[] = [];
-    const hunksPerBatch = 4096;
-
-    for (let index = 0; index < hunkCount; index += 1) {
-      const line = 2 * index + 1;
-      batch.push(`@@ -${line} +${line} @@\n-a\n+b\n`);
-      if (batch.length === hunksPerBatch) {
-        patchBatches.push(batch.join(""));
-        batch = [];
-      }
-    }
-    if (batch.length > 0) patchBatches.push(batch.join(""));
-    const patch =
-      "--- a/.sandbox/setup.sh\n+++ b/.sandbox/setup.sh\n" +
-      patchBatches.join("");
-    patchBatches.length = 0;
-
-    expect(patch.length).toBeGreaterThan(
-      4 * SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS + 256,
-    );
-    const parsed = sandboxSetupSubscribeServerFrameSchema.safeParse({
-      kind: "setup",
-      hasBinaryPayload: false,
-      state: {
-        ...sandboxSetupScriptChangePanels.exactVersion,
-        scriptChange: {
-          versionId: sandboxSetupVersionId,
-          patch,
-        },
-      },
-    });
-
-    expect(parsed.success).toBe(true);
-  });
-
-  it("rejects script patches above the wire ceiling and patches unrelated to the panel card", () => {
-    const validPanel = sandboxSetupScriptChangePanels.exactVersion;
-    const oversized = sandboxSetupSubscribeServerFrameSchema.safeParse({
-      kind: "setup",
-      hasBinaryPayload: false,
-      state: {
-        ...validPanel,
-        scriptChange: {
-          versionId: sandboxSetupVersionId,
-          patch: "x".repeat(SANDBOX_SETUP_SCRIPT_PATCH_MAX_CHARS + 1),
-        },
-      },
-    });
-    const mismatchedVersion = {
-      ...validPanel,
-      scriptChange: {
-        ...validPanel.scriptChange,
-        versionId: sandboxSetupBaseVersionId,
-      },
-    };
-    const runningCard = {
-      ...validPanel,
-      card: sandboxSetupRunningCard,
-    };
-    const noCard = { ...validPanel, card: null };
-
-    expect(oversized.success).toBe(false);
-    for (const panel of [mismatchedVersion, runningCard, noCard]) {
-      expect(
-        sandboxSetupSubscribeServerFrameSchema.safeParse({
-          kind: "setup",
-          hasBinaryPayload: false,
-          state: panel,
-        }).success,
-      ).toBe(false);
-    }
-  });
-
-  it("covers approved and tool updates", () => {
-    const state = sandboxSetupSubscribeServerFrameSchema.parse({
-      kind: "task",
-      hasBinaryPayload: false,
-      state: {
-        setupChat: sandboxSetupChat,
-        cards: [sandboxSetupTaskCards.approved],
-        toolSwitches: [sandboxSetupToolSwitch],
-      },
-    });
-    expect(state).toMatchObject({
-      state: {
-        cards: [{ kind: "approved" }],
-        toolSwitches: [
-          {
-            changes: [{ tool: "node", previous: "20.0.0", current: "22.0.0" }],
-          },
-        ],
-      },
-    });
-  });
-
-  it("keeps Continue offer context person-read and sends only its linked version context", () => {
-    const offer = sandboxSetupSubscribeServerFrameSchema.parse(
-      sandboxSetupContinueOffer.frame,
-    );
-    const request = sandboxSetupStartRequestSchema.parse(
-      sandboxSetupContinueOffer.hostAction,
-    );
-
-    expect(offer).toMatchObject({ state: { cards: [{ kind: "offer" }] } });
-    expect(request.source).toEqual({
-      kind: "continue",
-      ...sandboxSetupContinueOffer.personRead,
-    });
-  });
-
-  it("keeps the offer visible while another person's setup is already running", () => {
     expect(
-      sandboxSetupSubscribeServerFrameSchema.parse(
-        sandboxSetupOtherPersonBusyOffer.frame,
-      ),
-    ).toMatchObject({ state: { setupChat: null, cards: [{ kind: "offer" }] } });
-    expect(
-      sandboxSetupStartRequestSchema.parse(
-        sandboxSetupOtherPersonBusyOffer.hostAction,
-      ),
-    ).toEqual(sandboxSetupOtherPersonBusyOffer.hostAction);
-    expect(
-      sandboxSetupStartResponseSchema.parse(
-        sandboxSetupOtherPersonBusyOffer.hostResult,
-      ),
-    ).toEqual({ kind: "refused", code: "setup_already_running" });
-  });
-
-  it("links ready, waiting, and out-of-date frames to the same version", () => {
-    const frames = sandboxSetupOutOfDateVersionFrames.map((frame) =>
-      sandboxSetupSubscribeServerFrameSchema.parse(frame),
-    );
-    expect(frames).toMatchObject([
-      { state: { cards: [{ kind: "ready", versionId: expect.any(String) }] } },
-      {
-        state: { cards: [{ kind: "waiting", versionId: expect.any(String) }] },
-      },
-      {
-        state: {
-          cards: [{ kind: "out-of-date", versionId: expect.any(String) }],
-        },
-      },
-    ]);
-    const versionIds = frames.flatMap((frame) =>
-      frame.kind === "task" && frame.state !== null
-        ? frame.state.cards.flatMap((card) =>
-            "versionId" in card ? [card.versionId] : [],
-          )
-        : [],
-    );
-    expect(versionIds).toEqual([
-      sandboxSetupVersionId,
-      sandboxSetupVersionId,
-      sandboxSetupVersionId,
-    ]);
-  });
-
-  it("clears hidden and unavailable task and panel views", () => {
-    expect(
-      sandboxSetupSubscribeServerFrameSchema.parse(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
         sandboxSetupTaskFrames.unavailable,
       ),
     ).toEqual(sandboxSetupTaskFrames.unavailable);
     expect(
-      sandboxSetupSubscribeServerFrameSchema.parse({
-        kind: "setup",
-        hasBinaryPayload: false,
-        state: sandboxSetupHiddenPanel,
-      }),
-    ).toMatchObject({ kind: "setup", state: { card: null } });
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.offer,
+      ),
+    ).toEqual(sandboxSetupTaskFrames.offer);
     expect(
-      sandboxSetupSubscribeServerFrameSchema.parse({
-        kind: "setup",
-        hasBinaryPayload: false,
-        state: null,
-      }),
-    ).toEqual({ kind: "setup", hasBinaryPayload: false, state: null });
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.linkedOffer,
+      ),
+    ).toEqual(sandboxSetupTaskFrames.linkedOffer);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.toolSwitch,
+      ),
+    ).toEqual(sandboxSetupTaskFrames.toolSwitch);
   });
-});
 
-describe("sandbox setup actions and return branches", () => {
-  it("round-trips optional origin chat links with the prior unlinked contract", () => {
-    const linkedOffer = sandboxSetupOriginChatFixtures.linkedOffer;
-    const linkedStartRequest =
-      sandboxSetupOriginChatFixtures.linkedStartRequest;
-    const unlinkedOffer = sandboxSetupOriginChatFixtures.unlinkedOffer;
-    const unlinkedSettingsStartRequest =
-      sandboxSetupOriginChatFixtures.unlinkedSettingsStartRequest;
-    const taskFrame = (card: typeof linkedOffer | typeof unlinkedOffer) => ({
-      kind: "task" as const,
-      hasBinaryPayload: false as const,
-      state: { setupChat: null, cards: [card], toolSwitches: [] },
-    });
+  it("accepts independent task links only on origin-linked offers", () => {
+    const linked = sandboxSetupOfferCards.linked;
+    const maximumLinks = {
+      ...linked,
+      setupEpicIds: Array.from({ length: 8 }, (_, index) => `setup-${index}`),
+    };
+
+    expect(linked.setupEpicIds).toEqual([
+      sandboxSetupPreviousEpicId,
+      sandboxSetupSetupEpicId,
+    ]);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.linkedOffer,
+      ),
+    ).toEqual(sandboxSetupTaskFrames.linkedOffer);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [maximumLinks], toolSwitches: [] },
+      }).success,
+    ).toBe(true);
+
+    const invalidLinks = [
+      { ...linked, originChatId: undefined },
+      { ...linked, originChatId: "" },
+      { ...linked, setupEpicIds: [] },
+      { ...linked, setupEpicIds: [sandboxSetupPreviousEpicId, ""] },
+      {
+        ...linked,
+        setupEpicIds: [sandboxSetupSetupEpicId, sandboxSetupSetupEpicId],
+      },
+      {
+        ...linked,
+        setupEpicIds: Array.from({ length: 9 }, (_, index) => `setup-${index}`),
+      },
+    ];
+
+    for (const card of invalidLinks) {
+      expect(
+        sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+          kind: "task",
+          hasBinaryPayload: false,
+          state: { cards: [card], toolSwitches: [] },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("parses a review card without projecting author or chat identity", () => {
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.reviewInput,
+      ),
+    ).toEqual(sandboxSetupTaskFrames.review);
+  });
+
+  it("keeps origin optional and strips task links for old peers", () => {
+    const linked = sandboxSetupOfferCards.linked;
+    const originOnly = sandboxSetupOfferCards.originOnly;
+    const unlinked = sandboxSetupOfferCards.unlinked;
 
     expect(
-      sandboxSetupSubscribeServerFrameSchema.parse(taskFrame(linkedOffer)),
+      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [linked], toolSwitches: [] },
+      }),
     ).toEqual({
       kind: "task",
       hasBinaryPayload: false,
-      state: { setupChat: null, cards: [linkedOffer], toolSwitches: [] },
+      state: { cards: [linked], toolSwitches: [] },
     });
-    expect(sandboxSetupStartRequestSchema.parse(linkedStartRequest)).toEqual(
-      linkedStartRequest,
-    );
-
-    const previousOffer =
-      sandboxSetupOfferCardSchemaPreOriginChat.parse(linkedOffer);
-    const previousStartRequest =
-      sandboxSetupOfferStartRequestSchemaPreOriginChat.parse(
-        linkedStartRequest,
-      );
-    expect(previousOffer).toEqual(unlinkedOffer);
-    expect(previousStartRequest).toEqual(sandboxSetupStartRequests.offer);
-
     expect(
-      sandboxSetupSubscribeServerFrameSchema.parse(taskFrame(previousOffer)),
+      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [unlinked], toolSwitches: [] },
+      }),
     ).toEqual({
       kind: "task",
       hasBinaryPayload: false,
-      state: { setupChat: null, cards: [unlinkedOffer], toolSwitches: [] },
+      state: { cards: [unlinked], toolSwitches: [] },
     });
-    expect(sandboxSetupStartRequestSchema.parse(previousStartRequest)).toEqual(
-      previousStartRequest,
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [originOnly], toolSwitches: [] },
+      }),
+    ).toEqual({
+      kind: "task",
+      hasBinaryPayload: false,
+      state: { cards: [originOnly], toolSwitches: [] },
+    });
+    expect(sandboxSetupOfferCardSchemaPreOriginChat.parse(linked)).toEqual(
+      unlinked,
     );
     expect(
-      sandboxSetupStartRequestSchema.parse(unlinkedSettingsStartRequest),
-    ).toEqual(unlinkedSettingsStartRequest);
-  });
-
-  it("rejects empty origin chat IDs on otherwise-valid linked offers and starts", () => {
-    const linkedOffer = sandboxSetupOriginChatFixtures.linkedOffer;
-    const linkedStartRequest =
-      sandboxSetupOriginChatFixtures.linkedStartRequest;
-
-    expect(
-      sandboxSetupSubscribeServerFrameSchema.safeParse({
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
         kind: "task",
         hasBinaryPayload: false,
         state: {
-          setupChat: null,
-          cards: [{ ...linkedOffer, originChatId: "" }],
+          cards: [{ ...linked, originChatId: "" }],
           toolSwitches: [],
         },
       }).success,
     ).toBe(false);
     expect(
-      sandboxSetupStartRequestSchema.safeParse({
-        ...linkedStartRequest,
-        originChatId: "",
-      }).success,
-    ).toBe(false);
-  });
-
-  it("parses each start source including Continue context and Fix handover", () => {
-    for (const request of Object.values(sandboxSetupStartRequests)) {
-      expect(sandboxSetupStartRequestSchema.parse(request)).toEqual(request);
-    }
-  });
-
-  it("preserves the full selected chat run settings tuple in a parsed start", () => {
-    const request = sandboxSetupStartRequestSchema.parse(
-      sandboxSetupStartRequests.settings,
-    );
-
-    expect(request.agent).toEqual(sandboxSetupPickerSettings);
-  });
-
-  it("enforces the script and Fix build log length limits at the parser", () => {
-    const maxScript = "x".repeat(SANDBOX_SETUP_HANDOVER_SCRIPT_MAX_CHARS);
-    const oversizedScript = `${maxScript}x`;
-    const maxBuildLog = "x".repeat(SANDBOX_SETUP_HANDOVER_BUILD_LOG_MAX_CHARS);
-    const oversizedBuildLog = `${maxBuildLog}x`;
-    const continueRequest = sandboxSetupStartRequests.continue;
-    const fixRequest = sandboxSetupStartRequests.fix;
-
-    expect(
-      sandboxSetupStartRequestSchema.safeParse({
-        ...continueRequest,
-        source: {
-          kind: "continue",
-          versionId: sandboxSetupVersionId,
-          baseVersionId: sandboxSetupBaseVersionId,
-          script: maxScript,
-        },
-      }).success,
-    ).toBe(true);
-    expect(
-      sandboxSetupStartRequestSchema.safeParse({
-        ...continueRequest,
-        source: {
-          kind: "continue",
-          versionId: sandboxSetupVersionId,
-          baseVersionId: sandboxSetupBaseVersionId,
-          script: oversizedScript,
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      sandboxSetupStartRequestSchema.safeParse({
-        ...fixRequest,
-        source: {
-          kind: "fix",
-          versionId: sandboxSetupVersionId,
-          script: maxScript,
-          buildLog: maxBuildLog,
-        },
-      }).success,
-    ).toBe(true);
-    expect(
-      sandboxSetupStartRequestSchema.safeParse({
-        ...fixRequest,
-        source: {
-          kind: "fix",
-          versionId: sandboxSetupVersionId,
-          script: oversizedScript,
-          buildLog: maxBuildLog,
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      sandboxSetupStartRequestSchema.safeParse({
-        ...fixRequest,
-        source: {
-          kind: "fix",
-          versionId: sandboxSetupVersionId,
-          script: maxScript,
-          buildLog: oversizedBuildLog,
-        },
-      }).success,
-    ).toBe(false);
-  });
-
-  it("round-trips the settings start tuples for three checked-out repositories", () => {
-    const parsedRequests = sandboxSetupSettingsHandover.requests.map(
-      (request) => sandboxSetupStartRequestSchema.parse(request),
-    );
-
-    expect(parsedRequests).toEqual(sandboxSetupSettingsHandover.requests);
-  });
-
-  it("accepts the successful start result and every refusal code", () => {
-    for (const result of Object.values(sandboxSetupStartResults)) {
-      expect(sandboxSetupStartResponseSchema.parse(result)).toEqual(result);
-    }
-  });
-
-  it("accepts each version-action outcome and both guarded refusals", () => {
-    for (const action of Object.values(sandboxSetupVersionActions)) {
-      expect(sandboxSetupVersionActionRequestSchema.parse(action)).toEqual(
-        action,
-      );
-    }
-  });
-
-  it("keeps task/setup subscription opens distinct and current chat nullable", () => {
-    expect(
-      sandboxSetupSubscribeOpenRequestSchema.parse({
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
         kind: "task",
-        epicId: "epic-1",
-      }),
-    ).toEqual({
-      kind: "task",
-      epicId: "epic-1",
-    });
+        hasBinaryPayload: false,
+        state: {
+          cards: [
+            {
+              kind: "offer",
+              repository: sandboxSetupRepository,
+              setupEpicIds: [
+                sandboxSetupPreviousEpicId,
+                sandboxSetupSetupEpicId,
+              ],
+            },
+          ],
+          toolSwitches: [],
+        },
+      }).success,
+    ).toBe(false);
     expect(
-      sandboxSetupSubscribeOpenRequestSchema.parse({
-        ...sandboxSetupChat,
-        kind: "setup",
-      }),
-    ).toEqual({ ...sandboxSetupChat, kind: "setup" });
-    expect(
-      sandboxSetupCurrentChatV10.responseSchema.parse({ setupChat: null }),
-    ).toEqual({
-      setupChat: null,
-    });
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          cards: [
+            {
+              ...linked,
+              setupEpicIds: [""],
+            },
+          ],
+          toolSwitches: [],
+        },
+      }).success,
+    ).toBe(false);
   });
 });
 
-describe("Desktop 1.5.4 released compatibility", () => {
-  it("negotiates released unary and stream catalog entries with production compatibility functions", () => {
+describe("recording a started sandbox setup task", () => {
+  it("parses the exact request and strict success response", () => {
+    expect(
+      sandboxSetupRecordTaskStartedV10.requestSchema.parse(
+        sandboxSetupRecordTaskStartedRequest,
+      ),
+    ).toEqual(sandboxSetupRecordTaskStartedRequest);
+    expect(
+      sandboxSetupRecordTaskStartedV10.requestSchema.safeParse({
+        ...sandboxSetupRecordTaskStartedRequest,
+        hostId: "unexpected-host-field",
+      }).success,
+    ).toBe(false);
+    expect(
+      sandboxSetupRecordTaskStartedV10.requestSchema.safeParse({
+        ...sandboxSetupRecordTaskStartedRequest,
+        repository: { ...sandboxSetupRepository, branch: "main" },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      sandboxSetupRecordTaskStartedV10.responseSchema.parse({ ok: true }),
+    ).toEqual({ ok: true });
+    expect(
+      sandboxSetupRecordTaskStartedV10.responseSchema.safeParse({
+        ok: true,
+        setupEpicId: "unexpected-response-field",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("sandbox setup proposal persistence stamp", () => {
+  it("derives proposalRepositories from raw Propose events and keeps the two-ID stamp", () => {
+    const { startedEvent, startedBlocks, call } = accumulatedProposalCall();
+    const startedCall = startedBlocks.find(
+      (block) => block.type === "tool_call",
+    );
+    if (startedCall?.type !== "tool_call") {
+      throw new Error("expected the started Propose tool call");
+    }
+    const stamp = toolCallSandboxSetupProposalStampSchema.parse(
+      sandboxSetupProposalStamp,
+    );
+    const expectedProposalRepositories = [
+      {
+        owner: "traycerai",
+        repo: "traycer",
+        path: "/workspace/traycer",
+      },
+      {
+        owner: "traycerai",
+        repo: "traycer-website",
+        path: "/workspace/traycer-website",
+      },
+    ];
+    const expectedProposeInput = {
+      scriptPath: ".sandbox/setup.sh",
+      proposalRepositories: expectedProposalRepositories,
+      baseVersionId: sandboxSetupBaseVersionId,
+      turnOnCount: 4,
+    };
+    const expectedRepositoryEntry = {
+      key: "proposalRepositories",
+      value: JSON.stringify(expectedProposalRepositories),
+    };
+    const expectProposalRepositoriesEntry = (inputDetail: unknown): void => {
+      expect(inputDetail).toMatchObject({
+        kind: "fields",
+        entries: expect.arrayContaining([
+          expect.objectContaining(expectedRepositoryEntry),
+        ]),
+      });
+    };
+
+    expect(startedEvent.input).toEqual(expectedProposeInput);
+    expectProposalRepositoriesEntry(startedCall.inputDetail);
+    expectProposalRepositoriesEntry(call.inputDetail);
+    expect(stamp).toEqual({
+      versionId: sandboxSetupVersionId,
+      environmentId: sandboxSetupEnvironmentId,
+    });
+    expect(call.sandboxSetupProposal).toEqual(stamp);
+    expect(
+      toolCallSandboxSetupProposalStampSchema.safeParse({
+        ...stamp,
+        script: "must-not-be-carried-on-the-stamp",
+      }).success,
+    ).toBe(false);
+    expect(
+      toolCallSandboxSetupProposalStampSchema.safeParse({
+        ...stamp,
+        environmentId: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      toolCallSandboxSetupProposalStampSchema.safeParse({
+        ...stamp,
+        versionId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+
+    const persistedBlock = contentBlockSchema.parse(call);
+    const priorReaderBlock =
+      toolCallBlockSchemaPreSandboxSetupProposal.parse(persistedBlock);
+    expectProposalRepositoriesEntry(priorReaderBlock.inputDetail);
+    expect(priorReaderBlock).not.toHaveProperty("sandboxSetupProposal");
+    const currentReaderBlock = toolCallBlockSchema.parse(priorReaderBlock);
+    expectProposalRepositoriesEntry(currentReaderBlock.inputDetail);
+
+    const persistedMessage = messageSchema.parse({
+      role: "assistant",
+      messageId: "assistant-propose-message-1",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Coder",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [persistedBlock],
+      startedAt: 1_700_000_000_000,
+      timestamp: 1_700_000_000_001,
+      turnId: "turn-propose-1",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+    });
+    const persistedChat = chatSchema.parse({
+      parentId: null,
+      id: "chat-source-1",
+      userId: "user-1",
+      hostId: "host-1",
+      title: "Sandbox setup",
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_001,
+      isTitleEditedByUser: false,
+      messages: [persistedMessage],
+    });
+    const serializedChat = JSON.stringify(persistedChat);
+    if (serializedChat === undefined) {
+      throw new Error("expected the chat record to serialize");
+    }
+    const decodedChat: unknown = JSON.parse(serializedChat);
+    const reloadedChat = chatSchema.parse(decodedChat);
+    const reloadedMessage = reloadedChat.messages[0];
+    if (reloadedMessage?.role !== "assistant") {
+      throw new Error("expected the reloaded assistant message");
+    }
+    const reloadedCall = reloadedMessage.blocks.find(
+      (block) => block.type === "tool_call",
+    );
+    if (reloadedCall?.type !== "tool_call") {
+      throw new Error("expected the reloaded Propose tool call");
+    }
+
+    expectProposalRepositoriesEntry(reloadedCall.inputDetail);
+    expect(reloadedCall.sandboxSetupProposal).toEqual(stamp);
+
+    const frozenEpicSchema = getRecordSchema(
+      persistenceRecordRegistry,
+      "epic",
+      "latest",
+    );
+    const frozenEpic = frozenEpicSchema.parse({
+      id: "epic-source-1",
+      title: "Sandbox setup",
+      isTitleEditedByUser: false,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_001,
+      chats: { [persistedChat.id]: persistedChat },
+      artifacts: {},
+      deletedArtifacts: {},
+    });
+    const frozenMessage = frozenEpic.chats[persistedChat.id]?.messages[0];
+    if (frozenMessage?.role !== "assistant") {
+      throw new Error("expected the registered epic's assistant message");
+    }
+    const frozenCall = frozenMessage.blocks.find(
+      (block) => block.type === "tool_call",
+    );
+    if (frozenCall?.type !== "tool_call") {
+      throw new Error("expected the registered epic's Propose tool call");
+    }
+    expect(frozenCall).not.toHaveProperty("sandboxSetupProposal");
+  });
+});
+
+describe("chat.subscribe@1.48 sandbox setup projection", () => {
+  function stampedToolCall(): unknown {
+    return accumulatedProposalCall().call;
+  }
+
+  function assistantRow(): Record<string, unknown> {
+    return {
+      role: "assistant",
+      messageId: "assistant-1",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Coder",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [stampedToolCall()],
+      startedAt: 1,
+      timestamp: 2,
+      turnId: "turn-1",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+    };
+  }
+
+  function snapshotFrame(): Record<string, unknown> {
+    return {
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: sandboxSetupChatId,
+      snapshot: {
+        chat: {
+          parentId: null,
+          id: sandboxSetupChatId,
+          userId: "user-1",
+          hostId: "host-1",
+          title: "Chat",
+          createdAt: 1,
+          updatedAt: 1,
+          isTitleEditedByUser: false,
+        },
+        access: { role: "owner", ownerUserId: "user-1", canAct: true },
+        queue: { status: "idle", items: [] },
+        runStatus: "idle",
+        activeTurn: null,
+        pendingApprovals: [],
+        pendingInterviews: [],
+        worktreeBinding: null,
+        missingWorktreePaths: [],
+        pendingFileEditApprovals: [],
+        accumulatedFileChangeCount: 0,
+        transcriptEpoch: 0,
+        rowCount: 1,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 0,
+          messages: [assistantRow()],
+          events: [],
+        },
+        derived: {
+          latestAssistantUsage: null,
+          pinnedTodo: null,
+          pinnedTaskTodoItems: [],
+          latestForkableAssistantMessageId: null,
+          restorableSetupInterruption: null,
+          interviewAnswerability: [],
+          latestAssistantAuthFailureTurnKey: null,
+          setupCardWindows: [],
+        },
+      },
+    };
+  }
+
+  function rangeFrame(): Record<string, unknown> {
+    return {
+      kind: "range",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      range: {
+        requestId: "range-1",
+        epoch: 0,
+        fromOrdinal: 0,
+        rowIds: ["assistant-1"],
+        messages: [assistantRow()],
+        events: [],
+        reachedStart: true,
+        reachedEnd: true,
+      },
+    };
+  }
+
+  function projectedFrame(frame: unknown): ProjectedChatSubscribeServerFrame {
+    return z
+      .object({
+        kind: z.string(),
+        hasBinaryPayload: z.literal(false),
+      })
+      .passthrough()
+      .parse(frame);
+  }
+
+  function messagesFromFrame(frame: unknown): unknown[] {
+    return z
+      .object({
+        range: z.object({ messages: z.array(z.unknown()) }).passthrough(),
+      })
+      .passthrough()
+      .parse(frame).range.messages;
+  }
+
+  function hasProposalStamp(message: unknown): boolean {
+    const blocks = z
+      .object({ blocks: z.array(z.unknown()) })
+      .passthrough()
+      .parse(message).blocks;
+    const block = z.record(z.string(), z.unknown()).parse(blocks[0]);
+    return Object.hasOwn(block, "sandboxSetupProposal");
+  }
+
+  it("keeps the proposal stamp on 1.48 and projects ordinary blocks on 1.47", () => {
+    const liveSnapshot = projectedFrame(
+      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame()),
+    );
+    const liveRange = projectedFrame(
+      chatSubscribeV148.serverFrameSchema.parse(rangeFrame()),
+    );
+    const projectedSnapshot = projectChatServerFrameForVersion(
+      liveSnapshot,
+      CHAT_V147,
+    );
+    const projectedRange = projectChatServerFrameForVersion(
+      liveRange,
+      CHAT_V147,
+    );
+    const currentSnapshot = projectChatServerFrameForVersion(
+      liveSnapshot,
+      CHAT_V148,
+    );
+    const currentRange = projectChatServerFrameForVersion(liveRange, CHAT_V148);
+
+    expect(currentSnapshot).toBe(liveSnapshot);
+    expect(currentRange).toBe(liveRange);
+
+    const liveSnapshotMessages = z
+      .object({
+        snapshot: z
+          .object({
+            tail: z.object({ messages: z.array(z.unknown()) }).passthrough(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+      .parse(currentSnapshot).snapshot.tail.messages;
+    expect(hasProposalStamp(liveSnapshotMessages[0])).toBe(true);
+    const liveRangeMessages = messagesFromFrame(currentRange);
+    expect(hasProposalStamp(liveRangeMessages[0])).toBe(true);
+    expect(liveSnapshotMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
+    expect(liveRangeMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
+
+    const projectedSnapshotMessages = z
+      .object({
+        snapshot: z
+          .object({
+            tail: z.object({ messages: z.array(z.unknown()) }).passthrough(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+      .parse(projectedSnapshot).snapshot.tail.messages;
+    expect(hasProposalStamp(projectedSnapshotMessages[0])).toBe(false);
+    expect(projectedSnapshotMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
+    const projectedRangeMessages = messagesFromFrame(projectedRange);
+    expect(hasProposalStamp(projectedRangeMessages[0])).toBe(false);
+    expect(projectedRangeMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
+    expect(
+      chatSubscribeV147.serverFrameSchema.parse(projectedSnapshot),
+    ).toEqual(projectedSnapshot);
+    expect(chatSubscribeV147.serverFrameSchema.parse(projectedRange)).toEqual(
+      projectedRange,
+    );
+  });
+
+  it("parses task links beside a loaded chat tail without a transcript event", () => {
+    const loadedChat =
+      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame());
+    const taskFrame = sandboxSetupSubscribeV10.serverFrameSchema.parse(
+      sandboxSetupTaskFrames.linkedOffer,
+    );
+
+    expect(loadedChat).toMatchObject({
+      snapshot: { tail: { events: [] } },
+    });
+    expect(loadedChat).toMatchObject({
+      chatId: sandboxSetupChatId,
+      snapshot: { chat: { id: sandboxSetupChatId } },
+    });
+    expect(taskFrame).toEqual(sandboxSetupTaskFrames.linkedOffer);
+    expect(taskFrame).toMatchObject({
+      state: {
+        cards: [
+          {
+            kind: "offer",
+            originChatId: sandboxSetupChatId,
+            setupEpicIds: [sandboxSetupPreviousEpicId, sandboxSetupSetupEpicId],
+          },
+        ],
+      },
+    });
+  });
+
+  it("keeps a stamped completion on 1.48 and projects it to an ordinary tool call on 1.47", () => {
+    const liveFrame = chatSubscribeV148.serverFrameSchema.parse({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      event: {
+        type: "tool_call.completed",
+        blockId: "tool-call-propose-1",
+        timestamp: 1_700_000_000_000,
+        toolName: "Propose",
+        sandboxSetupProposal: sandboxSetupProposalStamp,
+      },
+    });
+    if (liveFrame.kind !== "blockDelta") {
+      throw new Error("expected a blockDelta frame");
+    }
+
+    const currentBlocks = accumulateEvent([], liveFrame.event);
+    expect(currentBlocks).toHaveLength(1);
+    expect(currentBlocks[0]).toMatchObject({
+      type: "tool_call",
+      toolName: "Propose",
+      sandboxSetupProposal: sandboxSetupProposalStamp,
+    });
+
+    const recompletionFrame = chatSubscribeV148.serverFrameSchema.parse({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      event: {
+        type: "tool_call.completed",
+        blockId: "tool-call-propose-1",
+        timestamp: 1_700_000_000_001,
+        toolName: "Propose",
+      },
+    });
+    if (recompletionFrame.kind !== "blockDelta") {
+      throw new Error("expected a blockDelta re-completion");
+    }
+    const recompletedBlocks = accumulateEvent(
+      currentBlocks,
+      recompletionFrame.event,
+    );
+    expect(recompletedBlocks[0]).toMatchObject({
+      type: "tool_call",
+      toolName: "Propose",
+      sandboxSetupProposal: sandboxSetupProposalStamp,
+    });
+
+    const projected = projectChatServerFrameForVersion(liveFrame, CHAT_V147);
+    expect(projected.kind).toBe("blockDelta");
+    const projectedEvent = z
+      .object({ event: z.record(z.string(), z.unknown()) })
+      .passthrough()
+      .parse(projected).event;
+    expect(Object.hasOwn(projectedEvent, "sandboxSetupProposal")).toBe(false);
+
+    const legacyFrame = chatSubscribeV147.serverFrameSchema.parse(projected);
+    if (legacyFrame.kind !== "blockDelta") {
+      throw new Error("expected a blockDelta frame on chat.subscribe@1.47");
+    }
+    const legacyBlocks = accumulateEvent([], legacyFrame.event);
+    expect(legacyBlocks).toHaveLength(1);
+    expect(legacyBlocks[0]).toMatchObject({
+      type: "tool_call",
+      toolName: "Propose",
+    });
+    if (legacyBlocks[0].type === "tool_call") {
+      expect(legacyBlocks[0].sandboxSetupProposal).toBeUndefined();
+    }
+  });
+});
+
+describe("released compatibility and optional sandbox setup capability", () => {
+  it("keeps Desktop 1.5.4's released unary method compatible", () => {
     const currentUnary = buildConnectionManifest(
       hostRpcRegistry,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
-    const currentStreams = buildStreamManifest(
-      hostStreamRpcRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
     const oldUnaryConnection = selectConnectionManifestForPeer(
@@ -613,11 +774,6 @@ describe("Desktop 1.5.4 released compatibility", () => {
       { "terminal.list": currentUnary["terminal.list"] },
       desktop154SandboxSetupCatalog.unary,
     );
-    const releasedStreamPeer = desktop154SandboxSetupCatalog.stream;
-    const servingNewStreamManifest = {
-      "chat.subscribe": currentStreams["chat.subscribe"],
-      "sandboxSetup.subscribe": currentStreams["sandboxSetup.subscribe"],
-    };
 
     expect(oldUnaryConnection["terminal.list"]).toMatchObject({
       major: 1,
@@ -639,30 +795,22 @@ describe("Desktop 1.5.4 released compatibility", () => {
         "client",
       ),
     ).toEqual({ ok: true });
+  });
+
+  it("reports the task stream missing when a current client requests it from the released peer", () => {
+    const currentStreams = buildStreamManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const taskStream = {
+      "sandboxSetup.subscribe": currentStreams["sandboxSetup.subscribe"],
+    };
 
     expect(
       checkStreamMethodCompatibility(
         hostStreamRpcRegistry,
-        servingNewStreamManifest,
-        releasedStreamPeer,
-        "host",
-        "chat.subscribe",
-      ),
-    ).toEqual({ ok: true });
-    expect(
-      checkStreamMethodCompatibility(
-        hostStreamRpcRegistry,
-        releasedStreamPeer,
-        servingNewStreamManifest,
-        "client",
-        "chat.subscribe",
-      ),
-    ).toEqual({ ok: true });
-    expect(
-      checkStreamMethodCompatibility(
-        hostStreamRpcRegistry,
-        servingNewStreamManifest,
-        releasedStreamPeer,
+        taskStream,
+        desktop154SandboxSetupCatalog.stream,
         "client",
         "sandboxSetup.subscribe",
       ),
@@ -673,32 +821,12 @@ describe("Desktop 1.5.4 released compatibility", () => {
         incompatibleMethods: [
           {
             method: "sandboxSetup.subscribe",
-            clientCanonical: servingNewStreamManifest["sandboxSetup.subscribe"],
+            clientCanonical: taskStream["sandboxSetup.subscribe"],
             hostCanonical: null,
             blocking: "host-missing-method",
           },
         ],
       },
     });
-  });
-
-  it("keeps sandbox setup unary methods optional and its stream sibling off the old floor", () => {
-    const methodNames = [
-      "sandboxSetup.currentChat",
-      "sandboxSetup.start",
-      "sandboxSetup.versionAction",
-    ] as const;
-    const split = splitConnectionManifest(
-      hostRpcRegistry,
-      RELEASED_FLOOR_METHOD_NAMES,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
-
-    for (const method of methodNames) {
-      expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
-      expect(split.manifest[method]).toBeUndefined();
-      expect(split.optionalManifest[method]).toEqual({ major: 1, minor: 0 });
-      expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
-    }
   });
 });

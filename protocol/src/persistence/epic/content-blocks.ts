@@ -1116,9 +1116,29 @@ export type ToolCallFeedbackDraftOrigin = z.infer<
   typeof toolCallFeedbackDraftOriginSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/** Tool calls before the sandbox setup proposal stamp. */
+export const toolCallBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   toolCallBlockSchemaPreFeedbackOrigin.extend({
     feedbackDraftOrigin: toolCallFeedbackDraftOriginSchema.optional(),
+  }),
+);
+
+/** Propose supplies an array of `{ owner, repo, path }` at this input key.
+ * The ordinary input projection keeps the JSON array in `inputDetail.entries`.
+ * The proposal card's heading uses only the repository identity. */
+export const SANDBOX_SETUP_PROPOSAL_REPOSITORIES_INPUT_KEY =
+  "proposalRepositories";
+
+export const toolCallSandboxSetupProposalStampSchema = lazySchema(() =>
+  z.strictObject({ versionId: z.uuid(), environmentId: z.string().min(1) }),
+);
+export type ToolCallSandboxSetupProposalStamp = z.infer<
+  typeof toolCallSandboxSetupProposalStampSchema
+>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreSandboxSetupProposal.extend({
+    sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
   }),
 );
 

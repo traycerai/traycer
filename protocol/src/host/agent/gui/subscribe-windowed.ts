@@ -10,6 +10,7 @@ import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
+  openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
@@ -875,8 +876,14 @@ export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
   }),
 );
 /** The live tail: `chat.subscribe@1.45` adds the feedback draft leaves. */
+export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
+  () =>
+    openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+      messages: z.array(openMessageSchemaPreSandboxSetupProposal),
+    }),
+);
 export const openChatTranscriptWindowSchema = lazySchema(() =>
-  openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1307,8 +1314,14 @@ export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
   }),
 );
 /** The live range response: `chat.subscribe@1.45` adds the feedback draft leaves. */
+export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
+  () =>
+    openChatRangeResponseSchemaPreFeedbackOrigin.extend({
+      messages: z.array(openMessageSchemaPreSandboxSetupProposal),
+    }),
+);
 export const openChatRangeResponseSchema = lazySchema(() =>
-  openChatRangeResponseSchemaPreFeedbackOrigin.extend({
+  openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),
   }),
 );

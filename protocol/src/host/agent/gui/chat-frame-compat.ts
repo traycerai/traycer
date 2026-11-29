@@ -2123,7 +2123,10 @@ export function projectChatServerFrameForVersion(
       projectFeedbackDraftFrame(
         projectAccountWaitFrame(
           projectProviderSelectionFrame(
-            projectQueuedWorktreeIntentFrame(frame, negotiated),
+            projectQueuedWorktreeIntentFrame(
+              projectSandboxSetupProposalFrame(frame, negotiated),
+              negotiated,
+            ),
             negotiated,
           ),
           negotiated,
@@ -2156,4 +2159,62 @@ export function projectChatServerFrameForVersion(
     }
   }
   return result;
+}
+
+export const CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR = 48;
+
+function stripSandboxSetupProposalRow(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
+    return row;
+  const original = row.blocks;
+  const blocks = original.map((block) => {
+    if (!isRecord(block) || !("sandboxSetupProposal" in block)) return block;
+    const { sandboxSetupProposal: _stamp, ...rest } = block;
+    return rest;
+  });
+  return blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function stripSandboxSetupProposalContainer(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+  const original = value.messages;
+  const messages = original.map(stripSandboxSetupProposalRow);
+  return messages.every((row, index) => row === original[index])
+    ? value
+    : { ...value, messages };
+}
+
+function projectSandboxSetupProposalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR
+  )
+    return frame;
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "sandboxSetupProposal" in frame.event
+  ) {
+    const { sandboxSetupProposal: _stamp, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  if (frame.kind === "range") {
+    const range = stripSandboxSetupProposalContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = stripSandboxSetupProposalContainer(original.chat);
+  const tail = stripSandboxSetupProposalContainer(original.tail);
+  if (chat === original.chat && tail === original.tail) return frame;
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  return { ...frame, snapshot };
 }
