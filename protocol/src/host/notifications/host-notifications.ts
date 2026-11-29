@@ -2160,7 +2160,8 @@ export type HostNotificationsSubscribeClientFrameV19 = z.infer<
   typeof hostNotificationsSubscribeClientFrameSchemaV19
 >;
 
-/** Marker news for a row the reader's copy may hold. */
+/** Marker news for a row the reader's copy may hold. `entryId` is the cloud
+ * entry id, the copy's `entryId`. */
 const hostNotificationsCopyDeltaPatchSchemaV19 = lazySchema(() =>
   z.object({
     entryId: hostNotificationEntryBaseFields.id,
@@ -2172,10 +2173,15 @@ const hostNotificationsCopyDeltaPatchSchemaV19 = lazySchema(() =>
 /**
  * What differs between the host's rows and the reader's copy at
  * `copyVersion`, sent whole on every change:
- * - `rows` are entries the copy cannot hold; the client adds them;
+ * - `rows` are entries the copy cannot hold; the client adds them. Their `id`
+ *   is the local wire id, as in every other local frame, so the client never
+ *   joins a row to the copy by id;
  * - `patches` carry markers for rows the copy may hold; the client applies
  *   one only to an id its copy holds and never adds a row from it;
- * - `hiddenIds` are ids the client removes from its copy.
+ * - `hiddenIds` name every copy row to drop; an id the copy lacks is a no-op.
+ *
+ * `hiddenIds` and `patches[].entryId` are cloud entry ids (the copy's
+ * `entryId`), not local wire ids.
  */
 export const hostNotificationsCopyDeltaFrameSchemaV19 = lazySchema(() =>
   z.object({
