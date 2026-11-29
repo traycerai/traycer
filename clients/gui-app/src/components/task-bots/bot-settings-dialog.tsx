@@ -76,7 +76,7 @@ import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { HostRpcRegistry } from "@/lib/host";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
-  MASCOT_COLOR_LINE_UP,
+  MASCOT_DEFAULT_COLORS,
   chatMascotColor,
   savedChatAppearance,
 } from "@/lib/task-bots/mascot-mark";
@@ -626,7 +626,7 @@ function MascotField(props: {
         aria-labelledby={labelId}
         className="flex flex-wrap gap-2"
       >
-        {MASCOT_COLOR_LINE_UP.map(({ name, hex }) => (
+        {MASCOT_DEFAULT_COLORS.map(({ name, hex }) => (
           <Button
             key={hex}
             type="button"

@@ -45,11 +45,11 @@ const MASCOT_ACCESSORIES = [
 type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
 
 /**
- * The colours a bot's settings offer, and the one a bot that saved none is
- * drawn in is picked from. A bot saves the colour itself, never its place
- * here, so this list can change without recolouring a saved bot.
+ * The colours a bot that saved none is drawn in, picked by its chat id, and
+ * the settings' quick row. Fixed: an entry added here moves the pick, which
+ * recolours every bot that never chose a colour.
  */
-export const MASCOT_COLOR_LINE_UP = [
+export const MASCOT_DEFAULT_COLORS = [
   { name: "Blue", hex: "#6aa7f5" },
   { name: "Amber", hex: "#e3ad55" },
   { name: "Violet", hex: "#a78bf0" },
@@ -57,6 +57,20 @@ export const MASCOT_COLOR_LINE_UP = [
   { name: "Pink", hex: "#ee7fb6" },
   { name: "Teal", hex: "#4fc3c8" },
   { name: "Red", hex: "#f08a7a" },
+] as const;
+
+/**
+ * Every colour a bot's settings offer: the defaults, then more, none of them
+ * near the needs-you amber or the stopped red. A bot saves the colour itself,
+ * never its place here, so this list can grow without recolouring a saved bot.
+ */
+export const MASCOT_COLOR_LINE_UP = [
+  ...MASCOT_DEFAULT_COLORS,
+  { name: "Lime", hex: "#a3d65c" },
+  { name: "Cobalt", hex: "#4a6fe3" },
+  { name: "Orchid", hex: "#d47ee6" },
+  { name: "Slate", hex: "#8d9bb0" },
+  { name: "Plum", hex: "#94529c" },
 ] as const;
 
 const MASCOT_COLOR_HEX_PATTERN = /^#[0-9a-f]{6}$/;
@@ -875,8 +889,8 @@ function ownMascotAccessory(chatId: string): MascotAccessory {
 
 /** The colour a bot shows when none was chosen, from its id alone. */
 function ownMascotColor(chatId: string): string {
-  return MASCOT_COLOR_LINE_UP[
-    saltedHash("mascot-color", chatId) % MASCOT_COLOR_LINE_UP.length
+  return MASCOT_DEFAULT_COLORS[
+    saltedHash("mascot-color", chatId) % MASCOT_DEFAULT_COLORS.length
   ].hex;
 }
 
