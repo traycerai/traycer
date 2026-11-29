@@ -833,7 +833,16 @@ export function deriveEpicCloudFreshnessView(
 export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
   // Object-shaped select; see {@link useEpicDurabilityView}.
   return useEpicStore(
-    useShallow((s) => deriveEpicCloudFreshnessView(s.cloudFreshness ?? null)),
+    useShallow((s) => {
+      const freshness = s.cloudFreshness ?? null;
+      // The serving peer's saved-copy timestamp covers its copy only. The
+      // connection pill reports the window's still-outstanding edits.
+      return deriveEpicCloudFreshnessView(
+        s.retainedUnsyncedEdits && freshness?.state === "local-copy"
+          ? null
+          : freshness,
+      );
+    }),
   );
 }
 

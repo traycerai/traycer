@@ -1192,9 +1192,33 @@ describe("EpicAccessCoordinator", () => {
     async function openForbiddenEpic(workState: {
       isDirty: boolean;
       unsyncedQueueSize: number;
+      retainDirtyPredecessor?: boolean;
     }) {
-      const handle = registerSession("epic-1");
-      handle.store.setState(workState);
+      const registry = __getOpenEpicRegistryForTests();
+      const predecessor = registerSession("epic-1");
+      let handle = predecessor;
+      if (workState.retainDirtyPredecessor === true) {
+        predecessor.store.setState({ isDirty: true, unsyncedQueueSize: 1 });
+        const successor = openStoreForTest({
+          epicId: "epic-1",
+          userId: null,
+          factories: { streamClientFactory: fakeFactory, laneSelection: null },
+          writeCommand: null,
+        });
+        expect(
+          registry.replaceMounted("epic-1", predecessor, successor, {
+            hostStamp: TEST_HOST_ID,
+            ownerIdentityKey: "owner-1",
+            editsTransferredToReplacement: false,
+          }),
+        ).toBe(true);
+        handle = successor;
+      } else {
+        handle.store.setState({
+          isDirty: workState.isDirty,
+          unsyncedQueueSize: workState.unsyncedQueueSize,
+        });
+      }
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
@@ -1213,7 +1237,7 @@ describe("EpicAccessCoordinator", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      return { queryClient, requestFreshSnapshotSpy };
+      return { queryClient, requestFreshSnapshotSpy, handle, registry };
     }
 
     it("re-opens the session once when the epic's chat-records read succeeds after failing", async () => {
@@ -1279,6 +1303,38 @@ describe("EpicAccessCoordinator", () => {
       });
 
       expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
+    });
+
+    it("re-opens a live-clean successor while keeping its retained dirty predecessor", async () => {
+      const { queryClient, requestFreshSnapshotSpy, handle, registry } =
+        await openForbiddenEpic({
+          isDirty: false,
+          unsyncedQueueSize: 0,
+          retainDirtyPredecessor: true,
+        });
+
+      expect(registry.retainedCountForTests("epic-1")).toBe(1);
+      expect(handle.store.getState()).toMatchObject({
+        isDirty: true,
+        retainedUnsyncedEdits: { liveIsDirty: false },
+      });
+      expect(registry.hasUnsyncedEdits("epic-1")).toBe(true);
+
+      await act(async () => {
+        await failChatRecordsRead(queryClient, "epic-1");
+      });
+      expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
+      await act(async () => {
+        await succeedChatRecordsRead(queryClient, "epic-1");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(1);
+      expect(registry.retainedCountForTests("epic-1")).toBe(1);
+      expect(registry.hasUnsyncedEdits("epic-1")).toBe(true);
+      expect(registry.peek("epic-1")).toBe(handle);
     });
 
     it("does not re-open on another epic's chat-records recovery", async () => {

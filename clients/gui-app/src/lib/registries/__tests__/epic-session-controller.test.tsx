@@ -16,6 +16,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -116,6 +117,7 @@ import {
   PoolReplacementAbandonedWriteError,
 } from "@/lib/local-epic-write-outcome";
 import { writeFieldKeyForIntent } from "@/stores/epics/open-epic/write-field-key";
+import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import {
   fakeDurableStreamTransports,
   resetFakeDurableStreamTransports,
@@ -5369,6 +5371,204 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       seededDoc.destroy();
       releaseOutgoingBody();
       releaseReplacementBody();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the sync verdict honest when a computer with local edits is replaced by a pool task (dirty=$dirty)",
+    async (dirty) => {
+      const EPIC_ID = `epic-computer-pool-edit-verdict-${String(dirty)}`;
+      const TAB_ID = `tab-computer-pool-edit-verdict-${String(dirty)}`;
+      const ARTIFACT_ID = "spec-computer-pool-edit-verdict";
+      const COMPUTER_EPOCH = "computer-edit-epoch";
+      const POOL_EPOCH = "pool-edit-epoch";
+      const controller = getEpicSessionController();
+      const registry = __getOpenEpicRegistryForTests();
+      const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      setTestEffectiveHost("host-a", true);
+      openTestEpicTab(TAB_ID, EPIC_ID, "Computer edit task");
+      controller.attachSurface(EPIC_ID, TAB_ID);
+      await waitFor(() => expect(spy.sessions).toHaveLength(1));
+      const computer = spy.sessions.at(0);
+      assertPoolTaskLanes(computer, "expected the computer task lanes");
+      act(() => {
+        computer.status.onConnectionStatus("open", null, null, null);
+        computer.state.onConnectionStatus("open", null, null, null);
+        computer.status.onSnapshot(statusLaneSnapshot(COMPUTER_EPOCH), true);
+        computer.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: COMPUTER_EPOCH,
+            title: "Computer edit task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+      const computerHandle = registry.peek(EPIC_ID);
+      assertTestFixture(computerHandle, "expected the computer handle");
+      const releaseComputerBody = computerHandle.store
+        .getState()
+        .acquireArtifactBodyLease(ARTIFACT_ID);
+      await waitFor(() => expect(computer.bodyLanes).toHaveLength(1));
+      const computerBodyLane = computer.bodyLanes.at(0);
+      assertTestFixture(computerBodyLane, "expected the computer body lane");
+      const cloudDoc = new Y.Doc();
+      cloudDoc
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+        .insert(0, [new Y.XmlText("published words")]);
+      deliverArtifactDoc(
+        computerBodyLane,
+        COMPUTER_EPOCH,
+        "computer-edit-guid",
+        cloudDoc,
+      );
+      await waitFor(() => {
+        expect(
+          computerHandle.store
+            .getState()
+            .getArtifactBodyAvailability(ARTIFACT_ID),
+        ).toBe("ready");
+      });
+      const outgoingFragment = computerHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(outgoingFragment, "expected the computer body");
+      if (dirty) {
+        outgoingFragment.insert(outgoingFragment.length, [
+          new Y.XmlText(" unsent words"),
+        ]);
+        const computerWorker = spy.workers.at(0);
+        assertTestFixture(computerWorker, "expected the computer worker");
+        await computerWorker.flush();
+        await waitFor(() => expect(computerBodyLane.updates).toHaveLength(1));
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+      }
+
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      await waitFor(() => expect(spy.sessions).toHaveLength(2));
+      const pool = spy.sessions.at(1);
+      assertPoolTaskLanes(pool, "expected the pool successor lanes");
+      const poolStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        authorityEpoch: POOL_EPOCH,
+        securityEpoch: 1,
+        permissionRole: "owner",
+        cloudSyncStatus: "connected",
+        durability: "cloud",
+        dirty: false,
+        migration: null,
+        deletion: { state: "none" },
+      });
+      if (poolStatus.kind !== "snapshot") {
+        throw new Error("expected pool status snapshot");
+      }
+      act(() => {
+        pool.status.onConnectionStatus("open", null, null, null);
+        pool.state.onConnectionStatus("open", null, null, null);
+        pool.status.onSnapshot(poolStatus, true);
+        pool.state.onSnapshot(
+          poolStateSnapshotWithArtifact({
+            authorityEpoch: POOL_EPOCH,
+            title: "Pool successor task",
+            artifactId: ARTIFACT_ID,
+            artifactKind: undefined,
+            includeParent: undefined,
+          }),
+        );
+      });
+      await waitFor(() => {
+        const successor = registry.peek(EPIC_ID);
+        expect(successor).not.toBeNull();
+        expect(successor).not.toBe(computerHandle);
+      });
+      const poolHandle = registry.peek(EPIC_ID);
+      assertTestFixture(poolHandle, "expected the pool successor handle");
+      const releasePoolBody = poolHandle.store
+        .getState()
+        .acquireArtifactBodyLease(ARTIFACT_ID);
+      await waitFor(() => expect(pool.bodyLanes).toHaveLength(1));
+      const poolBodyLane = pool.bodyLanes.at(0);
+      assertTestFixture(poolBodyLane, "expected the pool body lane");
+      deliverArtifactDoc(poolBodyLane, POOL_EPOCH, "pool-edit-guid", cloudDoc);
+      const poolWorker = spy.workers.at(1);
+      assertTestFixture(poolWorker, "expected the pool worker");
+      await poolWorker.flush();
+      await waitFor(() => {
+        expect(
+          poolHandle.store.getState().getArtifactBodyAvailability(ARTIFACT_ID),
+        ).toBe("ready");
+      });
+
+      const successorFragment = poolHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(successorFragment, "expected the successor body");
+      expect(successorFragment.toJSON()).toBe("published words");
+      expect(registry.retainedCountForTests(EPIC_ID)).toBe(dirty ? 1 : 0);
+      expect(
+        registry.getUnsyncedEdits().some((row) => row.epicId === EPIC_ID),
+      ).toBe(dirty);
+      const { result } = renderHook(() => useEpicSyncPillState(), {
+        wrapper: ({ children }) => (
+          <EpicSessionContext.Provider value={poolHandle}>
+            {children}
+          </EpicSessionContext.Provider>
+        ),
+      });
+      expect(result.current).toBe(dirty ? "syncing" : "synced");
+      expect(poolHandle.store.getState().isDirty).toBe(dirty);
+
+      if (dirty) {
+        expect(poolHandle.store.getState().retainedUnsyncedEdits).toEqual({
+          liveIsDirty: false,
+        });
+        successorFragment.insert(successorFragment.length, [
+          new Y.XmlText(" + successor edit"),
+        ]);
+        await poolWorker.flush();
+        await waitFor(() => expect(poolBodyLane.updates).toHaveLength(1));
+        expect(poolHandle.store.getState().retainedUnsyncedEdits).toEqual({
+          liveIsDirty: true,
+        });
+        const successorUpdate = poolBodyLane.updates.at(0);
+        assertTestFixture(successorUpdate, "expected the successor body edit");
+        const coveredDoc = new Y.Doc();
+        Y.applyUpdate(coveredDoc, Y.encodeStateAsUpdate(cloudDoc));
+        Y.applyUpdate(coveredDoc, successorUpdate.update);
+        await act(async () => {
+          deliverArtifactDocAck(
+            poolBodyLane,
+            POOL_EPOCH,
+            successorUpdate.docGuid,
+            encodeDocStateVectorBase64(coveredDoc),
+          );
+          await poolWorker.flush();
+        });
+        coveredDoc.destroy();
+        await waitFor(() => {
+          expect(poolHandle.store.getState().retainedUnsyncedEdits).toEqual({
+            liveIsDirty: false,
+          });
+        });
+        expect(poolHandle.store.getState().isDirty).toBe(true);
+        expect(result.current).toBe("syncing");
+        expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+
+        act(() => registry.drainUnsyncedEdits(EPIC_ID));
+        expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+        expect(poolHandle.store.getState().retainedUnsyncedEdits).toBeNull();
+        expect(poolHandle.store.getState().isDirty).toBe(false);
+        await waitFor(() => expect(result.current).toBe("synced"));
+      }
+
+      cloudDoc.destroy();
+      releaseComputerBody();
+      releasePoolBody();
     },
   );
 

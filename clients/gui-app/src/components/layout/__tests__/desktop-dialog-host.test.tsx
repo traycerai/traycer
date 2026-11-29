@@ -616,6 +616,7 @@ function createDirtyEpicHandle(
       chunksTotal: 0,
     },
     isDirty: true,
+    retainedUnsyncedEdits: null,
     dirtyWatermarkStateVectorBase64: null,
     latestHostStateVectorBase64: null,
     unsyncedQueueSize,
