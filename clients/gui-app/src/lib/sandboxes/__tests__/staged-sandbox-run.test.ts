@@ -36,8 +36,15 @@ import {
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
+  watchLandingDraftOpen,
   type InstallLandingDraftInput,
 } from "@/stores/home/landing-draft-store";
+import {
+  installSetupOriginDraft,
+  SETUP_ORIGIN,
+} from "@/hooks/sandbox-setup/__tests__/sandbox-setup-origin-fixture";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { useTabsStore } from "@/stores/tabs/store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   holdHandoffOwner,
@@ -1899,5 +1906,101 @@ describe("retained create attempt", () => {
       budgetMs: 600_000,
       startedAt: 1_000_000,
     });
+  });
+});
+
+describe("a setup draft's own stage once its draft is gone", () => {
+  const DRAFT_ID = "draft-orphan";
+  const OWN_KEY = landingDraftOwnSurfaceKey(DRAFT_ID);
+  const SETTINGS_FAILED = listOf(
+    row({ state: "awake", guestConfigured: false }),
+  );
+
+  function clearTabStrip(): void {
+    useTabsStore.setState({
+      version: 2,
+      items: [],
+      activeItemId: null,
+      systemTabs: { history: null, settings: null },
+      activationHistory: [],
+      stripOrder: [],
+    });
+  }
+
+  beforeEach(() => {
+    clearTabStrip();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  afterEach(() => {
+    clearTabStrip();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  /**
+   * The offer's Set up as the person sees it: the draft's tab open, its
+   * composer mounted and holding the send its own stage took. Returns the
+   * composer's unmount.
+   */
+  function openSetupDraft(): () => void {
+    installSetupOriginDraft(DRAFT_ID, SETUP_ORIGIN);
+    tabCommandCoordinator.activateTab({
+      kind: "draft",
+      draftId: DRAFT_ID,
+      settings: null,
+      create: false,
+    });
+    useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { sendTaken: true, ownerId: DRAFT_ID });
+    return holdHandoffOwner(OWN_KEY, DRAFT_ID, watchLandingDraftOpen(DRAFT_ID));
+  }
+
+  function stageRemoved(): Promise<void> {
+    return new Promise((resolve) => {
+      const unsubscribe = useStagedSandboxStore.subscribe((state) => {
+        if (state.bySurface[OWN_KEY] !== undefined) return;
+        unsubscribe();
+        resolve();
+      });
+      onTestFinished(unsubscribe);
+    });
+  }
+
+  function runOwnStage(deps: StagedSandboxRunDeps): Promise<void> {
+    return runStagedSandbox(
+      OWN_KEY,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    );
+  }
+
+  it("stops the sandbox and removes the stage when the draft's tab closes during the create and the run then stops short on an awake sandbox", async () => {
+    const unmount = openSetupDraft();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          unmount();
+          tabCommandCoordinator.closeRefAfterConfirmed({
+            kind: "draft",
+            id: DRAFT_ID,
+          });
+          return created;
+        },
+        lists: [SETTINGS_FAILED],
+      },
+      true,
+    );
+    const removed = stageRemoved();
+
+    await runOwnStage(deps);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
+    ).toBeUndefined();
   });
 });

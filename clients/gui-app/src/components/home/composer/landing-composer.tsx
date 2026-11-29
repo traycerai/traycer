@@ -90,10 +90,10 @@ import {
   useWorkspaceFoldersStore,
 } from "@/stores/workspace/workspace-folders-store";
 import {
-  isOpenLandingDraft,
   landingRowIsForeign,
   useLandingDraftNamedHostId,
   useLandingDraftStore,
+  watchLandingDraftOpen,
 } from "@/stores/home/landing-draft-store";
 import {
   readStagedWorktreeIntent,
@@ -137,7 +137,6 @@ import {
   readStagedSandbox,
   useStagedSandboxStore,
   useStagedTerminalLaunch,
-  type HandoffOwnerWatch,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -791,22 +790,8 @@ export function LandingComposer(props: LandingComposerProps) {
   // composer unmounts for another draft or an evicted page: that draft's
   // composer resubmits when it is back.
   const stagedOwnerId = draftId ?? props.pendingCreateId;
-  const watchStagedOwner = useCallback<HandoffOwnerWatch>(
-    (onGone) => {
-      const open = (): boolean => {
-        const draft = useLandingDraftStore
-          .getState()
-          .drafts.find((entry) => entry.id === stagedOwnerId);
-        return draft !== undefined && isOpenLandingDraft(draft);
-      };
-      if (!open()) {
-        onGone();
-        return () => undefined;
-      }
-      return useLandingDraftStore.subscribe(() => {
-        if (!open()) onGone();
-      });
-    },
+  const watchStagedOwner = useMemo(
+    () => watchLandingDraftOpen(stagedOwnerId),
     [stagedOwnerId],
   );
   useStagedSandboxHandoff({

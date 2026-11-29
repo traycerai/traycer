@@ -26,6 +26,7 @@ import {
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
@@ -183,6 +184,31 @@ export const UNADOPTED_LANDING_DRAFT: LandingDraftAdoption = {
 
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   return !draft.closed && !landingDraftIsRetired(draft.id);
+}
+
+/**
+ * Says when the landing draft that holds a stage is gone: closed, retired, or
+ * no longer in this window (moved to another), not when its composer
+ * unmounts for another draft or an evicted page.
+ */
+export function watchLandingDraftOpen(
+  draftId: string | null,
+): HandoffOwnerWatch {
+  return (onGone) => {
+    const open = (): boolean => {
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draftId);
+      return draft !== undefined && isOpenLandingDraft(draft);
+    };
+    if (!open()) {
+      onGone();
+      return () => undefined;
+    }
+    return useLandingDraftStore.subscribe(() => {
+      if (!open()) onGone();
+    });
+  };
 }
 
 /** Local persist cap for adopted mirrors; unadopted drafts are never LRU'd. */

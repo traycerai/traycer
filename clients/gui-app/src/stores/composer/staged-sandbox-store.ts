@@ -533,6 +533,22 @@ interface HandoffOwner {
 
 const handoffOwners = new Map<string, HandoffOwner>();
 
+const handoffOwnerGoneListeners = new Set<(surfaceKey: string) => void>();
+
+/**
+ * Runs `listener` with the surface key each time a draft holding a stage is
+ * gone ({@link holdHandoffOwner}), after the store has dropped its send. The
+ * staged run listens: a stage no composer can draw is its to release.
+ */
+export function onHandoffOwnerGone(
+  listener: (surfaceKey: string) => void,
+): () => void {
+  handoffOwnerGoneListeners.add(listener);
+  return () => {
+    handoffOwnerGoneListeners.delete(listener);
+  };
+}
+
 function handoffOwnerKey(surfaceKey: string, ownerId: string | null): string {
   return `${surfaceKey}\u0000${ownerId ?? ""}`;
 }
@@ -572,14 +588,16 @@ export function holdHandoffOwner(
     owner.stopWatching?.();
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
-    if (stage === null || !stage.sendTaken || stage.ownerId !== ownerId) return;
-    if (stage.phase === "creating") {
-      useStagedSandboxStore
-        .getState()
-        .report(surfaceKey, { sendTaken: false, ownerId: null });
-    } else if (stage.phase === "handoff" && stage.failure === null) {
-      useStagedSandboxStore.getState().clear(surfaceKey);
+    if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
+      if (stage.phase === "creating") {
+        useStagedSandboxStore
+          .getState()
+          .report(surfaceKey, { sendTaken: false, ownerId: null });
+      } else if (stage.phase === "handoff" && stage.failure === null) {
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      }
     }
+    for (const listener of handoffOwnerGoneListeners) listener(surfaceKey);
   };
   return () => {
     owner.mounted -= 1;
