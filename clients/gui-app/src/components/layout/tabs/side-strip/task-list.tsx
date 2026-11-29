@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -81,6 +82,7 @@ import {
   type TaskListModel,
   type TaskListSection,
 } from "./task-list-grouping";
+import { FactoryExplainerDialog, TaskListEmptyCard } from "./task-list-empty";
 import { TaskListFoldMark } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
 import {
@@ -254,6 +256,7 @@ export function TaskList(props: {
     extraRef: null,
   });
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
+  const [explainingFactories, setExplainingFactories] = useState(false);
   const context: RowContext = {
     controller,
     handlers,
@@ -301,10 +304,18 @@ export function TaskList(props: {
                 !foldedFor(category.kind),
               );
           }}
+          onExplainFactories={() => {
+            setExplainingFactories(true);
+          }}
         />
       ))}
       <NewConversationActionsHost targets={newTargets} />
       <TaskCardDialogsHost />
+      {/* Here rather than in the card, which goes once a factory is listed. */}
+      <FactoryExplainerDialog
+        open={explainingFactories}
+        onOpenChange={setExplainingFactories}
+      />
     </div>
   );
 }
@@ -360,6 +371,7 @@ function TaskListCategoryRows(props: {
   readonly drawn: readonly DrawnSection[];
   readonly context: RowContext;
   readonly onToggleFold: () => void;
+  readonly onExplainFactories: () => void;
 }): ReactNode {
   const { category, context } = props;
   const needsYou = category.sections.some((section) =>
@@ -414,6 +426,12 @@ function TaskListCategoryRows(props: {
           <Plus className="size-3.5" aria-hidden />
         </button>
       </div>
+      {props.folded || category.count > 0 ? null : (
+        <TaskListEmptyCard
+          kind={category.kind}
+          onExplainFactories={props.onExplainFactories}
+        />
+      )}
       {props.drawn.map(({ section }) => (
         <TaskListSectionRows
           key={section.key}
