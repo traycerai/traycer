@@ -118,6 +118,7 @@ export interface PerWindowSnapshot {
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;
   readonly landingDrafts: readonly PerWindowLandingDraft[];
+  readonly wholeDraftEdits?: JsonValue;
   readonly activeLandingDraftId: string | null;
   /** Opaque renderer-owned JSON for the version-2 tab strip. */
   readonly tabStripLayout?: JsonValue | null;
@@ -130,6 +131,7 @@ export interface PerWindowStatePatch {
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, JsonValue>>;
   readonly landingDrafts?: readonly PerWindowLandingDraft[];
+  readonly wholeDraftEdits?: JsonValue;
   readonly activeLandingDraftId?: string | null;
   readonly tabStripLayout?: JsonValue | null;
   readonly activeRoute?: string | null;

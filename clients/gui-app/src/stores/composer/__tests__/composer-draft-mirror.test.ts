@@ -140,7 +140,7 @@ describe("composer draft host-mirror bookkeeping", () => {
       throw new Error("missing draft id");
     }
 
-    applyComposerHostDelete(before.draftId);
+    applyComposerHostDelete(before.draftId, false);
 
     const after = useComposerDraftStore.getState().drafts["chat-window-b"];
     expect(after?.content).toEqual(EMPTY);

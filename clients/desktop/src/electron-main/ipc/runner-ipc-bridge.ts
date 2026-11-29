@@ -1859,6 +1859,10 @@ class NullPerWindowState implements IpcPerWindowState {
           ? { ...current.canvasByTabId, ...(patch.canvasByTabId ?? {}) }
           : current.canvasByTabId,
       landingDrafts,
+      wholeDraftEdits:
+        "wholeDraftEdits" in patch
+          ? patch.wholeDraftEdits
+          : current.wholeDraftEdits,
       activeLandingDraftId,
       tabStripLayout:
         "tabStripLayout" in patch

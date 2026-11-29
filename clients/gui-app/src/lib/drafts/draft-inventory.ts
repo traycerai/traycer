@@ -178,32 +178,42 @@ function chatRows(
   const rows: DraftInventoryRow[] = [];
   for (const [chatId, draft] of Object.entries(input.composer)) {
     if (draft === undefined) continue;
-    const { draftId, targetEpicId, ownerHostId } = draft;
-    if (draftId === null || targetEpicId === null || ownerHostId === null) {
-      continue;
-    }
+    const row = chatDraftInventoryRow(
+      chatId,
+      draft,
+      input.openChatIds.has(chatId),
+    );
+    if (row === null || isEmptyLandingDraftContent(row.content)) continue;
     if (
-      !input.liveSessionHostIds.has(ownerHostId) &&
-      cloudDraftServingHostId(draftId, ownerHostId) !== POOL_HOST_ID
+      !input.liveSessionHostIds.has(row.ownerHostId) &&
+      cloudDraftServingHostId(row.id, row.ownerHostId) !== POOL_HOST_ID
     )
       continue;
-    if (isEmptyLandingDraftContent(draft.content)) continue;
-    // A textless chat draft falls back to the chat it belongs to - which is
-    // itself `Chat` when no local composer has named it yet.
-    const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;
-    rows.push({
-      kind: "chat",
-      ...commonFields(draftId, draft.content, draft.lastTouchedAt, chatTitle),
-      open: input.openChatIds.has(chatId),
-      foreign: draft.origin === "replica",
-      chatId,
-      epicId: targetEpicId,
-      ownerHostId,
-      chatTitle,
-      epicTitle: draft.epicTitle ?? EPIC_TITLE_FALLBACK,
-    });
+    rows.push(row);
   }
   return rows;
+}
+
+export function chatDraftInventoryRow(
+  chatId: string,
+  draft: DraftState,
+  open: boolean,
+): Extract<DraftInventoryRow, { kind: "chat" }> | null {
+  const { draftId, targetEpicId, ownerHostId } = draft;
+  if (draftId === null || targetEpicId === null || ownerHostId === null)
+    return null;
+  const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;
+  return {
+    kind: "chat",
+    ...commonFields(draftId, draft.content, draft.lastTouchedAt, chatTitle),
+    open,
+    foreign: draft.origin === "replica",
+    chatId,
+    epicId: targetEpicId,
+    ownerHostId,
+    chatTitle,
+    epicTitle: draft.epicTitle ?? EPIC_TITLE_FALLBACK,
+  };
 }
 
 function newChatRows(

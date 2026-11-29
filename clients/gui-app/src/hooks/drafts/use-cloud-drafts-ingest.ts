@@ -80,7 +80,12 @@ function readListedDraftHead(
   summary: CloudChatSummary,
   options: ReadCloudDraftOptions,
 ): Promise<ListedDraftHead> {
-  if (summary.ownerHostId !== POOL_HOST_ID) return readCloudDraft(options);
+  if (summary.ownerHostId !== POOL_HOST_ID) {
+    return readCloudDraft({
+      ...options,
+      expectedHeadSha256: summary.headSha256 ?? undefined,
+    });
+  }
   return readCloudWholeDraft(options).then((whole) =>
     whole === null ? { kind: "unpublished" } : { kind: "whole", whole },
   );
@@ -126,16 +131,16 @@ export function useCloudDraftsIngest(
   }, [directory.scopeId]);
   useEffect(() => {
     if (!directory.visible || client === null || hostId === null) return;
-    // The verdict is re-read by the port before every head and part request,
-    // as `use-cloud-chat-queries` does: a session demoted mid-ingest stops the
-    // next read rather than the reads already in flight.
-    const port = createHostCloudChatReadPort(client, () =>
-      authorizesCloudCapability(useAuthStore.getState().status),
-    );
-    // The reads below are detached, so a host or scope change while one is in
-    // flight would otherwise let it hand a stale record to the global draft
-    // stores. `ingestCloudDraftSummary` validates neither.
+    // Abort the old head's waiter on teardown so a newer listing cannot
+    // join the transport's identical, still-pending resolve request.
     const scope = new AbortController();
+    const port = createHostCloudChatReadPort(
+      {
+        request: (method, params) =>
+          client.requestWithSignal(method, params, scope.signal),
+      },
+      () => authorizesCloudCapability(useAuthStore.getState().status),
+    );
     // Two teardown obligations, and both exist because a head is claimed in
     // the coordinator BEFORE the work that settles it finishes:
     //   - a pending retry is waiting on a timer, and
@@ -357,7 +362,10 @@ export function useCloudDraftsIngest(
         // published, retracted or re-owned - is itself a directory change,
         // so the delivery that carries it is the right time to ask.
         if (outcome.kind !== "ok" && outcome.kind !== "whole") {
-          if (outcome.kind === "ambiguous-identity") {
+          if (
+            outcome.kind === "ambiguous-identity" ||
+            outcome.kind === "moved"
+          ) {
             releaseCloudDraftHeadRead(summary);
           } else {
             settleCloudDraftHeadWithoutApply(summary);

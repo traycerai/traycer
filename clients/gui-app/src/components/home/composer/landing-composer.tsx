@@ -175,7 +175,6 @@ import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
-import { canSaveLandingDraftThroughPool } from "@/lib/drafts/draft-mirror-coordinator";
 import { useDraftAuthorityControl } from "@/hooks/drafts/use-draft-authority";
 
 interface LandingComposerProps {
@@ -392,11 +391,7 @@ function ComputerLandingComposer(
     const row = useLandingDraftStore
       .getState()
       .drafts.find((entry) => entry.id === draftId);
-    return (
-      row !== undefined &&
-      landingRowIsForeign(row) &&
-      !canSaveLandingDraftThroughPool(row)
-    );
+    return row !== undefined && landingRowIsForeign(row);
   }, [draftId]);
   const forkDraft = useCallback((): void => {
     if (draftId !== null) forkLandingDraftInPlace(draftId);
@@ -1014,6 +1009,12 @@ function ComputerLandingComposer(
     (content: JsonContent, selection: { from: number; to: number }) => {
       if (runtime !== null) {
         runtime.setSnapshot(content, selection);
+        // Whole drafts keep their unacknowledged edit in the window snapshot.
+        // Commit the editor's last keystroke before quit or a tombstone.
+        const row = useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === draftId);
+        if (row?.wholeDraftAnnotations !== undefined) runtime.flush();
         // After the write, in the same handler: a fork flushes the runtime
         // first, so the copy carries this keystroke, and the old row (never
         // written through - it is foreign) is retired locally underneath.
@@ -1031,7 +1032,7 @@ function ComputerLandingComposer(
         .getState()
         .setDraftContent(ensureBoundDraftId(), content, selection);
     },
-    [authority, ensureBoundDraftId, runtime, unboundRuntime],
+    [authority, draftId, ensureBoundDraftId, runtime, unboundRuntime],
   );
 
   const handleSelectionChange = useCallback(

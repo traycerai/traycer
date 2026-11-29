@@ -1034,7 +1034,7 @@ function touchLocalComposerDraft(
           content: patch.content,
           selection: patch.selection,
           draftId,
-          lastTouchedAt: Date.now(),
+          lastTouchedAt: Math.max(Date.now(), current.lastTouchedAt + 1),
           generation: current.generation + 1,
           revision: patch.bumpRevision
             ? current.revision + 1
@@ -1204,6 +1204,12 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   }
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, chatId);
+    const hostRevision =
+      document.revision === 0 &&
+      current.draftId === document.draftId &&
+      current.ownerHostId === document.ownerHostId
+        ? current.hostRevision
+        : document.revision;
     if (current.generation > current.syncedGeneration) {
       return {
         drafts: {
@@ -1211,7 +1217,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
           [chatId]: {
             ...current,
             draftId: document.draftId,
-            hostRevision: document.revision,
+            hostRevision,
             targetEpicId: document.target.epicId ?? current.targetEpicId,
             ownerHostId: document.ownerHostId,
             origin: document.origin,
@@ -1228,7 +1234,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
           content: document.portable.content,
           selection: document.portable.selection,
           draftId: document.draftId,
-          hostRevision: document.revision,
+          hostRevision,
           targetEpicId: document.target.epicId ?? current.targetEpicId,
           lastTouchedAt: document.lastTouchedAt,
           resetEpoch: current.resetEpoch + 1,
@@ -1245,23 +1251,35 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   return true;
 }
 
-export function applyComposerHostDelete(draftId: string): void {
+export function applyComposerHostDelete(
+  draftId: string,
+  detach: boolean,
+): void {
   const chatId = findComposerChatIdByDraftId(draftId);
   if (chatId === null || composerReturnStillPending(chatId)) return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, chatId);
+    const keepEdit = detach && current.generation > current.syncedGeneration;
     return {
       drafts: {
         ...state.drafts,
         [chatId]: {
           ...current,
-          content: EMPTY_COMPOSER_CONTENT,
-          selection: EMPTY_COMPOSER_SELECTION,
+          content: keepEdit ? current.content : EMPTY_COMPOSER_CONTENT,
+          selection: keepEdit ? current.selection : EMPTY_COMPOSER_SELECTION,
           resetEpoch: current.resetEpoch + 1,
           revision: current.revision + 1,
           generation: current.generation,
           syncedGeneration: current.generation,
           hostRevision: 0,
+          ...(detach
+            ? {
+                draftId: null,
+                ownerHostId: null,
+                publication: null,
+                origin: null,
+              }
+            : {}),
         },
       },
     };

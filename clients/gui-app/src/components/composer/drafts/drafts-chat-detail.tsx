@@ -9,10 +9,15 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { canEditOrdinaryDraftThroughPool } from "@/lib/drafts/draft-capability";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import {
+  draftsDialogUsesPool,
   isPoolDraftEditRefused,
   subscribeDraftMirrorSessions,
 } from "@/lib/drafts/draft-mirror-coordinator";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useComposerDraftStore,
+  type DraftState,
+} from "@/stores/composer/composer-draft-store";
 
 type ChatDraftRow = Extract<DraftInventoryRow, { kind: "chat" }>;
 
@@ -20,35 +25,32 @@ const ignore = (): void => undefined;
 
 export function DraftsChatDetail({
   row,
+  draft,
+  account,
   sourceChip,
   onBack,
   onCopy,
 }: {
   readonly row: ChatDraftRow;
+  readonly draft: DraftState;
+  readonly account: string | null;
   readonly sourceChip: string | null;
   readonly onBack: () => void;
-  readonly onCopy: (row: ChatDraftRow) => void;
+  readonly onCopy: () => void;
 }) {
   const [pickerStore] = useState(createComposerPickerStore);
   const owner = useHostDirectoryEntry(row.ownerHostId);
-  const draft = useComposerDraftStore((state) => {
-    const current = state.drafts[row.chatId];
-    return current?.draftId === row.id &&
-      current.ownerHostId === row.ownerHostId
-      ? current
-      : undefined;
-  });
-  const readRefusal = () => isPoolDraftEditRefused(row.id, row.ownerHostId);
-  const refused = useSyncExternalStore(
+  const mayEdit = () =>
+    account !== null &&
+    (!draftsDialogUsesPool(row.id, row.ownerHostId) ||
+      (canEditOrdinaryDraftThroughPool(owner?.version ?? null) &&
+        !isPoolDraftEditRefused(row.id, row.ownerHostId)));
+  const editable = useSyncExternalStore(
     subscribeDraftMirrorSessions,
-    readRefusal,
-    readRefusal,
+    mayEdit,
+    mayEdit,
   );
-  const editable =
-    draft !== undefined &&
-    canEditOrdinaryDraftThroughPool(owner?.version ?? null) &&
-    !refused;
-  const content = draft?.content ?? row.content;
+  const content = draft.content;
 
   return (
     <>
@@ -65,10 +67,10 @@ export function DraftsChatDetail({
       </DialogHeader>
       <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border p-3">
         <ComposerPromptEditor
-          key={draft?.resetEpoch}
+          key={draft.resetEpoch}
           ariaLabel="Draft"
           initialContent={content}
-          initialSelection={draft?.selection ?? null}
+          initialSelection={draft.selection}
           pickerStore={pickerStore}
           placeholder=""
           editorClassName="min-h-[min(35dvh,15rem)] max-h-none"
@@ -79,6 +81,12 @@ export function DraftsChatDetail({
           hasPastedImageBytes={null}
           ingestPastedComposerImages={null}
           onDocumentChange={(next, selection) => {
+            const auth = useAuthStore.getState();
+            if (
+              !admitsLocalPlane(auth.status) ||
+              auth.contextMetadata?.userId !== account
+            )
+              return;
             const state = useComposerDraftStore.getState();
             const current = state.drafts[row.chatId];
             if (
@@ -102,11 +110,7 @@ export function DraftsChatDetail({
         />
       </div>
       <div className="flex justify-end">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => onCopy({ ...row, content })}
-        >
+        <Button type="button" variant="outline" onClick={onCopy}>
           <Copy aria-hidden />
           Copy
         </Button>

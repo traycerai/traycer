@@ -86,6 +86,7 @@ const SCALAR_PATCH_KEYS = [
   "epicTabs",
   "activeTabId",
   "landingDrafts",
+  "wholeDraftEdits",
   "activeLandingDraftId",
 ] as const satisfies ReadonlyArray<keyof DesktopPerWindowStatePatch>;
 

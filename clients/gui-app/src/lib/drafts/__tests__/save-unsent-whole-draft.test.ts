@@ -6,10 +6,19 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { installAcknowledgedWholeDraft } from "../save-unsent-whole-draft";
 import {
+  pendingWholeDraftAcceptances,
+  recordWholeDraftAcceptance,
+  settleWholeDraftAcceptance,
+  submittedWholeDraftWitness,
+} from "../landing-draft-retirement";
+import {
   deleteWholeLandingDraft,
   flushWholeLandingDrafts,
 } from "../whole-landing-draft-mirror";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextType } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -337,6 +346,24 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
     ],
   };
   useLandingDraftStore.getState().setDraftContent(draftId, edited, null);
+  boundary.request.mockRejectedValueOnce(new Error("pool disconnected"));
+  expect(await flushWholeLandingDrafts(scopeId, null)).toEqual([draftId]);
+  const beforeRestart = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  if (beforeRestart === undefined)
+    throw new Error("dirty whole draft is missing");
+  const snapshot = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+  if (snapshot === null) throw new Error("dirty whole draft was not persisted");
+  useLandingDraftStore.setState({ drafts: [] });
+  localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, snapshot);
+  await useLandingDraftStore.persist.rehydrate();
+  const restored = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  expect(restored?.content).toEqual(edited);
+  expect(restored?.lastTouchedAt).toBe(beforeRestart.lastTouchedAt);
+
   boundary.request.mockImplementation((method, params) => {
     if (method === "epic.resolveCloudChatHead") {
       expect(params).toEqual({
@@ -358,6 +385,7 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
     kind: "save",
     draftId,
     head: {
+      lastTouchedAt: beforeRestart.lastTouchedAt,
       hostLocal: { hostId: POOL_HOST_ID, workspace: null },
       portable: {
         content: edited,
@@ -367,6 +395,11 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
     },
   });
   expect(boundary.putDraftBlobs.mock.calls.at(-1)?.[2]).toEqual([]);
+  expect(
+    JSON.parse(localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "{}"),
+  ).toMatchObject({
+    state: { wholeDraftEdits: [] },
+  });
   boundary.request.mockResolvedValueOnce({ kind: "deleted", draftId });
   expect(await deleteWholeLandingDraft(draftId)).toBe(true);
   expect(boundary.request).toHaveBeenLastCalledWith("drafts.mutateWhole", {
@@ -374,4 +407,54 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
     draftId,
   });
   expect(useLandingDraftStore.getState().drafts).toEqual([]);
+});
+
+it("keeps the edited text local when an acknowledged deletion proves the whole id is dead", async () => {
+  const draftId = "8d9d3f2e-e6e3-41c7-be38-643415080a73";
+  const userId = "pool-draft-owner";
+  useAuthStore.setState({ contextMetadata: { userId, username: userId } });
+  const base = await prepareUnsentWholeDraft(
+    MESSAGE_SEND,
+    NO_DRAFT_IMAGE_BYTE_TARGET,
+    1_000,
+    { stillCurrent: always, rootInlineImages: always },
+  );
+  if (base === null) throw new Error("whole draft was not prepared");
+  expect(
+    installAcknowledgedWholeDraft(draftId, base, "dd".repeat(32), null),
+  ).toBe(true);
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  if (row === undefined) throw new Error("whole projection was not installed");
+  expect(
+    recordWholeDraftAcceptance({
+      draftId,
+      userId,
+      actionId: "sent-by-another-window",
+      witness: submittedWholeDraftWitness(row),
+      localHeadDiffers: false,
+    }),
+  ).toBe(true);
+  const receipt = pendingWholeDraftAcceptances(userId, draftId)[0];
+  settleWholeDraftAcceptance(receipt, "deleted");
+  const edited: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "new local text" }],
+      },
+    ],
+  };
+  useLandingDraftStore.getState().setDraftContent(draftId, edited, null);
+
+  expect(
+    await flushWholeLandingDrafts("scp_TESTDRAFTSSCOPEID000001", null),
+  ).toEqual([]);
+  expect(boundary.request).not.toHaveBeenCalled();
+  expect(
+    useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId),
+  ).toMatchObject({ content: edited, wholeDraftDeleted: true });
+  useLandingDraftStore.getState().dropLocalMirror(draftId);
 });

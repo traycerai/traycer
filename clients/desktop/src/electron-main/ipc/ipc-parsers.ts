@@ -377,6 +377,11 @@ export function parsePerWindowStatePatch(value: unknown): PerWindowStatePatch {
       landingDrafts: parseLandingDrafts(obj.landingDrafts),
     });
   }
+  if ("wholeDraftEdits" in obj) {
+    Object.assign(patch, {
+      wholeDraftEdits: parseJsonValue(obj.wholeDraftEdits),
+    });
+  }
   if ("activeLandingDraftId" in obj) {
     Object.assign(patch, {
       activeLandingDraftId:

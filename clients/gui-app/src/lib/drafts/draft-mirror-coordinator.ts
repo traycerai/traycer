@@ -12,7 +12,14 @@ import {
 } from "@/lib/composer/pending-ingest-image-roots";
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import {
+  collectImageAtoms,
+  containsPendingInlineImageNode,
+} from "@/lib/composer/image-atoms";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import {
   registerExtraImageRootSource,
   registerExtraImageSizeSource,
@@ -41,10 +48,7 @@ import {
   recoverCloudDraftImages,
   resetCloudDraftImageRecoveryForTests,
 } from "./cloud-draft-image-recovery";
-import {
-  canEditOrdinaryDraftThroughPool,
-  isDraftsCapabilityMissing,
-} from "./draft-capability";
+import { isDraftsCapabilityMissing } from "./draft-capability";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { flushWholeLandingDrafts } from "./whole-landing-draft-mirror";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -66,7 +70,6 @@ import {
   rememberLandingBlobsOnHost,
   reopenLandingDraftView,
   useLandingDraftStore,
-  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
   applyComposerHostDelete,
@@ -129,6 +132,8 @@ import {
   DraftMirrorSession,
   type DraftDeleteOutcome,
   type DraftDirtyWrite,
+  type DraftSendChain,
+  type RoutedComposerSave,
   type DraftMirrorSink,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
@@ -156,6 +161,7 @@ type SessionEntry = {
 
 const sessions = new Map<string, SessionEntry>();
 const sessionClients = new Map<string, HostRequester<HostRpcRegistry>>();
+const composerSends: DraftSendChain = new Map();
 const knownLandingDraftIds = new Set<string>();
 const cloudScopeIdByHost = new Map<string, string | null>();
 const cloudScopeListeners = new Set<() => void>();
@@ -307,6 +313,9 @@ type CloudDraftHeadRecord = {
   readonly mirrorId: string | null;
   readonly servingHostId?: string;
   readonly skippedChat?: boolean;
+  readonly dialogEditing?: boolean;
+  readonly appliedPublication?: number | null;
+  readonly deleted?: boolean;
   readonly refusedAtOwnerVersion?: string | null;
   /**
    * The image hashes the installed document names. A mount on another host
@@ -326,6 +335,7 @@ type CloudDraftHeadSettlement = {
   readonly mirrorId: string | null;
   readonly servingHostId?: string;
   readonly skippedChat?: boolean;
+  readonly appliedChatHead?: boolean;
   readonly imageHashes: readonly string[];
 };
 const SETTLED_WITHOUT_MIRROR: CloudDraftHeadSettlement = {
@@ -405,6 +415,66 @@ export function isPoolDraftEditRefused(
   return (
     record !== undefined &&
     record.refusedAtOwnerVersion === draftOwnerVersion(ownerHostId)
+  );
+}
+
+function rememberAcknowledgedComposerHead(document: DraftDocument): void {
+  if (document.kind !== "chat-composer") return;
+  const served = findServedCloudDraft(document.draftId, document.ownerHostId);
+  if (served === null || served.record.deleted === true) return;
+  const applied = laterPublication(
+    served.record.appliedPublication ?? null,
+    document.publication.lastPublishedAt,
+  );
+  if (publishedLaterThan(served.record.publishedAt, applied)) {
+    cloudDraftHeads.set(served.key, {
+      ...served.record,
+      appliedPublication: applied,
+    });
+    return;
+  }
+  cloudDraftHeads.set(served.key, {
+    ...served.record,
+    headSha256: null,
+    publishedAt: applied,
+    appliedPublication: applied,
+    state: "settled",
+    mirrorId: document.draftId,
+    servingHostId: served.record.servingHostId,
+  });
+  reserveCloudDraftIngestFence(document.draftId);
+}
+
+function preserveAppliedDraftHead(
+  key: string,
+  record: CloudDraftHeadRecord,
+): void {
+  if (
+    record.appliedPublication === undefined &&
+    record.dialogEditing !== true &&
+    record.deleted !== true
+  ) {
+    cloudDraftHeads.delete(key);
+    return;
+  }
+  cloudDraftHeads.set(key, {
+    ...record,
+    state: "settled",
+    headSha256: null,
+    publishedAt: record.appliedPublication ?? null,
+  });
+}
+
+function cloudChatHeadCanApply(input: CloudDraftSummaryInput): boolean {
+  const record = cloudDraftHeads.get(cloudDraftIdentityKey(input.summary));
+  if (record?.deleted === true || composerDraftIsDirty(input.document.draftId))
+    return false;
+  const publishedAt = input.summary.publishedAt;
+  const latest = record?.appliedPublication;
+  return (
+    latest === null ||
+    latest === undefined ||
+    (publishedAt !== null && publishedAt > latest)
   );
 }
 
@@ -655,7 +725,7 @@ const sink: DraftMirrorSink = {
   },
   async applyUpsert(document, servingHostId) {
     if (servingHostId === POOL_HOST_ID && document.kind === "chat-composer") {
-      applyComposerHostDocument(document);
+      applyOrderedComposerDocument({ ...document, revision: 0 });
       return;
     }
     // The sink contract is `void`: a stream frame has nobody to report an
@@ -663,6 +733,14 @@ const sink: DraftMirrorSink = {
     // needs from `held`. The boolean exists for the CLOUD ingest caller, which
     // writes bytes on the strength of the apply.
     await applyHostDocument(document, null);
+  },
+  retainComposerEditAfterDelete(draftId) {
+    const chatId = findComposerChatIdByDraftId(draftId);
+    const draft =
+      chatId === null
+        ? undefined
+        : useComposerDraftStore.getState().drafts[chatId];
+    return draft !== undefined && isDialogComposerDraft(draft);
   },
   applyDelete(draftId) {
     rememberInheritableLandingTab(draftId);
@@ -672,7 +750,17 @@ const sink: DraftMirrorSink = {
     completeLandingDraftDelete(draftId);
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
     applyLandingHostDelete(draftId);
-    applyComposerHostDelete(draftId);
+    const chatId = findComposerChatIdByDraftId(draftId);
+    const draft =
+      chatId === null
+        ? undefined
+        : useComposerDraftStore.getState().drafts[chatId];
+    const managed =
+      draft !== undefined &&
+      draft.ownerHostId !== null &&
+      findServedCloudDraft(draftId, draft.ownerHostId) !== null;
+    if (managed) rememberPoolDraftTombstone(draftId, draft.ownerHostId);
+    applyComposerHostDelete(draftId, managed);
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
@@ -705,42 +793,9 @@ const sink: DraftMirrorSink = {
     interviewDraftRememberSynced(draftId, hostRevision, collectedGeneration);
     newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
   },
-  refuseUnsupportedEdit(hostId, draftId) {
-    if (hostId !== POOL_HOST_ID) return false;
-    const chatId = findComposerChatIdByDraftId(draftId);
-    const ownerHostId =
-      chatId === null
-        ? useLandingDraftStore
-            .getState()
-            .drafts.find((draft) => draft.id === draftId)?.ownerHostId
-        : useComposerDraftStore.getState().drafts[chatId]?.ownerHostId;
-    if (!ownerHostId) return false;
-    const served = findServedCloudDraft(draftId, ownerHostId);
-    if (served === null) return false;
-    cloudDraftHeads.set(served.key, {
-      ...served.record,
-      refusedAtOwnerVersion: draftOwnerVersion(ownerHostId),
-    });
-    notifySessionListeners();
-    return true;
-  },
+  resolveComposerSave: resolveDialogComposerSave,
+  acknowledgeComposerSave: rememberAcknowledgedComposerHead,
   async prepareWrite(hostId, write) {
-    if (hostId === POOL_HOST_ID && write.kind === "chat-composer") {
-      const chatId = write.target.chatId;
-      const ownerHostId =
-        chatId === null
-          ? null
-          : useComposerDraftStore.getState().drafts[chatId]?.ownerHostId;
-      if (ownerHostId && isPoolDraftEditRefused(write.draftId, ownerHostId))
-        return null;
-    }
-    if (hostId === POOL_HOST_ID && write.kind === "landing") {
-      const row = useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === write.draftId);
-      if (row === undefined || !canSaveLandingDraftThroughPool(row))
-        return null;
-    }
     const client = sessionClients.get(hostId);
     if (client === undefined) return write;
     const confirmed = await putDraftBlobsForWrite(
@@ -1066,17 +1121,58 @@ async function applyHostDocument(
     return true;
   }
   if (document.kind === "chat-composer") {
-    return applyComposerHostDocument(document);
+    return applyOrderedComposerDocument(document);
   }
   return applyNewChatHostDocument(document);
 }
 
+function applyOrderedComposerDocument(document: DraftDocument): boolean {
+  if (document.kind !== "chat-composer") return false;
+  const record = findServedCloudDraft(
+    document.draftId,
+    document.ownerHostId,
+  )?.record;
+  if (record === undefined) return applyComposerHostDocument(document);
+  const chatId = document.target.chatId;
+  const current =
+    chatId === null
+      ? undefined
+      : useComposerDraftStore.getState().drafts[chatId];
+  if (record.deleted === true) return false;
+  if (
+    current?.draftId === document.draftId &&
+    (current.generation > current.syncedGeneration ||
+      composerDocumentIsOlder(
+        document,
+        record.appliedPublication ?? null,
+        current.lastTouchedAt,
+      ))
+  )
+    return false;
+  const applied = applyComposerHostDocument(document);
+  if (applied) rememberAcknowledgedComposerHead(document);
+  return applied;
+}
+
+function composerDocumentIsOlder(
+  document: DraftDocument,
+  installedPublication: number | null,
+  installedEdit: number,
+): boolean {
+  const publication = document.publication;
+  if (
+    publication.status === "current" &&
+    publication.lastPublishedAt !== null &&
+    installedPublication !== null &&
+    publication.lastPublishedAt !== installedPublication
+  )
+    return publication.lastPublishedAt < installedPublication;
+  return document.lastTouchedAt < installedEdit;
+}
+
 function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   const out: DraftDirtyWrite[] = [];
-  for (const { draft } of collectLandingDirtyWrites(
-    hostId,
-    hostId === POOL_HOST_ID ? canSaveLandingDraftThroughPool : undefined,
-  )) {
+  for (const { draft } of collectLandingDirtyWrites(hostId)) {
     out.push({
       generation: draft.generation,
       write: composerDraftWrite({
@@ -1096,38 +1192,11 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     });
   }
   for (const { chatId, draft } of collectComposerDirtyWrites(
-    hostId === POOL_HOST_ID ? isPoolComposerDraft : undefined,
+    isDialogComposerDraft,
   )) {
-    if (
-      draft.draftId === null ||
-      composerDraftWriteHost(chatId, draft) !== hostId
-    )
-      continue;
-    if (draft.targetEpicId === null) {
-      warnUnboundComposerTarget(chatId, draft.draftId);
-      continue;
-    }
-    out.push({
-      generation: draft.generation,
-      write: composerDraftWrite({
-        draftId: draft.draftId,
-        kind: "chat-composer",
-        target: requiredChatTarget({
-          epicId: draft.targetEpicId,
-          chatId,
-          blockId: null,
-        }),
-        revision: draft.hostRevision,
-        lastTouchedAt: draft.lastTouchedAt,
-        content: draft.content,
-        selection: draft.selection,
-        runSettings: null,
-        composerMode: "chat",
-        workspace: null,
-        closed: false,
-        supersedes: draft.supersedes,
-      }),
-    });
+    if (composerDraftWriteHost(chatId, draft) !== hostId) continue;
+    const entry = collectComposerWrite(chatId, draft);
+    if (entry !== null) out.push(entry);
   }
   for (const { chatId, blockId, draft } of collectInterviewDirtyWrites()) {
     if (
@@ -1216,36 +1285,159 @@ function warnUnboundInterviewTarget(
   );
 }
 
-function isPoolComposerDraft(draft: DraftState): boolean {
+function collectComposerWrite(
+  chatId: string,
+  draft: DraftState,
+): DraftDirtyWrite | null {
+  if (draft.draftId === null || draft.generation <= draft.syncedGeneration)
+    return null;
+  if (draft.targetEpicId === null) {
+    warnUnboundComposerTarget(chatId, draft.draftId);
+    return null;
+  }
+  return {
+    generation: draft.generation,
+    write: composerDraftWrite({
+      draftId: draft.draftId,
+      kind: "chat-composer",
+      target: requiredChatTarget({
+        epicId: draft.targetEpicId,
+        chatId,
+        blockId: null,
+      }),
+      revision: draft.hostRevision,
+      lastTouchedAt: draft.lastTouchedAt,
+      content: draft.content,
+      selection: draft.selection,
+      runSettings: null,
+      composerMode: "chat",
+      workspace: null,
+      closed: false,
+      supersedes: draft.supersedes,
+    }),
+  };
+}
+
+function isDialogComposerDraft(draft: DraftState): boolean {
   return (
     draft.draftId !== null &&
-    draft.ownerHostId !== null &&
-    cloudDraftServingHostId(draft.draftId, draft.ownerHostId) ===
-      POOL_HOST_ID &&
-    !isPoolDraftEditRefused(draft.draftId, draft.ownerHostId)
+    findServedCloudDraft(draft.draftId, draft.ownerHostId)?.record
+      .dialogEditing === true
   );
 }
 
-export function canSaveLandingDraftThroughPool(
-  draft: LandingDraftTab,
+export function beginDraftsDialogEditing(
+  draftId: string,
+  ownerHostId: string,
+): void {
+  const served = findServedCloudDraft(draftId, ownerHostId);
+  if (served === null || served.record.deleted === true) return;
+  cloudDraftHeads.set(served.key, { ...served.record, dialogEditing: true });
+}
+
+function draftDialogWriteHost(draftId: string, ownerHostId: string): string {
+  const owner = getHostBindingSnapshot()?.directory.findById(ownerHostId);
+  return owner?.transportDialability === "dialable" &&
+    sessions.get(ownerHostId)?.session.hasListedOwnDraft(draftId) === true
+    ? ownerHostId
+    : POOL_HOST_ID;
+}
+
+export function draftsDialogUsesPool(
+  draftId: string,
+  ownerHostId: string,
 ): boolean {
-  const { id, ownerHostId } = draft;
-  return (
-    ownerHostId !== null &&
-    draft.origin === "replica" &&
-    cloudDraftServingHostId(id, ownerHostId) === POOL_HOST_ID &&
-    canEditOrdinaryDraftThroughPool(draftOwnerVersion(ownerHostId)) &&
-    !isPoolDraftEditRefused(id, ownerHostId)
-  );
+  return draftDialogWriteHost(draftId, ownerHostId) === POOL_HOST_ID;
 }
 
 function composerDraftWriteHost(
   chatId: string,
   draft: DraftState,
 ): string | null {
-  if (draft.origin === "replica" && isPoolComposerDraft(draft))
-    return POOL_HOST_ID;
+  if (
+    draft.draftId !== null &&
+    draft.ownerHostId !== null &&
+    isDialogComposerDraft(draft)
+  ) {
+    return draftDialogWriteHost(draft.draftId, draft.ownerHostId);
+  }
   return composerHostByChatId.get(chatId) ?? null;
+}
+
+function resolveDialogComposerSave(
+  draftId: string,
+): RoutedComposerSave | null | undefined {
+  const chatId = findComposerChatIdByDraftId(draftId);
+  if (chatId === null) return null;
+  const draft = useComposerDraftStore.getState().drafts[chatId];
+  if (
+    draft === undefined ||
+    draft.ownerHostId === null ||
+    !isDialogComposerDraft(draft)
+  )
+    return undefined;
+  const { ownerHostId } = draft;
+  const route = draftDialogWriteHost(draftId, ownerHostId);
+  const session = sessions.get(route)?.session;
+  const account = currentDraftBlobOwnerId();
+  if (
+    account === null ||
+    !authorizesCloudCapability(useAuthStore.getState().status)
+  )
+    return null;
+  const served = findServedCloudDraft(draftId, ownerHostId);
+  const entry = containsPendingInlineImageNode(draft.content)
+    ? null
+    : collectComposerWrite(chatId, draft);
+  if (
+    session === undefined ||
+    served === null ||
+    entry === null ||
+    served.record.deleted === true ||
+    (route === POOL_HOST_ID && isPoolDraftEditRefused(draftId, ownerHostId))
+  )
+    return null;
+  const scope = cloudScopeIdByHost.get(route);
+  const canAcknowledge = () => {
+    const current = useComposerDraftStore.getState().drafts[chatId];
+    return (
+      authorizesCloudCapability(useAuthStore.getState().status) &&
+      currentDraftBlobOwnerId() === account &&
+      current?.draftId === draftId &&
+      current.ownerHostId === ownerHostId &&
+      cloudScopeIdByHost.get(route) === scope &&
+      findServedCloudDraft(draftId, ownerHostId)?.record.deleted !== true
+    );
+  };
+  const isCurrent = () =>
+    canAcknowledge() &&
+    sessions.get(route)?.session === session &&
+    draftDialogWriteHost(draftId, ownerHostId) === route;
+  return {
+    session,
+    entry,
+    isCurrent,
+    canAcknowledge,
+    stampRefusal: () => {
+      const version = draftOwnerVersion(ownerHostId);
+      return () => {
+        const current = cloudDraftHeads.get(served.key);
+        if (
+          route !== POOL_HOST_ID ||
+          current === undefined ||
+          !isCurrent() ||
+          draftOwnerVersion(ownerHostId) !== version
+        )
+          return false;
+        cloudDraftHeads.set(served.key, {
+          ...current,
+          refusedAtOwnerVersion: version,
+        });
+        notifySessionListeners();
+        return true;
+      };
+    },
+  };
 }
 
 function hostIdForDraft(draftId: string): string | null {
@@ -1257,11 +1449,7 @@ function hostIdForDraft(draftId: string): string | null {
     .getState()
     .drafts.find((draft) => draft.id === draftId);
   if (landing !== undefined) {
-    if (
-      landing.wholeDraftAnnotations !== undefined ||
-      canSaveLandingDraftThroughPool(landing)
-    )
-      return POOL_HOST_ID;
+    if (landing.wholeDraftAnnotations !== undefined) return POOL_HOST_ID;
     return landing.adoption.state === "adopted"
       ? landing.adoption.hostId
       : null;
@@ -1306,12 +1494,7 @@ function routeLocalEdit(draftId: string): void {
     sessions.get(POOL_HOST_ID)?.session.noteDirty(draftId);
     return;
   }
-  if (
-    landing !== undefined &&
-    landingRowIsForeign(landing) &&
-    !canSaveLandingDraftThroughPool(landing)
-  )
-    return;
+  if (landing !== undefined && landingRowIsForeign(landing)) return;
   if (landing !== undefined && landing.adoption.state === "unadopted") {
     if (landingAdoptionHostId === null) return;
     sessions.get(landingAdoptionHostId)?.session.noteDirty(draftId);
@@ -1484,6 +1667,7 @@ export function acquireDraftMirrorSession(
     sink,
     timing: args.timing,
     now: undefined,
+    composerSends,
   });
   sessions.set(args.hostId, { session, refCount: 1 });
   sessionClients.set(args.hostId, args.client);
@@ -1527,6 +1711,15 @@ export function releaseDraftMirrorSession(hostId: string): void {
   sessions.delete(hostId);
   sessionClients.delete(hostId);
   cloudScopeIdByHost.delete(hostId);
+  for (const draft of Object.values(useComposerDraftStore.getState().drafts)) {
+    if (
+      draft?.draftId &&
+      draft.ownerHostId === hostId &&
+      draft.generation > draft.syncedGeneration &&
+      isDialogComposerDraft(draft)
+    )
+      sessions.get(POOL_HOST_ID)?.session.noteDirty(draft.draftId);
+  }
   notifyCloudScopeListeners();
   notifySessionListeners();
 }
@@ -1595,6 +1788,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
     entry.session.close();
   }
   sessions.clear();
+  composerSends.clear();
   sessionClients.clear();
   knownLandingDraftIds.clear();
   cloudScopeIdByHost.clear();
@@ -1731,7 +1925,11 @@ export async function ingestCloudWholeDraftSummary(input: {
     releaseCloudDraftHeadRead(summary);
     return;
   }
-  if (!cloudDraftHeadClaimStands(summary)) return;
+  if (
+    !cloudDraftHeadClaimStands(summary) ||
+    cloudDraftHeads.get(cloudDraftIdentityKey(summary))?.deleted === true
+  )
+    return;
   const draftId = summary.identity.chatId;
   if (!installAcknowledgedWholeDraft(draftId, head, sha256, settings)) {
     settleCloudDraftHeadWithoutApply(summary);
@@ -1763,7 +1961,7 @@ function ingestCloudHostBoundDraft(input: CloudDraftSummaryInput): void {
   if (
     !chat ||
     input.hostId !== POOL_HOST_ID ||
-    !poolCanProjectChat(input.summary.ownerHostId)
+    !draftsDialogUsesPool(input.document.draftId, input.summary.ownerHostId)
   ) {
     settleCloudDraftHead(input.summary, {
       ...SETTLED_WITHOUT_MIRROR,
@@ -1776,11 +1974,18 @@ function ingestCloudHostBoundDraft(input: CloudDraftSummaryInput): void {
     return;
   }
   if (!cloudDraftHeadClaimStands(input.summary)) return;
+  if (!cloudChatHeadCanApply(input)) {
+    releaseCloudDraftHeadRead(input.summary);
+    return;
+  }
   if (!applyComposerHostDocument(input.document)) {
     releaseCloudDraftHeadRead(input.summary);
     return;
   }
-  settleCloudDraftHead(input.summary, installedHeadSettlement(input));
+  settleCloudDraftHead(input.summary, {
+    ...installedHeadSettlement(input),
+    appliedChatHead: true,
+  });
   recoverIngestedCloudDraftImages(input);
   noteCloudDraftHeadHost(input.summary, input.hostId);
 }
@@ -2157,25 +2362,25 @@ export function cloudDraftHeadSettledForPool(
   if (
     record?.skippedChat === true &&
     record.headSha256 === summary.headSha256 &&
-    poolCanProjectChat(summary.ownerHostId)
+    draftsDialogUsesPool(summary.identity.chatId, summary.ownerHostId)
   ) {
     return false;
   }
   return cloudDraftHeadSettled(summary);
 }
 
-function poolCanProjectChat(ownerHostId: string): boolean {
-  return (
-    !hasDraftMirrorSession(ownerHostId) ||
-    getHostBindingSnapshot()?.directory.findById(ownerHostId)
-      ?.transportDialability !== "dialable"
-  );
-}
-
 export function cloudDraftHeadSettled(summary: CloudChatSummary): boolean {
   const key = cloudDraftIdentityKey(summary);
   const record = cloudDraftHeads.get(key);
   if (record === undefined) return false;
+  if (record.deleted === true) return true;
+  if (
+    record.appliedPublication !== null &&
+    record.appliedPublication !== undefined &&
+    (summary.publishedAt === null ||
+      summary.publishedAt <= record.appliedPublication)
+  )
+    return true;
   if (record.headSha256 !== summary.headSha256) {
     // A listing older than the record is a stale cache, not a new head:
     // nothing to read, and the record stands.
@@ -2325,10 +2530,13 @@ export function beginCloudDraftHeadRead(summary: CloudChatSummary): void {
         ? laterPublication(current.publishedAt, summary.publishedAt)
         : summary.publishedAt,
     state: "reading",
-    mirrorId: null,
+    mirrorId: current?.mirrorId ?? null,
     servingHostId: current?.servingHostId,
+    dialogEditing: current?.dialogEditing,
+    appliedPublication: current?.appliedPublication,
+    deleted: current?.deleted,
     refusedAtOwnerVersion: current?.refusedAtOwnerVersion,
-    imageHashes: [],
+    imageHashes: current?.imageHashes ?? [],
   });
 }
 
@@ -2382,7 +2590,7 @@ export function abandonCloudDraftHeadRead(
   ) {
     return;
   }
-  cloudDraftHeads.delete(key);
+  preserveAppliedDraftHead(key, record);
   notifyCloudDraftHeadAbandoned(summary, cause);
 }
 
@@ -2524,7 +2732,7 @@ export function releaseCloudDraftHeadRead(summary: CloudChatSummary): void {
     record.state === "reading" &&
     record.headSha256 === summary.headSha256
   ) {
-    cloudDraftHeads.delete(key);
+    preserveAppliedDraftHead(key, record);
   }
 }
 
@@ -2557,6 +2765,7 @@ export function settleCloudDraftHeadWithoutApply(
     recordIsLaterThanListing(current, summary)
   ) {
     cloudDraftHeads.set(key, {
+      ...current,
       headSha256: summary.headSha256,
       publishedAt: summary.publishedAt,
       state: "settled",
@@ -2634,24 +2843,24 @@ function settleCloudDraftHead(
   if (current !== undefined && current.headSha256 !== summary.headSha256) {
     return;
   }
+  const servingHostId = settlement.servingHostId ?? current?.servingHostId;
   cloudDraftHeads.set(key, {
+    ...current,
     headSha256: summary.headSha256,
-    // The read may have started from an earlier listing of a digest whose
-    // record was since advanced to a republication; keep the later stamp.
-    publishedAt:
-      current === undefined
-        ? summary.publishedAt
-        : laterPublication(current.publishedAt, summary.publishedAt),
+    publishedAt: laterPublication(
+      current?.publishedAt ?? null,
+      summary.publishedAt,
+    ),
     state: "settled",
     mirrorId: settlement.mirrorId,
-    servingHostId: settlement.servingHostId,
+    servingHostId,
     skippedChat: settlement.skippedChat,
-    refusedAtOwnerVersion: current?.refusedAtOwnerVersion,
+    ...(settlement.appliedChatHead === true
+      ? { appliedPublication: summary.publishedAt }
+      : {}),
     imageHashes: settlement.imageHashes,
   });
-  if (current?.servingHostId !== settlement.servingHostId) {
-    notifySessionListeners();
-  }
+  if (current?.servingHostId !== servingHostId) notifySessionListeners();
   // The row's hosts register as sources now that this head's images are
   // known (a no-op for a host the registry already holds, and for a head
   // without images).
@@ -2666,7 +2875,11 @@ function settleCloudDraftHead(
 /** Forget every head whose mirror is one of `draftIds`. */
 function forgetCloudDraftHeadsOfMirrors(draftIds: ReadonlySet<string>): void {
   for (const [key, record] of cloudDraftHeads) {
-    if (record.mirrorId !== null && draftIds.has(record.mirrorId)) {
+    if (
+      record.deleted !== true &&
+      record.mirrorId !== null &&
+      draftIds.has(record.mirrorId)
+    ) {
       cloudDraftHeads.delete(key);
     }
   }
@@ -2752,26 +2965,61 @@ export function sweepAbsentCloudDraftMirrors(
   return dropped;
 }
 
-function dropAbsentPoolDrafts(
+function rememberPoolDraftTombstone(
+  draftId: string,
+  ownerHostId: string,
+): void {
+  const served = findServedCloudDraft(draftId, ownerHostId);
+  if (served === null) return;
+  cloudDraftHeads.set(served.key, {
+    ...served.record,
+    state: "settled",
+    deleted: true,
+  });
+  notifySessionListeners();
+}
+
+function dropAbsentWholePoolDrafts(
   listed: ReadonlyMap<string, ReadonlySet<string>>,
   fenceSeq: number,
 ): string[] {
   const dropped: string[] = [];
-  const isAbsent = (id: string, owner: string) =>
-    listed.get(id)?.has(owner) !== true &&
-    cloudDraftFenceSeq(id, owner) <= fenceSeq &&
-    cloudDraftServingHostId(id, owner) === POOL_HOST_ID;
   const landing = useLandingDraftStore.getState();
   for (const draft of landing.drafts) {
     if (
       draft.wholeDraftAnnotations !== undefined &&
-      draft.generation === draft.syncedGeneration &&
-      isAbsent(draft.id, POOL_HOST_ID)
+      draft.wholeDraftOwnerUserId === currentDraftBlobOwnerId() &&
+      listed.get(draft.id)?.has(POOL_HOST_ID) !== true &&
+      cloudDraftFenceSeq(draft.id, POOL_HOST_ID) <= fenceSeq &&
+      cloudDraftServingHostId(draft.id, POOL_HOST_ID) === POOL_HOST_ID
     ) {
-      landing.dropLocalMirror(draft.id);
-      dropped.push(draft.id);
+      rememberPoolDraftTombstone(draft.id, POOL_HOST_ID);
+      if (draft.generation > draft.syncedGeneration) {
+        useLandingDraftStore.setState((state) => ({
+          drafts: state.drafts.map((row) =>
+            row.id === draft.id
+              ? { ...row, wholeDraftDeleted: true as const }
+              : row,
+          ),
+        }));
+      } else {
+        landing.dropLocalMirror(draft.id);
+        dropped.push(draft.id);
+      }
     }
   }
+  return dropped;
+}
+
+function dropAbsentPoolDrafts(
+  listed: ReadonlyMap<string, ReadonlySet<string>>,
+  fenceSeq: number,
+): string[] {
+  const dropped = dropAbsentWholePoolDrafts(listed, fenceSeq);
+  const isAbsent = (id: string, owner: string) =>
+    listed.get(id)?.has(owner) !== true &&
+    cloudDraftFenceSeq(id, owner) <= fenceSeq &&
+    cloudDraftServingHostId(id, owner) === POOL_HOST_ID;
   for (const [chatId, draft] of Object.entries(
     useComposerDraftStore.getState().drafts,
   )) {
@@ -2779,13 +3027,13 @@ function dropAbsentPoolDrafts(
       draft?.draftId &&
       draft.ownerHostId &&
       draft.origin === "replica" &&
-      draft.generation === draft.syncedGeneration &&
+      (draft.generation === draft.syncedGeneration ||
+        isDialogComposerDraft(draft)) &&
       !composerReturnStillPending(chatId) &&
       isAbsent(draft.draftId, draft.ownerHostId)
     ) {
-      const served = findServedCloudDraft(draft.draftId, draft.ownerHostId);
-      applyComposerHostDelete(draft.draftId);
-      if (served !== null) cloudDraftHeads.delete(served.key);
+      rememberPoolDraftTombstone(draft.draftId, draft.ownerHostId);
+      applyComposerHostDelete(draft.draftId, true);
       dropped.push(draft.draftId);
     }
   }
