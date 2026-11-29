@@ -608,7 +608,24 @@ describe("placeUncoveredBodyChanges", () => {
     expect(placement.unplaced).toEqual([]);
   });
 
-  it("consumes an already-placed identical insertion when the original twin was deleted", () => {
+  it("includes schema-equal local duplicates when the seed still equals the base span", () => {
+    const block = artifactParagraph("G");
+    const base = artifactDoc(block);
+    const local = artifactDoc(block, block);
+    const seed = artifactDoc(block);
+
+    const first = placeUncoveredBodyChanges(base, local, seed);
+    expect(first.unplaced).toEqual([]);
+    const merged = replay(seed, first.steps);
+    expect(merged.eq(artifactDoc(block, block))).toBe(true);
+
+    const repeated = placeUncoveredBodyChanges(base, local, merged);
+    expect(repeated.steps).toEqual([]);
+    expect(repeated.unplaced).toEqual([]);
+    expect(replay(merged, repeated.steps).eq(merged)).toBe(true);
+  });
+
+  it("recognizes an empty seed-gap retry in two steps after original history deletion", () => {
     const anchor = artifactParagraph("anchor");
     const block = artifactParagraph("G");
     const base = artifactDoc(anchor, block);
@@ -620,12 +637,20 @@ describe("placeUncoveredBodyChanges", () => {
     expect(merged.eq(artifactDoc(anchor, block))).toBe(true);
 
     const repeated = placeUncoveredBodyChanges(base, local, merged);
-    expect(repeated.steps).toEqual([]);
     expect(repeated.unplaced).toEqual([]);
+    const restoredTwin = replay(merged, repeated.steps);
+    expect(restoredTwin.eq(artifactDoc(anchor, block, block))).toBe(true);
+
+    const final = placeUncoveredBodyChanges(base, local, restoredTwin);
+    expect(final.steps).toEqual([]);
+    expect(final.unplaced).toEqual([]);
+    expect(replay(restoredTwin, final.steps).eq(restoredTwin)).toBe(true);
   });
 
-  // Every local block is present at its anchored span by schema equality,
-  // with multiplicity capped by the ordered suffix already there.
+  // Exact base/local/seed spans use full schema equality and multiplicity;
+  // ambiguous gaps preserve the seed span and append local blocks.
+  // The generated cases exclude the rejected-completion history isolated
+  // above: a strict seed sub-multiset where local adds a copy of a base block.
   it("preserves generated seed invariants and is idempotent across matched and opaque edits", () => {
     const random = seededRandom(0x688a9095);
     for (let index = 0; index < 36; index += 1) {
