@@ -8,12 +8,19 @@
     `http://localhost:<port>` config from `vite.config.ts` resolves unchanged.
     `10.0.2.2` is the emulator's alias for the host machine and is listed as
     the manual fallback for when the reverse tunnels are not in place.
+
+    It replaces ../../../main/res/xml/network_security_config.xml in debug
+    builds, so it repeats that file's loopback names (`*.localhost` and `[::1]`
+    included) for the host page view.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="false">127.0.0.1</domain>
+        <!-- Bracketed: the WebView checks the URL's host as written, and a
+             bare `::1` entry does not match it. -->
+        <domain includeSubdomains="false">[::1]</domain>
         <domain includeSubdomains="false">10.0.2.2</domain>
     </domain-config>
 </network-security-config>

@@ -17,6 +17,7 @@ import type { TeamComputersResult } from "../host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "../host-client/team-computer-install";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxArtifactBridge } from "./sandbox-artifacts";
+import type { HostPageViewBridge } from "./host-page-view";
 import type {
   NotificationFeedDeliveryResult,
   NotificationFeedOccurrence,
@@ -262,6 +263,9 @@ export interface IRunnerHost {
 
   /** Serves mounted artifact files to sandbox frames, or null without a native scheme. */
   readonly sandboxArtifacts: SandboxArtifactBridge | null;
+
+  /** Opens a host's loopback page in a web view of this device's own, or null on shells without one. */
+  readonly hostPageView: HostPageViewBridge | null;
 
   /**
    * Browser-safe sign-in URL the shell wants `gui-app` to open when the

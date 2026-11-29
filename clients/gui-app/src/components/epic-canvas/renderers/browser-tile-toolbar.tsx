@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -111,6 +111,8 @@ export function BrowserTileToolbar(props: {
 export function BrowserTileToolbarCompact(props: {
   readonly controller: TileController;
   readonly loading: boolean;
+  /** "Open on this phone", where the page and the device allow it. */
+  readonly openOnPhone: ReactNode;
 }) {
   const url = props.controller.url;
   return (
@@ -130,6 +132,7 @@ export function BrowserTileToolbarCompact(props: {
         </div>
       )}
       <BrowserResponsiveToggle controller={props.controller} />
+      {props.openOnPhone}
       {props.loading && !props.controller.capabilities.reload ? (
         <span role="status" aria-label="Page loading" className="shrink-0">
           <AgentSpinningDots
