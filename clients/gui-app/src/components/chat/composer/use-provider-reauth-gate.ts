@@ -174,7 +174,7 @@ function deriveReauthReason(input: {
     : null;
 }
 
-/** "Waiting for Traycer" resolves by itself and never blocks a send. */
+/** "Not ready yet" resolves by itself and never blocks a send. */
 function profileRowNeedsSignIn(profile: ProviderProfile): boolean {
   return (
     profile.auth.status === "unauthenticated" ||
