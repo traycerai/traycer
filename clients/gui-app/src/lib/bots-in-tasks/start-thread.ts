@@ -28,7 +28,6 @@ import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal"
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   readChatGreeting,
   recordChatGreeting,
@@ -51,6 +50,7 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
+import { isUnwritten } from "./unused-chat";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -494,20 +494,4 @@ function openUnwrittenNewBot(
     freshBots.delete(ref.id);
   }
   return null;
-}
-
-/**
- * A loaded conversation with nothing in it, nothing waiting to be sent and
- * nothing of this window's on its way to the host: a send or a chosen reply
- * shows in `messages` only once the host has it.
- */
-export function isUnwritten(state: ChatSessionState): boolean {
-  return (
-    state.snapshotLoaded &&
-    state.messages.length === 0 &&
-    state.transcriptWindow.rowCount === 0 &&
-    state.queue.items.length === 0 &&
-    state.pendingUserMessages.length === 0 &&
-    Object.keys(state.pendingActions).length === 0
-  );
 }

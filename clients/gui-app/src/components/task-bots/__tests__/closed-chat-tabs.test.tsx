@@ -458,4 +458,56 @@ describe("a new bot's tab closing", () => {
 
     expect(fixture.archiveCalls).toEqual([]);
   });
+
+  it("closing a new bot's tab before its conversation loads archives it once it loads empty", async () => {
+    const instanceId = await openGreetedBot("bot-loading");
+    const session = openChatSession("bot-loading");
+    fixture.mountWatcher();
+    await settle();
+
+    closeTile(instanceId);
+    session.release();
+    await settle();
+    expect(fixture.archiveCalls).toEqual([]);
+
+    session.loadEmpty();
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+
+    expect(fixture.archiveCalls).toEqual([
+      { epicId: TASK_ID, chatId: "bot-loading", archived: true },
+    ]);
+  });
+
+  it("closing a restored tab before the chat is in the rows archives it once the row arrives", async () => {
+    recordChatGreeting({
+      chatId: "bot-restored",
+      taskId: TASK_ID,
+      script: "bot",
+      at: Date.now(),
+    });
+    const instanceId = "inst-bot-restored";
+    useEpicCanvasStore.getState().openTileInTab(fixture.tabId, {
+      id: "bot-restored",
+      instanceId,
+      type: "chat",
+      name: "Bot",
+      hostId: HOST_ID,
+    });
+    const session = openChatSession("bot-restored");
+    session.loadEmpty();
+    fixture.mountWatcher();
+    await settle();
+
+    closeTile(instanceId);
+    session.release();
+    await settle();
+    expect(fixture.archiveCalls).toEqual([]);
+
+    await putRows([chatRow("bot-restored", {})]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+
+    expect(fixture.archiveCalls).toEqual([
+      { epicId: TASK_ID, chatId: "bot-restored", archived: true },
+    ]);
+  });
 });

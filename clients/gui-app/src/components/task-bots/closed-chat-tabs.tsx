@@ -5,29 +5,26 @@ import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support"
 import { useEpicArchiveChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { isUnwritten } from "@/lib/bots-in-tasks/start-thread";
-import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { readChatUse, whenChatUseKnown } from "@/lib/bots-in-tasks/unused-chat";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isPublishedChatTileRef,
   type EpicCanvasState,
 } from "@/stores/epics/canvas/types";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   forgetChatGreeting,
   pruneChatGreetings,
-  readChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
 
 /**
  * In a task's canvas: a new bot or a fresh thread of the person's whose last
- * tab closes with nothing sent and nothing typed is archived, so it leaves the
- * panel and the next "Add a bot" or thread plus makes a fresh one. It also
- * forgets the greetings of chats the task no longer holds.
+ * tab closes while it is unused (`readChatUse`) is archived, so it leaves the
+ * panel and the next "Add a bot" or thread plus makes a fresh one. A close
+ * before the chat's record or conversation has arrived waits for them, until
+ * the tab opens again. It also forgets the greetings of chats the task no
+ * longer holds.
  */
 export function ClosedChatTabsWatcher(props: {
   readonly epicId: string;
@@ -39,20 +36,12 @@ export function ClosedChatTabsWatcher(props: {
   const chatListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatIds = useEpicStore((state) => state.chats.allIds);
 
-  const closed = useEffectEvent((chatId: string, tileHostId: string): void => {
+  const archive = useEffectEvent((chatId: string, tileHostId: string): void => {
     const handle = getOpenEpicRegistry().peek(epicId);
     if (handle === null) return;
     const chats = handle.store.getState().chats.byId;
     if (!Object.hasOwn(chats, chatId)) return;
-    const chat = chats[chatId];
-    if (!chat.ownedByViewer || chat.archivedAt !== null) return;
-    if (!archivedWhenClosedUntouched(chat)) return;
-    // Read before the tab's own teardown releases the session.
-    const session = getChatSessionRegistry().peek(epicId, chatId, tileHostId);
-    if (session === null || !isUnwritten(session.store.getState())) return;
-    if (!isEmptyLandingDraftContent(readComposerDraftSnapshot(chatId).content))
-      return;
-    const ownerHostId = chat.hostId ?? tileHostId;
+    const ownerHostId = chats[chatId].hostId ?? tileHostId;
     const servingHostId = readRecordWriteServingHostId(
       ownerHostId,
       "epic.setChatArchived",
@@ -76,10 +65,37 @@ export function ClosedChatTabsWatcher(props: {
   });
 
   useEffect(() => {
+    // Closed chats whose use has not arrived yet, by chat id, each with the
+    // cancel of its wait.
+    const waiting = new Map<string, () => void>();
+    const stopWaiting = (chatId: string): void => {
+      waiting.get(chatId)?.();
+      waiting.delete(chatId);
+    };
+    const closed = (chatId: string, tileHostId: string): void => {
+      stopWaiting(chatId);
+      const use = readChatUse(epicId, chatId, tileHostId);
+      if (use === "unused") archive(chatId, tileHostId);
+      if (use !== "unknown") return;
+      waiting.set(
+        chatId,
+        whenChatUseKnown({
+          taskId: epicId,
+          chatId,
+          sessionHostId: tileHostId,
+          timeoutMs: null,
+          answered: (known) => {
+            waiting.delete(chatId);
+            if (known === "unused") archive(chatId, tileHostId);
+          },
+        }),
+      );
+    };
+
     let tiles =
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId;
     let open = openChats(useEpicCanvasStore.getState().canvasByTabId[tabId]);
-    return useEpicCanvasStore.subscribe((state) => {
+    const unsubscribe = useEpicCanvasStore.subscribe((state) => {
       const canvas = state.canvasByTabId[tabId];
       if (canvas?.tilesByInstanceId === tiles) return;
       tiles = canvas?.tilesByInstanceId;
@@ -89,10 +105,16 @@ export function ClosedChatTabsWatcher(props: {
         for (const [chatId, hostId] of open) {
           if (!next.has(chatId)) closed(chatId, hostId);
         }
+        for (const chatId of next.keys()) stopWaiting(chatId);
       }
       open = next;
     });
-  }, [tabId]);
+    return () => {
+      unsubscribe();
+      for (const cancel of waiting.values()) cancel();
+      waiting.clear();
+    };
+  }, [epicId, tabId]);
 
   // A chat missing from the rows is gone only once the chat list has
   // answered: until then a reload's rows can lag its snapshot.
@@ -102,15 +124,6 @@ export function ClosedChatTabsWatcher(props: {
   }, [chatIds, chatListAuthoritative, epicId, snapshotLoaded]);
 
   return null;
-}
-
-/** A bot this device added, or a thread started fresh rather than from a message. */
-function archivedWhenClosedUntouched(chat: ChatProjection): boolean {
-  const freshThread =
-    chat.threadOf !== undefined &&
-    chat.threadOf.length > 0 &&
-    (chat.anchorMessageId ?? null) === null;
-  return freshThread || readChatGreeting(chat.id)?.script === "bot";
 }
 
 /** The chats with a tab open in `canvas`, live or published, by chat id with that tab's host. */
