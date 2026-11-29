@@ -63,21 +63,19 @@ import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_FILL,
   CourierBotBubble,
-  CourierPersonLine,
   CourierSettledApprovalCard,
 } from "@/components/courier/courier-cards";
+import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import {
-  courierGroupStampClassName,
-  useCourierThreadMarks,
-} from "@/components/courier/courier-thread-context";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
+import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
-  courierSegmentTime,
-  isCourierPersonSegment,
-} from "@/components/courier/courier-transcript-projection";
-import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
+  CourierBubbleActions,
+  CourierBubbleLine,
+} from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { useAgentStopControls } from "@/hooks/agent/use-agent-stop-controls";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
@@ -522,6 +520,13 @@ export function AssistantMessageBody({
               </ChatBlockNavigationAnchor>
             );
           }
+          if (courierSkin && item.segment.kind === "interview") {
+            return (
+              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+                <CourierAnsweredQuestionCard segment={item.segment} />
+              </ChatBlockNavigationAnchor>
+            );
+          }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
               <AssistantSegment
@@ -597,10 +602,46 @@ export function AssistantMessageBody({
 }
 
 /**
- * A text block in a bot's conversation: the bot's bubble, or a line of the
- * person's on the right, with the group's time after it when the group ends
- * inside the turn.
+ * A text block in a bot's conversation: the bot's bubble, the thread opened
+ * from it, and the line under them with its time and its actions.
  */
+/**
+ * A bot's conversation reads a running turn as the bot typing: a bubble of
+ * dots alone, with no harness, verb or timer. While agents the bot started
+ * are working, the "Working with N agents" line above the message box says
+ * so instead, and the bubble is not drawn.
+ */
+function CourierTypingBubble(props: {
+  readonly runState: ChatMessageRunState;
+  readonly createdAt: number;
+}) {
+  const scope = useCourierChatScope();
+  const { descendants } = useAgentStopControls({
+    epicId: scope?.taskId ?? "",
+    rootAgentId: scope?.chatId ?? "",
+  });
+  if (descendants.length > 0) return null;
+  return (
+    <div
+      data-testid="assistant-run-indicator"
+      data-run-state={props.runState}
+      role="status"
+      aria-label="Working"
+      className={cn(
+        "inline-flex h-10 w-fit items-center rounded-2xl px-4 text-muted-foreground",
+        COURIER_BOT_FILL,
+      )}
+    >
+      <AgentSpinningDots
+        className={undefined}
+        testId="assistant-run-dots"
+        variant="typing"
+        animationOrigin={props.createdAt}
+      />
+    </div>
+  );
+}
+
 function CourierTextItem({
   id,
   messageId,
@@ -617,18 +658,8 @@ function CourierTextItem({
 }) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
-  const stamp =
-    marks?.segmentEnd.get(courierSegmentKey(messageId, segment.id)) ?? null;
-  const text = (
-    <TextSegment
-      findUnitId={chatFindSegmentUnitId(id)}
-      markdown={segment.markdown}
-      isStreaming={segment.isStreaming}
-      nextStepActions={nextStepActions}
-      imageContext={segment.assistantImageContext}
-    />
-  );
-  const mine = isCourierPersonSegment(segment);
+  const time =
+    marks?.botBubbleTime.get(courierSegmentKey(messageId, segment.id)) ?? null;
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -641,31 +672,34 @@ function CourierTextItem({
       />
     );
   return (
-    <>
-      {mine ? (
-        <CourierPersonLine>
-          <ChatBlockNavigationAnchor blockId={id}>
-            {text}
-          </ChatBlockNavigationAnchor>
-        </CourierPersonLine>
-      ) : (
+    <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
+      <div className="flex w-full min-w-0 flex-col items-start gap-2">
         <ChatBlockNavigationAnchor blockId={id}>
-          <CourierBotBubble actions={actions}>{text}</CourierBotBubble>
+          <CourierBotBubble focusable={actions !== null}>
+            <TextSegment
+              findUnitId={chatFindSegmentUnitId(id)}
+              markdown={segment.markdown}
+              isStreaming={segment.isStreaming}
+              nextStepActions={nextStepActions}
+              imageContext={segment.assistantImageContext}
+            />
+          </CourierBotBubble>
         </ChatBlockNavigationAnchor>
-      )}
-      {mine || scope === null ? null : (
-        <CourierThreadChip
-          scope={scope}
-          anchorId={segment.id}
-          anchorText={segment.markdown}
-        />
-      )}
-      {stamp === null || stamp.time === null ? null : (
-        <span className={cn(courierGroupStampClassName(stamp.mine), "pb-2.5")}>
-          {stamp.time}
-        </span>
-      )}
-    </>
+        {scope === null ? null : (
+          <CourierThreadChip
+            scope={scope}
+            anchorId={segment.id}
+            anchorText={segment.markdown}
+          />
+        )}
+      </div>
+      <CourierBubbleLine
+        side="bot"
+        time={time}
+        actions={actions}
+        actionsShown={false}
+      />
+    </div>
   );
 }
 
@@ -1486,28 +1520,8 @@ function AssistantRunIndicator({
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
   const courierSkin = useCourierSkin();
-  // A bot's conversation reads a running turn as the bot typing: a bubble of
-  // dots alone, with no harness, verb or timer.
   if (courierSkin) {
-    return (
-      <div
-        data-testid="assistant-run-indicator"
-        data-run-state={runState}
-        role="status"
-        aria-label="Working"
-        className={cn(
-          "inline-flex h-10 w-fit items-center rounded-2xl px-4 text-muted-foreground",
-          COURIER_BOT_FILL,
-        )}
-      >
-        <AgentSpinningDots
-          className={undefined}
-          testId="assistant-run-dots"
-          variant="typing"
-          animationOrigin={createdAt}
-        />
-      </div>
-    );
+    return <CourierTypingBubble runState={runState} createdAt={createdAt} />;
   }
   const verb =
     runState === "stopping"

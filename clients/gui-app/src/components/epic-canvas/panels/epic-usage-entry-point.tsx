@@ -164,6 +164,40 @@ function EpicUsageMenuDialogBody(props: {
   );
 }
 
+/**
+ * {@link EpicUsageEntryPoint} as a labelled button, offered on the same terms.
+ * It opens {@link EpicUsageMenuDialog}, which its caller mounts where it
+ * outlives the surface the button is on.
+ */
+export function EpicUsageLabelledButton(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="usage button">
+      <EpicUsageLabelledButtonBody onSelect={props.onSelect} />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicUsageLabelledButtonBody(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  if (useEpicUsageTarget() === null) return null;
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-haspopup="dialog"
+      data-testid="epic-usage-labelled-button"
+      onClick={props.onSelect}
+    >
+      <LineChart data-icon="inline-start" />
+      Usage
+    </Button>
+  );
+}
+
 /** The session host Usage asks, while it can answer. */
 interface EpicUsageTarget {
   readonly client: HostClient<HostRpcRegistry> | null;

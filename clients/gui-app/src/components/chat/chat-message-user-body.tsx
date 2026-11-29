@@ -63,6 +63,8 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -494,7 +496,10 @@ function UserMessageDisplayView({
 
   return (
     <div
-      className="group/user-message flex min-w-0 w-full flex-col items-end"
+      className={cn(
+        "group/user-message flex min-w-0 w-full flex-col items-end",
+        courierSkin && "group/courier-bubble",
+      )}
       data-user-message-display=""
     >
       {visibleSteerBadge !== null ? (
@@ -503,9 +508,16 @@ function UserMessageDisplayView({
         </div>
       ) : null}
       <div
+        // In a bot's conversation a click or tap focuses the bubble, which is
+        // what shows its actions in the line under it where there is no hover.
+        // A reply's quote there is an inset card: its author, then one line of
+        // the message it answers.
+        tabIndex={courierSkin ? -1 : undefined}
         className={cn(
           "relative min-w-0",
-          courierSkin ? "max-w-[86%]" : "max-w-full",
+          courierSkin
+            ? "max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-primary [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden"
+            : "max-w-full",
         )}
       >
         <UserMessageBubble>
@@ -540,20 +552,22 @@ function UserMessageDisplayView({
             under the user message rather than after a tall hover gap. The copy
             button is rendered independently of `actions` so it stays available
             on hover even while a turn is streaming (when edit/delete are gated
-            off and `actions` is null). */}
-        <UserMessageActionOverlay
-          confirmingDelete={confirmingDelete}
-          actions={actions}
-          copyText={copyText}
-          structuredContent={message.structuredContent}
-        />
-        <UserMessageTouchMenu
+            off and `actions` is null). A bot's conversation keeps them in the
+            line under the bubble instead, beside its time. */}
+        <UserMessageCornerActions
           confirmingDelete={confirmingDelete}
           actions={actions}
           copyText={copyText}
           structuredContent={message.structuredContent}
         />
       </div>
+      <UserMessageCourierLine
+        messageId={message.id}
+        confirmingDelete={confirmingDelete}
+        actions={actions}
+        copyText={copyText}
+        structuredContent={message.structuredContent}
+      />
       <MessageDeliveryFooter actions={actions} />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
         <UserMessageTombstonedProfileFooter
@@ -565,6 +579,60 @@ function UserMessageDisplayView({
         />
       ) : null}
     </div>
+  );
+}
+
+interface UserMessageActionsInput {
+  readonly confirmingDelete: boolean;
+  readonly actions: ChatMessageUserActions | null;
+  readonly copyText: string;
+  readonly structuredContent: JsonContent | null;
+}
+
+/** The action chip on the bubble's corner, and its touch menu; none in a bot's conversation. */
+function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
+  const courierSkin = useCourierSkin();
+  if (courierSkin) return null;
+  return (
+    <>
+      <UserMessageActionOverlay
+        confirmingDelete={props.confirmingDelete}
+        actions={props.actions}
+        copyText={props.copyText}
+        structuredContent={props.structuredContent}
+      />
+      <UserMessageTouchMenu
+        confirmingDelete={props.confirmingDelete}
+        actions={props.actions}
+        copyText={props.copyText}
+        structuredContent={props.structuredContent}
+      />
+    </>
+  );
+}
+
+/** In a bot's conversation, the line under the bubble: its time and its actions. */
+function UserMessageCourierLine(
+  props: UserMessageActionsInput & { readonly messageId: string },
+): ReactNode {
+  const courierSkin = useCourierSkin();
+  const marks = useCourierThreadMarks();
+  if (!courierSkin) return null;
+  return (
+    <CourierBubbleLine
+      side="person"
+      time={marks?.personBubbleTime.get(props.messageId) ?? null}
+      actions={
+        <UserMessageActions
+          confirmingDelete={props.confirmingDelete}
+          actions={props.actions}
+          copyText={props.copyText}
+          structuredContent={props.structuredContent}
+          size="icon-xs"
+        />
+      }
+      actionsShown={props.confirmingDelete}
+    />
   );
 }
 
@@ -622,14 +690,34 @@ function UserMessageActionOverlay({
           : "pointer-events-none opacity-0 group-hover/user-message:pointer-events-auto group-hover/user-message:opacity-100 pointer-fine:group-focus-within/user-message:pointer-events-auto pointer-fine:group-focus-within/user-message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
       )}
     >
-      {actions !== null ? <MessageActionBar actions={actions} /> : null}
-      {!confirmingDelete && copyText.trim().length > 0 ? (
+      <UserMessageActions
+        confirmingDelete={confirmingDelete}
+        actions={actions}
+        copyText={copyText}
+        structuredContent={structuredContent}
+        size="icon-sm"
+      />
+    </div>
+  );
+}
+
+/** Edit and delete, or their confirm, then copy whenever there is text. */
+function UserMessageActions(
+  props: UserMessageActionsInput & { readonly size: MessageActionIconSize },
+): ReactNode {
+  return (
+    <>
+      {props.actions !== null ? (
+        <MessageActionBar actions={props.actions} size={props.size} />
+      ) : null}
+      {!props.confirmingDelete && props.copyText.trim().length > 0 ? (
         <MessageCopyButton
-          text={copyText}
-          structuredContent={structuredContent}
+          text={props.copyText}
+          structuredContent={props.structuredContent}
+          size={props.size}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -1077,10 +1165,14 @@ function InlineUserMessageEditor({
   );
 }
 
+type MessageActionIconSize = "icon-sm" | "icon-xs";
+
 function MessageActionBar({
   actions,
+  size,
 }: {
   actions: ChatMessageUserActions;
+  size: MessageActionIconSize;
 }): ReactNode {
   if (!actions.enabled && actions.editing === null) return null;
 
@@ -1090,7 +1182,7 @@ function MessageActionBar({
         <MessageActionButton
           label="Confirm delete"
           variant="success-ghost"
-          size="icon-sm"
+          size={size}
           tooltip={false}
           disabled={!actions.enabled}
           className={undefined}
@@ -1101,7 +1193,7 @@ function MessageActionBar({
         <MessageActionButton
           label="Cancel delete"
           variant="destructive-ghost"
-          size="icon-sm"
+          size={size}
           tooltip={false}
           disabled={!actions.enabled}
           className={undefined}
@@ -1118,7 +1210,7 @@ function MessageActionBar({
       <MessageActionButton
         label="Edit message"
         variant="ghost"
-        size="icon-sm"
+        size={size}
         tooltip={false}
         disabled={!actions.enabled}
         className={undefined}
@@ -1129,7 +1221,7 @@ function MessageActionBar({
       <MessageActionButton
         label="Delete message"
         variant="destructive-ghost"
-        size="icon-sm"
+        size={size}
         tooltip={false}
         disabled={!actions.enabled}
         className={undefined}
@@ -1150,7 +1242,7 @@ function MessageActionButton(props: {
     | "secondary"
     | "destructive-ghost"
     | "success-ghost";
-  readonly size: "default" | "icon-sm";
+  readonly size: "default" | MessageActionIconSize;
   readonly tooltip: boolean;
   readonly disabled: boolean;
   readonly className: string | undefined;
@@ -1302,9 +1394,11 @@ function useUserMessageCopy(
 function MessageCopyButton({
   text,
   structuredContent,
+  size,
 }: {
   text: string;
   structuredContent: JsonContent | null;
+  size: MessageActionIconSize;
 }): ReactNode {
   const { copied, onCopy } = useUserMessageCopy(text, structuredContent);
 
@@ -1312,7 +1406,7 @@ function MessageCopyButton({
     <MessageActionButton
       label={copied ? "Copied" : "Copy message"}
       variant="ghost"
-      size="icon-sm"
+      size={size}
       tooltip={false}
       disabled={false}
       className={undefined}

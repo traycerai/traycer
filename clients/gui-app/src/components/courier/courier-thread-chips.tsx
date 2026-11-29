@@ -16,10 +16,15 @@ import {
   useCourierThreadSummary,
   type CourierThreadSummary,
 } from "@/stores/courier/courier-thread-summary-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 
 /**
- * The person's thread opened from one bot message, under its bubble. It
- * opens the thread on the right.
+ * The person's thread opened from one bot message, under its bubble and joined
+ * to it by an elbow: its title, how many messages it holds once it has any,
+ * and who wrote last and what, or that nobody has yet. It opens the thread on
+ * the right.
  */
 export function CourierThreadChip(props: {
   readonly scope: CourierChatScope;
@@ -36,7 +41,6 @@ export function CourierThreadChip(props: {
         : {
             id: chat.id,
             title: chat.title,
-            createdAt: chat.createdAt,
             hostId: chat.hostId ?? scope.hostId,
           };
     }),
@@ -45,37 +49,38 @@ export function CourierThreadChip(props: {
     hostId: thread?.hostId ?? null,
     chatId: thread?.id ?? "",
   });
+  const inFront = useThreadInFront(scope.taskId, thread?.id ?? null);
   if (thread === null) return null;
+  const count = summary?.count ?? null;
   return (
-    <div className="flex w-full max-w-lg">
+    <div className="flex w-full min-w-0 items-start">
+      <span
+        aria-hidden
+        className="-mt-2 ml-3 h-7 w-4.5 shrink-0 rounded-bl-lg border-b-2 border-l-2 border-border"
+      />
       <Button
         type="button"
         variant="card-row"
         size="card-row"
-        className="w-full"
+        className="ml-1.5 w-fit max-w-lg min-w-0 shrink"
         data-testid="courier-thread-chip"
+        aria-current={inFront ? "true" : undefined}
         onClick={() => {
           openThread(scope.taskId, thread.id);
         }}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span className="min-w-0 truncate font-semibold text-foreground">
               {threadDisplayTitle(thread.title, props.anchorText)}
             </span>
-            <span className="flex shrink-0 items-center text-ui-xs text-muted-foreground">
-              {summary === null || summary.count === null
-                ? null
-                : messageCountLabel(summary.count)}
+            <span className="flex shrink-0 items-center gap-0.5 text-ui-xs font-semibold text-primary">
+              {count === null || count === 0 ? null : messageCountLabel(count)}
               <ChevronRight className="size-3.5" aria-hidden />
             </span>
           </span>
           {summary === null ? null : (
-            <ThreadChipNewest
-              scope={scope}
-              summary={summary}
-              createdAt={thread.createdAt}
-            />
+            <ThreadChipNewest scope={scope} summary={summary} />
           )}
         </span>
       </Button>
@@ -83,37 +88,57 @@ export function CourierThreadChip(props: {
   );
 }
 
-/** Who wrote last in the thread, and what; or that nobody has replied yet. */
+/**
+ * Who wrote last in the thread, and what; or that nobody has yet, said only
+ * when the whole thread is loaded and holds nothing.
+ */
 function ThreadChipNewest(props: {
   readonly scope: CourierChatScope;
   readonly summary: CourierThreadSummary;
-  readonly createdAt: number;
 }): ReactNode {
   const newest = props.summary.newest;
+  if (newest === null) {
+    return props.summary.count === 0 ? (
+      <span className="truncate text-ui-xs text-muted-foreground">
+        Started by you. No replies yet.
+      </span>
+    ) : null;
+  }
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
-      {newest === null ? (
-        <span className="min-w-0 flex-1 truncate">
-          Started by you. No replies yet.
-        </span>
-      ) : (
-        <>
-          {newest.mine ? null : (
-            <TaskChatTabMascot chatId={props.scope.botChatId} />
-          )}
-          <b className="shrink-0 font-semibold text-foreground">
-            {newest.mine ? "You" : props.scope.botName}
-          </b>
-          <span className="min-w-0 flex-1 truncate">
-            {threadTitleFromText(newest.text)}
-          </span>
-        </>
+      {newest.mine ? null : (
+        <TaskChatTabMascot chatId={props.scope.botChatId} />
       )}
-      <span className="shrink-0 tabular-nums">
-        {courierClockLabel(newest?.at ?? props.createdAt)}
+      <b className="shrink-0 font-semibold text-foreground/80">
+        {newest.mine ? "You" : props.scope.botName}
+      </b>
+      <span className="min-w-0 flex-1 truncate">
+        {threadTitleFromText(newest.text)}
       </span>
+      {newest.at === null ? null : (
+        <span className="shrink-0 tabular-nums">
+          {courierClockLabel(newest.at)}
+        </span>
+      )}
     </span>
   );
+}
+
+/** Whether `chatId` is the tab in front in the task's threads pane. */
+function useThreadInFront(taskId: string, chatId: string | null): boolean {
+  return useEpicCanvasStore((s) => {
+    if (chatId === null) return false;
+    const tabId = s.resolveTabIdForEpic(taskId);
+    const canvas = tabId === null ? undefined : s.canvasByTabId[tabId];
+    if (canvas === undefined) return false;
+    const pane = findPaneByRole(canvas.root, "threads");
+    if (pane === null || pane.activeTabId === null) return false;
+    const tile = canvas.tilesByInstanceId[pane.activeTabId];
+    if (tile === undefined) return false;
+    return isPublishedChatTileRef(tile)
+      ? tile.chatId === chatId
+      : tile.type === "chat" && tile.id === chatId;
+  });
 }
 
 function messageCountLabel(count: number): string {

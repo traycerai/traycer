@@ -1,7 +1,6 @@
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
-import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
@@ -2227,10 +2226,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                       </div>
                     </div>
                   ) : null}
-                  <CourierDetailedViewToggle
-                    chatId={view.node.id}
-                    snapshotLoaded={view.snapshotLoaded}
-                  />
                 </CourierSkinContext>
               </ComposerDropPane>
               <ChatTileErrorNoticeToasts handle={view.handle} />

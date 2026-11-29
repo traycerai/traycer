@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import {
   courierSegmentTime,
-  isCourierPersonSegment,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -19,7 +18,7 @@ import {
 
 /**
  * The messages a thread's conversation draws: each of the person's messages
- * and each bubble, in order, with the newest of them. The count is known only
+ * and each of the bot's bubbles, in order, with the newest of them. The count is known only
  * when `complete`, every row of the transcript being loaded.
  */
 export function courierThreadSummary(
@@ -50,7 +49,7 @@ export function courierThreadSummary(
       }
       count += 1;
       newest = {
-        mine: isCourierPersonSegment(segment),
+        mine: false,
         text: segment.markdown,
         at: courierSegmentTime(segment) ?? row.completedAt ?? row.createdAt,
       };

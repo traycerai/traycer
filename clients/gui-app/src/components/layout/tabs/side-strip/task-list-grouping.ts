@@ -3,7 +3,6 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
 
 /** Switcher id of the person's own environment. Stable across directory ids. */
@@ -62,24 +61,30 @@ export interface TaskListGroupInput {
   readonly homeLocal: boolean;
 }
 
-export interface TaskListSection {
+export interface TaskListSection<
+  Row extends TaskListGroupInput = TaskListGroupInput,
+> {
   readonly key: string;
   /** Hidden when the tick set names exactly one environment. */
   readonly heading: string | null;
   readonly dotClass: string | null;
-  readonly rows: readonly TaskListGroupInput[];
+  readonly rows: readonly Row[];
 }
 
-export interface TaskListCategory {
+export interface TaskListCategory<
+  Row extends TaskListGroupInput = TaskListGroupInput,
+> {
   readonly kind: "factory" | "task";
   readonly count: number;
-  readonly sections: readonly TaskListSection[];
+  readonly sections: readonly TaskListSection<Row>[];
 }
 
-export interface TaskListModel {
+export interface TaskListModel<
+  Row extends TaskListGroupInput = TaskListGroupInput,
+> {
   /** Environment sub-headings, hidden when exactly one environment is ticked. */
   readonly showEnvironmentHeadings: boolean;
-  readonly categories: readonly TaskListCategory[];
+  readonly categories: readonly TaskListCategory<Row>[];
 }
 
 interface Placement {
@@ -141,6 +146,10 @@ export function tickedEnvironmentIds(
   return new Set(ticked.length > 0 ? ticked : ids);
 }
 
+/**
+ * What the switcher says: "All", the one environment's name, or how many,
+ * since several names do not fit and its dots already say which.
+ */
 export function environmentSwitchLabel(
   environments: readonly TaskListEnvironmentOption[],
   ticked: ReadonlySet<string>,
@@ -150,7 +159,7 @@ export function environmentSwitchLabel(
   );
   if (picked.length === environments.length) return "All";
   if (picked.length === 1) return picked[0]?.label ?? "All";
-  return picked.map((environment) => environment.label).join(", ");
+  return `${String(picked.length)} environments`;
 }
 
 /**
@@ -167,18 +176,20 @@ export function environmentSwitchLabel(
  *
  * The open task stays listed when its environment is unticked: that
  * environment then shows as if ticked, holding just that row.
+ *
+ * Each section keeps the rows in the order they came in.
  */
-export function groupTaskList(input: {
-  readonly rows: readonly TaskListGroupInput[];
+export function groupTaskList<Row extends TaskListGroupInput>(input: {
+  readonly rows: readonly Row[];
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   readonly tickedIds: ReadonlySet<string>;
   readonly openTaskId: string | null;
-}): TaskListModel {
+}): TaskListModel<Row> {
   const { rows, environments, viewerId, tickedIds, openTaskId } = input;
   const shownIds = new Set(tickedIds);
-  const factoryRows: TaskListGroupInput[] = [];
-  const taskRows: TaskListGroupInput[] = [];
+  const factoryRows: Row[] = [];
+  const taskRows: Row[] = [];
   for (const row of rows) {
     const placement = placementOf(row, environments, viewerId);
     if (!tickedIds.has(placement.environmentId) && row.id !== openTaskId) {
@@ -189,7 +200,7 @@ export function groupTaskList(input: {
     else taskRows.push(row);
   }
   const showEnvironmentHeadings = shownIds.size !== 1;
-  const categories: TaskListCategory[] = [];
+  const categories: TaskListCategory<Row>[] = [];
   const factories = categoryOf({
     kind: "factory",
     rows: factoryRows,
@@ -229,51 +240,67 @@ export function hiddenTaskId(task: ListTaskLight): string | null {
   return null;
 }
 
+/** Where a row goes when no read has placed it: an environment of the list. */
+export interface TaskListPlacementTarget {
+  readonly bucket: TaskListBucket;
+  /** The directory id of a team's environment, which is its switcher id. */
+  readonly id: string;
+  /** The team that owns a team's environment. */
+  readonly ownerId: string | null;
+}
+
 /**
- * A row the activity overlay named before the list page carried it.
- * Grouping fields the overlay dropped are recovered from the history
- * projection: a team id is an organization permission, a local home is
- * Local, and a row the viewer created is a direct Personal row.
+ * A row placed under `environment` by its own say: a draft, a tab that is not
+ * a task, or a task no read has answered for yet. A team's row names the
+ * team's environment, a local one is Local, and a personal one is the
+ * viewer's own. `recentAt` is 0, which no row draws as a time.
  */
-export function groupInputFromHistory(
-  item: HistoryItem,
-  viewerId: string | null,
-): TaskListGroupInput {
-  const teamId = item.teamId ?? null;
-  const mine = item.ownership === "mine";
-  let accessType: AccessType = "link";
-  if (teamId !== null) accessType = "organization";
-  else if (mine) accessType = "direct";
+export function groupInputInEnvironment(input: {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: "task" | "factory";
+  readonly environment: TaskListPlacementTarget;
+  readonly viewerId: string | null;
+}): TaskListGroupInput {
+  const { environment, viewerId } = input;
+  const team = environment.bucket === "team";
+  const personal = environment.bucket === "personal";
   return {
-    id: item.epicId,
-    taskType: item.taskType,
-    title: item.title,
-    recentAt: item.recentAtMs ?? item.updatedAtMs,
-    kind: "task",
+    id: input.id,
+    taskType: "epic",
+    title: input.title,
+    recentAt: 0,
+    kind: input.kind,
     badgeColor: null,
     contactChatId: null,
     statusLine: null,
-    ownerEnvironmentId: undefined,
-    accessType,
-    permissionUserId: mine && viewerId !== null ? viewerId : undefined,
-    organizationId: teamId ?? undefined,
-    creatorId: mine ? viewerId : null,
-    homeLocal: item.isLocalHome === true,
+    ownerEnvironmentId: team ? environment.id : undefined,
+    accessType: accessTypeIn(environment.bucket),
+    permissionUserId: personal && viewerId !== null ? viewerId : undefined,
+    organizationId: team ? (environment.ownerId ?? undefined) : undefined,
+    creatorId: viewerId,
+    homeLocal: environment.bucket === "local",
   };
 }
 
-function categoryOf(input: {
+function accessTypeIn(bucket: TaskListBucket): AccessType | undefined {
+  if (bucket === "personal") return "direct";
+  if (bucket === "team") return "organization";
+  return undefined;
+}
+
+function categoryOf<Row extends TaskListGroupInput>(input: {
   readonly kind: "factory" | "task";
-  readonly rows: readonly TaskListGroupInput[];
+  readonly rows: readonly Row[];
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
   readonly showEnvironmentHeadings: boolean;
-}): TaskListCategory {
+}): TaskListCategory<Row> {
   const { kind, rows, environments, viewerId, showEnvironmentHeadings } = input;
-  const sections: TaskListSection[] = [];
-  const shared: TaskListGroupInput[] = [];
+  const sections: TaskListSection<Row>[] = [];
+  const shared: Row[] = [];
   for (const environment of environments) {
-    const own: TaskListGroupInput[] = [];
+    const own: Row[] = [];
     for (const row of rows) {
       const placement = placementOf(row, environments, viewerId);
       if (placement.environmentId !== environment.id) continue;

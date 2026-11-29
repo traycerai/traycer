@@ -55,9 +55,8 @@ export interface CourierTranscriptInput {
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
  * - a decided approval, as its own segment, for its settled card;
- * - what the person chose on a question, answered or skipped, as a one-line
- *   text segment under its own id that {@link isCourierPersonSegment} names
- *   as the person's;
+ * - a question the person answered or skipped, as its own segment, for its
+ *   settled card;
  * - the running turn's row, even when nothing else on it is kept, because it
  *   carries the working indicator; a turn waiting on the person's answer to
  *   a question or an approval is drawn as not running, so it carries none.
@@ -366,7 +365,7 @@ function isPersonRequest(
   judging: ReadonlySet<string>,
 ): boolean {
   if (waitsOnPerson(segment, judging)) return true;
-  if (segment.kind === "interview") return interviewLine(segment) !== null;
+  if (segment.kind === "interview") return isSettledQuestion(segment);
   return segment.kind === "approval" && segment.decision !== null;
 }
 
@@ -414,7 +413,7 @@ function projectSegment(
     case "text":
       return keptTextIds.has(segment.id) ? [segment] : [];
     case "interview":
-      return personLine(segment.id, interviewLine(segment), null);
+      return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
       return segment.decision === null ? [] : [segment];
     case "error":
@@ -505,58 +504,10 @@ function isSettledCardPart(row: ChatMessage, segmentId: string): boolean {
   );
 }
 
-/**
- * The text segments the projection made from the person's own choices. A
- * projected row is cached per source row, so each such segment is one object
- * for as long as its row is unchanged.
- */
-const personSegments = new WeakSet<MessageSegment>();
-
-/** Whether a projected segment is the person's side of the conversation. */
-export function isCourierPersonSegment(segment: MessageSegment): boolean {
-  return personSegments.has(segment);
-}
-
-function personLine(
-  id: string,
-  markdown: string | null,
-  at: number | null,
-): ReadonlyArray<MessageSegment> {
-  if (markdown === null) return [];
-  const segment: MessageSegment = {
-    id,
-    kind: "text",
-    markdown,
-    isStreaming: false,
-  };
-  personSegments.add(segment);
-  return [at === null ? segment : timed(segment, at)];
-}
-
 /** An answered or skipped question; a pending, failed or forked one is not the person's. */
-function interviewLine(segment: InterviewSegment): string | null {
+function isSettledQuestion(segment: InterviewSegment): boolean {
   if (segment.status === "streaming" || segment.forkedWithoutAnswer) {
-    return null;
+    return false;
   }
-  if (segment.outcome === "skipped") return "Skipped";
-  if (segment.outcome !== "answered") return null;
-  const values = segment.answers
-    .flatMap((answer) => answer.values)
-    .map((value) => oneLine(value))
-    .filter((value) => value.length > 0);
-  return values.length === 0
-    ? "Answered"
-    : `Answered: ${plainText(values.join(", "))}`;
-}
-
-const LINE_MAX = 80;
-
-function oneLine(text: string): string {
-  const line = text.split("\n", 1)[0].trim();
-  return line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line;
-}
-
-/** Text the bubble's markdown shows as written, with no emphasis or code. */
-function plainText(text: string): string {
-  return text.replace(/[\\`*_[\]<>~|#]/g, "\\$&");
+  return segment.outcome === "answered" || segment.outcome === "skipped";
 }

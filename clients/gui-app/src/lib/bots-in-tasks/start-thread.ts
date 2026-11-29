@@ -35,6 +35,7 @@ import {
   taskArtifactIds,
 } from "./classify-task-chat";
 import {
+  NEW_THREAD_TITLE,
   openCreatedThread,
   openInBotsPane,
   openInSidePane,
@@ -82,8 +83,6 @@ export function threadTitleFromText(text: string): string {
   if (line.length <= TITLE_MAX_CHARS) return line;
   return `${line.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}…`;
 }
-
-const NEW_THREAD_TITLE = "New thread";
 
 /**
  * What a thread is called: its title, or until its first message titles it,

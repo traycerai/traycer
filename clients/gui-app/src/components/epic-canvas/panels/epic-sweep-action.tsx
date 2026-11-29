@@ -180,6 +180,52 @@ function EpicSweepMenuFlowBody(props: {
   );
 }
 
+/**
+ * {@link EpicSweepAction} as a labelled button, unavailable on the same terms
+ * as the menu row. It opens {@link EpicSweepMenuFlow}, which its caller mounts
+ * where it outlives the surface the button is on.
+ */
+export function EpicSweepLabelledButton(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="sweep button">
+      <EpicSweepLabelledButtonBody
+        epicId={props.epicId}
+        tabId={props.tabId}
+        onSelect={props.onSelect}
+      />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicSweepLabelledButtonBody(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly onSelect: () => void;
+}): ReactNode {
+  const sweep = useEpicSweep(props.epicId, props.tabId);
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-haspopup={sweep.canSweep ? "dialog" : undefined}
+      data-testid="epic-sweep-labelled-button"
+      disabled={!sweep.canSweep}
+      onClick={props.onSelect}
+    >
+      <Paintbrush data-icon="inline-start" />
+      Clean up worktrees
+      {sweep.entryCount > 0 ? (
+        <span className="tabular-nums">{sweep.entryCount}</span>
+      ) : null}
+    </Button>
+  );
+}
+
 /** What a task's Sweep reads, from the task's own session. */
 interface EpicSweep {
   readonly epicIds: ReadonlyArray<string>;

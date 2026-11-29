@@ -520,6 +520,7 @@ function renderEditorSlot(options: RenderEditorSlotOptions): void {
   render(
     <ChatComposerEditorSlot
       ref={createRef<ComposerPromptEditorHandle>()}
+      chatId="chat-1"
       pickerStore={options.pickerStore}
       initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
       initialSelection={null}

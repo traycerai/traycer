@@ -43,7 +43,8 @@ function WaitingForYou() {
 
 /**
  * The approvals the person can answer now, each as a card. One still with the
- * judge is not the person's yet, so it is not drawn.
+ * judge is not the person's yet, so it is not drawn. A notification that
+ * lands on one pulses it, as it does the approval queue's row.
  */
 export function CourierPendingApprovalCards(props: {
   readonly approvals: ReadonlyArray<ChatApprovalState>;
@@ -51,11 +52,15 @@ export function CourierPendingApprovalCards(props: {
   readonly onDecision: (approvalId: string, approved: boolean) => void;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
+  readonly highlightedApprovalId: string | null;
+  readonly highlightGeneration: number;
 }) {
   const actionable = humanActionableApprovals(props.approvals);
   if (actionable.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2">
+    // Capped, so several waiting at once leave the conversation in view and
+    // scroll on their own; the inset keeps a pulsing card's ring inside.
+    <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto p-0.5">
       {actionable.map((approval) => (
         <CourierPendingApprovalCard
           key={approval.approvalId}
@@ -64,6 +69,10 @@ export function CourierPendingApprovalCards(props: {
           onDecision={props.onDecision}
           ruleDraftWorkspace={props.ruleDraftWorkspace}
           onOpenSettings={props.onOpenSettings}
+          navigationHighlighted={
+            props.highlightedApprovalId === approval.approvalId
+          }
+          highlightGeneration={props.highlightGeneration}
         />
       ))}
     </div>
@@ -76,8 +85,16 @@ function CourierPendingApprovalCard(props: {
   readonly onDecision: (approvalId: string, approved: boolean) => void;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
+  readonly navigationHighlighted: boolean;
+  readonly highlightGeneration: number;
 }) {
-  const { approval, canAct, onDecision } = props;
+  const { approval, canAct, onDecision, navigationHighlighted } = props;
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useRestartHighlightPulse(
+    navigationHighlighted,
+    props.highlightGeneration,
+    cardRef,
+  );
   const summary = deriveToolInputSummary(approval.toolName, approval.input);
   const detail = deriveToolInputDetail(approval.toolName, approval.input);
   const command = detail?.kind === "command" ? detail.command : null;
@@ -88,67 +105,82 @@ function CourierPendingApprovalCard(props: {
   );
   const repo = repoName(props.ruleDraftWorkspace);
   return (
-    <CourierCard tone="waiting" testId="courier-pending-approval">
-      <WaitingForYou />
-      <CourierCardRow
-        icon={
-          command === null ? (
-            <Wrench className="size-4" aria-hidden />
-          ) : (
-            <SquareTerminal className="size-4" aria-hidden />
-          )
-        }
-        title={command === null ? approval.toolName : "Run a command"}
-        detail={repo === null ? null : `in ${repo}`}
-        action={null}
-      />
-      {command !== null || summary !== null ? (
-        <CourierCardCommand command={command ?? summary ?? ""} />
-      ) : null}
-      <div className="flex flex-wrap justify-end gap-2 px-3 pb-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={!canAct}
-          onClick={() => {
-            onDecision(approval.approvalId, false);
-          }}
-        >
-          Deny
-        </Button>
-        {alwaysAllowRule === null ? null : (
-          // Drafts the rule and nothing else, like the queue's "Allow from now
-          // on…": this request still waits for Allow once or Deny.
+    <div
+      ref={cardRef}
+      data-approval-id={approval.approvalId}
+      data-navigation-highlighted={navigationHighlighted ? "true" : undefined}
+      data-navigation-highlight-generation={
+        navigationHighlighted ? String(props.highlightGeneration) : undefined
+      }
+      className={cn(
+        "w-full rounded-xl transition-[background-color,box-shadow] duration-300",
+        navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
+      )}
+    >
+      <CourierCard tone="waiting" testId="courier-pending-approval">
+        <WaitingForYou />
+        <CourierCardRow
+          icon={
+            command === null ? (
+              <Wrench className="size-4" aria-hidden />
+            ) : (
+              <SquareTerminal className="size-4" aria-hidden />
+            )
+          }
+          title={command === null ? approval.toolName : "Run a command"}
+          detail={repo === null ? null : `in ${repo}`}
+          action={null}
+        />
+        {command !== null || summary !== null ? (
+          <CourierCardCommand command={command ?? summary ?? ""} whole />
+        ) : null}
+        <div className="flex flex-wrap justify-end gap-2 px-3 pb-3">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="sm"
+            disabled={!canAct}
             onClick={() => {
-              props.onOpenSettings({
-                section: "permissions",
-                tab: "rules",
-                draft: { section: "allow", text: alwaysAllowRule },
-                resetToGeneral: false,
-              });
+              onDecision(approval.approvalId, false);
             }}
           >
-            Always allow
+            Deny
           </Button>
-        )}
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          disabled={!canAct}
-          onClick={() => {
-            onDecision(approval.approvalId, true);
-          }}
-        >
-          Allow once
-        </Button>
-      </div>
-    </CourierCard>
+          {alwaysAllowRule === null ? null : (
+            // Allows this request and opens the rule that allows the rest, for
+            // the person to save.
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canAct}
+              onClick={() => {
+                onDecision(approval.approvalId, true);
+                props.onOpenSettings({
+                  section: "permissions",
+                  tab: "rules",
+                  draft: { section: "allow", text: alwaysAllowRule },
+                  resetToGeneral: false,
+                });
+              }}
+            >
+              Always allow
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={!canAct}
+            onClick={() => {
+              onDecision(approval.approvalId, true);
+            }}
+          >
+            Allow once
+          </Button>
+        </div>
+      </CourierCard>
+    </div>
   );
 }
 
@@ -196,8 +228,9 @@ interface CourierQuestionProps {
 
 /**
  * A question with choices: the bot's bubble with the choices as chips under
- * it, or, for longer or more choices, a card listing them by letter. A choice
- * answers at once, and Skip skips it. "Something else", when the question
+ * it, or, for longer or more choices, a card listing them by letter under the
+ * marker approvals waiting on the person carry. A choice answers at once, and
+ * Skip skips it. "Something else", when the question
  * takes a written answer, opens the full question card. A notification that
  * lands on the question pulses and focuses it, as it does the full card.
  */
@@ -275,7 +308,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
         className="flex flex-col items-start gap-2"
         data-testid="courier-question-chips"
       >
-        <CourierBotBubble actions={null}>
+        <CourierBotBubble focusable={false}>
           <p className="m-0 text-ui leading-7 text-foreground">
             {question.question}
           </p>
@@ -323,64 +356,64 @@ function CourierQuestionBody(props: CourierQuestionProps) {
     );
   }
   return (
-    <div
-      className="flex w-full max-w-lg flex-col gap-2 rounded-xl border border-border bg-card p-3"
-      data-testid="courier-question-list"
-    >
-      <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
-        {question.question}
-      </h3>
-      {question.options.map((option, index) => (
-        <Button
-          key={option.label}
-          type="button"
-          variant="card-row"
-          size="card-row"
-          className="w-full"
-          disabled={disabled}
-          onClick={() => {
-            pick(option, index);
-          }}
-        >
-          <OptionKey index={index} />
-          <span className="flex min-w-0 flex-col">
-            <span className="whitespace-normal text-foreground">
-              {option.label}
+    <CourierCard tone="waiting" testId="courier-question-list">
+      <WaitingForYou />
+      <div className="flex flex-col gap-2 p-3">
+        <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
+          {question.question}
+        </h3>
+        {question.options.map((option, index) => (
+          <Button
+            key={option.label}
+            type="button"
+            variant="card-row"
+            size="card-row"
+            className="w-full"
+            disabled={disabled}
+            onClick={() => {
+              pick(option, index);
+            }}
+          >
+            <OptionKey index={index} />
+            <span className="flex min-w-0 flex-col">
+              <span className="whitespace-normal text-foreground">
+                {option.label}
+              </span>
+              {option.description === null ||
+              option.description === option.label ? null : (
+                <small className="whitespace-normal text-ui-xs text-muted-foreground">
+                  {option.description}
+                </small>
+              )}
             </span>
-            {option.description === null ||
-            option.description === option.label ? null : (
-              <small className="whitespace-normal text-ui-xs text-muted-foreground">
-                {option.description}
-              </small>
-            )}
-          </span>
-        </Button>
-      ))}
-      {somethingElse ? (
-        <Button
-          type="button"
-          variant="card-row"
-          size="card-row"
-          className="w-full"
-          disabled={disabled}
-          onClick={props.onSomethingElse}
-        >
-          <OptionKey index={question.options.length} />
-          <span className="text-muted-foreground">Something else</span>
-        </Button>
-      ) : null}
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={skipDisabled}
-          onClick={props.onSkip ?? undefined}
-        >
-          Skip
-        </Button>
+          </Button>
+        ))}
+        {somethingElse ? (
+          <Button
+            type="button"
+            variant="card-row"
+            size="card-row"
+            className="w-full"
+            disabled={disabled}
+            onClick={props.onSomethingElse}
+          >
+            <OptionKey index={question.options.length} />
+            <span className="text-muted-foreground">Something else</span>
+          </Button>
+        ) : null}
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={skipDisabled}
+            onClick={props.onSkip ?? undefined}
+          >
+            Skip
+          </Button>
+        </div>
       </div>
-    </div>
+    </CourierCard>
   );
 }
 

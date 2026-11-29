@@ -36,13 +36,18 @@ export function chooseIntroChoice(key: string, text: string): void {
   introComposers.get(key)?.choose(text);
 }
 
+/** Put the caret in the composer registered under `key`. */
+export function focusIntroComposer(key: string): void {
+  introComposers.get(key)?.focus();
+}
+
 /**
  * The greeting's "Something else": the row stays chosen, the composer under
  * `key` asks the person to describe the work, and the caret goes there.
  */
 export function chooseSomethingElse(key: string): void {
   setSomethingElse(key, true);
-  introComposers.get(key)?.focus();
+  focusIntroComposer(key);
 }
 
 /** The greeting under `key` is gone: its "Something else" is no longer chosen. */

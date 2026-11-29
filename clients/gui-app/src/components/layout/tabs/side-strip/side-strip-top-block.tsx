@@ -1,5 +1,5 @@
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import {
   PanelLeftClose,
   PanelLeftOpen,
@@ -238,9 +238,13 @@ function sideFixedRows(props: SideStripTopBlockProps): ReactNode {
 
 /** The environment filter, the bell and History. One row, under the arrows. */
 function ListControls(): ReactNode {
+  const rowRef = useRef<HTMLDivElement | null>(null);
   return (
-    <div className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]">
-      <TaskListEnvironmentSwitcher />
+    <div
+      ref={rowRef}
+      className="flex min-w-0 items-center gap-1 [-webkit-app-region:no-drag]"
+    >
+      <TaskListEnvironmentSwitcher rowRef={rowRef} />
       <HeaderNotificationsBell />
       <HistoryButton />
     </div>

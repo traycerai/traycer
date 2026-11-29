@@ -85,7 +85,10 @@ import {
   isSettledBot,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
-import { landingBotTiles } from "@/lib/bots-in-tasks/bot-tabs";
+import {
+  landingBotTiles,
+  legacyTaskPaneRoles,
+} from "@/lib/bots-in-tasks/bot-tabs";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -217,6 +220,13 @@ export function useEpicRouteSynchronization(
     canvas.root,
     canvasHoldsTiles,
   );
+  useLegacyTaskPaneRoles({
+    tabId,
+    root: canvas.root,
+    ready: snapshotLoaded && agentRecordsAnswered,
+    records,
+    handle,
+  });
   const nestedRouteTarget = useMemo(
     () =>
       parseNestedFocusTargetFromSearch({
@@ -1044,6 +1054,36 @@ function isSettledBotChat(chatId: string, epicState: OpenEpicState): boolean {
   });
   const chat = classifiableChat(chats[chatId]);
   return classifyTaskChat(chat, census) === "bot" && isSettledBot(chat, census);
+}
+
+/**
+ * Gives a layout saved before bots and threads panes their roles
+ * (`withLegacyTaskPaneRoles`) once the task's agent records have answered,
+ * which is what the bot-tab seeding waits for too: before then a chat's parent
+ * may not have arrived, and it may be a child agent rather than a bot. Read
+ * again as the layout and the task's records move, and a no-op once any pane
+ * has a role.
+ */
+function useLegacyTaskPaneRoles(args: {
+  readonly tabId: string;
+  readonly root: TileLayoutNode | null;
+  readonly ready: boolean;
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly handle: OpenEpicStoreHandle;
+}): void {
+  const { tabId, root, ready, records, handle } = args;
+  useEffect(() => {
+    if (!ready || root === null || records.length === 0) return;
+    const epicState = handle.store.getState();
+    useEpicCanvasStore.getState().stampLegacyTaskPanesInTab(
+      tabId,
+      legacyTaskPaneRoles({
+        chats: epicState.chats,
+        terminalAgentIds: epicState.tuiAgents.allIds,
+        artifactIds: taskArtifactIds(epicState),
+      }),
+    );
+  }, [handle, ready, records, root, tabId]);
 }
 
 /**

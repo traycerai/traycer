@@ -66,7 +66,6 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
-import { openThread } from "@/lib/bots-in-tasks";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
@@ -755,6 +754,7 @@ export function ChatLowerInteractionSurfaces(
           </div>
           <CourierWorkingSlot
             epicId={props.epicId}
+            viewTabId={props.viewTabId}
             snapshotLoaded={props.runtime.snapshotLoaded}
             selfAgent={stopControls.self}
             agents={activeAgents}
@@ -910,6 +910,8 @@ function CourierApprovalSurface(props: {
           onDecision={model.approvals.onApprovalDecision}
           ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
           onOpenSettings={model.approvals.onOpenSettings}
+          highlightedApprovalId={model.approvals.highlightedApprovalId}
+          highlightGeneration={model.approvals.highlightedGeneration ?? 0}
         />
       </div>
     </ComposerSlotShell>
@@ -935,6 +937,7 @@ function dockListsActiveAgents(
  */
 function CourierWorkingSlot(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly agents: ReadonlyArray<AgentRow>;
@@ -959,9 +962,9 @@ function CourierWorkingSlot(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <CourierWorkingLine
         epicId={props.epicId}
+        viewTabId={props.viewTabId}
         chatId={props.selfAgent.id}
         agents={props.agents}
-        onOpenAgentChat={openThread}
       />
     </ComposerSlotShell>
   );
@@ -1076,6 +1079,8 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
+  // A bot's simple question stands above the message box, as its approvals
+  // do, so the person can write to the bot instead of picking.
   if (courierQuestion !== null) {
     return (
       <>
@@ -1083,6 +1088,11 @@ function ComposerSurface(props: {
         <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
           {courierQuestion}
         </ComposerSlotShell>
+        <LiveChatComposer
+          model={model}
+          topSpacing="connected"
+          hasPendingApprovals={model.hasPendingApprovals}
+        />
       </>
     );
   }

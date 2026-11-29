@@ -106,7 +106,7 @@ export function SideStripTabRow(props: {
     agents,
   });
   return (
-    <StripTabContextMenu item={item} input={input}>
+    <StripTabContextMenu item={item} input={input} leadingItems={null}>
       <div className="contents">
         <SideTabRow
           frame={{

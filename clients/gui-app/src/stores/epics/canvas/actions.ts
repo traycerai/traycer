@@ -44,6 +44,7 @@ import {
   isSnapshotDiffTileRef,
   isPrDiffTileRef,
   isHostEpicTerminalRef,
+  isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
 } from "./types";
 import { isNeutralCamera } from "./tile-schema/comm-graph-tile";
@@ -726,6 +727,58 @@ export function seedBotTabs(
   const pane = findPaneById(state.root, paneId);
   if (pane === null || pane.tabInstanceIds.length > 0) return state;
   return canvasWithBotPane(state, paneId, nodes);
+}
+
+/**
+ * Give a layout saved before bots and threads panes their roles: a pane
+ * holding one of the task's bots becomes a bots pane, and one holding a thread
+ * and no bot a threads pane. Every pane keeps its tabs, their order, its
+ * active and preview tab and its place, tool tiles included. `roleOfChat`
+ * names the pane a chat makes, or `null` for one that makes none (a child
+ * agent's, an artifact's, one not classified yet).
+ *
+ * Only a layout with no pane in either role is read, so a layout is upgraded
+ * once: after that, how the person arranges its panes is theirs.
+ */
+export function withLegacyTaskPaneRoles(
+  state: EpicCanvasState,
+  roleOfChat: (chatId: string) => TilePaneRole | null,
+): EpicCanvasState {
+  if (state.root === null) return state;
+  const panes = collectPanes(state.root);
+  if (panes.some((pane) => pane.role !== undefined)) return state;
+  let root = state.root;
+  for (const pane of panes) {
+    const role = legacyPaneRole(pane, state.tilesByInstanceId, roleOfChat);
+    if (role === null) continue;
+    root = replacePane(root, pane.id, (current) => ({ ...current, role }));
+  }
+  if (root === state.root) return state;
+  return { ...state, root };
+}
+
+/** A bot anywhere in the pane makes it the bots pane; else a thread, threads. */
+function legacyPaneRole(
+  pane: TilePane,
+  tiles: TilesByInstanceId,
+  roleOfChat: (chatId: string) => TilePaneRole | null,
+): TilePaneRole | null {
+  let role: TilePaneRole | null = null;
+  for (const instanceId of pane.tabInstanceIds) {
+    const tile = tiles[instanceId];
+    const chatId = tile === undefined ? null : tileChatId(tile);
+    if (chatId === null) continue;
+    const chatRole = roleOfChat(chatId);
+    if (chatRole === "bots") return "bots";
+    if (chatRole === "threads") role = "threads";
+  }
+  return role;
+}
+
+function tileChatId(tile: EpicCanvasTileRef): string | null {
+  if (tile.type === "chat") return tile.id;
+  if (isPublishedChatTileRef(tile)) return tile.chatId;
+  return null;
 }
 
 function canvasWithBotPane(
