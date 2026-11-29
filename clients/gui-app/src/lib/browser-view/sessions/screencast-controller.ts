@@ -506,8 +506,10 @@ export function createScreencastController(options: {
     // The host keeps one sequence for the mux and the channels, and the mux
     // runs behind them: a later frame sent on a channel would arrive first and
     // have this one rejected as stale. So the frames after it follow it on the
-    // mux until the host acks it, and promotion takes the channel back then.
-    if (transport !== null && captureMode === "video") inputTransport = null;
+    // mux until the host acks it, and promotion takes the channel back then -
+    // in either capture mode, since the plane can return to video before the
+    // ack does.
+    if (transport !== null) inputTransport = null;
     lastMuxInputSeq = wire.seq;
     sendFrame(wire);
   };
@@ -569,6 +571,18 @@ export function createScreencastController(options: {
 
   const resetTransientInput = (): void => {
     armBuffer.drop();
+    // A press discarded here never reached the page, so the field it chose
+    // never took focus: the text that follows must not reach the old one.
+    if (
+      pendingInput.some(
+        (entry) =>
+          entry.kind === "tap" ||
+          entry.kind === "click" ||
+          entry.kind === "lostPress",
+      )
+    ) {
+      textTargetLost = true;
+    }
     activeTouch = null;
     pendingInput = [];
     forwardedKeyDowns.clear();

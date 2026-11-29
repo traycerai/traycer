@@ -311,6 +311,51 @@ describe("screencast input transport", () => {
     expect(kinds(mounted.sent)).toEqual(["pointer:move", "pointer:down"]);
   });
 
+  it("holds the channel back when video returns before a JPEG mux frame is acked", () => {
+    const mounted = mountController(undefined);
+    const channels = channelRecorder();
+    mounted.controller.notePresentedSequence(7);
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+
+    // JPEG never takes the channel. The key still occupies the mux, and the
+    // adopted channel has to step aside until that frame is acked — even
+    // though the plane is not video while the key is sent.
+    fireEvent.keyDown(mounted.imeInput, { code: "KeyA", key: "a" });
+    const jpegSide = mounted.sent.filter((frame) => frame.kind === "keyboard");
+    expect(channels.sends).toEqual([]);
+    expect(jpegSide.map((frame) => frameSeq(frame))).toEqual([0, 1]);
+    const jpegFrame = jpegSide.at(-1);
+    if (jpegFrame === undefined) throw new Error("jpeg key produced no frame");
+    const jpegSeq = frameSeq(jpegFrame);
+
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(4);
+    const muxBefore = mounted.sent.length;
+    fireEvent.keyDown(mounted.imeInput, { code: "KeyB", key: "b" });
+    const follow = mounted.sent.slice(muxBefore);
+    expect(channels.sends).toEqual([]);
+    expect(kinds(follow)).toEqual(["keyboard", "keyboard"]);
+
+    const followFrame = follow.at(-1);
+    if (followFrame === undefined)
+      throw new Error("follow-up key produced no frame");
+    const drained = frameSeq(followFrame);
+    expect(drained).toBeGreaterThanOrEqual(jpegSeq);
+    mounted.controller.noteInputAck(1, drained);
+
+    const muxAtAck = mounted.sent.length;
+    fireEvent.keyDown(mounted.imeInput, { code: "KeyC", key: "c" });
+    const channelKeys = channels.sends;
+    expect(channelKeys.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(mounted.sent.slice(muxAtAck)).toEqual(
+      channelKeys.map((send) => send.frame),
+    );
+  });
+
   it("flushes the pending move on the lossy channel before the discrete", () => {
     const { overlay, channels } = armedOnChannels();
 

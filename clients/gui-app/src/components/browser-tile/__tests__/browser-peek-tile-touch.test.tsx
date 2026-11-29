@@ -248,6 +248,33 @@ function emitRevoked(
   });
 }
 
+function armEpochs(stream: FakeStreamSession): number[] {
+  const epochs: number[] = [];
+  for (const frame of stream.sentFrames) {
+    if (frame.kind === "arm" && typeof frame.armEpoch === "number") {
+      epochs.push(frame.armEpoch);
+    }
+  }
+  return epochs;
+}
+
+/**
+ * The IME keeps focus after another device takes control, and the tile is
+ * unarmed. Epoch 1 has already been granted and stolen.
+ */
+function leaveImeFocusedAfterSteal(stream: FakeStreamSession): {
+  readonly button: HTMLElement;
+  readonly ime: HTMLElement;
+} {
+  const button = overlayButton();
+  const ime = imeInput();
+  fireEvent.focus(button);
+  emitArmedAt(stream, 1);
+  emitRevoked(stream, 1, "stolen");
+  expect(document.activeElement).toBe(ime);
+  return { button, ime };
+}
+
 function pastePlain(target: HTMLElement, text: string): void {
   fireEvent.paste(target, {
     clipboardData: {
@@ -905,5 +932,67 @@ describe("BrowserPeekTile touch translation", () => {
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
     ]);
+  });
+
+  it("drops text typed after a denied arm discarded its tap, then a later tap types again", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    // The tap asks for control and waits in the queue. The host denies that
+    // epoch before the replay, so the page never receives the press.
+    tapAt(button, 200, 300);
+    emitRevoked(stream, 2, "denied");
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops text typed after a denied arm discarded a tap refused at release", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    emitRevoked(stream, 2, "denied");
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops text held with the tap when the arm is denied", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    tapAt(button, 200, 300);
+    fireEvent(ime, insertTextEvent("x"));
+    emitRevoked(stream, 2, "denied");
+    // A key that types nothing asks for the next arm. The only text that
+    // could arrive with that grant is the x the denial already discarded.
+    fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
   });
 });
