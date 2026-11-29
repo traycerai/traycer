@@ -217,12 +217,16 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
   useEpicPinLocalHomeSupported: () => false,
 }));
 
-// The pin dispatch reads `useHostClient()`; no host runtime is mounted here.
+// The pin dispatch reads `useHostClient()`, and the foot's method-version
+// reads subscribe to it; no host runtime is mounted here.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
-    useHostClient: () => ({ getActiveHostId: () => "host-a" }),
+    useHostClient: () => ({
+      getActiveHostId: () => "host-a",
+      onChange: () => () => undefined,
+    }),
   };
 });
 
@@ -680,9 +684,11 @@ interface RevealShim {
 }
 
 /**
- * jsdom has no layout: the scroller shows 0..300 on y, the member (the
- * scroller's own child holding the selection) takes `memberBox()`, and
- * `scrollTop` keeps what is written. The reveal's decision is not shimmed.
+ * jsdom has no layout: the scroller shows 0..300 on y, the member (the row
+ * holding the selection, a child of the scroller or of an environment's
+ * section) takes `memberBox()`, the section it is in runs from 0 to 200px past
+ * it, and `scrollTop` keeps what is written. The reveal's decision is not
+ * shimmed.
  */
 function installRevealGeometry(
   memberBox: () => { readonly top: number; readonly bottom: number },
@@ -697,6 +703,8 @@ function installRevealGeometry(
   );
   const isScroller = (node: Element | null): boolean =>
     node !== null && node.hasAttribute("data-layout-passive-members");
+  const isSection = (node: Element | null): boolean =>
+    node !== null && node.hasAttribute("data-strip-section");
   HTMLElement.prototype.getBoundingClientRect = function boxFor(
     this: HTMLElement,
   ): DOMRect {
@@ -704,10 +712,12 @@ function installRevealGeometry(
     const holdsSelection =
       this.querySelector('[aria-selected="true"]') !== null ||
       this.getAttribute("aria-selected") === "true";
-    if (!holdsSelection || !isScroller(this.parentElement)) {
+    if (!holdsSelection) return new DOMRect(0, 0, 0, 0);
+    const box = memberBox();
+    if (isSection(this)) return new DOMRect(0, 0, 200, box.bottom + 200);
+    if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
       return new DOMRect(0, 0, 0, 0);
     }
-    const box = memberBox();
     return new DOMRect(0, box.top, 200, box.bottom - box.top);
   };
   let scrolled = 0;

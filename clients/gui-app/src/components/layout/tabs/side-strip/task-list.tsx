@@ -71,6 +71,7 @@ import { moveFocusByArrow, useSideStripHandlers } from "./side-strip-handlers";
 import {
   SIDE_STRIP_LIST_CLASS,
   SIDE_STRIP_SECTION_HEADER_CLASS,
+  TASK_LIST_ENVIRONMENT_ROWS_CLASS,
 } from "./side-strip-tokens";
 import { SideTabGroupBlock } from "./side-tab-group-block";
 import { SideTabGroupLabel } from "./side-tab-group-label";
@@ -524,41 +525,44 @@ function TaskListSectionRows(props: {
       context={context}
     />
   );
+  const rows = segmentsOf(section.rows).map((segment) => {
+    if (segment.kind === "row") return item(segment.row);
+    return (
+      <SideTabGroupBlock
+        key={segment.key}
+        groupId={segment.start.groupId}
+        color={segment.start.group.color}
+        collapsed={null}
+        lane={section.key}
+        dropEdge={blockDropEdge(dropLine, segment.start.groupId)}
+        header={
+          <SideTabGroupLabel
+            groupId={segment.start.groupId}
+            group={segment.start.group}
+            onClose={controller.onCloseGroup}
+          />
+        }
+      >
+        {segment.rows.map((row) => item(row))}
+      </SideTabGroupBlock>
+    );
+  });
+  if (props.heading === null) return rows;
   return (
     <>
-      {props.heading === null ? null : (
-        <div className="flex h-6 shrink-0 items-center gap-1.5 px-2 text-ui-xs text-muted-foreground">
-          {section.dotClass === null ? null : (
-            <span
-              aria-hidden
-              className={cn("size-2 shrink-0 rounded-xs", section.dotClass)}
-            />
-          )}
-          <span className="truncate">{props.heading}</span>
-        </div>
-      )}
-      {segmentsOf(section.rows).map((segment) => {
-        if (segment.kind === "row") return item(segment.row);
-        return (
-          <SideTabGroupBlock
-            key={segment.key}
-            groupId={segment.start.groupId}
-            color={segment.start.group.color}
-            collapsed={null}
-            lane={section.key}
-            dropEdge={blockDropEdge(dropLine, segment.start.groupId)}
-            header={
-              <SideTabGroupLabel
-                groupId={segment.start.groupId}
-                group={segment.start.group}
-                onClose={controller.onCloseGroup}
-              />
-            }
-          >
-            {segment.rows.map((row) => item(row))}
-          </SideTabGroupBlock>
-        );
-      })}
+      <div className="flex h-6 shrink-0 items-center gap-1.5 px-2 text-ui-xs text-muted-foreground">
+        {section.dotClass === null ? null : (
+          <span
+            aria-hidden
+            className={cn("size-2 shrink-0 rounded-xs", section.dotClass)}
+          />
+        )}
+        <span className="truncate">{props.heading}</span>
+      </div>
+      {/* Under its heading, so the guide says whose rows these are. */}
+      <div data-strip-section className={TASK_LIST_ENVIRONMENT_ROWS_CLASS}>
+        {rows}
+      </div>
     </>
   );
 }
