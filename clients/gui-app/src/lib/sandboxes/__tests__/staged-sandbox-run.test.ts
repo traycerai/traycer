@@ -55,7 +55,10 @@ import {
   holdHandoffOwner,
   ownerGoneOnUnmount,
   readStagedSandbox,
+  stagedCreateNeedsFreshKey,
+  stagedSandboxRested,
   useStagedSandboxStore,
+  type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -77,6 +80,7 @@ import {
   NEW_HOST_ID,
   PERSONAL_NEW,
   row,
+  type RunHarness,
   SANDBOX_ID,
   SHAPE,
   ScriptedDirectory,
@@ -2015,6 +2019,12 @@ describe("a setup draft's own stage once its draft is gone", () => {
     );
   }
 
+  function ownStage(): StagedSandbox {
+    const stage = readStagedSandbox(OWN_KEY);
+    if (stage === null) throw new Error("the draft's own stage is gone");
+    return stage;
+  }
+
   function runOwnStage(deps: StagedSandboxRunDeps): Promise<void> {
     return runStagedSandbox(
       OWN_KEY,
@@ -2136,6 +2146,157 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(
       useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
     ).toBe(NEW_HOST_ID);
+  });
+
+  /** Runs the own stage to its handoff, then its resubmit is refused. */
+  async function handedOffThenRefused(): Promise<{
+    readonly unmount: () => void;
+    readonly harnessed: RunHarness;
+  }> {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const harnessed = harness({}, true);
+    await runOwnStage(harnessed.deps);
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { failure: { kind: "no-provider" } });
+    return { unmount, harnessed };
+  }
+
+  it("never stops a sandbox the stage handed off after Cancel the message turned the stage back to staged", async () => {
+    const {
+      unmount,
+      harnessed: { auth },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "staged",
+      createdSandboxId: SANDBOX_ID,
+    });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("never stops a sandbox the stage handed off after it rested and the rest cancelled the stage, once the window woke it again", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    // Every read, the release's included, lists it awake: by the time the tab
+    // closes the window's next send has woken it again.
+    const { auth, deps } = harness(
+      { lists: [listOf(row({ state: "awake", guestConfigured: true }))] },
+      true,
+    );
+    await runOwnStage(deps);
+    // The composer's own effect: a handed-off sandbox listed resting cancels the stage.
+    expect(stagedSandboxRested(ownStage(), true)).toBe(true);
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("never stops a sandbox the stage handed off once the window's pin moved to another computer after a Cancel", async () => {
+    const {
+      unmount,
+      harnessed: { auth },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(WINDOW_SURFACE_KEY, "host-other");
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("never stops a sandbox the stage handed off when the Send after Cancel the message runs on it again and its settings fail", async () => {
+    const {
+      unmount,
+      harnessed: { auth, deps },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    vi.spyOn(auth, "listSandboxes").mockResolvedValue(SETTINGS_FAILED);
+
+    await runOwnStage(deps);
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "creating",
+      createdSandboxId: SANDBOX_ID,
+      failure: { kind: "settings" },
+    });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("stops the sandbox a Retry creation made after the handed-off one was gone, once the send was cancelled mid-create and the draft's tab closes", async () => {
+    const {
+      unmount,
+      harnessed: { auth, deps },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    const listed = vi
+      .spyOn(auth, "listSandboxes")
+      .mockResolvedValue({ kind: "ok", response: { sandboxes: [] } });
+
+    await runOwnStage(deps);
+    const gone = ownStage();
+    expect(gone).toMatchObject({
+      createdSandboxId: SANDBOX_ID,
+      failure: { kind: "failed", code: "gone" },
+    });
+    expect(stagedCreateNeedsFreshKey(gone)).toBe(true);
+
+    const RETRIED_ID = "sbx_retried";
+    const retried = (state: SandboxSummary["state"]): SandboxSummary =>
+      row({ id: RETRIED_ID, hostId: "host-retried", state });
+    vi.spyOn(auth, "createSandbox").mockResolvedValue({
+      kind: "ok",
+      accepted: {
+        sandboxId: RETRIED_ID,
+        hostId: "host-retried",
+        sandbox: retried("creating"),
+      },
+    });
+    let reads = 0;
+    listed.mockImplementation(() => {
+      reads += 1;
+      if (reads === 1) useStagedSandboxStore.getState().cancel(OWN_KEY);
+      return Promise.resolve(
+        listOf(
+          reads <= 2
+            ? retried("creating")
+            : { ...retried("awake"), guestConfigured: true },
+        ),
+      );
+    });
+    // Retry creation on the line.
+    await runStagedSandbox(
+      OWN_KEY,
+      true,
+      { taskId: null, resume: false },
+      deps,
+    );
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "staged",
+      createdSandboxId: RETRIED_ID,
+    });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: RETRIED_ID, verb: "stop" }]);
   });
 
   it("takes no hold on a draft still open with no composer when its run ends with no stage left", async () => {

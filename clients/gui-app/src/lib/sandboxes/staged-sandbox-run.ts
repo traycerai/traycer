@@ -197,7 +197,6 @@ export async function runStagedSandbox(
     );
   } finally {
     if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
-    if (readStagedSandbox(surfaceKey) === null) ownStageDeps.delete(surfaceKey);
     void releaseOrphanedOwnStage(surfaceKey);
   }
 }
@@ -965,7 +964,11 @@ function handOff(
     useStagedSandboxStore.getState().clear(surfaceKey);
     return;
   }
-  useStagedSandboxStore.getState().report(surfaceKey, { phase: "handoff" });
+  if (stage === null) return;
+  useStagedSandboxStore.getState().report(surfaceKey, {
+    phase: "handoff",
+    handedOffSandboxId: stage.createdSandboxId,
+  });
 }
 
 /**
@@ -986,10 +989,12 @@ const releasingOwnStages = new Set<string>();
  * stage created, which failed, stopped short or was cancelled, is stopped as
  * the line's Stop would, once it is up; then the entry is removed. An
  * existing sandbox the stage only picked or woke is never stopped: it may
- * carry the person's other tasks. Nor is one the stage handed off, whatever
- * its resubmit then met: the handoff pinned the window to it, and the
- * window's own picker and composer hold it, as after a healthy handoff. Its
- * entry is only removed.
+ * carry the person's other tasks. Nor is the one the stage handed to the
+ * window (`handedOffSandboxId`), whatever its resubmit met, whatever phase a
+ * Cancel or a rest left it in and wherever the window's pin points since:
+ * once the window was given the sandbox, it can carry tasks the app cannot
+ * see from here. Its entry is only removed. A sandbox a later fresh create
+ * made under the same key was never handed off, and is stopped.
  */
 async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
@@ -1007,7 +1012,8 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   )
     return;
   const createdSandboxId =
-    stage.target.kind === "new" && stage.phase !== "handoff"
+    stage.target.kind === "new" &&
+    stage.createdSandboxId !== stage.handedOffSandboxId
       ? stage.createdSandboxId
       : null;
   const deps = ownStageDeps.get(surfaceKey);

@@ -97,6 +97,7 @@ const STAGE: StagedSandbox = {
   terminalLaunch: null,
   openTerminal: false,
   sendTaken: false,
+  handedOffSandboxId: null,
 };
 
 function queryWrapper(queryClient: QueryClient) {
