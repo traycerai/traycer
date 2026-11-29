@@ -660,6 +660,7 @@ function CourierTextItem({
             scope={scope}
             anchorId={segment.id}
             anchorText={segment.markdown}
+            side="bot"
           />
         )}
         {pullRequestCards === null
