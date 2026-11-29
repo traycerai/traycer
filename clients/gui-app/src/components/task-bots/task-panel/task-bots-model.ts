@@ -104,8 +104,9 @@ export function needsYouByChat(
  * threads branched from it.
  *
  * A bot's agents are the agent chats and terminal agents under it. A thread's
- * agents are that thread's, and show on the thread's row; a chat a person
- * started under another chat is a bot of its own, not one of its agents.
+ * agents are that thread's, and show on the thread's row as well as in its
+ * bot's state; a chat a person started under another chat is a bot of its
+ * own, not one of its agents.
  */
 export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -159,18 +160,24 @@ export function summarizeTaskBots(input: {
     const threads = (threadsByBot.get(chat.id) ?? [])
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .map((thread) => {
-        const ids = [thread.id, ...subtreeOf(thread.id)];
-        return {
+        const run: BotRun = { id: thread.id, agentIds: subtreeOf(thread.id) };
+        const ids = [run.id, ...run.agentIds];
+        const summary: TaskThreadSummary = {
           chat: thread,
           botId: chat.id,
           working: ids.some((id) => input.activity.working.has(id)),
           needsYou: ids.some((id) => input.needsYou.has(id)),
         };
+        return { summary, run };
       });
     summaries.push({
       chat,
-      state: botState(chat.id, subtreeOf(chat.id), input),
-      threads,
+      state: botState(
+        { id: chat.id, agentIds: subtreeOf(chat.id) },
+        threads.map((thread) => thread.run),
+        input,
+      ),
+      threads: threads.map((thread) => thread.summary),
       settled: isSettledBot(bot, census),
     });
   }
@@ -222,20 +229,38 @@ export function threadsOf(
   return bots.flatMap((bot) => bot.threads);
 }
 
+/** A chat a bot runs in, its own or a thread, and the agents under it. */
+interface BotRun {
+  readonly id: string;
+  readonly agentIds: ReadonlyArray<string>;
+}
+
+/**
+ * A bot's state across its own chat and its threads: it needs the person
+ * when any of them or their agents does, its own chat first, and works while
+ * any of them does. Each working agent counts once, wherever it runs.
+ */
 function botState(
-  botId: string,
-  agentIds: ReadonlyArray<string>,
+  bot: BotRun,
+  threads: ReadonlyArray<BotRun>,
   input: {
     readonly activity: EpicAgentActivity;
     readonly needsYou: ReadonlyMap<string, NeedsYouReason>;
   },
 ): TaskBotState {
-  for (const id of [botId, ...agentIds]) {
-    const reason = input.needsYou.get(id);
-    if (reason !== undefined) return { kind: "needs-you", reason };
+  const runs = [bot, ...threads];
+  for (const run of runs) {
+    for (const id of [run.id, ...run.agentIds]) {
+      const reason = input.needsYou.get(id);
+      if (reason !== undefined) return { kind: "needs-you", reason };
+    }
   }
-  const agents = agentIds.filter((id) => input.activity.working.has(id)).length;
-  if (agents > 0 || input.activity.working.has(botId)) {
+  const agents = new Set(
+    runs
+      .flatMap((run) => run.agentIds)
+      .filter((id) => input.activity.working.has(id)),
+  ).size;
+  if (agents > 0 || runs.some((run) => input.activity.working.has(run.id))) {
     return { kind: "working", agents };
   }
   return { kind: "idle" };
