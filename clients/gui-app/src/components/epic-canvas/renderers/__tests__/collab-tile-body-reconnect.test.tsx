@@ -142,7 +142,10 @@ import { CollabTileBody } from "../collab-tile-body";
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
 const EPIC_ID = "epic-collab-tile-reconnect";
-const fixture = vi.hoisted(() => ({ mountDraftPopover: false }));
+const fixture = vi.hoisted(() => ({
+  mountDraftPopover: false,
+  queryHash: "reconnect-query",
+}));
 const renderedEditors = new Set<Editor>();
 
 function latestBodyEditor(): Editor | undefined {
@@ -261,6 +264,14 @@ vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
       data: undefined,
       dataUpdatedAt: 0,
     }),
+  };
+});
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostQueryEntryHash: () => fixture.queryHash,
   };
 });
 vi.mock("@/hooks/comments/use-mention-collaborators", () => ({
