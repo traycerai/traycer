@@ -57,12 +57,12 @@ describe("<SandboxShapeSheet />", () => {
     },
   ])(
     "shows no readiness while the query is $name, though it still holds a sentence",
-    ({ state: readinessState }) => {
+    ({ state: readinessQueryState }) => {
       state.catalogueInUse = servedReadiness({
         warm: 2,
         coldCreateMeasuredMs: SERVED_MS,
       });
-      state.readinessState = readinessState;
+      state.readinessState = readinessQueryState;
       renderSheet(vi.fn());
       expect(screen.queryByTestId("sandbox-shape-sheet-readiness")).toBeNull();
     },
