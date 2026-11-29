@@ -2279,8 +2279,12 @@ function createEpicSessionController(): EpicSessionController {
       if (outgoing === null) {
         const acquired = registry.acquireMounted(epicId, () => nextHandle);
         entry.demandHeld = true;
-        if (acquired === nextHandle) carry?.start();
-        return acquired === nextHandle;
+        if (acquired !== nextHandle) {
+          carry?.cancel();
+          return false;
+        }
+        carry?.start();
+        return true;
       }
       const installed = registry.replaceMounted(epicId, outgoing.handle, nextHandle, {
         hostStamp: getEpicSessionHandleHostId(outgoing.handle),
@@ -2290,6 +2294,7 @@ function createEpicSessionController(): EpicSessionController {
         ...(poolRecovery ? { poolRecovery: true } : {}),
       });
       if (installed) carry?.start();
+      else carry?.cancel();
       return installed;
     }
 

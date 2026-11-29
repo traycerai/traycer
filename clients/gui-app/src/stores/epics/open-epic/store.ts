@@ -1281,7 +1281,8 @@ export interface OpenEpicStoreHandle {
    * nothing else may.
    */
   readonly body: EpicRuntimeBodyReturnTarget;
-  readonly pinBodyCarry?: () => OpenEpicBodyCarryPin;
+  readonly registerBodyWriter?: () => () => void;
+  readonly pinBodyCarry?: (signal: AbortSignal) => OpenEpicBodyCarryPin;
   readonly reserveBodyCarry?: (
     incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
   ) => void;
@@ -2167,19 +2168,49 @@ export function createOpenEpicStore(
     OpenEpicBodyCarryPlacement[]
   >();
 
-  function pinBodyCarry(): OpenEpicBodyCarryPin {
-    const cutoff = nextBodyLocalSequence;
+  const bodyWriters = new Set<symbol>();
+  const bodyWriterDrains = new Set<() => void>();
+
+  function registerBodyWriter(): () => void {
+    const writer = Symbol();
+    bodyWriters.add(writer);
+    return () => {
+      if (!bodyWriters.delete(writer) || bodyWriters.size > 0) return;
+      for (const drain of bodyWriterDrains) drain();
+    };
+  }
+
+  function waitForBodyWriters(signal: AbortSignal): Promise<void> {
+    if (bodyWriters.size === 0 || signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const finish = () => {
+        bodyWriterDrains.delete(finish);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      };
+      bodyWriterDrains.add(finish);
+      signal.addEventListener("abort", finish, { once: true });
+    });
+  }
+
+  function pinBodyCarry(signal: AbortSignal): OpenEpicBodyCarryPin {
+    let cutoff: number | null = null;
+    const manifest = waitForBodyWriters(signal).then(async () => {
+      if (signal.aborted || isDisposed()) return { bodies: [], complete: false };
+      cutoff = nextBodyLocalSequence;
+      const captured = await runtime.port.call("body/read-carry", {}, NO_TRANSFER);
+      return {
+        ...captured,
+        complete:
+          captured.complete &&
+          refusedBodyUpdateDocKeys.size === 0 &&
+          pendingBodyUpdateCallCountByGeneration.size === 0,
+      };
+    });
     return {
-      isCurrent: () => !isDisposed() && cutoff === nextBodyLocalSequence,
-      manifest: runtime.port.call("body/read-carry", {}, NO_TRANSFER).then(
-        (manifest) => ({
-          ...manifest,
-          complete:
-            manifest.complete &&
-            refusedBodyUpdateDocKeys.size === 0 &&
-            pendingBodyUpdateCallCountByGeneration.size === 0,
-        }),
-      ),
+      isCurrent: () =>
+        !signal.aborted && !isDisposed() && cutoff === nextBodyLocalSequence,
+      manifest,
     };
   }
 
@@ -3378,6 +3409,7 @@ export function createOpenEpicStore(
     epicId,
     userId,
     hostId,
+    registerBodyWriter,
     pinBodyCarry,
     reserveBodyCarry,
     body: {

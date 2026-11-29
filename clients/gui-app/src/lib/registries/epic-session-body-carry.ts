@@ -13,6 +13,7 @@ import type {
 interface BodyCarryReservation {
   readonly keepsOutgoing: boolean;
   readonly start: () => void;
+  readonly cancel: () => void;
 }
 
 interface SettledBodyCut {
@@ -41,6 +42,7 @@ export function reserveEpicSessionBodyCarry(
   const sources = keepsOutgoing ? [...inherited, outgoing] : inherited;
   if (sources.length === 0) return null;
 
+  const abort = new AbortController();
   const releases = new Map<string, () => void>();
   const ownsSuccessor = () => registry.peek(epicId) === successor;
   const ownsSource = (source: OpenEpicStoreHandle) =>
@@ -48,7 +50,7 @@ export function reserveEpicSessionBodyCarry(
   const placements = Promise.all(
     sources
       .filter((source) => source.userId === userId)
-      .map((source) => readSource(source, source.pinBodyCarry?.())),
+      .map((source) => readSource(source, source.pinBodyCarry?.(abort.signal))),
   ).then((bySource) => bySource.flat());
   successor.reserveBodyCarry(placements);
 
@@ -60,9 +62,9 @@ export function reserveEpicSessionBodyCarry(
       let pin = initialPin;
       while (pin !== undefined) {
         const manifest = await pin.manifest;
-        if (!ownsSource(source)) return [];
+        if (abort.signal.aborted || !ownsSource(source)) return [];
         if (!pin.isCurrent()) {
-          pin = source.pinBodyCarry?.();
+          pin = source.pinBodyCarry?.(abort.signal);
           continue;
         }
         const cut = pin;
@@ -112,6 +114,7 @@ export function reserveEpicSessionBodyCarry(
   const start = (): void => {
     const stop = registry.subscribe(() => {
       if (ownsSuccessor() && registry.bodyCarrySources(epicId).length > 0) return;
+      abort.abort();
       for (const release of releases.values()) release();
       releases.clear();
       stop();
@@ -137,5 +140,5 @@ export function reserveEpicSessionBodyCarry(
     });
   };
 
-  return { keepsOutgoing, start };
+  return { keepsOutgoing, start, cancel: () => abort.abort() };
 }
