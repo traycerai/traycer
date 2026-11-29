@@ -67,13 +67,13 @@ import {
 } from "@/components/courier/courier-cards";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import {
-  courierGroupStampClassName,
-  useCourierThreadMarks,
-} from "@/components/courier/courier-thread-context";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
-import { CourierBubbleActions } from "@/components/courier/courier-bubble-actions";
+import {
+  CourierBubbleActions,
+  CourierBubbleLine,
+} from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
@@ -601,8 +601,8 @@ export function AssistantMessageBody({
 }
 
 /**
- * A text block in a bot's conversation: the bot's bubble and the thread opened
- * from it, with the group's time after it when the group ends inside the turn.
+ * A text block in a bot's conversation: the bot's bubble, the thread opened
+ * from it, and the line under them with its time and its actions.
  */
 function CourierTextItem({
   id,
@@ -620,17 +620,8 @@ function CourierTextItem({
 }) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
-  const stamp =
-    marks?.segmentEnd.get(courierSegmentKey(messageId, segment.id)) ?? null;
-  const text = (
-    <TextSegment
-      findUnitId={chatFindSegmentUnitId(id)}
-      markdown={segment.markdown}
-      isStreaming={segment.isStreaming}
-      nextStepActions={nextStepActions}
-      imageContext={segment.assistantImageContext}
-    />
-  );
+  const time =
+    marks?.botBubbleTime.get(courierSegmentKey(messageId, segment.id)) ?? null;
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -643,23 +634,34 @@ function CourierTextItem({
       />
     );
   return (
-    <>
-      <ChatBlockNavigationAnchor blockId={id}>
-        <CourierBotBubble actions={actions}>{text}</CourierBotBubble>
-      </ChatBlockNavigationAnchor>
-      {scope === null ? null : (
-        <CourierThreadChip
-          scope={scope}
-          anchorId={segment.id}
-          anchorText={segment.markdown}
-        />
-      )}
-      {stamp === null || stamp.time === null ? null : (
-        <span className={cn(courierGroupStampClassName(stamp.mine), "pb-2.5")}>
-          {stamp.time}
-        </span>
-      )}
-    </>
+    <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
+      <div className="flex w-full min-w-0 flex-col items-start gap-2">
+        <ChatBlockNavigationAnchor blockId={id}>
+          <CourierBotBubble focusable={actions !== null}>
+            <TextSegment
+              findUnitId={chatFindSegmentUnitId(id)}
+              markdown={segment.markdown}
+              isStreaming={segment.isStreaming}
+              nextStepActions={nextStepActions}
+              imageContext={segment.assistantImageContext}
+            />
+          </CourierBotBubble>
+        </ChatBlockNavigationAnchor>
+        {scope === null ? null : (
+          <CourierThreadChip
+            scope={scope}
+            anchorId={segment.id}
+            anchorText={segment.markdown}
+          />
+        )}
+      </div>
+      <CourierBubbleLine
+        side="bot"
+        time={time}
+        actions={actions}
+        actionsShown={false}
+      />
+    </div>
   );
 }
 

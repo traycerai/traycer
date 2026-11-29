@@ -68,25 +68,23 @@ export const COURIER_BOT_FILL = "border border-border bg-foreground/3";
 export const COURIER_PERSON_FILL = "bg-foreground/8";
 
 /**
- * The bot's message bubble, on the left. `actions` float over its top right
- * while it is hovered or holds focus.
+ * The bot's message bubble, on the left. A `focusable` one takes focus from a
+ * click or tap, not from Tab: holding focus is what shows the actions in the
+ * line under it where there is no hover.
  */
 export function CourierBotBubble(props: {
-  readonly actions: ReactNode;
+  readonly focusable: boolean;
   readonly children: ReactNode;
 }) {
-  // Focusable by a click or tap, not by Tab: holding focus is what shows the
-  // actions where there is no hover.
   return (
     <div
-      tabIndex={props.actions === null ? undefined : -1}
+      tabIndex={props.focusable ? -1 : undefined}
       className={cn(
-        "group/courier-bubble relative w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere]",
+        "w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere]",
         COURIER_BOT_FILL,
       )}
     >
       {props.children}
-      {props.actions}
     </div>
   );
 }

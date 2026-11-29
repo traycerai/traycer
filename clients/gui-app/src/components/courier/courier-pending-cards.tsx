@@ -276,7 +276,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
         className="flex flex-col items-start gap-2"
         data-testid="courier-question-chips"
       >
-        <CourierBotBubble actions={null}>
+        <CourierBotBubble focusable={false}>
           <p className="m-0 text-ui leading-7 text-foreground">
             {question.question}
           </p>
