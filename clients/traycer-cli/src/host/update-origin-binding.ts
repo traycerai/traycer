@@ -16,8 +16,8 @@ export interface UpdateResumeOrigin {
   readonly startIdentity: ProcessStartIdentity;
 }
 
-/** Called under the executor lock before claiming an automatically resumed park. */
-export async function canResumeParkFromOrigin(
+/** Called under the executor lock before a host-dispatched update claims an attempt. */
+export async function checkUpdateOrigin(
   environment: Environment,
   origin: UpdateResumeOrigin,
 ): Promise<"eligible" | "origin-changed" | "service-unstartable"> {

@@ -537,10 +537,13 @@ vi.mock("../update-recovery-evidence", async (importOriginal) => {
 
 import {
   acquireUpdateAttemptLock,
+  advanceParkSequenceWithCapability,
+  attemptIdentityOf,
   readHostUpdateLastAttempt,
   readUpdateAttemptRecord,
   updateAttemptLockPath,
   updateAttemptRecordPath,
+  withLifecycleTeardownContender,
   type HostUpdateAttemptRecord,
   type UpdateAttemptLockHandle,
 } from "@traycer-clients/shared/host-update";
@@ -572,6 +575,7 @@ import {
 import { hostStagedDir } from "../../store/paths";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { probeAttemptHolder } from "@traycer-clients/shared/host-update";
+import * as updateOriginBinding from "../update-origin-binding";
 import { describeUpdateLockHolder } from "../update-contender";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../../service/registration-owner";
 import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
@@ -2683,6 +2687,154 @@ describe("runHostUpdate - bound intents", () => {
       code: "install-changed",
       phase: "preparing",
     });
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+  });
+
+  it("channel origin refuses a delayed child after teardown fences the newly published park", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const planning = Promise.withResolvers<void>();
+    const releasePlan = Promise.withResolvers<void>();
+    const registry = fakeRegistry();
+    const detached = runHostUpdate(
+      {
+        ...runArgs({
+          ackNonce: "nonce-channel-origin",
+          versionRequest: "2.0.0",
+          registryClient: {
+            ...registry,
+            fetchManifest: async () => {
+              planning.resolve();
+              await releasePlan.promise;
+              return registry.fetchManifest();
+            },
+          },
+        }),
+        originBindingArgs: {
+          pid: String(pidMetadata("1.0.0").pid),
+          startIdentity: "linux:fixture-boot 21",
+        },
+      },
+      { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+    );
+    const path = updateAttemptRecordPath(currentHome.value);
+    try {
+      await Promise.race([planning.promise, detached]);
+      expect(await readRecord()).toBeNull();
+      await parkUpgrade("2.0.0");
+      const parked = await requireRecord();
+      const fence = await withLifecycleTeardownContender(
+        {
+          hostHomeDir: currentHome.value,
+          reason: "test-channel-teardown",
+          waitMs: 0,
+          pollIntervalMs: 25,
+          readInstalledIdentity: async () => null,
+        },
+        async (capability) => {
+          world.runningVersion = null;
+          return advanceParkSequenceWithCapability(
+            capability,
+            attemptIdentityOf(parked),
+          );
+        },
+      );
+      expect(fence).toEqual({
+        kind: "ran",
+        result: {
+          kind: "advanced",
+          record: { ...parked, sequence: parked.sequence + 1 },
+        },
+      });
+      const fencedBytes = await readFile(path, "utf8");
+      const last = await readHostUpdateLastAttempt(currentHome.value);
+      releasePlan.resolve();
+
+      await expect(detached).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+        exitCode: 75,
+      });
+      await expectAck("nonce-channel-origin", {
+        kind: "no-attempt",
+        reason: "refused-origin-changed",
+      });
+      expect(await readFile(path, "utf8")).toBe(fencedBytes);
+      expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(last);
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    } finally {
+      releasePlan.resolve();
+      await detached.catch(() => undefined);
+    }
+  });
+
+  it("channel origin allows a forced install to adopt a same-target park while the origin is eligible", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const origin = {
+      pid: pidMetadata("1.0.0").pid,
+      startIdentity: "linux:fixture-boot 21",
+    };
+    const check = vi
+      .spyOn(updateOriginBinding, "checkUpdateOrigin")
+      .mockImplementationOnce(async () => {
+        const holder = await probeAttemptHolder({
+          hostHomeDir: currentHome.value,
+          nowMs: Date.now(),
+          cacheTtlMs: 0,
+        });
+        expect(holder).toMatchObject({
+          kind: "holder-live",
+          holder: { pid: process.pid },
+        });
+        return "eligible";
+      });
+    try {
+      await runHostUpdate(
+        {
+          ...runArgs({ force: true, versionRequest: "2.0.0" }),
+          originBindingArgs: {
+            pid: String(origin.pid),
+            startIdentity: origin.startIdentity,
+          },
+        },
+        { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+      );
+      expect(check).toHaveBeenCalledWith(ENVIRONMENT, origin);
+    } finally {
+      check.mockRestore();
+    }
+
+    expect(await requireRecord()).toMatchObject({
+      attemptId: parked.attemptId,
+      generation: parked.generation + 1,
+      phase: "complete",
+    });
+  });
+
+  it("channel origin leaves a newly encountered park to the next exact tick when the old caller sent no origin", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    await parkUpgrade("2.0.0");
+    world.runningVersion = null;
+    const path = updateAttemptRecordPath(currentHome.value);
+    const before = await readFile(path, "utf8");
+
+    const outcome = await runUpdate({
+      ackNonce: "nonce-legacy-channel",
+      versionRequest: "2.0.0",
+      env: { TRAYCER_HOST_UPDATE_TRIGGER: "support-floor" },
+    });
+
+    expect(outcome.releasedReason).toBe("park-requires-bound-resume");
+    await expectAck("nonce-legacy-channel", {
+      kind: "no-attempt",
+      reason: "park-requires-bound-resume",
+    });
+    expect(await readFile(path, "utf8")).toBe(before);
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
   });
 });

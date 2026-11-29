@@ -2116,13 +2116,13 @@ function registerHostCommands(program: Command): void {
       .addOption(
         new Option(
           "--expect-origin-pid <pid>",
-          "Internal: the PID of the host that requested the resume",
+          "Internal: the PID of the host that requested the update",
         ).hideHelp(),
       )
       .addOption(
         new Option(
           "--expect-origin-start-identity <identity>",
-          "Internal: the process start identity of the host that requested the resume",
+          "Internal: the process start identity of the host that requested the update",
         ).hideHelp(),
       )
       .addHelpText(

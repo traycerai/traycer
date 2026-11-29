@@ -67,7 +67,7 @@ import { assertHostNotBusy } from "./busy-check";
 import { readHostPidMetadata } from "./pid-metadata";
 import { refuseUpdateOverUnstartableService } from "./update-service-unstartable";
 import {
-  canResumeParkFromOrigin,
+  checkUpdateOrigin,
   type UpdateResumeOrigin,
 } from "./update-origin-binding";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
@@ -581,7 +581,7 @@ export async function runHostUpdate(
     // Parsed ONCE, here, beside the intent it qualifies: both are argv
     // authority, and both must be refused before anything is read or written.
     const expectedIdentity = parseBoundExpectedIdentity(args, intent);
-    const originBinding = parseOriginBinding(args, expectedIdentity);
+    const originBinding = parseOriginBinding(args, expectedIdentity, trigger);
     if (
       args.requireCooperativeStop === true &&
       (args.force ||
@@ -601,8 +601,8 @@ export async function runHostUpdate(
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
     await waitOutUpdateLock(args);
-    // The legacy service check updates deferred markers. A bound idle child
-    // proves eligibility in its first selector, with a read-only service check.
+    // The legacy service check updates deferred markers. A child with origin
+    // binding proves eligibility in its first selector with a read-only check.
     const preSwapWarning =
       originBinding === null
         ? await refuseUpdateOverUnstartableService(
@@ -631,10 +631,17 @@ export async function runHostUpdate(
         contender: executorContenderOptions(environment),
         request: async (current) => {
           if (originBinding !== null) {
-            await assertOriginBoundPark(
+            if (originBinding.expected !== null) {
+              await assertOriginBoundPark(
+                args.versionRequest,
+                originBinding.expected,
+                current,
+                settlement,
+              );
+            }
+            await assertUpdateOriginCurrent(
               args,
-              originBinding,
-              current,
+              originBinding.origin,
               settlement,
             );
           }
@@ -644,6 +651,7 @@ export async function runHostUpdate(
             intent,
             expectedIdentity,
             trigger,
+            hasOriginBinding: originBinding !== null,
             plan: plan.value,
             selection,
             current,
@@ -1380,6 +1388,7 @@ interface SelectClaimInput {
   /** The dispatcher's observed position, parsed once; `null` when unsent. */
   readonly expectedIdentity: BoundExpectedIdentity | null;
   readonly trigger: HostUpdateTrigger;
+  readonly hasOriginBinding: boolean;
   readonly plan: RunPlan;
   readonly selection: SelectionFacts;
   readonly current: HostUpdateAttemptRead;
@@ -1448,9 +1457,20 @@ async function selectClaim(
   // ---- `install` -----------------------------------------------------------
   if (record !== null) {
     if (record.targetVersion === planTargetVersion(input.plan)) {
-      // A same-target park or interrupted attempt admits exactly one action, a
-      // resume. The identity re-validation under the lock is what refuses a
-      // moved install record, TERMINALLY - never a release (D19).
+      if (
+        record.execution === "parked" &&
+        input.trigger !== "manual" &&
+        !input.hasOriginBinding
+      ) {
+        // A channel tick can observe no park and still arrive after a park
+        // was published and teardown fenced it. The next exact tick may resume.
+        return {
+          kind: "release",
+          boundAttemptId: record.attemptId,
+          boundIdentity: attemptIdentityOf(record),
+          reason: "park-requires-bound-resume",
+        };
+      }
       return resumeSelection(input, record);
     }
     if (isNoOpPlan(input.plan)) {
@@ -1648,32 +1668,35 @@ interface BoundExpectedIdentity {
   readonly sequence: number;
 }
 
-interface OriginBoundPark {
+interface OriginBinding {
   readonly origin: UpdateResumeOrigin;
-  readonly expected: HostUpdateAttemptIdentity;
+  readonly expected: HostUpdateAttemptIdentity | null;
 }
 
 function parseOriginBinding(
   args: HostUpdateRunArgs,
   expected: BoundExpectedIdentity | null,
-): OriginBoundPark | null {
+  trigger: HostUpdateTrigger,
+): OriginBinding | null {
   const { pid, startIdentity } = args.originBindingArgs ?? {
     pid: null,
     startIdentity: null,
   };
   if (pid === null && startIdentity === null) return null;
-  if (
-    pid === null ||
-    !isProcessStartIdentity(startIdentity) ||
-    args.force ||
-    expected === null ||
-    args.expectAttempt === null ||
-    args.expectAttempt.trim().length === 0
-  ) {
+  const attemptId = args.expectAttempt;
+  const position =
+    expected !== null && attemptId !== null && attemptId.trim().length > 0
+      ? { attemptId, ...expected }
+      : null;
+  const allowed =
+    args.intent === null
+      ? trigger !== "manual" && args.versionRequest !== null
+      : !args.force && position !== null;
+  if (pid === null || !isProcessStartIdentity(startIdentity) || !allowed) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       message:
-        "host update: --expect-origin-pid and --expect-origin-start-identity require an unforced exact bound update and a valid process start identity",
+        "host update: --expect-origin-pid and --expect-origin-start-identity require a channel update with an explicit release or an unforced exact bound update",
       details: null,
       exitCode: 1,
     });
@@ -1683,22 +1706,21 @@ function parseOriginBinding(
       pid: parseBoundIdentityComponent(args, "--expect-origin-pid", pid),
       startIdentity,
     },
-    expected: { attemptId: args.expectAttempt, ...expected },
+    expected: position,
   };
 }
 
 async function assertOriginBoundPark(
-  args: HostUpdateRunArgs,
-  binding: OriginBoundPark,
+  versionRequest: string | null,
+  expected: HostUpdateAttemptIdentity,
   current: HostUpdateAttemptRead,
   settlement: DispatchSettlement,
 ): Promise<void> {
   if (
     current.kind !== "valid" ||
     current.value.execution !== "parked" ||
-    !sameAttemptIdentity(attemptIdentityOf(current.value), binding.expected) ||
-    (args.versionRequest !== null &&
-      args.versionRequest !== current.value.targetVersion)
+    !sameAttemptIdentity(attemptIdentityOf(current.value), expected) ||
+    (versionRequest !== null && versionRequest !== current.value.targetVersion)
   ) {
     const reason = "refused-attempt-moved";
     await settlement.refused(reason);
@@ -1709,15 +1731,22 @@ async function assertOriginBoundPark(
       exitCode: 1,
     });
   }
-  const eligibility = await canResumeParkFromOrigin(
-    args.environment,
-    binding.origin,
-  );
+}
+
+async function assertUpdateOriginCurrent(
+  args: HostUpdateRunArgs,
+  origin: UpdateResumeOrigin,
+  settlement: DispatchSettlement,
+): Promise<void> {
+  const eligibility = await checkUpdateOrigin(args.environment, origin);
   if (eligibility === "eligible") return;
   const originChanged = eligibility === "origin-changed";
   const reason = originChanged
     ? "refused-origin-changed"
     : "refused-origin-service-unstartable";
+  // A channel origin can disappear in a normal restart. Let the watcher
+  // retry without latching an automatic-target refusal for this CLI slot.
+  const originChangedExitCode = args.intent === null ? 75 : 1;
   await settlement.refused(reason);
   throw cliError({
     code: originChanged
@@ -1727,7 +1756,9 @@ async function assertOriginBoundPark(
       ? "The host that requested this update is no longer running."
       : "The host update is still waiting because the background service cannot start.",
     details: { reason },
-    exitCode: originChanged ? 1 : HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE,
+    exitCode: originChanged
+      ? originChangedExitCode
+      : HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE,
   });
 }
 
