@@ -8,10 +8,10 @@ import {
 import {
   pendingWholeLandingDraftDeleteOwner,
   resetLandingDraftRetirementsForTests,
+  wholeDraftSourceWitness,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
   retireSentWholeDraft,
-  wholeDraftSourceWitness,
   wholeLandingDraft,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { useAuthStore } from "@/stores/auth/auth-store";

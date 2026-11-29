@@ -127,6 +127,10 @@ const NEW_TARGET: StagedSandboxTarget = {
 
 beforeEach(() => {
   localStorage.clear();
+  useStagedSandboxStore.persist.clearStorage();
+  usePendingSandboxSendStore.persist.clearStorage();
+  useLandingDraftStore.persist.clearStorage();
+  useComposerDraftStore.persist.clearStorage();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

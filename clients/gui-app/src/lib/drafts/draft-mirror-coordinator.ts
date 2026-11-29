@@ -119,7 +119,6 @@ import {
 } from "./draft-local-edits";
 import {
   DraftMirrorSession,
-  type DraftDeleteOutcome,
   type DraftDirtyWrite,
   type DraftMirrorSink,
 } from "./draft-mirror-session";
@@ -128,10 +127,12 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { wholeDraftSaveClient } from "./save-unsent-whole-draft";
 import { queryClient } from "@/lib/query-client";
 import {
+  acknowledgeLandingDraftRetirement,
   completeLandingDraftDelete,
   landingDraftIsRetired,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
+  pendingLandingDraftRetirement,
   pendingWholeLandingDraftDeleteOwner,
   retireLandingDraft,
   retireLandingDraftForRetract,
@@ -594,11 +595,8 @@ const sink: DraftMirrorSink = {
       ...pendingSubmittedDraftDeletesForHost(hostId),
     ];
   },
-  settleDelete(hostId, draftId, outcome) {
-    // Landing: only while the receipt still names this host. Composer: a
-    // retired submitted id is done once the host has answered anything but
-    // a failure.
-    settleLandingDeleteOutcome(draftId, hostId, outcome);
+  settleDelete(_hostId, draftId) {
+    // Each landing request settles its captured receipt at the RPC boundary.
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   },
   async applyUpsert(document) {
@@ -608,12 +606,19 @@ const sink: DraftMirrorSink = {
     // writes bytes on the strength of the apply.
     await applyHostDocument(document, null);
   },
-  applyDelete(draftId) {
+  applyDelete(draftId, hostId) {
     rememberInheritableLandingTab(draftId);
     // A tombstone can arrive while the first landing upsert awaits its images,
     // before there is any local row for applyLandingHostDelete to remove.
     if (knownLandingDraftIds.has(draftId)) retireLandingDraft(draftId, null);
-    completeLandingDraftDelete(draftId);
+    const pending = pendingLandingDraftRetirement(draftId);
+    if (pending === undefined) completeLandingDraftDelete(draftId);
+    else if (
+      pending.hostId === hostId &&
+      pending.wholeOwnerUserId === undefined &&
+      !pending.retract
+    )
+      acknowledgeLandingDraftRetirement(draftId, pending);
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
     applyLandingHostDelete(draftId);
     applyComposerHostDelete(draftId);
@@ -1199,9 +1204,7 @@ function routeLocalDelete(draftId: string): void {
   if (hostId === null) return;
   const session = sessions.get(hostId)?.session;
   if (session === undefined) return;
-  void session.deleteOnHostOutcome(draftId).then((outcome) => {
-    settleLandingDeleteOutcome(draftId, hostId, outcome);
-  });
+  void session.deleteOnHostOutcome(draftId);
 }
 
 function wholeDraftDeleteSessionHost(): string | null {
@@ -1232,43 +1235,38 @@ async function retractDraftThroughHost(
   const client = sessionClients.get(hostId);
   if (client === undefined) return;
   try {
-    const response = await client.request("drafts.retract", { draftId });
-    sink.settleDelete(
-      hostId,
-      draftId,
-      response.retracted ? "deleted" : "absent",
+    await requestLandingRetirement(draftId, hostId, true, () =>
+      client.request("drafts.retract", { draftId }),
     );
   } catch (error: unknown) {
-    if (isDraftsCapabilityMissing(error)) {
-      sink.settleDelete(hostId, draftId, "unsupported");
-      return;
-    }
+    if (isDraftsCapabilityMissing(error)) return;
     appLogger.warn("[draft-mirror] drafts.retract failed", {
       error: describeLogError(error),
     });
   }
 }
 
-/**
- * Apply a host's `drafts.delete` answer to a landing retirement receipt -
- * only while the receipt still names `hostId`. Ownership never moves, so
- * `absent` is as final as `deleted`: the row is not on the host that owns
- * it. `failed` leaves the receipt pending for retry.
- */
-function settleLandingDeleteOutcome(
+/** A reply settles only the durable route that existed when the request left. */
+async function requestLandingRetirement<T>(
   draftId: string,
   hostId: string,
-  outcome: DraftDeleteOutcome,
-): void {
-  const wholeOwner = pendingWholeLandingDraftDeleteOwner(draftId);
-  if (wholeOwner !== undefined) {
-    if (outcome === "deleted" && currentDraftBlobOwnerId() === wholeOwner)
-      completeLandingDraftDelete(draftId);
-    return;
+  retract: boolean,
+  request: () => Promise<T>,
+): Promise<T> {
+  const pending = pendingLandingDraftRetirement(draftId);
+  const matches =
+    pending?.wholeOwnerUserId === undefined &&
+    pending?.hostId === hostId &&
+    pending.retract === retract;
+  try {
+    const response = await request();
+    if (matches) acknowledgeLandingDraftRetirement(draftId, pending);
+    return response;
+  } catch (error: unknown) {
+    if (matches && isDraftsCapabilityMissing(error))
+      acknowledgeLandingDraftRetirement(draftId, pending);
+    throw error;
   }
-  if (pendingLandingDraftDeleteHostId(draftId) !== hostId) return;
-  if (outcome === "failed") return;
-  completeLandingDraftDelete(draftId);
 }
 
 function routeLocalFlush(draftId: string): void {
@@ -1321,29 +1319,45 @@ export function acquireDraftMirrorSession(
       },
       upsert: (draft) => args.client.request("drafts.upsert", { draft }),
       delete: (draftId) => {
-        const owner = pendingWholeLandingDraftDeleteOwner(draftId);
-        return owner === undefined
-          ? args.client.request("drafts.delete", { draftId })
-          : queryClient
-              .getMutationCache()
-              .build(queryClient, {
-                mutationFn: async () => {
-                  const client = wholeDraftSaveClient();
-                  if (client === null || currentDraftBlobOwnerId() !== owner)
-                    throw new Error("Whole draft delete is unavailable");
-                  const receipt = await client.request("drafts.mutateWhole", {
-                    kind: "delete",
-                    draftId,
-                  });
-                  if (receipt.kind !== "deleted" || receipt.draftId !== draftId)
-                    throw new Error("Whole draft delete was not confirmed");
-                  return { deleted: true };
-                },
-              })
-              .execute(undefined)
-              .catch(() => ({ deleted: false }));
+        const pending = pendingLandingDraftRetirement(draftId);
+        if (pending === undefined || pending.wholeOwnerUserId === undefined) {
+          return requestLandingRetirement(draftId, args.hostId, false, () =>
+            args.client.request("drafts.delete", { draftId }),
+          );
+        }
+        const owner = pending.wholeOwnerUserId;
+        return queryClient
+          .getMutationCache()
+          .build(queryClient, {
+            mutationFn: async () => {
+              const client = wholeDraftSaveClient();
+              const current = pendingLandingDraftRetirement(draftId);
+              if (
+                client === null ||
+                currentDraftBlobOwnerId() !== owner ||
+                current?.wholeOwnerUserId !== owner ||
+                current.hostId !== pending.hostId ||
+                current.retract
+              )
+                throw new Error("Whole draft delete is unavailable");
+              const receipt = await client.request("drafts.mutateWhole", {
+                kind: "delete",
+                draftId,
+              });
+              if (receipt.kind !== "deleted" || receipt.draftId !== draftId)
+                throw new Error("Whole draft delete was not confirmed");
+              if (currentDraftBlobOwnerId() === owner)
+                acknowledgeLandingDraftRetirement(draftId, pending);
+              return { deleted: true };
+            },
+          })
+          .execute(undefined)
+          .catch(() => ({ deleted: false }));
       },
-      retract: (draftId) => args.client.request("drafts.retract", { draftId }),
+      retract: (draftId) =>
+        requestLandingRetirement(draftId, args.hostId, true, () =>
+          args.client.request("drafts.retract", { draftId }),
+        ),
     },
     streamClient: args.streamClient,
     sink,
@@ -1898,24 +1912,14 @@ export function deleteLandingDraftThroughHost(
   deleteLandingDraftOnHost(draftId, hostId);
   if (sessions.has(hostId) || client === null) return;
   if (pendingLandingDraftDeleteHostId(draftId) !== hostId) return;
-  void client
-    .request("drafts.delete", { draftId })
-    .then((response) => {
-      settleLandingDeleteOutcome(
-        draftId,
-        hostId,
-        response.deleted ? "deleted" : "absent",
-      );
-    })
-    .catch((error: unknown) => {
-      if (isDraftsCapabilityMissing(error)) {
-        settleLandingDeleteOutcome(draftId, hostId, "unsupported");
-        return;
-      }
-      appLogger.warn("[draft-mirror] direct drafts.delete failed", {
-        error: describeLogError(error),
-      });
+  void requestLandingRetirement(draftId, hostId, false, () =>
+    client.request("drafts.delete", { draftId }),
+  ).catch((error: unknown) => {
+    if (isDraftsCapabilityMissing(error)) return;
+    appLogger.warn("[draft-mirror] direct drafts.delete failed", {
+      error: describeLogError(error),
     });
+  });
 }
 
 /**

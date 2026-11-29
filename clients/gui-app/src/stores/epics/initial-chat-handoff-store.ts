@@ -1,5 +1,6 @@
 import { create, type StoreApi } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { createSharedRowsStorage } from "@/lib/persist/record-map-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -253,9 +254,32 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
+const handoffStorage = createSharedRowsStorage(
+  [
+    {
+      field: "handoffs",
+      protectedFields: ["sourceWholeDraftId", "sourceWholeDraftWitness"],
+      guardRow: (row) => row.status === "accepted",
+    },
+  ],
+  undefined,
+  undefined,
+);
+
+function serializeHandoffs(state: InitialChatHandoffStore) {
+  return {
+    handoffs: Object.fromEntries(
+      Object.entries(state.handoffs).map(([key, handoff]) => [
+        key,
+        { ...handoff, content: stripBase64ImageNodes(handoff.content) },
+      ]),
+    ),
+  };
+}
+
 export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       handoffs: {},
       register: (input) => {
         const key = initialChatHandoffKey(input);
@@ -361,8 +385,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
         });
       },
       finishAcceptedWholeDraft: (proof) => {
-        const handoff = selectInitialChatHandoff(get(), proof);
-        // A window that only read the proof from disk must not write its stale handoff bucket.
+        const handoff = readStoredHandoff(proof);
         if (
           handoff?.status !== "accepted" ||
           handoff.chatId !== proof.chatId ||
@@ -376,7 +399,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           sourceWholeDraftWitness: _witness,
           ...rest
         } = handoff;
-        updateHandoff(set, proof, () => ({ ...rest, status: "sending" }));
+        writeHandoff(set, proof, handoff, { ...rest, status: "sending" });
       },
       markFailed: (scope, reason) =>
         updateHandoff(set, scope, (handoff) =>
@@ -405,27 +428,35 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           };
         }),
       consume: (scope) => {
-        set((state) => {
-          const key = initialChatHandoffKey(scope);
-          if (!Object.hasOwn(state.handoffs, key)) return state;
-          const next = { ...state.handoffs };
-          delete next[key];
-          return { handoffs: next };
-        });
+        const stored = readStoredHandoff(scope);
+        const local = selectInitialChatHandoff(
+          useInitialChatHandoffStore.getState(),
+          scope,
+        );
+        if (
+          stored === null ||
+          stored.status === "accepted" ||
+          local === null ||
+          local.chatId !== stored.chatId ||
+          local.clientActionId !== stored.clientActionId
+        )
+          return;
+        writeHandoff(set, scope, stored, null);
       },
       resetForTests: () => {
+        useInitialChatHandoffStore.persist.clearStorage();
         set({ handoffs: {} });
       },
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.initialChatHandoff)),
+      storage: createJSONStorage(() => handoffStorage.storage),
       // v2 dropped the `hostId` segment from every persisted map key (see
       // `initialChatHandoffKey` for why); v3 re-reads `placement`, whose shape
       // the tile-opening refactor changed; v4 is the base64 strip below.
       // `migrateInitialChatHandoffState` handles all three, and is idempotent
       // for a blob already at any of them.
       version: 4,
-      storage: createJSONStorage(() => localStorage),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
       // handoff registered by this build is hash-only already — the composers
@@ -440,14 +471,15 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       // image, and by then the entry has almost always been consumed. That
       // one-relaunch window is the accepted cost of not running an async byte
       // conversion inside a synchronous localStorage hydration.
-      partialize: (state) => ({
-        handoffs: Object.fromEntries(
-          Object.entries(state.handoffs).map(([key, handoff]) => [
-            key,
-            { ...handoff, content: stripBase64ImageNodes(handoff.content) },
-          ]),
-        ),
-      }),
+      partialize: serializeHandoffs,
+      merge: (persisted, current) => {
+        const hydrated = {
+          ...current,
+          ...migrateInitialChatHandoffState(persisted),
+        };
+        handoffStorage.observe(serializeHandoffs(hydrated));
+        return hydrated;
+      },
     },
   ),
 );
@@ -502,6 +534,18 @@ export function readAcceptedWholeDraftHandoffs(
   );
 }
 
+export function readStoredHandoff(
+  scope: InitialChatHandoffScope,
+): InitialChatHandoff | null {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)) ?? "null",
+  );
+  if (!isRecord(raw) || !isRecord(raw.state) || !isRecord(raw.state.handoffs))
+    return null;
+  const value = raw.state.handoffs[initialChatHandoffKey(scope)];
+  return isPersistedHandoff(value) ? value : null;
+}
+
 /**
  * True while a freshly-created epic still has a live (non-terminal) initial-chat
  * handoff. The canvas uses this to render the eager-opened chat optimistically
@@ -523,24 +567,44 @@ function updateHandoff(
   scope: InitialChatHandoffScope,
   updater: (handoff: InitialChatHandoff) => InitialChatHandoff | null,
 ): boolean {
-  let updated = false;
-  set((state) => {
-    const key = initialChatHandoffKey(scope);
-    const handoff = Object.hasOwn(state.handoffs, key)
-      ? state.handoffs[key]
-      : null;
-    if (handoff === null) return state;
-    const next = updater(handoff);
-    if (next === null) return state;
-    updated = true;
-    return {
-      handoffs: {
-        ...state.handoffs,
-        [key]: next,
-      },
-    };
+  const local = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  const stored = readStoredHandoff(scope);
+  if (
+    local === null ||
+    stored === null ||
+    local.status !== stored.status ||
+    local.clientActionId !== stored.clientActionId ||
+    local.chatId !== stored.chatId
+  )
+    return false;
+  const next = updater({
+    ...local,
+    sourceWholeDraftId: stored.sourceWholeDraftId,
+    sourceWholeDraftWitness: stored.sourceWholeDraftWitness,
   });
-  return updated;
+  if (next === null) return false;
+  writeHandoff(set, scope, stored, next);
+  return true;
+}
+
+function writeHandoff(
+  set: StoreApi<InitialChatHandoffStore>["setState"],
+  scope: InitialChatHandoffScope,
+  stored: InitialChatHandoff,
+  next: InitialChatHandoff | null,
+): void {
+  const key = initialChatHandoffKey(scope);
+  handoffStorage.withReadRow("handoffs", key, stored, () =>
+    set((state) => {
+      const handoffs = { ...state.handoffs };
+      if (next === null) delete handoffs[key];
+      else handoffs[key] = next;
+      return { handoffs };
+    }),
+  );
 }
 
 /**

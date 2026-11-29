@@ -33,7 +33,10 @@
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecords,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { PREPARED_IMAGE_MAX_BYTES } from "@/lib/composer/composer-image-preparation-session";
 import {
@@ -44,6 +47,9 @@ import {
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { readDurableRecordMap } from "@/lib/persist/record-map-storage";
 
 export interface LandingDraftRootSource {
   /** Every currently persisted landing draft in this window, read live. */
@@ -294,6 +300,88 @@ export function landingLiveImageRootHashes(): Set<string> {
       throw new LandingImageRootsUnreadableError(cause);
     }
     for (const hash of hashes) roots.add(hash);
+  }
+  return roots;
+}
+
+function storedDraftRows(key: string, field: string): ReadonlyArray<unknown> {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return [];
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed) || !isRecord(parsed.state))
+    throw new Error("Stored draft roots could not be read");
+  const rows = parsed.state[field];
+  if (Array.isArray(rows)) return rows;
+  if (isRecord(rows)) return Object.values(rows);
+  throw new Error("Stored draft rows could not be read");
+}
+
+function addStoredDraftRoots(
+  roots: Set<string>,
+  row: unknown,
+  annotationField: string,
+): void {
+  if (!isRecord(row)) return;
+  if (isJsonContent(row.content, 0)) {
+    for (const hash of imageHashesOf(row.content)) roots.add(hash);
+  }
+  for (const hash of collectAnnotationImageHashes(
+    parseBrowserAnnotationRecords(row[annotationField]),
+  ))
+    roots.add(hash);
+}
+
+function addStoredSendRoots(roots: Set<string>, send: unknown): void {
+  if (!isRecord(send) || send.delivery !== null) return;
+  addStoredDraftRoots(roots, send, "browserAnnotations");
+  addStoredDraftRoots(roots, send.request, "browserAnnotations");
+  const intent = send.returnRequested;
+  if (
+    !isRecord(intent) ||
+    !isRecord(intent.save) ||
+    !isRecord(intent.save.head) ||
+    !isRecord(intent.save.head.portable)
+  )
+    return;
+  const hashes = intent.save.head.portable.blobHashes;
+  if (Array.isArray(hashes)) {
+    for (const hash of hashes) if (typeof hash === "string") roots.add(hash);
+  }
+}
+
+/** Reclamation also needs roots committed by renderers this one has not loaded. */
+export function landingReclaimImageRootHashes(): Set<string> {
+  const roots = landingLiveImageRootHashes();
+  try {
+    for (const row of storedDraftRows(
+      persistKey(STORE_KEYS.landingDraft),
+      "drafts",
+    ))
+      addStoredDraftRoots(roots, row, "localAnnotations");
+    for (const row of storedDraftRows(
+      persistKey(STORE_KEYS.composerDraft),
+      "drafts",
+    ))
+      addStoredDraftRoots(roots, row, "browserAnnotations");
+    for (const row of storedDraftRows(
+      persistKey(STORE_KEYS.newConversationDraft),
+      "draftPatchesByEpicId",
+    ))
+      addStoredDraftRoots(roots, row, "browserAnnotations");
+    for (const row of storedDraftRows(
+      persistKey(STORE_KEYS.initialChatHandoff),
+      "handoffs",
+    )) {
+      if (isRecord(row) && row.status !== "failed")
+        addStoredDraftRoots(roots, row, "browserAnnotations");
+    }
+    for (const send of readDurableRecordMap(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      "sends",
+    ))
+      addStoredSendRoots(roots, send);
+  } catch (cause) {
+    throw new LandingImageRootsUnreadableError(cause);
   }
   return roots;
 }

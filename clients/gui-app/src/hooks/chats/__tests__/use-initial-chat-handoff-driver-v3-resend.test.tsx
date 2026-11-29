@@ -16,11 +16,9 @@ import {
   isLandingDraftRetirementKey,
   pendingWholeLandingDraftDeleteOwner,
   resetLandingDraftRetirementsForTests,
-} from "@/lib/drafts/landing-draft-retirement";
-import {
   wholeDraftSourceWitness,
-  wholeLandingDraft,
-} from "@/lib/drafts/save-unsent-whole-draft";
+} from "@/lib/drafts/landing-draft-retirement";
+import { wholeLandingDraft } from "@/lib/drafts/save-unsent-whole-draft";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -28,6 +26,7 @@ import {
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
+  initialChatHandoffKey,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -770,42 +769,91 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
     expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
   });
 
-  it("retires an arriving source in another window before it is visible, even with the accepting tile closed", () => {
-    const witness = installSource(SOURCE_CONTENT);
-    registerSourceHandoff(witness);
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    const handle = buildHandle(false);
-    handles.push(handle);
-    markSnapshotLoadedAndActable(handle, false);
-    handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
-    const tile = mountDriver(handle, () => false);
-    expect(
-      Object.values(useInitialChatHandoffStore.getState().handoffs),
-    ).toMatchObject([{ status: "accepted", sourceWholeDraftWitness: witness }]);
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
-    tile.unmount();
+  it.each([false, true])(
+    "retires an arriving source with stale sending state %s, before the source becomes visible",
+    (sawSending) => {
+      const witness = installSource(SOURCE_CONTENT);
+      registerSourceHandoff(witness);
+      const sending = useInitialChatHandoffStore.getState().handoffs;
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      const handle = buildHandle(false);
+      handles.push(handle);
+      markSnapshotLoadedAndActable(handle, false);
+      handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+      const tile = mountDriver(handle, () => false);
+      expect(
+        Object.values(useInitialChatHandoffStore.getState().handoffs),
+      ).toMatchObject([
+        { status: "accepted", sourceWholeDraftWitness: witness },
+      ]);
+      expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBeUndefined();
+      tile.unmount();
 
-    const handoffKey = persistKey(STORE_KEYS.initialChatHandoff);
-    const acceptedSnapshot = localStorage.getItem(handoffKey);
-    if (acceptedSnapshot === null)
-      throw new Error("expected persisted acceptance");
-    useInitialChatHandoffStore.setState({ handoffs: {} });
-    localStorage.setItem(handoffKey, acceptedSnapshot);
+      const handoffKey = persistKey(STORE_KEYS.initialChatHandoff);
+      const acceptedSnapshot = localStorage.getItem(handoffKey);
+      if (acceptedSnapshot === null)
+        throw new Error("expected persisted acceptance");
+      useInitialChatHandoffStore.getState().resetForTests();
+      if (sawSending)
+        useInitialChatHandoffStore.setState({ handoffs: sending });
+      localStorage.setItem(handoffKey, acceptedSnapshot);
+      const otherScope = { ...SCOPE, epicId: "another-epic" };
+      const handoffs = useInitialChatHandoffStore.getState();
+      handoffs.register({
+        ...otherScope,
+        chatId: "another-chat",
+        content: textDoc("another draft"),
+        settings: SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        clientActionId: "another-action",
+        messageId: "another-message",
+        createdAt: 2,
+      });
+      handoffs.markChatCreated(otherScope, "another-chat");
+      handoffs.markFailed(SCOPE, "a refusal from the earlier attempt");
+      expect(
+        JSON.parse(localStorage.getItem(handoffKey) ?? "{}"),
+      ).toMatchObject({
+        state: {
+          handoffs: {
+            [initialChatHandoffKey(SCOPE)]: {
+              status: "accepted",
+              sourceWholeDraftWitness: witness,
+            },
+            [initialChatHandoffKey(otherScope)]: {
+              status: "waitingProjection",
+            },
+          },
+        },
+      });
 
-    const visible: string[] = [];
-    const unsubscribe = useLandingDraftStore.subscribe((state) => {
-      visible.push(...state.drafts.map((draft) => draft.id));
-    });
-    try {
-      expect(projectSource(SOURCE_CONTENT)).toBe(false);
-      expect(visible).not.toContain(SOURCE_ID);
-    } finally {
-      unsubscribe();
-    }
-    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
-    expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
-    expect(localStorage.getItem(handoffKey)).toBe(acceptedSnapshot);
-  });
+      const visible: string[] = [];
+      const unsubscribe = useLandingDraftStore.subscribe((state) => {
+        visible.push(...state.drafts.map((draft) => draft.id));
+      });
+      try {
+        expect(projectSource(SOURCE_CONTENT)).toBe(false);
+        expect(visible).not.toContain(SOURCE_ID);
+      } finally {
+        unsubscribe();
+      }
+      expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+      expect(pendingWholeLandingDraftDeleteOwner(SOURCE_ID)).toBe(USER_ID);
+      expect(
+        JSON.parse(localStorage.getItem(handoffKey) ?? "{}"),
+      ).toMatchObject({
+        state: {
+          handoffs: {
+            [initialChatHandoffKey(SCOPE)]: { status: "sending" },
+            [initialChatHandoffKey(otherScope)]: {
+              status: "waitingProjection",
+            },
+          },
+        },
+      });
+    },
+  );
 
   it("holds the acceptance and the source while the retirement key cannot be written, then consumes both once it can", async () => {
     const witness = installSource(SOURCE_CONTENT);

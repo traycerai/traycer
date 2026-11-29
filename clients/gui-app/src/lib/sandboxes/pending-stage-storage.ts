@@ -5,7 +5,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist/keys";
-import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import { createGuardedRecordMapStorage } from "@/lib/persist/record-map-storage";
 
 import type { PendingStageRetryAction } from "./pending-sandbox-send-transition";
 
@@ -47,7 +47,14 @@ function createPendingRetryStorage(
   field: "bySurface" | "sends",
   matches: (item: Record<string, unknown>, retry: unknown) => boolean,
 ): StateStorage<void> {
-  const storage = createRecordMapStorage(field);
+  const reconcile = field === "sends" ? keepPendingReturn : keepCurrentStage;
+  const storage = createGuardedRecordMapStorage(
+    field,
+    (id, observed, stored, next) =>
+      id.startsWith(RETRY_REGISTER_PREFIX)
+        ? next
+        : reconcile(observed, stored, next),
+  );
   return {
     getItem: (name) => {
       const snapshot: unknown = parse(storage.getItem(name));
@@ -111,6 +118,57 @@ export function createPendingSendStorage(): StateStorage<void> {
   return createPendingRetryStorage("sends", dispatchRetryFor);
 }
 
+function keepCurrentStage(
+  observed: unknown,
+  stored: unknown,
+  next: unknown,
+): unknown {
+  // Mailboxes are separate records. Stage progress only updates the attempt
+  // and stage revision the writer observed.
+  return JSON.stringify(observed) === JSON.stringify(stored) ? next : stored;
+}
+
+function keepPendingReturn(
+  observed: unknown,
+  stored: unknown,
+  next: unknown,
+): unknown {
+  if (!record(stored)) return next;
+  if (!record(observed) || !sameSendEvidence(observed, stored)) return stored;
+  if (!record(next)) return next;
+  if (!record(stored.returnRequested)) return next;
+  const { save, savedLocally, ...held } = stored.returnRequested;
+  const requested = next.returnRequested;
+  // The first intent owns the wording and placement. Only that intent can
+  // add its saved branch, and only until a branch has been made durable.
+  if (save === undefined && savedLocally !== true && record(requested)) {
+    const { save: _save, savedLocally: _local, ...intent } = requested;
+    if (JSON.stringify(held) === JSON.stringify(intent)) return next;
+  }
+  return JSON.stringify(stored.returnRequested) === JSON.stringify(requested)
+    ? next
+    : stored;
+}
+
+function sameSendEvidence(
+  observed: Record<string, unknown>,
+  stored: Record<string, unknown>,
+): boolean {
+  return [
+    "userId",
+    "request",
+    "dispatch",
+    "delivery",
+    "ended",
+    "stopRequested",
+    "stopRequestedAt",
+    "observationRequestedAt",
+    "returnRequested",
+  ].every(
+    (key) => JSON.stringify(observed[key]) === JSON.stringify(stored[key]),
+  );
+}
+
 function dispatchRetryFor(
   send: Record<string, unknown>,
   value: unknown,
@@ -121,6 +179,7 @@ function dispatchRetryFor(
     send.userId === value.userId &&
     send.delivery === null &&
     send.ended !== true &&
+    send.returnRequested === undefined &&
     record(dispatch) &&
     record(dispatch.input) &&
     dispatch.input.chatId === value.chatId &&
@@ -178,7 +237,8 @@ export function requestPendingStageRetry(input: {
       send.delivery !== null ||
       (send.dispatch !== null && send.dispatch !== undefined) ||
       send.ended === true ||
-      send.stopRequested === true
+      send.stopRequested === true ||
+      send.returnRequested !== undefined
     )
       return null;
     const stage: unknown = parse(

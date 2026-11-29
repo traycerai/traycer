@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import {
+  acknowledgeLandingDraftRetirement,
+  landingDraftIsRetired,
+  pendingLandingDraftRetirement,
   pendingLandingDraftDeletesForHost,
   resetLandingDraftRetirementsForTests,
   retireLandingDraft,
@@ -64,5 +67,18 @@ describe("landing draft retirement: retract field", () => {
     expect(pendingLandingDraftDeletesForHost("host-c", null)).toEqual([
       { draftId, retract: true },
     ]);
+  });
+
+  it("a different route's late acknowledgement leaves the existing debt and cannot rearm a completed retirement", () => {
+    const id = "routed";
+    retireLandingDraft(id, "actual-host");
+    const actual = pendingLandingDraftRetirement(id);
+    if (actual === undefined) throw new Error("expected the retirement");
+    acknowledgeLandingDraftRetirement(id, { ...actual, hostId: "old-host" });
+    expect(pendingLandingDraftRetirement(id)).toEqual(actual);
+    acknowledgeLandingDraftRetirement(id, actual);
+    retireLandingDraftForRetract(id, "other-host");
+    expect(pendingLandingDraftRetirement(id)).toBeUndefined();
+    expect(landingDraftIsRetired(id)).toBe(true);
   });
 });

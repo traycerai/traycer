@@ -59,7 +59,7 @@ import { notifyDraftLocalDelete } from "./draft-local-edits";
 import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 import {
-  selectInitialChatHandoff,
+  readStoredHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -91,8 +91,6 @@ export function wholeLandingDraft(draftId: string | null | undefined) {
     .drafts.find((draft) => draft.id === draftId);
   return row?.wholeDraftAnnotations === undefined ? undefined : row;
 }
-
-export { wholeDraftSourceWitness } from "./landing-draft-retirement";
 
 /** Acceptance consumes the source only after its delete obligation is durable. */
 export function retireSentWholeDraft(
@@ -128,7 +126,7 @@ export function settleAcceptedWholeDraftHandoff(
   chatId: string,
 ): boolean {
   const store = useInitialChatHandoffStore.getState();
-  const handoff = selectInitialChatHandoff(store, scope);
+  const handoff = readStoredHandoff(scope);
   if (handoff?.chatId !== chatId) return true;
   if (
     retireSentWholeDraft(

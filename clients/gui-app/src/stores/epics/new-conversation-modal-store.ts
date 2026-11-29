@@ -7,13 +7,14 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 
 import {
   isComposerMode,
   type ComposerMode,
 } from "@/components/home/data/landing-options";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import { createSharedRowsStorage } from "@/lib/persist/record-map-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -274,6 +275,50 @@ const mergePatch = (
   };
 };
 
+const taskBoxStorage = createSharedRowsStorage(
+  [
+    {
+      field: "draftPatchesByEpicId",
+      protectedFields: ["draftId", "browserAnnotations"],
+    },
+  ],
+  undefined,
+  undefined,
+);
+
+function serializeTaskBoxes(state: NewConversationModalStore) {
+  return {
+    draftPatchesByEpicId: Object.fromEntries(
+      Object.entries(state.draftPatchesByEpicId).flatMap(([epicId, patch]) =>
+        patch === undefined
+          ? []
+          : [
+              [
+                epicId,
+                {
+                  ...patch,
+                  settings:
+                    patch.settings === null
+                      ? null
+                      : chatRunSettingsSchemaPreUltracode.parse(patch.settings),
+                  // Fourth seam of the same class: the caret travels with
+                  // the strip. `selection` is persisted here so a focus
+                  // round-trip can restore it, and a removed pending image
+                  // node shifts every position after it.
+                  ...(patch.content === null
+                    ? {}
+                    : stripBase64ImageNodesWithSelection(
+                        patch.content,
+                        patch.selection,
+                      )),
+                },
+              ],
+            ],
+      ),
+    ),
+  };
+}
+
 export const useNewConversationModalStore = create<NewConversationModalStore>()(
   persist(
     (set, get) => ({
@@ -457,47 +502,17 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
         }),
       resetForTests: () => {
         retiredNewChatDraftIds.clear();
+        useNewConversationModalStore.persist.clearStorage();
         set({ draftPatchesByEpicId: {} });
       },
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.newConversationDraft)),
+      storage: createJSONStorage(() => taskBoxStorage.storage),
       // Same serialization boundary as the landing store's: a paste's
       // still-pending base64 node never reaches localStorage, while a
       // hash-only node (whose bytes are durably stored) always survives.
-      partialize: (state) => ({
-        draftPatchesByEpicId: Object.fromEntries(
-          Object.entries(state.draftPatchesByEpicId).flatMap(
-            ([epicId, patch]) =>
-              patch === undefined
-                ? []
-                : [
-                    [
-                      epicId,
-                      {
-                        ...patch,
-                        settings:
-                          patch.settings === null
-                            ? null
-                            : chatRunSettingsSchemaPreUltracode.parse(
-                                patch.settings,
-                              ),
-                        // Fourth seam of the same class: the caret travels with
-                        // the strip. `selection` is persisted here so a focus
-                        // round-trip can restore it, and a removed pending image
-                        // node shifts every position after it.
-                        ...(patch.content === null
-                          ? {}
-                          : stripBase64ImageNodesWithSelection(
-                              patch.content,
-                              patch.selection,
-                            )),
-                      },
-                    ],
-                  ],
-          ),
-        ),
-      }),
+      partialize: serializeTaskBoxes,
       // Rebuilt field by field, like the composer store's: the JSON crossing
       // this boundary is untrusted, and one malformed `content` would throw
       // wherever the drafts list flattens it to a preview.
@@ -521,7 +536,9 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           )
             draftPatchesByEpicId[epicId] = patch;
         }
-        return { ...currentState, draftPatchesByEpicId };
+        const hydrated = { ...currentState, draftPatchesByEpicId };
+        taskBoxStorage.observe(serializeTaskBoxes(hydrated));
+        return hydrated;
       },
     },
   ),
@@ -639,10 +656,23 @@ function writeTaskBoxPatch(
   epicId: string,
   patch: Partial<NewConversationModalDraftPatch>,
   change: true | "cards",
+  raw: unknown,
 ): boolean {
   const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
   try {
-    applyNewChatLocalPatch(epicId, patch, change);
+    const saved = taskBoxCurrent(epicId, raw);
+    taskBoxStorage.withReadRow("draftPatchesByEpicId", epicId, raw, () => {
+      useNewConversationModalStore.setState((state) => ({
+        draftPatchesByEpicId: mergePatch(
+          saved === undefined
+            ? state.draftPatchesByEpicId
+            : { ...state.draftPatchesByEpicId, [epicId]: saved },
+          epicId,
+          patch,
+          change,
+        ).next,
+      }));
+    });
   } catch {
     try {
       useNewConversationModalStore.setState({ draftPatchesByEpicId });
@@ -656,13 +686,49 @@ function writeTaskBoxPatch(
 
 export function setTaskBoxAnnotations(
   epicId: string,
-  browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>,
+  update: (
+    records: ReadonlyArray<BrowserAnnotationRecord>,
+  ) => ReadonlyArray<BrowserAnnotationRecord>,
 ): void {
-  const patch =
+  try {
+    const raw = readStoredTaskBox(epicId);
+    const patch = taskBoxCurrent(epicId, raw);
+    const previous = patch?.browserAnnotations ?? [];
+    const browserAnnotations = update(previous);
+    if (browserAnnotations === previous) return;
+    writeTaskBoxPatch(epicId, { browserAnnotations }, "cards", raw);
+  } catch {
+    // Keep the current task box if its stored annotations cannot be read.
+  }
+}
+
+function readStoredTaskBox(epicId: string): unknown {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.newConversationDraft)) ?? "null",
+  );
+  const state = isRecord(raw) ? raw.state : undefined;
+  return isRecord(state) && isRecord(state.draftPatchesByEpicId)
+    ? state.draftPatchesByEpicId[epicId]
+    : undefined;
+}
+
+function taskBoxCurrent(
+  epicId: string,
+  raw: unknown,
+): NewConversationModalDraftPatch | undefined {
+  const live =
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-  if (!patch?.browserAnnotations?.length && browserAnnotations.length === 0)
-    return;
-  writeTaskBoxPatch(epicId, { browserAnnotations }, "cards");
+  const saved = parseStoredTaskBox(raw);
+  if (saved === undefined) return live;
+  // The frozen disk settings omit newer live-only fields. Keep the richer
+  // settings while the disk still names the same local edit.
+  if (
+    live?.draftId === saved.draftId &&
+    live.generation === saved.generation &&
+    live.lastTouchedAt === saved.lastTouchedAt
+  )
+    return { ...saved, settings: live.settings };
+  return saved;
 }
 
 export function installReturnedTaskBox(
@@ -678,16 +744,10 @@ export function installReturnedTaskBox(
   returnStillPending: (id: string) => boolean,
   admitsBox: boolean,
 ): TaskBoxInstall {
+  let raw: unknown;
   try {
-    const raw: unknown = JSON.parse(
-      localStorage.getItem(persistKey(STORE_KEYS.newConversationDraft)) ??
-        "null",
-    );
-    const state = isRecord(raw) ? raw.state : undefined;
-    const saved =
-      isRecord(state) && isRecord(state.draftPatchesByEpicId)
-        ? parseStoredTaskBox(state.draftPatchesByEpicId[epicId])
-        : undefined;
+    raw = readStoredTaskBox(epicId);
+    const saved = parseStoredTaskBox(raw);
     if (saved !== undefined && saved.draftId === patch.draftId)
       return "applied";
     if (!admitsBox) return "occupied";
@@ -707,9 +767,16 @@ export function installReturnedTaskBox(
     )
   )
     return "occupied";
-  return writeTaskBoxPatch(epicId, { ...patch, selection: null }, true)
-    ? "applied"
-    : "storage-failed";
+  if (!writeTaskBoxPatch(epicId, { ...patch, selection: null }, true, raw))
+    return "storage-failed";
+  try {
+    return parseStoredTaskBox(readStoredTaskBox(epicId))?.draftId ===
+      patch.draftId
+      ? "applied"
+      : "storage-failed";
+  } catch {
+    return "storage-failed";
+  }
 }
 
 export function newChatDraftIsDirty(draftId: string): boolean {
@@ -768,8 +835,8 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // last. The older continuation would otherwise overwrite the newer text.
   // Only the same draft line is comparable - a re-mint is different
   // numbering - and a cloud head's synthetic revision 0 is not a position.
-  const held =
-    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  const raw = readStoredTaskBox(epicId);
+  const held = taskBoxCurrent(epicId, raw);
   if (
     held !== undefined &&
     held.draftId === document.draftId &&
@@ -792,48 +859,50 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
     (held.draftId === null || held.draftId !== document.supersedes)
   )
     return false;
-  useNewConversationModalStore.setState((state) => {
-    const current = state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-    if (current.generation > current.syncedGeneration) {
+  taskBoxStorage.withReadRow("draftPatchesByEpicId", epicId, raw, () =>
+    useNewConversationModalStore.setState((state) => {
+      const current = held ?? EMPTY_DRAFT_PATCH;
+      if (current.generation > current.syncedGeneration) {
+        return {
+          draftPatchesByEpicId: {
+            ...state.draftPatchesByEpicId,
+            [epicId]: {
+              ...current,
+              draftId: document.draftId,
+              hostRevision: document.revision,
+              ownerHostId: document.ownerHostId,
+            },
+          },
+        };
+      }
       return {
         draftPatchesByEpicId: {
           ...state.draftPatchesByEpicId,
           [epicId]: {
-            ...current,
+            ...keptAccountProvenance(
+              dropLocalFieldsOnNewLine(current, document),
+              document,
+            ),
+            content: document.portable.content,
+            selection: document.portable.selection,
+            settings: runSettingsFromDraftEcho(
+              document.portable.runSettings,
+              current.draftId === document.draftId ? current.settings : null,
+            ),
+            composerMode: document.portable.composerMode,
+            workspace: document.workspace,
             draftId: document.draftId,
             hostRevision: document.revision,
             ownerHostId: document.ownerHostId,
+            lastTouchedAt: document.lastTouchedAt,
+            revision: current.revision + 1,
+            generation: current.generation,
+            syncedGeneration: current.generation,
           },
         },
       };
-    }
-    return {
-      draftPatchesByEpicId: {
-        ...state.draftPatchesByEpicId,
-        [epicId]: {
-          ...keptAccountProvenance(
-            dropLocalFieldsOnNewLine(current, document),
-            document,
-          ),
-          content: document.portable.content,
-          selection: document.portable.selection,
-          settings: runSettingsFromDraftEcho(
-            document.portable.runSettings,
-            current.draftId === document.draftId ? current.settings : null,
-          ),
-          composerMode: document.portable.composerMode,
-          workspace: document.workspace,
-          draftId: document.draftId,
-          hostRevision: document.revision,
-          ownerHostId: document.ownerHostId,
-          lastTouchedAt: document.lastTouchedAt,
-          revision: current.revision + 1,
-          generation: current.generation,
-          syncedGeneration: current.generation,
-        },
-      },
-    };
-  });
+    }),
+  );
   return contentLands;
 }
 

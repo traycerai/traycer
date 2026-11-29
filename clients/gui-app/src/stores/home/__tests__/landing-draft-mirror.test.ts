@@ -31,7 +31,8 @@ import {
   reconcile,
 } from "@/lib/composer/landing-image-gc";
 import {
-  completeLandingDraftDelete,
+  acknowledgeLandingDraftRetirement,
+  pendingLandingDraftRetirement,
   landingDraftIsRetired,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
@@ -2258,7 +2259,9 @@ describe("landing draft host-mirror bookkeeping", () => {
     ).toEqual([id]);
     expect(pendingLandingDraftDeletesForHost("host-b", null)).toEqual([]);
 
-    completeLandingDraftDelete(id);
+    const receipt = pendingLandingDraftRetirement(id);
+    if (receipt === undefined) throw new Error("expected the host-a receipt");
+    acknowledgeLandingDraftRetirement(id, receipt);
     expect(landingDraftIsRetired(id)).toBe(true);
     expect(pendingLandingDraftDeletesForHost("host-a", null)).toEqual([]);
     await ingestCloudDraftSummary({

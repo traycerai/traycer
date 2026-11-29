@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 
 const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
   async () => import("./fake-idb-keyval"),
@@ -189,6 +194,133 @@ describe("landing-image-gc", () => {
     originalCreateObjectURLDescriptor = undefined;
     originalRevokeObjectURLDescriptor = undefined;
     Reflect.deleteProperty(globalThis, "runnerHost");
+  });
+
+  it("keeps stored-only task, landing, phone and sealed Send crops", async () => {
+    const m = await loadModules({ desktop: false });
+    const card = (hash: string) => ({
+      kind: "browser-annotation",
+      annotationId: hash,
+      tabId: "tab",
+      sessionId: "session",
+      origin: "https://example.com",
+      pageUrl: "https://example.com/",
+      pageTitle: "Example",
+      capturedAt: 1,
+      comment: "",
+      counts: { elements: 0, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: "crop.png",
+      imageHash: hash,
+    });
+    const snapshot = (state: object) => JSON.stringify({ state, version: 1 });
+    const landing = makeDraft(m, {
+      id: "landing",
+      content: EMPTY_DOC,
+      lastTouchedAt: 1,
+    });
+    localStorage.setItem(
+      persistKey(STORE_KEYS.landingDraft),
+      snapshot({
+        drafts: [{ ...landing, localAnnotations: [card("landing-crop")] }],
+      }),
+    );
+    localStorage.setItem(
+      persistKey(STORE_KEYS.newConversationDraft),
+      snapshot({
+        draftPatchesByEpicId: {
+          task: { content: EMPTY_DOC, browserAnnotations: [card("task-crop")] },
+        },
+      }),
+    );
+    localStorage.setItem(
+      persistKey(STORE_KEYS.composerDraft),
+      snapshot({
+        mobileCanvasInDraft: true,
+        drafts: {
+          chat: {
+            content: EMPTY_DOC,
+            browserAnnotations: [card("phone-crop")],
+          },
+        },
+      }),
+    );
+    localStorage.setItem(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), "send"),
+      JSON.stringify({
+        delivery: null,
+        content: EMPTY_DOC,
+        request: { browserAnnotations: [card("send-crop")] },
+        returnRequested: {
+          save: { head: { portable: { blobHashes: ["sealed-crop"] } } },
+        },
+      }),
+    );
+    const rooted = [
+      "landing-crop",
+      "task-crop",
+      "phone-crop",
+      "send-crop",
+      "sealed-crop",
+    ];
+    for (const hash of [...rooted, "orphan"])
+      await m.idb.set(hash, bytesOf([1, 2, 3]), m.store.imageStore());
+
+    await m.gc.reconcile();
+    expect(await m.store.imageHashKeys()).toEqual(
+      expect.arrayContaining(rooted),
+    );
+    expect(await m.store.imageHashKeys()).not.toContain("orphan");
+  });
+
+  it("aborts reclamation when stored draft roots are unreadable", async () => {
+    const m = await loadModules({ desktop: false });
+    await m.idb.set(
+      "possibly-rooted",
+      bytesOf([1, 2, 3]),
+      m.store.imageStore(),
+    );
+    localStorage.setItem(persistKey(STORE_KEYS.newConversationDraft), "{");
+    await expect(m.gc.reconcile()).rejects.toThrow(
+      "The image roots could not be read.",
+    );
+    expect(await m.store.imageHashKeys()).toContain("possibly-rooted");
+  });
+
+  it("rechecks a task root committed after the sweep started reading its orphan", async () => {
+    const m = await loadModules({ desktop: false });
+    await m.gc.reconcile();
+    const hash = "became-rooted-on-disk";
+    const bytes = bytesOf([8, 5, 3]);
+    await m.idb.set(hash, bytes, m.store.imageStore());
+    const reachedRead = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    vi.mocked(m.idb.get).mockImplementation(async (key, store) => {
+      const value = idb.dataFor(store).get(idbStringKey(key));
+      if (key === hash) {
+        reachedRead.resolve();
+        await releaseRead.promise;
+      }
+      return value;
+    });
+    const sweep = m.gc.reconcile();
+    await reachedRead.promise;
+    localStorage.setItem(
+      persistKey(STORE_KEYS.newConversationDraft),
+      JSON.stringify({
+        state: {
+          draftPatchesByEpicId: {
+            other: {
+              content: docWithImages(imageNode(hash, bytes.byteLength)),
+            },
+          },
+        },
+        version: 1,
+      }),
+    );
+    releaseRead.resolve();
+    await sweep;
+    expect(await m.store.getImageBytes(hash)).toEqual(bytes);
   });
 
   it("[C1] does not delete stored bytes before the desktop draft set is known", async () => {

@@ -1,10 +1,11 @@
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import { createSharedRowsStorage } from "@/lib/persist/record-map-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   legacyComposerDraftId,
@@ -311,6 +312,53 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
+const composerStorage = createSharedRowsStorage(
+  [
+    {
+      field: "drafts",
+      protectedFields: ["returnedSendId", "browserAnnotations"],
+    },
+    { field: "pendingSubmittedDraftDeletes" },
+  ],
+  undefined,
+  undefined,
+);
+
+interface PersistedComposerDrafts {
+  readonly mobileCanvasInDraft?: true;
+  readonly drafts: ComposerDraftStore["drafts"];
+  readonly pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"];
+}
+
+function serializeComposerDrafts(
+  state: ComposerDraftStore,
+  mobile: boolean,
+): PersistedComposerDrafts {
+  return {
+    ...(mobile ? { mobileCanvasInDraft: true } : {}),
+    pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
+    drafts: Object.fromEntries(
+      Object.entries(state.drafts).map(([chatId, draft]) => [
+        chatId,
+        draft === undefined
+          ? draft
+          : {
+              ...draft,
+              browserAnnotations: mobile
+                ? draft.browserAnnotations
+                : draft.browserAnnotations.filter(
+                    (record) => record.source.kind === "browser",
+                  ),
+              ...stripBase64ImageNodesWithSelection(
+                draft.content,
+                draft.selection,
+              ),
+            },
+      ]),
+    ),
+  };
+}
+
 export const useComposerDraftStore = create<ComposerDraftStore>()(
   persist(
     (set, get) => ({
@@ -573,6 +621,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.composerDraft)),
+      storage: createJSONStorage<PersistedComposerDrafts>(
+        () => composerStorage.storage,
+      ),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
       // still-pending b64 node - that node is the work token its background
@@ -594,29 +645,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       partialize: (state) => {
         const mobile = isMobileApp();
         if (!mobile) persistWindowCanvasAnnotations(state.drafts);
-        return {
-          ...(mobile ? { mobileCanvasInDraft: true } : {}),
-          pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
-          drafts: Object.fromEntries(
-            Object.entries(state.drafts).map(([chatId, draft]) => [
-              chatId,
-              draft === undefined
-                ? draft
-                : {
-                    ...draft,
-                    browserAnnotations: mobile
-                      ? draft.browserAnnotations
-                      : draft.browserAnnotations.filter(
-                          (record) => record.source.kind === "browser",
-                        ),
-                    ...stripBase64ImageNodesWithSelection(
-                      draft.content,
-                      draft.selection,
-                    ),
-                  },
-            ]),
-          ),
-        };
+        return serializeComposerDrafts(state, mobile);
       },
       // Synchronous localStorage hydration can finish during `create(...)`,
       // before an `onFinishHydration` subscriber can be registered. Normalize
@@ -667,7 +696,13 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             };
           }
         }
-        return { ...currentState, drafts, pendingSubmittedDraftDeletes };
+        const hydrated = {
+          ...currentState,
+          drafts,
+          pendingSubmittedDraftDeletes,
+        };
+        composerStorage.observe(serializeComposerDrafts(hydrated, mobile));
+        return hydrated;
       },
     },
   ),
@@ -776,13 +811,13 @@ export function readComposerDraftSnapshot(
   return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
 }
 
-function readPersistedComposerBox(chatId: string): DraftState | undefined {
+function readPersistedComposerBox(chatId: string): unknown {
   const raw: unknown = JSON.parse(
     localStorage.getItem(persistKey(STORE_KEYS.composerDraft)) ?? "null",
   );
   const saved =
     isRecord(raw) && hasDraftMap(raw.state)
-      ? parsePersistedComposerDraft(chatId, raw.state.drafts[chatId], true)
+      ? raw.state.drafts[chatId]
       : undefined;
   return saved;
 }
@@ -803,8 +838,10 @@ export function installReturnedComposerDraft(
   | { readonly kind: "storage-failed" } {
   const { drafts } = useComposerDraftStore.getState();
   const current = ensureDraft(drafts, chatId);
+  let raw: unknown;
   try {
-    const saved = readPersistedComposerBox(chatId);
+    raw = readPersistedComposerBox(chatId);
+    const saved = parsePersistedComposerDraft(chatId, raw, true);
     if (saved?.returnedSendId === returned.id)
       return { kind: "applied", revision: saved.revision };
     if (returned.admitsBox === false) return { kind: "occupied" };
@@ -820,19 +857,28 @@ export function installReturnedComposerDraft(
   if (composerBoxOccupied(current)) return { kind: "occupied" };
   let draftId: string;
   try {
-    draftId = touchLocalComposerDraft(chatId, {
-      content,
-      selection: null,
-      bumpRevision: true,
-      bumpResetEpoch: true,
-      returned: {
-        id: returned.id,
-        records: mergeBrowserAnnotationRecords(
-          current.browserAnnotations,
-          returned.records,
-        ),
-      },
-    });
+    draftId = composerStorage.withReadRow("drafts", chatId, raw, () =>
+      touchLocalComposerDraft(chatId, {
+        content,
+        selection: null,
+        bumpRevision: true,
+        bumpResetEpoch: true,
+        returned: {
+          id: returned.id,
+          records: mergeBrowserAnnotationRecords(
+            current.browserAnnotations,
+            returned.records,
+          ),
+        },
+      }),
+    );
+    const written = parsePersistedComposerDraft(
+      chatId,
+      readPersistedComposerBox(chatId),
+      true,
+    );
+    if (written?.returnedSendId !== returned.id)
+      return { kind: "storage-failed" };
   } catch {
     try {
       useComposerDraftStore.setState({ drafts });

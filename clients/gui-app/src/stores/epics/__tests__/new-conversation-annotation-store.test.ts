@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useNewConversationModalStore } from "../new-conversation-modal-store";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
@@ -56,5 +57,34 @@ describe("the new-conversation draft cards", () => {
 
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(readNewConversationAnnotations("epic-2")).toHaveLength(1);
+  });
+
+  it("adds and removes cards against the committed task box when this window's view is stale", () => {
+    const key = persistKey(STORE_KEYS.newConversationDraft);
+    addNewConversationAnnotation("epic-1", record("a"));
+    const local = useNewConversationModalStore.getState().draftPatchesByEpicId;
+    addNewConversationAnnotation("epic-1", record("other-window"));
+    addNewConversationAnnotation("epic-2", record("other-task"));
+    const latest = localStorage.getItem(key);
+    if (latest === null) throw new Error("expected stored task boxes");
+    useNewConversationModalStore.setState({ draftPatchesByEpicId: local });
+    localStorage.setItem(key, latest);
+
+    removeNewConversationAnnotation("epic-1", "a");
+    addNewConversationAnnotation("epic-1", record("mine"));
+
+    expect(
+      readNewConversationAnnotations("epic-1").map((card) => card.annotationId),
+    ).toEqual(["other-window", "mine"]);
+    expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({
+      state: {
+        draftPatchesByEpicId: {
+          "epic-1": {
+            browserAnnotations: [record("other-window"), record("mine")],
+          },
+          "epic-2": { browserAnnotations: [record("other-task")] },
+        },
+      },
+    });
   });
 });

@@ -23,7 +23,7 @@ const retirementSchema = z.object({
   wholeOwnerUserId: z.string().optional(),
 });
 
-interface LandingDraftRetirement {
+export interface LandingDraftRetirement {
   readonly hostId: string | null;
   readonly pendingDelete: boolean;
   readonly ownerResolved: boolean;
@@ -45,16 +45,18 @@ function retirementKey(draftId: string): string {
   );
 }
 
+function readDurableRetirement(
+  draftId: string,
+): LandingDraftRetirement | undefined {
+  const raw = window.localStorage.getItem(retirementKey(draftId));
+  return raw === null ? undefined : retirementSchema.parse(JSON.parse(raw));
+}
+
 function readRetirement(draftId: string): LandingDraftRetirement | undefined {
-  const fallback = volatileRetirements.get(draftId);
-  if (fallback !== undefined) return fallback;
   try {
-    const raw = window.localStorage.getItem(retirementKey(draftId));
-    if (raw === null) return undefined;
-    const parsed = retirementSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : undefined;
+    return readDurableRetirement(draftId) ?? volatileRetirements.get(draftId);
   } catch {
-    return undefined;
+    return volatileRetirements.get(draftId);
   }
 }
 
@@ -80,13 +82,33 @@ function writeRetirement(
   }
 }
 
+function changeRetirement(
+  draftId: string,
+  change: (
+    current: LandingDraftRetirement | undefined,
+  ) => LandingDraftRetirement | undefined,
+): void {
+  try {
+    const current =
+      readDurableRetirement(draftId) ?? volatileRetirements.get(draftId);
+    const next = change(current);
+    if (next !== undefined) writeRetirement(draftId, next);
+  } catch {
+    // An unreadable receipt cannot authorize a new write.
+  }
+}
+
 export function retireWholeLandingDraft(
   draftId: string,
   hostId: string,
   userId: string,
 ): boolean {
-  const existing = readRetirement(draftId);
-  if (existing !== undefined) return existing.wholeOwnerUserId === userId;
+  try {
+    const existing = readDurableRetirement(draftId);
+    if (existing !== undefined) return existing.wholeOwnerUserId === userId;
+  } catch {
+    return false;
+  }
   return writeRetirement(draftId, {
     hostId,
     pendingDelete: true,
@@ -156,13 +178,16 @@ export function retireLandingDraft(
   draftId: string,
   hostId: string | null,
 ): void {
-  if (readRetirement(draftId) !== undefined) return;
-  writeRetirement(draftId, {
-    hostId,
-    pendingDelete: hostId !== null,
-    ownerResolved: hostId !== null,
-    retract: false,
-  });
+  changeRetirement(draftId, (current) =>
+    current === undefined
+      ? {
+          hostId,
+          pendingDelete: hostId !== null,
+          ownerResolved: hostId !== null,
+          retract: false,
+        }
+      : undefined,
+  );
 }
 
 /**
@@ -175,28 +200,22 @@ export function retireLandingDraftForRetract(
   draftId: string,
   hostId: string,
 ): void {
-  const receipt = readRetirement(draftId);
-  if (receipt?.pendingDelete === true) return;
-  writeRetirement(draftId, {
-    hostId,
-    pendingDelete: true,
-    ownerResolved: true,
-    retract: true,
-  });
+  changeRetirement(draftId, (current) =>
+    current?.pendingDelete === true || current?.ownerResolved === true
+      ? undefined
+      : { hostId, pendingDelete: true, ownerResolved: true, retract: true },
+  );
 }
 
 export function resolveLandingDraftRetirementOwner(
   draftId: string,
   hostId: string,
 ): void {
-  const receipt = readRetirement(draftId);
-  if (receipt === undefined || receipt.ownerResolved) return;
-  writeRetirement(draftId, {
-    hostId,
-    pendingDelete: true,
-    ownerResolved: true,
-    retract: false,
-  });
+  changeRetirement(draftId, (current) =>
+    current === undefined || current.ownerResolved
+      ? undefined
+      : { hostId, pendingDelete: true, ownerResolved: true, retract: false },
+  );
 }
 
 export function isLandingDraftRetirementKey(key: string | null): boolean {
@@ -237,17 +256,46 @@ export function pendingLandingDraftDeletesForHost(
 }
 
 export function completeLandingDraftDelete(draftId: string): void {
-  const receipt = readRetirement(draftId);
-  if (
-    receipt === undefined ||
-    (!receipt.pendingDelete && receipt.ownerResolved)
-  )
-    return;
-  writeRetirement(draftId, {
-    ...receipt,
-    pendingDelete: false,
-    ownerResolved: true,
-  });
+  changeRetirement(draftId, (current) =>
+    current === undefined || current.pendingDelete || current.ownerResolved
+      ? undefined
+      : { ...current, ownerResolved: true },
+  );
+}
+
+export function pendingLandingDraftRetirement(
+  draftId: string,
+): LandingDraftRetirement | undefined {
+  try {
+    const receipt = readDurableRetirement(draftId);
+    return receipt?.pendingDelete ? receipt : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function acknowledgeLandingDraftRetirement(
+  draftId: string,
+  expected: LandingDraftRetirement,
+): void {
+  try {
+    const stored = readDurableRetirement(draftId);
+    if (
+      stored?.pendingDelete &&
+      stored.hostId === expected.hostId &&
+      stored.retract === expected.retract &&
+      stored.wholeOwnerUserId === expected.wholeOwnerUserId &&
+      stored.ownerResolved === expected.ownerResolved
+    ) {
+      writeRetirement(draftId, {
+        ...stored,
+        pendingDelete: false,
+        ownerResolved: true,
+      });
+    }
+  } catch {
+    // The acknowledgement cannot settle a receipt we could not read.
+  }
 }
 
 export function resetLandingDraftRetirementsForTests(): void {

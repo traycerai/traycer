@@ -182,6 +182,12 @@ import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines
 
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import {
+  createPendingSendStorage,
+  createPendingStageStorage,
+  requestPendingDispatchRetry,
+  requestPendingStageRetry,
+} from "@/lib/sandboxes/pending-stage-storage";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 
 import {
@@ -1680,6 +1686,146 @@ describe("a send that survives a reload", () => {
       state: { bySurface: { [pendingKey]: pending, [composerKey]: composer } },
     });
   });
+
+  it.each([
+    [
+      "return receipt",
+      {
+        returnRequested: {
+          saveInDrafts: false,
+          receipt: { kind: "cancelled" },
+        },
+      },
+    ],
+    [
+      "saved-local branch",
+      { returnRequested: { saveInDrafts: true, savedLocally: true } },
+    ],
+    [
+      "sealed pool head",
+      {
+        returnRequested: {
+          saveInDrafts: true,
+          save: {
+            draftId: "pool-draft",
+            head: { portable: { blobHashes: ["crop"] } },
+          },
+        },
+      },
+    ],
+    ["held Stop", { stopRequested: true, stopRequestedAt: 14 }],
+    [
+      "dispatch attempt",
+      {
+        dispatch: { input: { hostId: SANDBOX_HOST, chatId: "other-attempt" } },
+      },
+    ],
+    [
+      "delivered receipt",
+      { delivery: { hostId: SANDBOX_HOST, chatId: "chat-sent" } },
+    ],
+    ["terminal stamp", { ended: true }],
+  ])(
+    "stale Send progress cannot replace a newer %s or its adjacent row",
+    (_label, progress) => {
+      const name = persistKey(STORE_KEYS.pendingSandboxSend);
+      const owner = createPendingSendStorage();
+      const stale = createPendingSendStorage();
+      const send = pendingSend({ id: "stale-send" });
+      const adjacent = pendingSend({ id: "other-live-send" });
+      const record = recordMapStorageKey(name, send.id);
+      owner.setItem(
+        name,
+        JSON.stringify({ state: { sends: { [send.id]: send } } }),
+      );
+      void stale.getItem(name);
+      const current = { ...send, ...progress };
+      owner.setItem(
+        name,
+        JSON.stringify({
+          state: { sends: { [send.id]: current, [adjacent.id]: adjacent } },
+        }),
+      );
+      stale.setItem(
+        name,
+        JSON.stringify({
+          state: { sends: { [send.id]: { ...send, epicConfirmed: true } } },
+        }),
+      );
+      expect(JSON.parse(localStorage.getItem(record) ?? "{}")).toEqual(current);
+      expect(localStorage.getItem(recordMapStorageKey(name, adjacent.id))).toBe(
+        JSON.stringify(adjacent),
+      );
+    },
+  );
+
+  it("a stale stage update and removal leave a new attempt in that slot", () => {
+    const name = persistKey(STORE_KEYS.stagedSandboxSend);
+    const surface = pendingSendSurfaceKey("attempt");
+    const owner = createPendingStageStorage();
+    const stale = createPendingStageStorage();
+    const first = { clientRequestId: "first", phase: "creating" };
+    const second = { clientRequestId: "second", phase: "creating" };
+    const snapshot = (bySurface: object) =>
+      JSON.stringify({ state: { bySurface } });
+    owner.setItem(name, snapshot({ [surface]: first }));
+    void stale.getItem(name);
+    owner.setItem(name, snapshot({ [surface]: second }));
+    stale.setItem(
+      name,
+      snapshot({ [surface]: { ...first, phase: "handoff" } }),
+    );
+    stale.setItem(name, snapshot({}));
+    expect(localStorage.getItem(recordMapStorageKey(name, surface))).toBe(
+      JSON.stringify(second),
+    );
+  });
+
+  it("declines both Retry mailboxes when the return is already durable", () => {
+    const sendKey = persistKey(STORE_KEYS.pendingSandboxSend);
+    const stageKey = persistKey(STORE_KEYS.stagedSandboxSend);
+    const surface = pendingSendSurfaceKey(SEND_ID);
+    const userId = "retry-window";
+    const clientRequestId = "already-returning";
+    const chatId = "waiting-chat";
+    const send = {
+      ...pendingSend({ id: SEND_ID, userId }),
+      returnRequested: { saveInDrafts: true },
+    };
+    localStorage.setItem(
+      recordMapStorageKey(stageKey, surface),
+      JSON.stringify({ clientRequestId }),
+    );
+    localStorage.setItem(
+      recordMapStorageKey(sendKey, SEND_ID),
+      JSON.stringify(send),
+    );
+    expect(
+      requestPendingStageRetry({
+        name: stageKey,
+        surfaceKey: surface,
+        userId,
+        clientRequestId,
+        sendId: SEND_ID,
+        action: "retry-creation",
+      }),
+    ).toBeNull();
+    localStorage.setItem(
+      recordMapStorageKey(sendKey, SEND_ID),
+      JSON.stringify({
+        ...send,
+        dispatch: { input: { chatId, hostId: SANDBOX_HOST } },
+      }),
+    );
+    expect(
+      requestPendingDispatchRetry({
+        id: SEND_ID,
+        chatId,
+        hostId: SANDBOX_HOST,
+        userId,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("a send opened in two windows", () => {
@@ -2732,6 +2878,76 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     ]);
   });
 
+  it("returns to a free task box and preserves another window's saved task", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(LOCAL_FILE_MESSAGE, false);
+    const key = persistKey(STORE_KEYS.newConversationDraft);
+    const store = useNewConversationModalStore.getState();
+    store.setContent("other-task", OCCUPIED_NEW_CHAT_CONTENT);
+    const otherWindow = localStorage.getItem(key);
+    if (otherWindow === null) throw new Error("expected the other task");
+    store.resetForTests();
+    localStorage.setItem(key, otherWindow);
+
+    mount();
+    await waitFor(() =>
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+    );
+    expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({
+      state: {
+        draftPatchesByEpicId: {
+          "other-task": { content: OCCUPIED_NEW_CHAT_CONTENT },
+          "epic-1": { draftId: SEND_ID, content: LOCAL_FILE_MESSAGE },
+        },
+      },
+    });
+  });
+
+  it("returns into shared Drafts and leaves another window's landing draft intact", async () => {
+    onTestFinished(installImmediateExclusiveLocks());
+    seedRestedNewAgent(LOCAL_FILE_MESSAGE, true);
+    const key = persistKey(STORE_KEYS.landingDraft);
+    const store = useLandingDraftStore.getState();
+    store.installLandingDraft({
+      id: "landing-in-other-window",
+      content: OCCUPIED_NEW_CHAT_CONTENT,
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    });
+    const otherWindow = localStorage.getItem(key);
+    if (otherWindow === null)
+      throw new Error("expected the other landing draft");
+    useLandingDraftStore.persist.clearStorage();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    localStorage.setItem(key, otherWindow);
+
+    mount();
+    await waitFor(() =>
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+    );
+    expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({
+      state: {
+        drafts: [
+          {
+            id: "landing-in-other-window",
+            content: OCCUPIED_NEW_CHAT_CONTENT,
+          },
+          {
+            id: pendingSandboxRecoveryDraftId(SEND_ID),
+            content: LOCAL_FILE_MESSAGE,
+          },
+        ],
+      },
+    });
+  });
+
   it("replays a task-box return refused before installation, then installs one durable box", async () => {
     onTestFinished(installImmediateExclusiveLocks());
     seedRestedNewAgent(LOCAL_FILE_MESSAGE, false);
@@ -3349,6 +3565,45 @@ describe("a message for an existing chat whose sandbox rests", () => {
           },
         },
       ]);
+    });
+
+    it("returns to a free chat box and preserves another window's saved chat", async () => {
+      onTestFinished(installImmediateExclusiveLocks());
+      seedWaking(MESSAGE_CONTENT);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot("other-chat", OCCUPIED_NEW_CHAT_CONTENT, null);
+      const key = persistKey(STORE_KEYS.composerDraft);
+      const otherWindow = localStorage.getItem(key);
+      if (otherWindow === null) throw new Error("expected the other chat");
+      useComposerDraftStore.setState({ drafts: {} });
+      localStorage.setItem(key, otherWindow);
+      usePendingSandboxSendStore.setState((state) => ({
+        sends: {
+          ...state.sends,
+          [SEND_ID]: {
+            ...state.sends[SEND_ID],
+            returnRequested: { saveInDrafts: false },
+          },
+        },
+      }));
+      await reloadPendingSandboxStores();
+
+      mountInChat();
+      await waitFor(() =>
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
+      );
+      expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({
+        state: {
+          drafts: {
+            "other-chat": { content: OCCUPIED_NEW_CHAT_CONTENT },
+            "existing-chat": {
+              returnedSendId: SEND_ID,
+              content: MESSAGE_CONTENT,
+            },
+          },
+        },
+      });
     });
 
     it("replays the legacy live-chat marker into its empty chat composer", async () => {

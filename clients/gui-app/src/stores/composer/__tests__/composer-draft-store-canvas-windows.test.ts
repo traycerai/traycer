@@ -97,6 +97,38 @@ function annotationIds(): readonly string[] {
   ).map((record) => record.annotationId);
 }
 
+it("ordinary typing leaves an unrelated stored chat and its submit fence intact", async () => {
+  await useComposerDraftStore.persist.rehydrate();
+  const store = useComposerDraftStore.getState();
+  store.setSnapshot("other-chat", EDITED, null);
+  store.recordPendingSubmittedDraftRetract("other-draft", "other-host");
+  const otherWindow = localStorage.getItem(STORAGE_KEY);
+  if (otherWindow === null) throw new Error("expected the other chat");
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  localStorage.setItem(STORAGE_KEY, otherWindow);
+
+  store.setSnapshot(CHAT_ID, TYPED, null);
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")).toMatchObject({
+    state: {
+      drafts: {
+        "other-chat": { content: EDITED },
+        [CHAT_ID]: { content: TYPED },
+      },
+      pendingSubmittedDraftDeletes: {
+        "other-draft": { hostId: "other-host", retract: true },
+      },
+    },
+  });
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  useComposerDraftStore.persist.clearStorage();
+});
+
 function storageEntries(
   storage: Storage,
 ): ReadonlyArray<readonly [string, string]> {
@@ -138,6 +170,7 @@ afterEach(() => {
   setMobileApp(false);
   window.localStorage.clear();
   window.sessionStorage.clear();
+  useComposerDraftStore.persist.clearStorage();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},

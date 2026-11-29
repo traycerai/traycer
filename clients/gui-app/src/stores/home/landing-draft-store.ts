@@ -8,11 +8,7 @@ import {
 } from "@/lib/tab-recovery/history";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import {
-  createJSONStorage,
-  persist,
-  type StateStorage,
-} from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
@@ -45,6 +41,7 @@ import type {
   DesktopPerWindowSnapshot,
 } from "@/lib/windows/types";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { createSharedRowsStorage } from "@/lib/persist/record-map-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   admitWholeDraftProjection,
@@ -381,16 +378,12 @@ let hasAppliedDesktopProjection = false;
  */
 const imageAdoptionAttemptedDraftIds = new Set<string>();
 
-const landingDraftStorage: StateStorage = {
-  getItem: (name) => window.localStorage.getItem(name),
-  setItem: (name, value) => {
-    if (!localPersistenceEnabled) return;
-    window.localStorage.setItem(name, value);
-  },
-  removeItem: (name) => {
-    window.localStorage.removeItem(name);
-  },
-};
+const landingDraftStorage = createSharedRowsStorage(
+  [{ field: "drafts", idField: "id", protectedFields: ["localAnnotations"] }],
+  () => localPersistenceEnabled,
+  { field: "activeDraftId", target: "drafts" },
+);
+
 function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
   localPersistenceEnabled = enabled;
 }
@@ -673,8 +666,8 @@ function destroyLandingDraft(
   if (closing === undefined && routeHostDelete) return;
   // A foreign row is never deleted THROUGH its adoption host's session: that
   // session's `drafts.delete` names a row the host holds for another owner
-  // (or none). Its receipt completes locally; the coordinator is still told,
-  // and retracts the owner's cloud row on a best-effort basis instead.
+  // (or none). The coordinator may route a retract for a local foreign-row
+  // delete. A host tombstone itself is already complete.
   const routeDelete =
     routeHostDelete && closing !== undefined && !landingRowIsForeign(closing);
   if (closing !== undefined) {
@@ -685,7 +678,7 @@ function destroyLandingDraft(
         : null,
     );
   }
-  if (!routeDelete) completeLandingDraftDelete(id);
+  if (!routeHostDelete) completeLandingDraftDelete(id);
   pruneRecoveryDraft(id);
   if (closing === undefined) return;
   draftRuntimeRegistry.close(id);
@@ -781,6 +774,23 @@ function newestDraft(drafts: ReadonlyArray<LandingDraftTab>): string | null {
     }
   }
   return newest === null ? null : newest.id;
+}
+
+function serializeLandingDrafts(state: LandingDraftStoreState) {
+  return {
+    drafts: state.drafts
+      .filter((draft) => draft.wholeDraftAnnotations === undefined)
+      .map((draft) => ({
+        ...draft,
+        settings:
+          draft.settings === null
+            ? null
+            : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+        ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+      })),
+    activeDraftId: state.activeDraftId,
+    resumeDraftId: state.resumeDraftId,
+  };
 }
 
 export const useLandingDraftStore = create<LandingDraftStoreState>()(
@@ -1279,7 +1289,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
     }),
     {
       ...basePersistOptions(LANDING_DRAFT_PERSIST_KEY),
-      storage: createJSONStorage(() => landingDraftStorage),
+      storage: createJSONStorage(() => landingDraftStorage.storage),
       // Serialization boundary [Mechanism A]: persisted landing drafts NEVER
       // carry base64. The in-memory `drafts` array is canonical and DOES hold a
       // paste's still-pending b64 node (so an in-session navigate-away-and-back
@@ -1294,23 +1304,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // persisted mid-ingest would otherwise restore its caret against a
       // document one node shorter than the one those positions were measured
       // in.
-      partialize: (state) => ({
-        drafts: state.drafts
-          .filter((draft) => draft.wholeDraftAnnotations === undefined)
-          .map((draft) => ({
-            ...draft,
-            settings:
-              draft.settings === null
-                ? null
-                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-            ...stripBase64ImageNodesWithSelection(
-              draft.content,
-              draft.selection,
-            ),
-          })),
-        activeDraftId: state.activeDraftId,
-        resumeDraftId: state.resumeDraftId,
-      }),
+      partialize: serializeLandingDrafts,
       // Sanitize the localStorage payload on rehydration the same way
       // `readProjectedDrafts` sanitizes the desktop projection, so a legacy tab
       // (pre-`content` retype / pre-`workspace`) can't rehydrate a shape whose
@@ -1324,7 +1318,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const whole = currentState.drafts.filter(
           (draft) => draft.wholeDraftAnnotations !== undefined,
         );
-        return {
+        const hydrated = {
           ...currentState,
           drafts: uniqueLandingDrafts([...drafts, ...whole]),
           activeDraftId: whole.some(
@@ -1337,6 +1331,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? persisted.resumeDraftId
               : null,
         };
+        landingDraftStorage.observe(serializeLandingDrafts(hydrated));
+        return hydrated;
       },
     },
   ),
@@ -1535,11 +1531,29 @@ function projectLandingDraftsToDesktop(state: LandingDraftStoreState): void {
   });
 }
 
-export async function persistLandingDraftDesktopProjection(): Promise<void> {
+export async function confirmSavedLandingDraft(
+  draftId: string,
+): Promise<boolean> {
   const bridge = desktopProjectionBridge;
-  if (bridge === null) return;
-  projectLandingDraftsToDesktop(useLandingDraftStore.getState());
-  await bridge.flush();
+  if (bridge !== null) {
+    projectLandingDraftsToDesktop(useLandingDraftStore.getState());
+    await bridge.flush();
+    return true;
+  }
+  try {
+    const raw: unknown = JSON.parse(
+      localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+    );
+    if (!isRecord(raw) || !isRecord(raw.state)) return false;
+    return (
+      Array.isArray(raw.state.drafts) &&
+      raw.state.drafts.some(
+        (row: unknown) => isRecord(row) && row.id === draftId,
+      )
+    );
+  } catch {
+    return false;
+  }
 }
 
 useLandingDraftStore.subscribe((state) => {

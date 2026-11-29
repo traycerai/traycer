@@ -1,3 +1,4 @@
+import { wholeDraftSourceWitness } from "@/lib/drafts/landing-draft-retirement";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
@@ -107,7 +108,6 @@ import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   wholeLandingDraft,
-  wholeDraftSourceWitness,
   settleAcceptedWholeDraftHandoff,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";

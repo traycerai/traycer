@@ -81,7 +81,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { installReturnedTaskBox } from "@/stores/epics/new-conversation-modal-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
-  persistLandingDraftDesktopProjection,
+  confirmSavedLandingDraft,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -1113,8 +1113,11 @@ async function saveBoundSandboxMessageLocally(
   });
   // The pending copy and its image roots stay until the reads settle.
   await outcome.readsSettled;
-  if (outcome.draftId !== null) await persistLandingDraftDesktopProjection();
-  if (outcome.draftId === null || !boundReturnCurrent(send))
+  if (
+    outcome.draftId === null ||
+    !(await confirmSavedLandingDraft(outcome.draftId)) ||
+    !boundReturnCurrent(send)
+  )
     return { kind: "none" };
   return { kind: "landing-draft", draftId: outcome.draftId };
 }

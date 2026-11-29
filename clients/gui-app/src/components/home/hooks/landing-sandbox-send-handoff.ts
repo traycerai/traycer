@@ -1,3 +1,4 @@
+import { wholeDraftSourceWitness } from "@/lib/drafts/landing-draft-retirement";
 import {
   confirmPendingSandboxSendEpic,
   handPendingSandboxSend,
@@ -8,10 +9,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
-import {
-  wholeDraftSourceWitness,
-  wholeLandingDraft,
-} from "@/lib/drafts/save-unsent-whole-draft";
+import { wholeLandingDraft } from "@/lib/drafts/save-unsent-whole-draft";
 import {
   pendingSendSurfaceKey,
   pendingSandboxSetupMayApply,

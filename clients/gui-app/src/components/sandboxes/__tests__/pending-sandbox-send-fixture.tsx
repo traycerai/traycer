@@ -1574,6 +1574,10 @@ beforeEach(() => {
   recordNegotiatedHostManifest(SANDBOX_HOST, {
     "epic.createChat": { major: 1, minor: 2 },
   });
+  useStagedSandboxStore.persist.clearStorage();
+  usePendingSandboxSendStore.persist.clearStorage();
+  useLandingDraftStore.persist.clearStorage();
+  useComposerDraftStore.persist.clearStorage();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
