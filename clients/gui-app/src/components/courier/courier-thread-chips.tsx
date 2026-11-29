@@ -100,7 +100,7 @@ function ThreadChipNewest(props: {
   if (newest === null) {
     return props.summary.count === 0 ? (
       <span className="truncate text-ui-xs text-muted-foreground">
-        No replies yet
+        Started by you. No replies yet.
       </span>
     ) : null;
   }

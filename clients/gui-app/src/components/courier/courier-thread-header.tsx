@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import {
   Bell,
-  BellOff,
   ChevronRight,
   Eye,
   MessagesSquare,
@@ -144,7 +143,7 @@ function ThreadFollowToggle(props: {
     : "Follow this thread";
   return (
     <TooltipWrapper
-      label={followLabel}
+      label={following ? "Stop following" : "Follow"}
       side="bottom"
       sideOffset={undefined}
       align="end"
@@ -160,11 +159,7 @@ function ThreadFollowToggle(props: {
           setThreadFollowing(chatId, !following);
         }}
       >
-        {following ? (
-          <Bell className="size-4" aria-hidden />
-        ) : (
-          <BellOff className="size-4" aria-hidden />
-        )}
+        <Bell className="size-4" aria-hidden />
       </Button>
     </TooltipWrapper>
   );
