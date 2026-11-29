@@ -412,6 +412,28 @@ function pinRecord(hostId: string): DesktopStateRecordValue {
   };
 }
 
+async function shownPins(
+  service: DesktopStateService,
+  requestId: string,
+  accountId: string,
+): Promise<DesktopStateRecordValue | null> {
+  const loaded = await service.loadAccount({
+    requestId,
+    accountId,
+    importReport: { kind: "complete", values: {}, legacyEmail: null },
+    admit: () => ({ sessionEmail: null }),
+    stillAdmitted: () => true,
+  });
+  if (loaded === null) throw new Error("loadAccount refused an admitted load");
+  const record = Object.hasOwn(loaded.records, PINS_KEY)
+    ? loaded.records[PINS_KEY]
+    : undefined;
+  if (record === undefined) {
+    throw new Error("loadAccount left the pins out of the records");
+  }
+  return record.value;
+}
+
 function errno(code: string): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(code);
   error.code = code;
@@ -2852,6 +2874,48 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, asideName))).toBe(false);
     expect(await directoryHasText(dir, "kept-until-listed")).toBe(false);
     expect(await directoryHasText(dir, asideBody)).toBe(false);
+  });
+
+  it("an edit of an undiscovered account bucket stays in memory through a clear and is absent after a reopen", async () => {
+    const dir = requireDirectory();
+    const accountId = "acct-memory";
+    const control = new FsControl();
+    let listings = 0;
+    control.readdirError = () => {
+      listings += 1;
+      if (listings === 1) return errno("EIO");
+      return null;
+    };
+    const { clock, fs, service } = start(dir, control);
+    await service.load();
+    const id: DesktopStateRecordId = { key: PINS_KEY, accountId };
+    await service.setPins({
+      requestId: "pins-before-clear",
+      id,
+      version: 3,
+      changes: [{ surfaceKey: "composer", hostId: "host-before-clear" }],
+    });
+    await service.clear({ requestId: "clear-undiscovered" });
+    const edited = await service.setPins({
+      requestId: "pins-after-clear",
+      id,
+      version: 3,
+      changes: [{ surfaceKey: "composer", hostId: "host-after-clear" }],
+    });
+    expect(edited.record.value).toEqual(pinRecord("host-after-clear"));
+    expect(await shownPins(service, "memory-after-clear", accountId)).toEqual(
+      pinRecord("host-after-clear"),
+    );
+
+    await service.flush();
+    await advanceSettled(clock, fs, 100);
+
+    const restarted = start(dir, new FsControl());
+    await restarted.service.load();
+    expect(
+      await shownPins(restarted.service, "reopen-undiscovered", accountId),
+    ).toBeNull();
+    expect(await directoryHasText(dir, "host-after-clear")).toBe(false);
   });
 
   it("isDrained is true when idle, false while a write is held, and true again after it lands", async () => {

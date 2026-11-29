@@ -29,12 +29,11 @@ interface WindowBinding {
  * records under the current admission, and stays bound until it loads
  * another's or closes.
  *
- * - Ordinary writes are accepted only from a window bound under the current
- *   admission to the session's account, so a window still holding a previous
- *   admission's copy writes nothing.
- * - A delete is accepted for the account a window is bound to, whatever its
- *   admission: a sign-out reaches the main process after the session has
- *   already left that account.
+ * - A write is accepted only when it was made under the current admission,
+ *   from a window bound under it to the session's account, so a copy from a
+ *   previous admission writes nothing, even after its window binds again.
+ * - A delete needs no binding at all: it can only remove data, and a
+ *   sign-out's delete reaches the main process after the session has left.
  * - Results for an account's records go to the windows bound to it under the
  *   current admission.
  */
@@ -92,17 +91,15 @@ export class DesktopStateAdmissions {
     );
   }
 
-  canWrite(windowId: string, accountId: string): boolean {
+  /** Whether a write `windowId` made under `admissionId` may change `accountId`'s records. */
+  canWrite(windowId: string, accountId: string, admissionId: number): boolean {
     const binding = this.bindings.get(windowId);
     return (
       binding !== undefined &&
       binding.accountId === accountId &&
-      this.isCurrent(binding.admissionId, accountId)
+      binding.admissionId === admissionId &&
+      this.isCurrent(admissionId, accountId)
     );
-  }
-
-  canRemove(windowId: string, accountId: string): boolean {
-    return this.bindings.get(windowId)?.accountId === accountId;
   }
 
   windowsBoundTo(accountId: string): readonly string[] {

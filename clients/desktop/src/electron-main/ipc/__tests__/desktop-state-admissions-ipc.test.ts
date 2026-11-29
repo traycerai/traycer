@@ -615,6 +615,7 @@ describe("desktop state account ipc", () => {
   it("refuses a write from a window bound under an older admission", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const admissionId = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-write");
       harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
 
@@ -625,6 +626,7 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "write-old-admission",
+            admissionId,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("from-old-admission"),
           },
@@ -639,6 +641,7 @@ describe("desktop state account ipc", () => {
   it("accepts removeItem for the departed account after sign-out and refuses a write", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const admissionId = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-remove");
       harness.session.set(signedOut());
 
@@ -660,6 +663,7 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "write-after-sign-out",
+            admissionId,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("after-sign-out"),
           },
@@ -677,6 +681,7 @@ describe("desktop state account ipc", () => {
       await bindWindow(harness, CONTENTS_1, ACCOUNT_B, "bind-window-1-b");
       harness.bridge.sent.splice(0);
       const fansBefore = changeFanCount(harness.bridge);
+      const admissionId = harness.accounts.current().admissionId;
 
       await invoke(
         harness.bridge,
@@ -684,6 +689,7 @@ describe("desktop state account ipc", () => {
         CONTENTS_1,
         {
           requestId: "write-b",
+          admissionId,
           id: { key: RUN_KEY, accountId: ACCOUNT_B },
           value: record("for-b"),
         },
@@ -734,6 +740,7 @@ describe("desktop state account ipc", () => {
           CONTENTS_1,
           {
             requestId: "write-behind-held-turn",
+            admissionId,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("arrived-while-bound"),
           },
@@ -771,9 +778,10 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("a closed window gets no account changes, and its write and removeItem are refused", async () => {
+  it("a closed window gets no account changes, its write is refused, and its removeItem deletes the file", async () => {
     await withHarness(new FsControl(), async (harness) => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const admissionId = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-close");
       await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-close");
       harness.bridge.closeWindow(CONTENTS_1);
@@ -785,6 +793,7 @@ describe("desktop state account ipc", () => {
         CONTENTS_2,
         {
           requestId: "write-after-close",
+          admissionId,
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("after-close"),
         },
@@ -798,6 +807,7 @@ describe("desktop state account ipc", () => {
         CONTENTS_1,
         {
           requestId: "write-from-closed-window",
+          admissionId,
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("from-closed-window"),
         },
@@ -815,12 +825,228 @@ describe("desktop state account ipc", () => {
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
 
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
-        "after-close",
-      );
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
       await expect(writing).rejects.toThrow(/not bound/);
-      await expect(removing).rejects.toThrow(/not bound/);
-      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+      expect(isRemoveResult(await removing)).toBe(true);
+      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([
+        WINDOW_2,
+        WINDOW_2,
+      ]);
+    });
+  });
+
+  it("deletes an account file from a window that signed out before it bound, and a reopen finds it gone", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await harness.service.setItem({
+        requestId: "seed-before-bind",
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("before-bind"),
+      });
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+      harness.session.set(signedOut());
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+        "before-bind",
+      );
+
+      const removed = await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateRemoveItem,
+        CONTENTS_1,
+        {
+          requestId: "remove-before-bind",
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        },
+      ).then(
+        (value) => value,
+        () => null,
+      );
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
+      expect(isRemoveResult(removed)).toBe(true);
+    });
+  });
+
+  it("a write under the previous admission during the next handshake is absent after a reopen", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const previousAdmission = harness.accounts.current().admissionId;
+      await harness.service.setItem({
+        requestId: "seed-kept",
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("kept"),
+      });
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-previous");
+      harness.session.set(signedOut());
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+
+      // Queued before the new load, so its turn runs while the window is
+      // still bound under the previous admission.
+      const writing = invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_1,
+        {
+          requestId: "write-previous-admission",
+          admissionId: previousAdmission,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("leaked"),
+        },
+      );
+      const loading = invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateLoadAccount,
+        CONTENTS_1,
+        {
+          requestId: "handshake",
+          admissionId: harness.accounts.current().admissionId,
+          accountId: ACCOUNT_A,
+          importReport: EMPTY_SCAN,
+        },
+      );
+      await Promise.allSettled([writing, loading]);
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe("kept");
+      await expect(writing).rejects.toThrow(/not bound/);
+      expect(loadResult(await loading).kind).toBe("loaded");
+    });
+  });
+
+  it("a window bound under an older admission cannot write by naming the current one, and a reopen keeps the record", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const boundAdmission = harness.accounts.current().admissionId;
+      await harness.service.setItem({
+        requestId: "seed-kept",
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("kept"),
+      });
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-older");
+      harness.session.set(signedOut());
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const currentAdmission = harness.accounts.current().admissionId;
+      expect(currentAdmission).toBe(boundAdmission + 2);
+      // A failed scan binds window 2 under the new admission without deciding
+      // the account's buckets, so the seeded file stays the record to reopen.
+      const bound = loadResult(
+        await invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          CONTENTS_2,
+          {
+            requestId: "bind-window-2-current",
+            admissionId: currentAdmission,
+            accountId: ACCOUNT_A,
+            importReport: { kind: "failed" },
+          },
+        ),
+      );
+      expect(bound.kind).toBe("loaded");
+
+      // Window 1 is still bound under the older admission and claims the
+      // current id. That id is current, and another window holds it.
+      const writing = invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_1,
+        {
+          requestId: "write-forged-current-admission",
+          admissionId: currentAdmission,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("forged"),
+        },
+      );
+      await Promise.allSettled([writing]);
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe("kept");
+      await expect(writing).rejects.toThrow(/not bound/);
+    });
+  });
+
+  it("a queued load does not bind a window that closed while the load waited", async () => {
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
+    await withHarness(control, async (harness) => {
+      let held: HeldWrite | null = null;
+      try {
+        harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const admissionId = harness.accounts.current().admissionId;
+        // A failed scan binds the window without deciding its buckets, so the
+        // held import below is still the first write.
+        const bound = loadResult(
+          await invoke(
+            harness.bridge,
+            RunnerHostInvoke.desktopStateLoadAccount,
+            CONTENTS_2,
+            {
+              requestId: "bind-window-2-queued",
+              admissionId,
+              accountId: ACCOUNT_A,
+              importReport: { kind: "failed" },
+            },
+          ),
+        );
+        expect(bound.kind).toBe("loaded");
+        const first = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          CONTENTS_1,
+          {
+            requestId: "load-holds-the-lane",
+            admissionId,
+            accountId: ACCOUNT_A,
+            importReport: importing("held-import"),
+          },
+        );
+        held = await hold.wait();
+        const second = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          CONTENTS_1,
+          {
+            requestId: "load-queued-behind",
+            admissionId,
+            accountId: ACCOUNT_A,
+            importReport: EMPTY_SCAN,
+          },
+        );
+        await arrived();
+        harness.bridge.closeWindow(CONTENTS_1);
+        held.finish(null);
+        held = null;
+        harness.clock.advance(OPEN_IMPORT_WAIT_MS);
+        await first;
+        const queued = loadResult(await second);
+        harness.bridge.sent.splice(0);
+
+        await invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_2,
+          {
+            requestId: "write-after-queued-load",
+            admissionId,
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("after-queued-close"),
+          },
+        );
+
+        expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+        expect(queued.kind).toBe("stale");
+      } finally {
+        held?.finish(null);
+      }
     });
   });
 });

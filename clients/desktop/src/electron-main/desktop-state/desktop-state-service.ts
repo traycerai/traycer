@@ -215,6 +215,8 @@ interface RecordUnit extends WriteStreak {
   dirty: boolean;
   /** Never written this launch: a newer build's file, a read error, or an undiscoverable bucket. */
   blocked: boolean;
+  /** Named while the folder could not be listed: memory only for the launch, whatever a clear does. */
+  undiscovered: boolean;
   /** Owned by the files: a scan, a delete or a clear decided it, so Local Storage no longer serves it. */
   scanned: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
@@ -654,7 +656,9 @@ export class DesktopStateService {
         );
       }
       for (const unit of this.records.values()) {
-        unit.blocked = false;
+        // A file blocked for its own reasons is deleted by the clear and may
+        // be written again; a bucket nobody could look for stays memory only.
+        if (!unit.undiscovered) unit.blocked = false;
         this.acceptDelete(unit, revision);
         keys.push(unit.retireKey);
       }
@@ -967,15 +971,22 @@ export class DesktopStateService {
       if (scan === undefined) continue;
       let value =
         scan.own === null ? null : parseRecordText(unit.route, scan.own);
-      if (value === null && legacyEmail !== null && scan.legacy !== null) {
-        const legacyKey = legacyRetireKey(unit.route, legacyEmail);
-        if (!this.isKeyRetired(unit.route, legacyKey)) {
-          value = parseRecordText(unit.route, scan.legacy);
-          if (value !== null) {
-            // Taken now, so a second account with this email cannot adopt it too.
-            this.retireInMemory([legacyKey]);
-            unit.adoptedLegacyKey = legacyKey;
-          }
+      if (
+        value === null &&
+        legacyEmail !== null &&
+        scan.legacy !== null &&
+        this.mayAdoptLegacy(unit.route, legacyEmail, request.accountId)
+      ) {
+        value = parseRecordText(unit.route, scan.legacy);
+        if (value !== null) {
+          // Taken now, so a second account with this email cannot adopt it too.
+          const adopted = legacyAdoptionKey(
+            unit.route,
+            legacyEmail,
+            request.accountId,
+          );
+          this.retireInMemory([adopted]);
+          unit.adoptedLegacyKey = adopted;
         }
       }
       if (value === null) continue;
@@ -1040,6 +1051,20 @@ export class DesktopStateService {
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (!unit.dirty || unit.blocked) return;
     const write = unit.current;
+    const adopted = unit.adoptedLegacyKey;
+    if (
+      write.value !== null &&
+      adopted !== null &&
+      !this.ledger.retiredOnDisk.has(adopted)
+    ) {
+      // The adopted email bucket is retired on disk before its value is, so
+      // a crash between the two cannot let another account adopt it too.
+      await this.flushLedger();
+      if (!this.ledger.retiredOnDisk.has(adopted)) {
+        this.scheduleRetry(unit, () => this.writeRecord(unit));
+        return;
+      }
+    }
     let outcome: WriteOutcome;
     if (write.value === null) {
       await this.flushLedger();
@@ -1378,10 +1403,7 @@ export class DesktopStateService {
       }
       if (
         sessionEmail !== null &&
-        this.isRetiredOnDisk(
-          unit.route,
-          legacyRetireKey(unit.route, sessionEmail),
-        )
+        this.legacyRetiredFor(unit, sessionEmail, accountId)
       ) {
         retiredLegacyKeys.push(key);
       }
@@ -1442,6 +1464,7 @@ export class DesktopStateService {
       unit = newRecordUnit(route, id.accountId, stem);
       // An unlisted folder may hold this bucket's file: never write over it.
       unit.blocked = this.accountsUndiscovered;
+      unit.undiscovered = this.accountsUndiscovered;
       this.records.set(stem, unit);
     }
     unit.accountId = id.accountId;
@@ -1502,6 +1525,48 @@ export class DesktopStateService {
       (route.scope === "account" &&
         this.ledger.retired.has(everyAccountRetireKey(route)))
     );
+  }
+
+  /**
+   * Whether `accountId` may adopt the old email-named bucket: no clear has
+   * retired every bucket of the key, and no other account has adopted it.
+   * The same account adopts it again when its import never reached disk.
+   */
+  private mayAdoptLegacy(
+    route: DesktopStateRoute,
+    email: string,
+    accountId: string,
+  ): boolean {
+    if (this.ledger.retired.has(everyAccountRetireKey(route))) return false;
+    const prefix = legacyAdoptionPrefix(route, email);
+    const own = legacyAdoptionKey(route, email, accountId);
+    for (const key of this.ledger.retired) {
+      if (key.startsWith(prefix) && key !== own) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether the window may delete the email-named bucket from Local Storage:
+   * another account adopted it, or this account's adopted value is on disk.
+   */
+  private legacyRetiredFor(
+    unit: RecordUnit,
+    email: string,
+    accountId: string,
+  ): boolean {
+    const route = unit.route;
+    if (this.ledger.retiredOnDisk.has(everyAccountRetireKey(route))) {
+      return true;
+    }
+    const prefix = legacyAdoptionPrefix(route, email);
+    const own = legacyAdoptionKey(route, email, accountId);
+    for (const key of this.ledger.retiredOnDisk) {
+      if (!key.startsWith(prefix)) continue;
+      if (key !== own) return true;
+      if (this.ledger.retiredOnDisk.has(unit.retireKey)) return true;
+    }
+    return false;
   }
 
   private isRetiredOnDisk(
@@ -1606,6 +1671,7 @@ function newRecordUnit(
     scanned: false,
     importPending: null,
     adoptedLegacyKey: null,
+    undiscovered: false,
   };
 }
 
@@ -1615,11 +1681,20 @@ function everyAccountRetireKey(route: DesktopStateRoute): string {
 }
 
 /**
- * The retired-list entry for an account-scoped key's old email-named bucket.
- * Hashed like the account files, so no email appears in `import.json`.
+ * The retired-list entry that records which account adopted an account-scoped
+ * key's old email-named bucket. Hashed like the account files, so neither the
+ * email nor the account id appears in `import.json`.
  */
-function legacyRetireKey(route: DesktopStateRoute, email: string): string {
-  return `${route.key}@email-${accountHash(email)}`;
+function legacyAdoptionKey(
+  route: DesktopStateRoute,
+  email: string,
+  accountId: string,
+): string {
+  return `${legacyAdoptionPrefix(route, email)}${accountHash(accountId)}`;
+}
+
+function legacyAdoptionPrefix(route: DesktopStateRoute, email: string): string {
+  return `${route.key}@email-${accountHash(email)}@`;
 }
 
 function settlePending(pending: PendingImport): void {

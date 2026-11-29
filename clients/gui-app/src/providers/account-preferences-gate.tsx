@@ -113,6 +113,25 @@ export function AccountPreferencesGate(
     [],
   );
 
+  // Heard synchronously, inside the auth store's own update: a direct switch
+  // puts the stores back to their defaults before any component renders the
+  // new identity, so no commit shows the new account with the old one's
+  // picks. The transition below then binds and retargets as usual.
+  useEffect(
+    () =>
+      useAuthStore.subscribe((state) => {
+        const shown = bound.current?.accountId ?? null;
+        const next = admitsLocalPlane(state.status)
+          ? nonEmpty(state.profile?.userId ?? null)
+          : null;
+        if (shown === null || next === null || next === shown) return;
+        resetAccountPreferenceStores(() => {
+          for (const store of ACCOUNT_STORES) store.reset();
+        });
+      }),
+    [],
+  );
+
   const onTransition = useCallback(
     (transition: AuthIdentityTransition) => {
       const accountId =

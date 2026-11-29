@@ -16,6 +16,7 @@ import type {
   DesktopStateSetItemRequest,
   DesktopStateSetPinsRequest,
   DesktopStateSnapshot,
+  DesktopStateWriteAdmission,
   DesktopStateWriteResult,
 } from "../ipc-contracts/desktop-state-types";
 import {
@@ -28,22 +29,22 @@ import { subscribe, type Disposable, type Listener } from "./subscribe";
 export interface DesktopStateBridge {
   open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot>;
   setItem(
-    request: DesktopStateSetItemRequest,
+    request: DesktopStateSetItemRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   removeItem(
     request: DesktopStateRemoveItemRequest,
   ): Promise<DesktopStateRemoveResult>;
   saveConfirmed(
-    request: DesktopStateSaveConfirmedRequest,
+    request: DesktopStateSaveConfirmedRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateSaveConfirmedResult>;
   setPins(
-    request: DesktopStateSetPinsRequest,
+    request: DesktopStateSetPinsRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   setClearTime(
-    request: DesktopStateSetClearTimeRequest,
+    request: DesktopStateSetClearTimeRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   markSeen(
-    request: DesktopStateMarkSeenRequest,
+    request: DesktopStateMarkSeenRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult>;
   admission(): Promise<DesktopStateAdmission>;

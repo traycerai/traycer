@@ -128,6 +128,8 @@ export interface DesktopPreferenceBridge {
   setItem(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
     readonly value: PreferenceRecordValue;
   }): Promise<PreferenceWriteResult>;
   removeItem(request: {
@@ -137,12 +139,16 @@ export interface DesktopPreferenceBridge {
   saveConfirmed(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
     readonly value: PreferenceRecordValue;
     readonly baseRevision: number;
   }): Promise<PreferenceWriteResult & { readonly saved: boolean }>;
   setClearTime(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
     readonly version: number;
     readonly scopeKey: string;
     readonly clearedAt: number;
@@ -150,6 +156,8 @@ export interface DesktopPreferenceBridge {
   markSeen(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
     readonly version: number;
     readonly markKey: string;
     readonly seenAt: number;
@@ -157,6 +165,8 @@ export interface DesktopPreferenceBridge {
   setPins(request: {
     readonly requestId: string;
     readonly id: PreferenceRecordId;
+    /** The admission an account copy was installed under; `null` for a device record. */
+    readonly admissionId: number | null;
     readonly version: number;
     readonly changes: readonly PreferencePinChange[];
   }): Promise<PreferenceWriteResult>;
@@ -655,7 +665,12 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = value;
     this.send(key, copy, (requestId) =>
       this.bridge
-        .setItem({ requestId, id: deviceId(key), value: parsed })
+        .setItem({
+          requestId,
+          id: deviceId(key),
+          admissionId: null,
+          value: parsed,
+        })
         .then((result) => result.record),
     );
   };
@@ -691,6 +706,7 @@ class DesktopPreferences implements PreferenceBackend {
         .markSeen({
           requestId,
           id: deviceId(mark.key),
+          admissionId: null,
           version: mark.version,
           markKey: mark.markKey,
           seenAt: mark.seenAt,
@@ -714,6 +730,7 @@ class DesktopPreferences implements PreferenceBackend {
         .setClearTime({
           requestId,
           id: deviceId(time.key),
+          admissionId: null,
           version: time.version,
           scopeKey: time.scopeKey,
           clearedAt: time.clearedAt,
@@ -735,6 +752,7 @@ class DesktopPreferences implements PreferenceBackend {
       .saveConfirmed({
         requestId,
         id: deviceId(key),
+        admissionId: null,
         value: parsed,
         baseRevision: copy.revision,
       })
@@ -797,7 +815,11 @@ class DesktopPreferences implements PreferenceBackend {
    */
   private receiveCleared(revision: number): void {
     if (revision <= this.snapshotRevision) return;
+    const newClear = revision > this.clearedRevision;
     this.clearedRevision = Math.max(this.clearedRevision, revision);
+    // The clear retired every account's buckets in the main process, so no
+    // later fallback or adoption may read what Local Storage still holds.
+    if (newClear) removeAccountBuckets();
     for (const key of DEVICE_PREFERENCE_KEYS) this.localKeys.delete(key);
     const advanced = DEVICE_PREFERENCE_KEYS.filter((key) =>
       clearCopy(this.copyOf(key), revision),
@@ -805,18 +827,15 @@ class DesktopPreferences implements PreferenceBackend {
     const account = this.account;
     let accountAdvanced = false;
     if (account !== null) {
-      // A key served from Local Storage holds no revision of its own: the
-      // account's says whether this clear is already applied.
-      const localAdvanced = revision > account.revision;
       account.revision = Math.max(account.revision, revision);
       for (const key of ACCOUNT_PREFERENCE_KEYS) {
-        const name = accountNameOf(key, account.accountId).name;
-        if (!account.localKeys.has(key)) {
-          if (clearCopy(this.copyOf(name), revision)) accountAdvanced = true;
-        } else if (localAdvanced) {
-          removeFromLocalStorage(name);
-          accountAdvanced = true;
+        if (account.localKeys.has(key)) {
+          // Served from Local Storage, whose bucket the clear just removed.
+          if (newClear) accountAdvanced = true;
+          continue;
         }
+        const name = accountNameOf(key, account.accountId).name;
+        if (clearCopy(this.copyOf(name), revision)) accountAdvanced = true;
       }
     }
     this.heardReset(advanced);
@@ -863,7 +882,46 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     this.admission = admission;
+    // A load asked under an older admission is never installed, whether or
+    // not this window's identity has moved yet.
+    if (
+      this.loading !== null &&
+      this.loading.admissionId < admission.admissionId
+    ) {
+      this.loading = null;
+    }
+    // A copy that was current is no longer: its new load is bounded like the
+    // first. A wait already running keeps its deadline.
+    const target = this.target;
+    if (
+      target !== null &&
+      this.fallbackTimer === null &&
+      !this.holdsCurrent(target.accountId)
+    ) {
+      this.armFallback(target);
+    }
     this.loadAccountIfDue();
+  }
+
+  /** The installed copy of `accountId` is the current admission's. */
+  private holdsCurrent(accountId: string): boolean {
+    const account = this.account;
+    return (
+      account !== null &&
+      account.accountId === accountId &&
+      account.admissionId === (this.admission?.admissionId ?? 0)
+    );
+  }
+
+  /**
+   * The installed account whose main-process copies `name` may write: the
+   * current admission's only, so a copy from a previous one writes nothing.
+   */
+  private writableAccount(name: AccountName): InstalledAccount | null {
+    const account = this.account;
+    if (account === null || account.accountId !== name.bucket) return null;
+    if (account.localKeys.has(name.key)) return account;
+    return this.holdsCurrent(account.accountId) ? account : null;
   }
 
   bindAccount(target: AccountPreferenceTarget | null): void {
@@ -902,8 +960,8 @@ class DesktopPreferences implements PreferenceBackend {
       window.localStorage.setItem(name.name, value);
       return;
     }
-    const account = this.account;
-    if (account === null || account.accountId !== name.bucket) return;
+    const account = this.writableAccount(name);
+    if (account === null) return;
     if (account.localKeys.has(name.key)) {
       window.localStorage.setItem(name.name, value);
       return;
@@ -916,7 +974,12 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = value;
     this.send(name.name, copy, (requestId) =>
       this.bridge
-        .setItem({ requestId, id: accountIdOf(name), value: parsed })
+        .setItem({
+          requestId,
+          id: accountIdOf(name),
+          admissionId: account.admissionId,
+          value: parsed,
+        })
         .then((result) => result.record),
     );
   }
@@ -926,6 +989,8 @@ class DesktopPreferences implements PreferenceBackend {
       window.localStorage.removeItem(name.name);
       return;
     }
+    // Gone from Local Storage before anything is sent, whatever main answers.
+    removeFromLocalStorage(name.name);
     const account = this.account;
     let copy: PreferenceCopy;
     if (account !== null && account.accountId === name.bucket) {
@@ -938,18 +1003,9 @@ class DesktopPreferences implements PreferenceBackend {
       copy = newCopy(null, 0);
     }
     this.send(name.name, copy, (requestId) =>
-      this.bridge.removeItem({ requestId, id: accountIdOf(name) }).then(
-        (result) => {
-          removeFromLocalStorage(name.name);
-          return result.record;
-        },
-        (error: unknown) => {
-          // Signing out clears the bucket in Local Storage either way, as it
-          // always has.
-          removeFromLocalStorage(name.name);
-          throw error;
-        },
-      ),
+      this.bridge
+        .removeItem({ requestId, id: accountIdOf(name) })
+        .then((result) => result.record),
     );
   }
 
@@ -958,8 +1014,8 @@ class DesktopPreferences implements PreferenceBackend {
       localStorageAccountBackend.setPins(name, pins);
       return;
     }
-    const account = this.account;
-    if (account === null || account.accountId !== name.bucket) return;
+    const account = this.writableAccount(name);
+    if (account === null) return;
     if (account.localKeys.has(name.key)) {
       localStorageAccountBackend.setPins(name, pins);
       return;
@@ -973,6 +1029,7 @@ class DesktopPreferences implements PreferenceBackend {
         .setPins({
           requestId,
           id: accountIdOf(name),
+          admissionId: account.admissionId,
           version: pins.version,
           changes: pins.changes,
         })
@@ -998,7 +1055,7 @@ class DesktopPreferences implements PreferenceBackend {
    */
   private fallBack(target: AccountPreferenceTarget): void {
     if (this.target !== target) return;
-    if (this.account?.accountId === target.accountId) return;
+    if (this.holdsCurrent(target.accountId)) return;
     if (this.fallbackTimer !== null) window.clearTimeout(this.fallbackTimer);
     this.fallbackTimer = null;
     // Its answer, if one comes, is for the admission being given up on.
@@ -1342,6 +1399,33 @@ function desktopAccountBackend(
     installedAccount: () => preferences.installedAccount(),
     adoptsInMainProcess: true,
   };
+}
+
+/**
+ * Delete every account's bucket of the per-account keys from Local Storage,
+ * the old email-named ones included. The signed-out bucket is not a main
+ * process record, so a clear of those leaves it.
+ */
+function removeAccountBuckets(): void {
+  try {
+    const storage = window.localStorage;
+    const names: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const name = storage.key(index);
+      if (name === null) continue;
+      for (const key of ACCOUNT_PREFERENCE_KEYS) {
+        if (
+          name.startsWith(`${key}:`) &&
+          name !== `${key}:${ANONYMOUS_BUCKET}`
+        ) {
+          names.push(name);
+        }
+      }
+    }
+    for (const name of names) storage.removeItem(name);
+  } catch {
+    // Unreachable storage holds nothing a later fallback could read.
+  }
 }
 
 /** A key served from Local Storage moves its old bucket there, as before the move. */

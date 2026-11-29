@@ -175,6 +175,17 @@ export type DesktopStateLoadAccountResult =
       readonly admission: DesktopStateAdmission;
     };
 
+/**
+ * Sent beside every write a window makes (`setItem`, `saveConfirmed` and the
+ * member operations): the admission an account record's copy was installed
+ * under, or `null` for a device record. The main process refuses an account
+ * write whose admission is not the window's current one, so a copy from a
+ * previous admission can never write.
+ */
+export interface DesktopStateWriteAdmission {
+  readonly admissionId: number | null;
+}
+
 export interface DesktopStateSetItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;

@@ -1,3 +1,4 @@
+import { useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -720,6 +721,24 @@ interface Session {
   readonly github: typeof import("@/stores/composer/github-mention-filter-store");
 }
 
+type AccountStores = Pick<
+  Session,
+  "auth" | "composer" | "harness" | "worktree" | "surface" | "github"
+>;
+
+interface CommitView {
+  readonly userId: string | null;
+  readonly composer: unknown;
+  readonly harness: unknown;
+  readonly worktree: unknown;
+  readonly surface: unknown;
+  readonly github: unknown;
+}
+
+/** Commits a child of the gate saw, recorded only while `recordCommits` is set. */
+const commitViews: CommitView[] = [];
+let recordCommits = false;
+
 async function start(): Promise<Session> {
   const storage = await import("@/lib/persist/preference-storage");
   const main = new FakeMain();
@@ -738,10 +757,10 @@ async function start(): Promise<Session> {
       import("@/stores/composer/github-mention-filter-store"),
       loadBridges(),
     ]);
-  main.persistNameFor = (key) =>
-    persistName(key, { composer, harness, worktree, surface, github });
-  renderAccountApp(bridges);
-  return { main, storage, auth, composer, harness, worktree, surface, github };
+  const stores = { auth, composer, harness, worktree, surface, github };
+  main.persistNameFor = (key) => persistName(key, stores);
+  renderAccountApp(bridges, stores);
+  return { main, storage, ...stores };
 }
 
 /**
@@ -778,7 +797,7 @@ async function startAtLaunch(userId: string, email: string): Promise<Session> {
   };
   main.persistNameFor = (key) => persistName(key, session);
   signIn(session, userId, email);
-  renderAccountApp(bridges);
+  renderAccountApp(bridges, session);
   await flush();
   return session;
 }
@@ -810,14 +829,17 @@ async function loadBridges(): Promise<{
   };
 }
 
-function renderAccountApp(bridges: {
-  readonly Composer: typeof import("@/providers/composer-run-settings-persist-lifecycle-bridge").ComposerRunSettingsPersistLifecycleBridge;
-  readonly Surface: typeof import("@/providers/surface-host-selection-persist-lifecycle-bridge").SurfaceHostSelectionPersistLifecycleBridge;
-  readonly Github: typeof import("@/providers/github-mention-filters-persist-lifecycle-bridge").GithubMentionFiltersPersistLifecycleBridge;
-  readonly Harness: typeof import("@/providers/composer-harness-memory-persist-lifecycle-bridge").ComposerHarnessMemoryPersistLifecycleBridge;
-  readonly Worktree: typeof import("@/providers/worktree-intent-memory-persist-lifecycle-bridge").WorktreeIntentMemoryPersistLifecycleBridge;
-  readonly Gate: typeof import("@/providers/account-preferences-gate").AccountPreferencesGate;
-}): void {
+function renderAccountApp(
+  bridges: {
+    readonly Composer: typeof import("@/providers/composer-run-settings-persist-lifecycle-bridge").ComposerRunSettingsPersistLifecycleBridge;
+    readonly Surface: typeof import("@/providers/surface-host-selection-persist-lifecycle-bridge").SurfaceHostSelectionPersistLifecycleBridge;
+    readonly Github: typeof import("@/providers/github-mention-filters-persist-lifecycle-bridge").GithubMentionFiltersPersistLifecycleBridge;
+    readonly Harness: typeof import("@/providers/composer-harness-memory-persist-lifecycle-bridge").ComposerHarnessMemoryPersistLifecycleBridge;
+    readonly Worktree: typeof import("@/providers/worktree-intent-memory-persist-lifecycle-bridge").WorktreeIntentMemoryPersistLifecycleBridge;
+    readonly Gate: typeof import("@/providers/account-preferences-gate").AccountPreferencesGate;
+  },
+  stores: AccountStores,
+): void {
   render(
     <bridges.Composer>
       <bridges.Surface>
@@ -825,6 +847,7 @@ function renderAccountApp(bridges: {
           <bridges.Harness>
             <bridges.Worktree>
               <bridges.Gate>
+                <CommitProbe stores={stores} />
                 <div>{MARKER}</div>
               </bridges.Gate>
             </bridges.Worktree>
@@ -833,6 +856,28 @@ function renderAccountApp(bridges: {
       </bridges.Surface>
     </bridges.Composer>,
   );
+}
+
+/** What one commit of the gate's child saw: the identity and the five stores. */
+function CommitProbe(props: { readonly stores: AccountStores }): ReactNode {
+  const stores = props.stores;
+  const status = stores.auth.useAuthStore((state) => state.status);
+  const userId = stores.auth.useAuthStore(
+    (state) => state.profile?.userId ?? null,
+  );
+  useLayoutEffect(() => {
+    if (!recordCommits) return;
+    const identity = stores.auth.admitsLocalPlane(status) ? userId : null;
+    commitViews.push({
+      userId: identity,
+      composer: stores.composer.useComposerRunSettingsStore.getState(),
+      harness: stores.harness.useComposerHarnessMemoryStore.getState(),
+      worktree: stores.worktree.useWorktreeIntentMemoryStore.getState(),
+      surface: stores.surface.useSurfaceHostSelectionStore.getState(),
+      github: stores.github.useGithubMentionFilterStore.getState(),
+    });
+  });
+  return null;
 }
 
 function persistName(
@@ -1145,6 +1190,8 @@ describe("account preferences on the desktop", () => {
     window.localStorage.clear();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    recordCommits = false;
+    commitViews.splice(0);
   });
 
   it("drops a late loadAccount for A and keeps the app on B's defaults until B's records install", async () => {
@@ -1256,6 +1303,7 @@ describe("account preferences on the desktop", () => {
   });
 
   it("deletes each account bucket on a retired sign-out before retargeting, and a later sign-in stays at defaults", async () => {
+    vi.useFakeTimers();
     const session = await start();
     window.localStorage.setItem(
       composerRunSettingsKey(ALICE_ID),
@@ -1295,7 +1343,12 @@ describe("account preferences on the desktop", () => {
     await admit(session, ALICE_ID, ALICE_EMAIL);
     const second = session.main.loads.at(1);
     if (second === undefined) throw new Error("the second load was not issued");
-    expect(second.ownByKey[RUN_KEY]).toContain("model-alice");
+    // The remove reply is still held. The scan reads Local Storage, which the
+    // delete already cleared, and the fallback has nothing old to install.
+    expect(second.ownByKey[RUN_KEY] ?? null).toBeNull();
+    await advance(FALLBACK_WAIT_MS);
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
 
     await act(async () => {
       session.main.releaseLoad(1);
@@ -1839,5 +1892,161 @@ describe("account preferences on the desktop", () => {
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
     ).toContain("model-kept");
+  });
+
+  it("an old load reply after a newer admission leaves the store clear", async () => {
+    vi.useFakeTimers();
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(session.main.loads).toHaveLength(1);
+
+    session.main.admit(null);
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+  });
+
+  it("a direct switch resets the account stores before the new identity commits", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBe("model-alice");
+    divergeStores(session);
+    expectStoresDiverged(session);
+
+    commitViews.splice(0);
+    recordCommits = true;
+    await admit(session, BOB_ID, BOB_EMAIL);
+    recordCommits = false;
+
+    const bob = commitViews.filter((view) => view.userId === BOB_ID);
+    expect(bob.length).toBeGreaterThan(0);
+    for (const view of bob) {
+      expect(view.composer).toEqual(
+        session.composer.useComposerRunSettingsStore.getInitialState(),
+      );
+      expect(view.harness).toEqual(
+        session.harness.useComposerHarnessMemoryStore.getInitialState(),
+      );
+      expect(view.worktree).toEqual(
+        session.worktree.useWorktreeIntentMemoryStore.getInitialState(),
+      );
+      expect(view.surface).toEqual(
+        session.surface.useSurfaceHostSelectionStore.getInitialState(),
+      );
+      expect(view.github).toEqual(
+        session.github.useGithubMentionFilterStore.getInitialState(),
+      );
+    }
+  });
+
+  it("a clear before installation leaves the fallback store and every account bucket at defaults", async () => {
+    vi.useFakeTimers();
+    seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("model-old"));
+    seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
+    seedLocal(composerRunSettingsKey(BOB_ID), runRecord("model-bob"));
+    seedLocal(
+      composerHarnessMemoryKey(ALICE_EMAIL),
+      harnessRecord("model-harness"),
+    );
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    seedLocal(composerRunSettingsKey(null), runRecord("model-anon"));
+    emitCleared(session, CLEAR_REVISION);
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(session.main.loads).toHaveLength(1);
+
+    await advance(FALLBACK_WAIT_MS);
+
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_EMAIL)),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(BOB_ID)),
+    ).toBeNull();
+    expect(
+      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_EMAIL)),
+    ).toBeNull();
+    expect(window.localStorage.getItem(composerRunSettingsKey(null))).toContain(
+      "model-anon",
+    );
+  });
+
+  it("an edit of the stale installed copy never reaches main, and the held load installs the old value", async () => {
+    vi.useFakeTimers();
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-old"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+    expect(modelOf(session)).toBe("model-old");
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+
+    // The admission moves without an auth change, so the target stays A and
+    // the installed copy is no longer one the window may write.
+    session.main.admit(null);
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(session.main.loads).toHaveLength(2);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expect(modelOf(session)).toBe("model-old");
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
+
+    divergeStores(session);
+    expect(modelOf(session)).toBe("model-held");
+    expect([
+      ...callsFor(session.main.setItemCalls, ALICE_ID),
+      ...callsFor(session.main.setPinsCalls, ALICE_ID),
+    ]).toEqual([]);
+
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBe("model-old");
+  });
+
+  it("keeps A's installed value at 1999ms when the new load never answers, then writes Local Storage and not main", async () => {
+    vi.useFakeTimers();
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+    expect(modelOf(session)).toBe("model-alice");
+
+    session.main.admit(null);
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(session.main.loads).toHaveLength(2);
+    expect(session.main.loads[1]?.released).toBe(false);
+
+    await advance(FALLBACK_WAIT_MS - 1);
+    expect(modelOf(session)).toBe("model-alice");
+
+    await advance(1);
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-local" }, 1);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toEqual(expect.stringContaining("model-local"));
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
   });
 });

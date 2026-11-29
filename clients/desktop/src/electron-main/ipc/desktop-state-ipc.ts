@@ -39,6 +39,7 @@ const recordIdSchema = z.strictObject({
   accountId: z.string().min(1).max(MAX_ID_LENGTH).nullable(),
 });
 const revisionSchema = z.number().int().nonnegative();
+const writeAdmissionSchema = z.number().int().positive().nullable();
 const timeSchema = z.number();
 const importReportSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -74,6 +75,7 @@ const openSchema = z.strictObject({
 const writeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: writeAdmissionSchema,
   value: z.unknown(),
 });
 const removeSchema = z.strictObject({
@@ -83,12 +85,14 @@ const removeSchema = z.strictObject({
 const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: writeAdmissionSchema,
   value: z.unknown(),
   baseRevision: revisionSchema,
 });
 const setPinsSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: writeAdmissionSchema,
   version: revisionSchema,
   changes: z.array(
     z.strictObject({
@@ -100,6 +104,7 @@ const setPinsSchema = z.strictObject({
 const setClearTimeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: writeAdmissionSchema,
   version: revisionSchema,
   scopeKey: z.string().min(1).max(MAX_ID_LENGTH),
   clearedAt: timeSchema,
@@ -107,6 +112,7 @@ const setClearTimeSchema = z.strictObject({
 const markSeenSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
+  admissionId: writeAdmissionSchema,
   version: revisionSchema,
   markKey: z.string().min(1).max(MAX_ID_LENGTH),
   seenAt: timeSchema,
@@ -122,21 +128,27 @@ export function registerDesktopStateIpc(
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
 
-  // The binding is judged in the operation's own turn, so a write that waited
-  // behind a sign-out or a switch is refused even though it arrived first.
-  const writes = (event: IpcMainInvokeEvent): DesktopStateWrites => {
+  // Judged in the operation's own turn, so a write that waited behind a
+  // sign-out or a switch is refused even though it arrived first. A delete
+  // needs no binding: it can only remove data, and a sign-out's delete may
+  // come from a window whose load never bound it.
+  const writes = (
+    event: IpcMainInvokeEvent,
+    admissionId: number | null,
+  ): DesktopStateWrites => {
     const windowId = windowOf(event);
     return service.admitting((id, operation) => {
+      if (operation === "remove") return;
       if (service.routeOf(id.key)?.scope !== "account") return;
-      const allowed =
-        id.accountId !== null &&
-        windowId !== null &&
-        (operation === "write"
-          ? accounts.canWrite(windowId, id.accountId)
-          : // A sign-out's delete arrives after the session left the account.
-            accounts.canRemove(windowId, id.accountId));
-      if (!allowed) {
-        throw new Error(`window is not bound to the account for ${id.key}`);
+      if (
+        id.accountId === null ||
+        windowId === null ||
+        admissionId === null ||
+        !accounts.canWrite(windowId, id.accountId, admissionId)
+      ) {
+        throw new Error(
+          `window is not bound under this admission for ${id.key}`,
+        );
       }
     });
   };
@@ -159,7 +171,9 @@ export function registerDesktopStateIpc(
               requestId: request.requestId,
               accountId: request.accountId,
               importReport,
+              // A window that closed while the load was queued is not bound again.
               admit: () =>
+                bridge.windowRegistry.getRecordById(windowId) !== null &&
                 accounts.bind(windowId, request.admissionId, request.accountId)
                   ? { sessionEmail: accounts.currentEmail() }
                   : null,
@@ -191,7 +205,7 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateSetItem, (event, raw) => {
     const request = writeSchema.parse(raw);
-    return writes(event).setItem({
+    return writes(event, request.admissionId).setItem({
       requestId: request.requestId,
       id: request.id,
       value: parseRecordValue(request.value),
@@ -200,7 +214,7 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateRemoveItem, (event, raw) => {
     const request = removeSchema.parse(raw);
-    return writes(event).removeItem({
+    return writes(event, null).removeItem({
       requestId: request.requestId,
       id: request.id,
     });
@@ -210,7 +224,7 @@ export function registerDesktopStateIpc(
     RunnerHostInvoke.desktopStateSaveConfirmed,
     (event, raw) => {
       const request = saveConfirmedSchema.parse(raw);
-      return writes(event).saveConfirmed({
+      return writes(event, request.admissionId).saveConfirmed({
         requestId: request.requestId,
         id: request.id,
         value: parseRecordValue(request.value),
@@ -221,20 +235,20 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateSetPins, (event, raw) => {
     const request = setPinsSchema.parse(raw);
-    return writes(event).setPins(request);
+    return writes(event, request.admissionId).setPins(request);
   });
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateSetClearTime,
     (event, raw) => {
       const request = setClearTimeSchema.parse(raw);
-      return writes(event).setClearTime(request);
+      return writes(event, request.admissionId).setClearTime(request);
     },
   );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateMarkSeen, (event, raw) => {
     const request = markSeenSchema.parse(raw);
-    return writes(event).markSeen(request);
+    return writes(event, request.admissionId).markSeen(request);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateClear, (_event, raw) => {
