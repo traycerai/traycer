@@ -116,21 +116,23 @@ export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
 }
 
 /**
- * Whether `nodeId` is the tab in front of one of the task canvas's panes, as
- * the bots pane's front tab is for its bot. A chat shown as its published copy
- * counts as that chat.
+ * Whether any of `nodeIds` is the tab in front of one of the task canvas's
+ * panes, as the bots pane's front tab is for its bot. A chat shown as its
+ * published copy counts as that chat.
  */
-export function useInFrontOnCanvas(nodeId: string): boolean {
+export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
   const tabId = useEpicViewTabId();
   return useEpicCanvasStore((state) => {
-    if (tabId === null) return false;
+    if (tabId === null || nodeIds.length === 0) return false;
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined) return false;
     return collectPanes(canvas.root).some((pane) => {
       if (pane.activeTabId === null) return false;
       const tile = canvas.tilesByInstanceId[pane.activeTabId];
       if (tile === undefined) return false;
-      return (isPublishedChatTileRef(tile) ? tile.chatId : tile.id) === nodeId;
+      return nodeIds.includes(
+        isPublishedChatTileRef(tile) ? tile.chatId : tile.id,
+      );
     });
   });
 }
