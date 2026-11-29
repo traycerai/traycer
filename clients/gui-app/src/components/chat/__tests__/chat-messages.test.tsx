@@ -46,6 +46,7 @@ import {
   evictChatTabState,
   evictChatTabStateForChat,
   peekSavedChatTabState,
+  promoteChatTabStateToDurable,
   restoreChatTabState,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
@@ -56,7 +57,11 @@ import type {
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
-import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import {
+  forgetPendingHydrationRestore,
+  pendingHydrationRestore,
+  rememberPendingHydrationRestore,
+} from "@/stores/chats/chat-tab-pending-hydration-restore";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
@@ -7318,190 +7323,278 @@ describe("ChatMessages scroll policy", () => {
       second.unmount();
     });
 
-    it("keeps a later-part anchor durable while its owner placeholder settles, then reopens at that part", async () => {
-      const rowCount = 80;
-      const ownerOrdinal = 20;
-      const ownerRowKey = `split-turn-${ownerOrdinal}`;
-      const laterTextId = "text-later";
-      const savedPartKey = `${ownerRowKey}#${laterTextId}`;
-      const savedOffset = 24;
-      const savedExpandedIndex = ownerOrdinal + 1;
-      const closedInstance = `cold-part-close-${Math.random().toString(36).slice(2)}`;
-      const reopenedInstance = `cold-part-reopen-${Math.random().toString(36).slice(2)}`;
-      const epicId = "epic-1";
-      const taskId = "task-1";
-      const closedIdentity = makeTestIdentity(closedInstance, epicId, taskId);
-      const reopenedIdentity = makeTestIdentity(
-        reopenedInstance,
-        epicId,
-        taskId,
-      );
-      const skeleton = Array.from({ length: rowCount }, (_unused, ordinal) => {
-        const rowId = ordinal === ownerOrdinal ? ownerRowKey : `row-${ordinal}`;
-        return {
-          rowId,
-          createdAt: ordinal,
-          role: "assistant" as const,
-          byteLength: 80,
-          bodyDigest: `digest-${ordinal}`,
-        };
-      });
-      const coldWindow: TranscriptWindow = {
-        ...emptyTranscriptWindow(),
-        epoch: 1,
-        rowCount,
-        skeleton,
-        skeletonRevision: 2,
-        skeletonComplete: true,
-        skeletonStreamCoveredThrough: rowCount,
-        indexRevision: 2,
-        indexRevisionRebuilding: false,
-      };
-      const missingOwnerWindow: TranscriptWindow = {
-        ...coldWindow,
-        skeletonRevision: 1,
-        indexRevision: 1,
-        skeletonComplete: false,
-        skeletonStreamCoveredThrough: ownerOrdinal,
-        skeleton: skeleton.map((entry, ordinal) =>
-          ordinal >= ownerOrdinal ? undefined : entry,
-        ),
-      };
-      const ownerMessage: ChatMessageModel = {
-        ...makeMessageAt(0, "assistant", 1_000),
-        id: ownerRowKey,
-        completedAt: 1_100,
-        segments: [
-          assistantTextSegment(
-            "text-first",
-            "First block of the assistant turn.",
-          ),
-          assistantTextSegment(
-            laterTextId,
-            "Later block containing the saved anchor.",
-          ),
-        ],
-      };
-      const hydratedWindow: TranscriptWindow = {
-        ...coldWindow,
-        spans: [
-          {
-            fromOrdinal: ownerOrdinal,
-            rowIds: [ownerRowKey],
-            rowContext: {},
-            messageIds: [],
-            eventIds: [],
-            contextBytes: 0,
+    it.each([
+      {
+        cycle: "without a visibility cycle",
+        hideShowBeforeClose: false,
+        competingOwnerView: false,
+      },
+      {
+        cycle: "after a hide and show replay",
+        hideShowBeforeClose: true,
+        competingOwnerView: false,
+      },
+      {
+        cycle:
+          "after a hide and show with the pending registry evicted and another view saving the owner",
+        hideShowBeforeClose: true,
+        competingOwnerView: true,
+      },
+    ])(
+      "keeps a later-part anchor durable while its owner placeholder settles, then reopens at that part ($cycle)",
+      async ({ hideShowBeforeClose, competingOwnerView }) => {
+        const rowCount = 80;
+        const ownerOrdinal = 20;
+        const ownerRowKey = `split-turn-${ownerOrdinal}`;
+        const laterTextId = "text-later";
+        const savedPartKey = `${ownerRowKey}#${laterTextId}`;
+        const savedOffset = 24;
+        const savedExpandedIndex = ownerOrdinal + 1;
+        const closedInstance = `cold-part-close-${Math.random().toString(36).slice(2)}`;
+        const reopenedInstance = `cold-part-reopen-${Math.random().toString(36).slice(2)}`;
+        const epicId = "epic-1";
+        const taskId = "task-1";
+        const closedIdentity = makeTestIdentity(closedInstance, epicId, taskId);
+        const reopenedIdentity = makeTestIdentity(
+          reopenedInstance,
+          epicId,
+          taskId,
+        );
+        const skeleton = Array.from(
+          { length: rowCount },
+          (_unused, ordinal) => {
+            const rowId =
+              ordinal === ownerOrdinal ? ownerRowKey : `row-${ordinal}`;
+            return {
+              rowId,
+              createdAt: ordinal,
+              role: "assistant" as const,
+              byteLength: 80,
+              bodyDigest: `digest-${ordinal}`,
+            };
           },
-        ],
-      };
-      const visibleRanges: Array<OrdinalRange | null> = [];
-      function rowOffsetDifference(rowKey: string, offset: number): number {
-        const actualOffset = viewportOffsetForKey(rowKey);
-        return Math.abs(actualOffset - (offset - LEGEND_LIST_HEADER_PX));
-      }
+        );
+        const coldWindow: TranscriptWindow = {
+          ...emptyTranscriptWindow(),
+          epoch: 1,
+          rowCount,
+          skeleton,
+          skeletonRevision: 2,
+          skeletonComplete: true,
+          skeletonStreamCoveredThrough: rowCount,
+          indexRevision: 2,
+          indexRevisionRebuilding: false,
+        };
+        const missingOwnerWindow: TranscriptWindow = {
+          ...coldWindow,
+          skeletonRevision: 1,
+          indexRevision: 1,
+          skeletonComplete: false,
+          skeletonStreamCoveredThrough: ownerOrdinal,
+          skeleton: skeleton.map((entry, ordinal) =>
+            ordinal >= ownerOrdinal ? undefined : entry,
+          ),
+        };
+        const ownerMessage: ChatMessageModel = {
+          ...makeMessageAt(0, "assistant", 1_000),
+          id: ownerRowKey,
+          completedAt: 1_100,
+          segments: [
+            assistantTextSegment(
+              "text-first",
+              "First block of the assistant turn.",
+            ),
+            assistantTextSegment(
+              laterTextId,
+              "Later block containing the saved anchor.",
+            ),
+          ],
+        };
+        const hydratedWindow: TranscriptWindow = {
+          ...coldWindow,
+          spans: [
+            {
+              fromOrdinal: ownerOrdinal,
+              rowIds: [ownerRowKey],
+              rowContext: {},
+              messageIds: [],
+              eventIds: [],
+              contextBytes: 0,
+            },
+          ],
+        };
+        const visibleRanges: Array<OrdinalRange | null> = [];
+        function rowOffsetDifference(rowKey: string, offset: number): number {
+          const actualOffset = viewportOffsetForKey(rowKey);
+          return Math.abs(actualOffset - (offset - LEGEND_LIST_HEADER_PX));
+        }
 
-      saveChatTabState({
-        identity: closedIdentity,
-        mode: "free-scrolling",
-        anchorMessageId: savedPartKey,
-        anchorRowKey: ownerRowKey,
-        anchorIndex: savedExpandedIndex,
-        offset: savedOffset,
-      });
-      setLegendListScrollContainerScrollHeightOverride(
-        LEGEND_LIST_HEADER_PX + rowCount * TICKET_13_ROW_HEIGHT_PX + 40,
-      );
-      tileLiveness.live = true;
-      const first = renderChatMessages({
-        messages: [],
-        instanceId: closedInstance,
-        epicId,
-        taskId,
-        transcriptWindow: missingOwnerWindow,
-        onVisibleOrdinalRangeChange: (range) => visibleRanges.push(range),
-      });
+        saveChatTabState({
+          identity: closedIdentity,
+          mode: "free-scrolling",
+          anchorMessageId: savedPartKey,
+          anchorRowKey: ownerRowKey,
+          anchorIndex: savedExpandedIndex,
+          offset: savedOffset,
+        });
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + rowCount * TICKET_13_ROW_HEIGHT_PX + 40,
+        );
+        tileLiveness.live = true;
+        const first = renderChatMessages({
+          messages: [],
+          instanceId: closedInstance,
+          epicId,
+          taskId,
+          transcriptWindow: missingOwnerWindow,
+          onVisibleOrdinalRangeChange: (range) => visibleRanges.push(range),
+        });
 
-      await settleLegendList();
-      expect(visibleRanges).not.toContainEqual({
-        fromOrdinal: ownerOrdinal,
-        toOrdinal: ownerOrdinal + 1,
-      });
-      first.rerenderWith({ transcriptWindow: coldWindow });
-      await waitFor(() => {
-        expect(visibleRanges).toContainEqual({
+        await settleLegendList();
+        if (competingOwnerView) {
+          expect(
+            pendingHydrationRestore(closedIdentity),
+            "the mount registered the part it opened at before the owner arrives",
+          ).toMatchObject({
+            anchorMessageId: savedPartKey,
+            anchorRowKey: ownerRowKey,
+            offset: savedOffset,
+          });
+        }
+        expect(visibleRanges).not.toContainEqual({
           fromOrdinal: ownerOrdinal,
           toOrdinal: ownerOrdinal + 1,
         });
-      });
-      await settleLegendList();
-      await waitFor(() => {
-        expect(rowOffsetDifference(ownerRowKey, 0)).toBeLessThanOrEqual(1);
-      });
-      expect(
-        screen
-          .getAllByTestId("chat-transcript-placeholder-row")
-          .some(
-            (placeholder) =>
-              placeholder.getAttribute("data-ordinal") === String(ownerOrdinal),
-          ),
-      ).toBe(true);
-      expect(peekSavedChatTabState(closedIdentity)).toMatchObject({
-        anchorMessageId: savedPartKey,
-        anchorRowKey: ownerRowKey,
-        anchorIndex: savedExpandedIndex,
-        offset: savedOffset,
-      });
-
-      // Close while only the owner placeholder has converged. Its temporary
-      // offset must not replace the raw part key and part-relative offset in
-      // the durable chat-key entry.
-      evictChatTabState([closedInstance]);
-      tileLiveness.live = false;
-      first.unmount();
-
-      expect(peekSavedChatTabState(reopenedIdentity)).toMatchObject({
-        mode: "free-scrolling",
-        anchorMessageId: savedPartKey,
-        anchorRowKey: ownerRowKey,
-        anchorIndex: savedExpandedIndex,
-        offset: savedOffset,
-      });
-
-      tileLiveness.live = true;
-      const reopenedRanges: Array<OrdinalRange | null> = [];
-      const second = renderChatMessages({
-        messages: [],
-        instanceId: reopenedInstance,
-        epicId,
-        taskId,
-        transcriptWindow: coldWindow,
-        onVisibleOrdinalRangeChange: (range) => reopenedRanges.push(range),
-      });
-      await waitFor(() => {
-        expect(reopenedRanges).toContainEqual({
-          fromOrdinal: ownerOrdinal,
-          toOrdinal: ownerOrdinal + 1,
+        first.rerenderWith({ transcriptWindow: coldWindow });
+        await waitFor(() => {
+          expect(visibleRanges).toContainEqual({
+            fromOrdinal: ownerOrdinal,
+            toOrdinal: ownerOrdinal + 1,
+          });
         });
-      });
-      await settleLegendList();
-      second.rerenderWith({
-        messages: [ownerMessage],
-        transcriptWindow: hydratedWindow,
-      });
-      await waitFor(() => {
+        await settleLegendList();
+        await waitFor(() => {
+          expect(rowOffsetDifference(ownerRowKey, 0)).toBeLessThanOrEqual(1);
+        });
         expect(
-          document.querySelector<HTMLElement>(
-            `[data-row-key="${savedPartKey}"]`,
-          ),
-        ).not.toBeNull();
-        expect(
-          rowOffsetDifference(savedPartKey, savedOffset),
-        ).toBeLessThanOrEqual(1);
-      });
-      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
-      second.unmount();
-    });
+          screen
+            .getAllByTestId("chat-transcript-placeholder-row")
+            .some(
+              (placeholder) =>
+                placeholder.getAttribute("data-ordinal") ===
+                String(ownerOrdinal),
+            ),
+        ).toBe(true);
+        if (hideShowBeforeClose) {
+          // The visibility replay runs while the saved part is still pending
+          // (only its owner placeholder is drawn). It must not turn what the
+          // placeholder happens to show into the saved position.
+          if (competingOwnerView) {
+            // This tile's exact view is gone (a tab-key eviction, as a close
+            // does first), another view of the same chat publishes the owner
+            // row alone (the position a late part falls back to), and the
+            // capped pending registry has dropped this tile's entry. The tile
+            // still holds the part it opened at; only the shared content
+            // entry is left to name a position, and it names the owner.
+            evictChatTabState([closedInstance]);
+            const competingOwnerOffset = 120;
+            saveChatTabState({
+              identity: makeTestIdentity(
+                `cold-part-other-${Math.random().toString(36).slice(2)}`,
+                epicId,
+                taskId,
+              ),
+              mode: "free-scrolling",
+              anchorMessageId: ownerRowKey,
+              anchorIndex: ownerOrdinal,
+              offset: competingOwnerOffset,
+            });
+            expect(
+              pendingHydrationRestore(closedIdentity),
+              "the registry held the part before it was dropped",
+            ).toMatchObject({ anchorMessageId: savedPartKey });
+            forgetPendingHydrationRestore(closedIdentity);
+            expect(pendingHydrationRestore(closedIdentity)).toBeNull();
+            expect(
+              peekSavedChatTabState(closedIdentity),
+              "the shared cache now names the owner alone",
+            ).toMatchObject({
+              anchorMessageId: ownerRowKey,
+              offset: competingOwnerOffset,
+            });
+          }
+          const list = requireList();
+          const replayWrites = [
+            vi.spyOn(list, "scrollToIndex"),
+            vi.spyOn(list, "scrollToOffset"),
+          ];
+          await hideWithCollapsedScrollBox(first.rerenderWith);
+          first.rerenderWith({ visible: true });
+          await settleLegendList();
+          expect(
+            replayWrites.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
+            "the show replayed a position",
+          ).toBeGreaterThan(0);
+        }
+        if (!competingOwnerView) {
+          expect(peekSavedChatTabState(closedIdentity)).toMatchObject({
+            anchorMessageId: savedPartKey,
+            anchorRowKey: ownerRowKey,
+            anchorIndex: savedExpandedIndex,
+            offset: savedOffset,
+          });
+        }
+
+        // Close while only the owner placeholder has converged. Its temporary
+        // offset must not replace the raw part key and part-relative offset in
+        // the durable chat-key entry.
+        evictChatTabState([closedInstance]);
+        tileLiveness.live = false;
+        first.unmount();
+
+        expect(peekSavedChatTabState(reopenedIdentity)).toMatchObject({
+          mode: "free-scrolling",
+          anchorMessageId: savedPartKey,
+          anchorRowKey: ownerRowKey,
+          anchorIndex: savedExpandedIndex,
+          offset: savedOffset,
+        });
+
+        tileLiveness.live = true;
+        const reopenedRanges: Array<OrdinalRange | null> = [];
+        const second = renderChatMessages({
+          messages: [],
+          instanceId: reopenedInstance,
+          epicId,
+          taskId,
+          transcriptWindow: coldWindow,
+          onVisibleOrdinalRangeChange: (range) => reopenedRanges.push(range),
+        });
+        await waitFor(() => {
+          expect(reopenedRanges).toContainEqual({
+            fromOrdinal: ownerOrdinal,
+            toOrdinal: ownerOrdinal + 1,
+          });
+        });
+        await settleLegendList();
+        second.rerenderWith({
+          messages: [ownerMessage],
+          transcriptWindow: hydratedWindow,
+        });
+        await waitFor(() => {
+          expect(
+            document.querySelector<HTMLElement>(
+              `[data-row-key="${savedPartKey}"]`,
+            ),
+          ).not.toBeNull();
+          expect(
+            rowOffsetDifference(savedPartKey, savedOffset),
+          ).toBeLessThanOrEqual(1);
+        });
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+        second.unmount();
+      },
+    );
 
     it("reopens inside a turn a steer split since the save, at the slice part cutting at the saved segment", async () => {
       // A message queued during a running turn is delivered as a same-turn
@@ -10012,6 +10105,265 @@ describe("ChatMessages scroll policy", () => {
       expect(persisted?.anchorMessageId).toBe(anchorId);
       expect(persisted?.anchorIndex).toBe(anchorIndex);
       expect(persisted?.offset).toBe(savedViewOffset);
+    });
+
+    it.each([
+      { registry: "no pending registry entry", staleRegistry: false },
+      {
+        registry: "a stale pending registry entry from an earlier mount",
+        staleRegistry: true,
+      },
+    ])(
+      "a permanent close while the show's replay is still held persists the position the reader moved to, not the one this mount opened at ($registry)",
+      async ({ staleRegistry }) => {
+        const messages = makeCompletedTranscript(200);
+        // The mount opens at the very first row, scrolled to 0: the header pad
+        // is the row's offset in the viewport.
+        const mountedIndex = 0;
+        const mountedOffset = LEGEND_LIST_HEADER_PX;
+        const movedIndex = 80;
+        const viewOffset = 24;
+        const mountedId = messages[mountedIndex]?.id ?? null;
+        const movedId = messages[movedIndex]?.id ?? null;
+        expect(mountedId).toBeTruthy();
+        expect(movedId).toBeTruthy();
+        const suffix = Math.random().toString(36).slice(2);
+        const closedInstance = `t-held-replay-close-${suffix}`;
+        const reopenedInstance = `t-held-replay-reopen-${suffix}`;
+        const epicId = "epic-1";
+        const taskId = "task-1";
+        const closedIdentity = makeTestIdentity(closedInstance, epicId, taskId);
+        const reopenedIdentity = makeTestIdentity(
+          reopenedInstance,
+          epicId,
+          taskId,
+        );
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX + messages.length * 90 + 40,
+        );
+        const mountedState = {
+          mode: "free-scrolling" as const,
+          anchorMessageId: mountedId,
+          anchorIndex: mountedIndex,
+          offset: mountedOffset,
+        };
+        saveChatTabState({ identity: closedIdentity, ...mountedState });
+        if (staleRegistry) {
+          // An earlier mount of this tab left its pending coordinate behind. This
+          // mount opens from a complete exact view, so it holds no pending id of
+          // its own.
+          rememberPendingHydrationRestore(closedIdentity, mountedState);
+        }
+        tileLiveness.live = true;
+        const first = renderChatMessages({
+          messages,
+          instanceId: closedInstance,
+          epicId,
+          taskId,
+        });
+        // The mount's restore must be fully settled (persistence gate released)
+        // before the reader acts; one settle is not always enough.
+        await settleLegendList();
+        await settleLegendList();
+        expect(getScrollNode().scrollTop).toBe(0);
+        if (staleRegistry) {
+          expect(
+            pendingHydrationRestore(closedIdentity),
+            "the earlier mount's entry survives this mount",
+          ).toMatchObject({ anchorIndex: mountedIndex, offset: mountedOffset });
+        }
+
+        // The reader scrolls on to a different row with a real scroll event.
+        const movedScrollTop =
+          LEGEND_LIST_HEADER_PX +
+          movedIndex * TICKET_13_ROW_HEIGHT_PX -
+          viewOffset;
+        await fireScrollTopAndFlush(movedScrollTop);
+        expect(getScrollNode().scrollTop).toBe(movedScrollTop);
+        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+
+        // The hide publishes where they were. This is the position a close must
+        // keep: the mount's own seed names another row.
+        await hideWithCollapsedScrollBox(first.rerenderWith);
+        const publishedAtHide = peekSavedChatTabState(closedIdentity);
+        expect(publishedAtHide?.anchorMessageId).toBe(movedId);
+        expect(publishedAtHide?.anchorIndex).toBe(movedIndex);
+        expect(publishedAtHide?.offset).toBe(viewOffset);
+        if (staleRegistry) {
+          expect(
+            pendingHydrationRestore(closedIdentity),
+            "the stale entry is still there when the show replays",
+          ).toMatchObject({ anchorIndex: mountedIndex, offset: mountedOffset });
+        }
+
+        const held = holdListCommands();
+        try {
+          // The show's replay re-arms the persistence gate and is held open.
+          const list = requireList();
+          const placeRow = list.scrollToIndex.bind(list);
+          const replaySpy = vi
+            .spyOn(list, "scrollToIndex")
+            .mockImplementation((params) => {
+              void placeRow(params);
+              return held.hold();
+            });
+          first.rerenderWith({ visible: true });
+          expect(replaySpy).toHaveBeenCalled();
+          expect(replaySpy.mock.calls.at(-1)?.[0]).toMatchObject({
+            index: movedIndex,
+          });
+
+          // Canvas permanent close, in production's order: the tab's position is
+          // promoted to the durable half, its view entry is evicted, the tile is
+          // no longer live, then the tile unmounts - all before the replay ends.
+          promoteChatTabStateToDurable(closedIdentity);
+          evictChatTabState([closedInstance]);
+          tileLiveness.live = false;
+          expect(peekSavedChatTabState(closedIdentity)?.anchorIndex).toBe(
+            movedIndex,
+          );
+          first.unmount();
+          act(() => {
+            held.settleAll();
+          });
+
+          const durableAfterClose = peekSavedChatTabState(reopenedIdentity);
+          expect(durableAfterClose).toMatchObject({
+            mode: "free-scrolling",
+            anchorMessageId: movedId,
+            anchorIndex: movedIndex,
+            offset: viewOffset,
+          });
+        } finally {
+          // Never leave a held command pending if an assertion above fails.
+          act(() => {
+            held.settleAll();
+          });
+        }
+
+        tileLiveness.live = true;
+        const second = renderChatMessages({
+          messages,
+          instanceId: reopenedInstance,
+          epicId,
+          taskId,
+        });
+        await settleLegendList();
+        await settleLegendList();
+        expect(getScrollNode().scrollTop).toBe(movedScrollTop);
+        second.unmount();
+      },
+    );
+
+    it("a permanent close while a later show's replay is still held persists the surviving row a missing legacy whole-row anchor fell back to, not the missing anchor", async () => {
+      const messages = makeCompletedTranscript(200);
+      // A legacy whole-row coordinate: its row is not in this transcript, it
+      // has no owner key, and it carries a numeric index.
+      const missingId = "legacy-row-the-transcript-no-longer-has";
+      const savedIndex = 20;
+      const savedOffset = 24;
+      const survivingId = messages[savedIndex]?.id ?? null;
+      expect(survivingId).toBeTruthy();
+      expect(messages.some((message) => message.id === missingId)).toBe(false);
+      const suffix = Math.random().toString(36).slice(2);
+      const closedInstance = `t-legacy-fallback-close-${suffix}`;
+      const reopenedInstance = `t-legacy-fallback-reopen-${suffix}`;
+      const epicId = "epic-1";
+      const taskId = "task-1";
+      const closedIdentity = makeTestIdentity(closedInstance, epicId, taskId);
+      const reopenedIdentity = makeTestIdentity(
+        reopenedInstance,
+        epicId,
+        taskId,
+      );
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + messages.length * 90 + 40,
+      );
+      saveChatTabState({
+        identity: closedIdentity,
+        mode: "free-scrolling",
+        anchorMessageId: missingId,
+        anchorIndex: savedIndex,
+        offset: savedOffset,
+      });
+      tileLiveness.live = true;
+      const first = renderChatMessages({
+        messages,
+        instanceId: closedInstance,
+        epicId,
+        taskId,
+      });
+      await settleLegendList();
+      await settleLegendList();
+      expect(
+        pendingHydrationRestore(closedIdentity),
+        "the mount parked with the missing coordinate pending",
+      ).toMatchObject({ anchorMessageId: missingId, offset: savedOffset });
+
+      // First hide and show: the replay has no such row, so it falls back to
+      // the row at the saved index and validates there. No reader gesture, so
+      // nothing clears the pending coordinate.
+      await hideWithCollapsedScrollBox(first.rerenderWith);
+      first.rerenderWith({ visible: true });
+      await settleLegendList();
+      await settleLegendList();
+      const landedScrollTop = getScrollNode().scrollTop;
+      expect(landedScrollTop, "the fallback landed on a row").toBeGreaterThan(
+        0,
+      );
+      expect(
+        pendingHydrationRestore(closedIdentity),
+        "the fallback leaves the missing coordinate pending",
+      ).toMatchObject({ anchorMessageId: missingId });
+
+      // The next hide publishes the row the fallback landed on.
+      await hideWithCollapsedScrollBox(first.rerenderWith);
+      const publishedAtHide = peekSavedChatTabState(closedIdentity);
+      expect(publishedAtHide?.anchorMessageId).toBe(survivingId);
+      expect(publishedAtHide?.anchorMessageId).not.toBe(missingId);
+
+      const held = holdListCommands();
+      try {
+        // The next show's replay is held open.
+        const list = requireList();
+        const placeRow = list.scrollToIndex.bind(list);
+        const replaySpy = vi
+          .spyOn(list, "scrollToIndex")
+          .mockImplementation((params) => {
+            void placeRow(params);
+            return held.hold();
+          });
+        first.rerenderWith({ visible: true });
+        expect(replaySpy).toHaveBeenCalled();
+
+        promoteChatTabStateToDurable(closedIdentity);
+        evictChatTabState([closedInstance]);
+        tileLiveness.live = false;
+        first.unmount();
+        act(() => {
+          held.settleAll();
+        });
+
+        const durableAfterClose = peekSavedChatTabState(reopenedIdentity);
+        expect(durableAfterClose?.anchorMessageId).toBe(survivingId);
+        expect(durableAfterClose?.mode).toBe("free-scrolling");
+      } finally {
+        act(() => {
+          held.settleAll();
+        });
+      }
+
+      tileLiveness.live = true;
+      const second = renderChatMessages({
+        messages,
+        instanceId: reopenedInstance,
+        epicId,
+        taskId,
+      });
+      await settleLegendList();
+      await settleLegendList();
+      expect(getScrollNode().scrollTop).toBe(landedScrollTop);
+      second.unmount();
     });
 
     it("a request pending for a not-yet-hydrated mid-transcript row lands once it hydrates and the landing releases the gate the cancel left armed", async () => {

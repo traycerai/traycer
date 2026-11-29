@@ -26,7 +26,6 @@ import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expans
 import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
-  captureFixtureErrors,
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
@@ -649,8 +648,6 @@ Reflect.set(window, "__chatTreeDragProbe", {
     stepWatch = null;
   },
   frames: (last: number): DragFrame[] => dragFrames.slice(-last),
-  parentOf: (id: string): string | null | undefined =>
-    SESSION.store.getState().tree.nodeById[id]?.parentId,
   reparentRequests: (): ReadonlyArray<{
     readonly chatId: string;
     readonly newParentId: string | null;
@@ -798,8 +795,6 @@ export function Fixture(): ReactNode {
     </div>
   );
 }
-
-Reflect.set(window, "__chatTreeDragErrors", captureFixtureErrors());
 
 mountFixturePage(() => (
   <FixtureProviders

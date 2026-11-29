@@ -26,9 +26,10 @@ import {
 } from "@/lib/host/host-door-observer";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
 import {
-  createRetryingMessenger,
+  createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
@@ -102,6 +103,8 @@ export interface HostRuntimeState<Registry extends VersionedRpcRegistry> {
   readonly bindingSnapshot: {
     value: HostRuntimeBinding<Registry> | null;
   };
+  /** Called each time `bindingSnapshot` is published or withdrawn. */
+  readonly bindingSnapshotListeners: Set<() => void>;
 }
 
 export function createHostRuntimeState<
@@ -110,6 +113,7 @@ export function createHostRuntimeState<
   return {
     context: createContext<HostRuntimeBinding<Registry> | null>(null),
     bindingSnapshot: { value: null },
+    bindingSnapshotListeners: new Set(),
   };
 }
 
@@ -154,6 +158,12 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
   readonly useAuthService: () => AuthService;
   readonly useHostBinding: () => HostRuntimeBinding<Registry> | null;
   readonly getBindingSnapshot: () => HostRuntimeBinding<Registry> | null;
+  /**
+   * For a surface mounted above the provider, which the binding's context
+   * does not reach: `listener` runs each time the snapshot changes. Returns
+   * the unsubscribe.
+   */
+  readonly subscribeBindingSnapshot: (listener: () => void) => () => void;
 }
 
 /**
@@ -179,11 +189,16 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
 ): TypedHostRuntime<Registry> {
-  const { context, bindingSnapshot: latestBindingSnapshot } = runtimeState;
+  const {
+    context,
+    bindingSnapshot: latestBindingSnapshot,
+    bindingSnapshotListeners,
+  } = runtimeState;
   const setLatestBindingSnapshot = (
     binding: HostRuntimeBinding<Registry> | null,
   ): void => {
     latestBindingSnapshot.value = binding;
+    for (const listener of bindingSnapshotListeners) listener();
   };
 
   function HostRuntimeProvider(
@@ -407,10 +422,14 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             : hostTokenRecovery.admissionOf(expected, hostId),
       };
       // Outermost, so the error a caller catches is the one whose host is recorded.
+      // A host where nobody is signed in ends a call at its first retryable
+      // failure: its session keeps redialing on its ladder and parks each
+      // attempt until the next dial, up to 30 s away.
       const messenger: IHostMessenger<Registry> = recordingRefusedHost(
-        createRetryingMessenger(
+        createDoorAwareRetryingMessenger(
           createAuthAwareMessenger(rawMessenger, unaryRecovery, "always"),
           DEFAULT_TRANSPORT_RETRY_POLICY,
+          hostNobodySignedIn,
         ),
       );
 
@@ -689,6 +708,12 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
     useAuthService: () => useBinding().auth,
     useHostBinding: () => use(context),
     getBindingSnapshot: () => latestBindingSnapshot.value,
+    subscribeBindingSnapshot: (listener) => {
+      bindingSnapshotListeners.add(listener);
+      return () => {
+        bindingSnapshotListeners.delete(listener);
+      };
+    },
   };
 }
 

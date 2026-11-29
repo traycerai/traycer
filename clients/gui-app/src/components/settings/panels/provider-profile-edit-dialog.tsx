@@ -712,7 +712,7 @@ function useReauthSignInOutcomes(
         openSwitchFlow(
           providerIdToGuiHarnessId(providerId),
           hostId,
-          { profileId: profile.profileId, label: profile.label },
+          profile.profileId,
           selectProfile,
         );
         return;
@@ -803,7 +803,7 @@ export function ProfileEditDialog(props: {
     openSwitchFlow(
       providerIdToGuiHarnessId(providerId),
       hostId,
-      { profileId: props.profile.profileId, label: props.profile.label },
+      props.profile.profileId,
       props.onSelectedProfileIdChange,
     );
   };

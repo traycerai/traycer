@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -12,23 +19,11 @@ import {
   vi,
 } from "vitest";
 import type { ReactNode } from "react";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   chatAccountWaitSchema,
   type ChatAccountWait,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  ProvidersPreviewProfileMoveRequest,
-  ProvidersPreviewProfileMoveResponse,
-} from "@traycer/protocol/host/profile-move-schemas";
-import {
-  providersPreviewProfileMoveRequestSchema,
-  providersPreviewProfileMoveResponseSchema,
-} from "@traycer/protocol/host/profile-move-schemas";
 import {
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchema,
@@ -37,16 +32,9 @@ import {
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
-import {
-  armTerminalAgentContinueProfile,
-  consumeTerminalAgentContinueProfile,
-  useTerminalAgentContinueProfile,
-} from "@/stores/terminals/terminal-agent-continue-profile";
 import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { resolveProfilePin } from "@/components/providers/provider-profile-model";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { AccountWaitSurface } from "../account-wait-card";
 import { useChatAccountWait } from "../use-chat-account-wait";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -68,10 +56,7 @@ import {
 
 const mockState = vi.hoisted(() => ({
   sessions: new Map<string, ChatSessionStoreHandle>(),
-  previewSupported: true,
-  commitSupported: true,
   openSettings: vi.fn(),
-  openAgent: vi.fn(),
 }));
 
 vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
@@ -86,19 +71,12 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: (_hostId: string, method: string): boolean =>
-    method === "providers.previewProfileMove"
-      ? mockState.previewSupported
-      : mockState.commitSupported,
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => mockLocalHostEntry,
 }));
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mockState.openSettings }),
-}));
-
-vi.mock("@/hooks/home-focus/use-focus-actions", () => ({
-  useFocusActions: () => ({ openAgent: mockState.openAgent }),
 }));
 
 vi.mock("@/components/chat/composer/chat-composer-banner-portal", () => ({
@@ -117,20 +95,7 @@ vi.mock("@/components/ui/dropdown-menu", async () =>
   ).profileDropdownMenuMock(),
 );
 
-vi.mock("@/hooks/providers/use-profile-move-computer-names", () => ({
-  useProfileMoveComputerNames:
-    () =>
-    (hostId: string | null): string =>
-      hostId === null ? "" : `Computer ${hostId}`,
-}));
-
 const HOST_ID = mockLocalHostEntry.hostId;
-const UNSUPPORTED_MOVE_METHODS: ReadonlyArray<
-  readonly [string, boolean, boolean]
-> = [
-  ["preview", false, true],
-  ["commit", true, false],
-];
 const PROFILE_A = pinProfile({
   profileId: "profile-a",
   label: "Source profile",
@@ -187,22 +152,6 @@ function providersList(
     ...(offersSignIns === undefined ? {} : { offersSignIns }),
   });
 }
-
-const TERMINAL_PREVIEW: ProvidersPreviewProfileMoveResponse =
-  providersPreviewProfileMoveResponseSchema.parse({
-    extent: "fleet",
-    mode: "waiting",
-    targets: [],
-    terminals: [
-      {
-        epicId: "epic-terminal",
-        agentId: "agent-terminal",
-        hostId: HOST_ID,
-        title: "Terminal agent",
-      },
-    ],
-    pendingComputers: [],
-  });
 
 function toolbarStore(): ComposerToolbarStore {
   return createComposerToolbarStore({
@@ -265,52 +214,6 @@ function ExistingProfilePicker(props: {
   );
 }
 
-function createMoveClient(): {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly previewRequests: ProvidersPreviewProfileMoveRequest[];
-  readonly queryClient: QueryClient;
-} {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  const previewRequests: ProvidersPreviewProfileMoveRequest[] = [];
-  const previewAnswer: ResponseOfMethod<
-    HostRpcRegistry,
-    "providers.previewProfileMove"
-  > = TERMINAL_PREVIEW;
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => "account-wait-request",
-    handlers: {
-      "providers.previewProfileMove": (
-        params: ProvidersPreviewProfileMoveRequest,
-      ): ResponseOfMethod<HostRpcRegistry, "providers.previewProfileMove"> => {
-        previewRequests.push(
-          providersPreviewProfileMoveRequestSchema.parse(params),
-        );
-        return previewAnswer;
-      },
-    },
-  });
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "tok-wait",
-    }),
-  );
-  return {
-    client: spine.createRequester(mockLocalHostEntry),
-    previewRequests,
-    queryClient,
-  };
-}
-
 function WaitScene(props: {
   readonly list: ProvidersListResponse;
   readonly children: ReactNode;
@@ -329,7 +232,6 @@ function WaitScene(props: {
       chatId="chat-test"
       providersList={props.list}
       wait={wait}
-      client={null}
       hostId={HOST_ID}
       toolbarStore={props.toolbar}
       canAct
@@ -348,21 +250,6 @@ function renderWithClient(
   );
 }
 
-function ContinueProfileRequestProbe(): ReactNode {
-  const request = useTerminalAgentContinueProfile(
-    HOST_ID,
-    "epic-terminal",
-    "agent-terminal",
-  );
-  return (
-    <output data-testid="continue-profile-request">
-      {request === null
-        ? "none"
-        : `${request.hostId}|${request.epicId}|${request.agentId}`}
-    </output>
-  );
-}
-
 beforeEach(() => {
   mockState.sessions.clear();
   waitSessionHarness = createLegacyChatSessionHarness(WAIT_SESSION_IDENTITY);
@@ -372,10 +259,7 @@ beforeEach(() => {
     pendingReturn: undefined,
     accountWait: SOURCE_WAIT,
   });
-  mockState.previewSupported = true;
-  mockState.commitSupported = true;
   mockState.openSettings.mockClear();
-  mockState.openAgent.mockClear();
 });
 
 afterEach(() => {
@@ -384,23 +268,15 @@ afterEach(() => {
   waitSessionHarness = null;
   mockState.sessions.clear();
   useComposerDraftStore.setState({ drafts: {} });
-  const cleanupRequestId = armTerminalAgentContinueProfile(
-    HOST_ID,
-    "epic-terminal",
-    "agent-terminal",
-  );
-  consumeTerminalAgentContinueProfile(cleanupRequestId);
 });
 
 afterAll(() => {
   vi.doUnmock("@/lib/registries/chat-session-registry");
-  vi.doUnmock("@/hooks/host/use-host-supports-method");
+  vi.doUnmock("@/hooks/host/use-host-directory-entry");
   vi.doUnmock("@/stores/tabs/use-system-tab-modal");
-  vi.doUnmock("@/hooks/home-focus/use-focus-actions");
   vi.doUnmock("@/components/chat/composer/chat-composer-banner-portal");
   vi.doUnmock("@/lib/layout-overrides");
   vi.doUnmock("@/components/ui/dropdown-menu");
-  vi.doUnmock("@/hooks/providers/use-profile-move-computer-names");
 });
 
 describe("account wait choices", () => {
@@ -517,23 +393,18 @@ describe("account wait choices", () => {
         screen.queryByRole("button", { name: "Sign in again" }),
       ).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Move all waiting agents" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Choose another profile" }),
+        screen.queryByRole("button", { name: "Use another profile" }),
       ).toBeNull();
       expect(mockState.openSettings).not.toHaveBeenCalled();
-      expect(mockState.openAgent).not.toHaveBeenCalled();
       await user.click(
         screen.getByRole("menuitem", { name: /Destination profile/ }),
       );
       expect(toolbar.getState().selection.profileId).toBe(PROFILE_B.profileId);
       expect(mockState.openSettings).not.toHaveBeenCalled();
-      expect(mockState.openAgent).not.toHaveBeenCalled();
     },
   );
 
-  it("offers only Choose another profile when the wait has no named source", async () => {
+  it("offers only Use another profile when the wait has no named source", async () => {
     const user = userEvent.setup();
     const toolbar = toolbarStore();
     renderWithClient(
@@ -542,7 +413,6 @@ describe("account wait choices", () => {
         chatId="chat-test"
         providersList={providersList(true)}
         wait={WAIT_WITHOUT_SOURCE}
-        client={null}
         hostId={HOST_ID}
         toolbarStore={toolbar}
         canAct
@@ -553,19 +423,16 @@ describe("account wait choices", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "Use another profile" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Move all waiting agents" }),
-    ).toBeNull();
     await user.click(
       screen.getByRole("menuitem", { name: /Destination profile/ }),
     );
     expect(toolbar.getState().selection.profileId).toBe(PROFILE_B.profileId);
   });
 
-  it("offers sign-in again only for a needs-sign-in wait", () => {
+  it("opens provider settings to sign in again when the named profile needs it", () => {
     const toolbar = toolbarStore();
     renderWithClient(
       <AccountWaitSurface
@@ -573,7 +440,6 @@ describe("account wait choices", () => {
         chatId="chat-test"
         providersList={providersList(true)}
         wait={SOURCE_WAIT}
-        client={null}
         hostId={HOST_ID}
         toolbarStore={toolbar}
         canAct
@@ -583,105 +449,37 @@ describe("account wait choices", () => {
       new QueryClient(),
     );
 
-    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
-    expect(
-      screen
-        .getByRole("button", { name: "Move all waiting agents" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(mockState.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ section: "providers" }),
+    );
   });
 
-  it.each(UNSUPPORTED_MOVE_METHODS)(
-    "keeps the existing profile choice when the %s move method is unsupported",
-    async (_method, previewSupported, commitSupported) => {
-      const user = userEvent.setup();
-      mockState.previewSupported = previewSupported;
-      mockState.commitSupported = commitSupported;
-      const fallbackToolbar = toolbarStore();
-      renderWithClient(
-        <AccountWaitSurface
-          epicId="epic-test"
-          chatId="chat-test"
-          providersList={providersList(true)}
-          wait={{ ...SOURCE_WAIT, reason: "waiting-for-traycer" }}
-          client={null}
-          hostId={HOST_ID}
-          toolbarStore={fallbackToolbar}
-          canAct
-        >
-          {null}
-        </AccountWaitSurface>,
-        new QueryClient(),
-      );
-      expect(
-        screen.queryByRole("button", { name: "Sign in again" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Move all waiting agents" }),
-      ).toBeNull();
-      expect(
-        screen.getByRole("button", { name: "Choose another profile" }),
-      ).toBeTruthy();
-      await user.click(
-        screen.getByRole("menuitem", { name: /Destination profile/ }),
-      );
-      expect(fallbackToolbar.getState().selection.profileId).toBe(
-        PROFILE_B.profileId,
-      );
-      expect(mockState.openSettings).not.toHaveBeenCalled();
-      expect(mockState.openAgent).not.toHaveBeenCalled();
-    },
-  );
-
-  it("routes a terminal row action to the existing agent focus with its exact identifiers", async () => {
-    const user = userEvent.setup();
-    const { client, previewRequests, queryClient } = createMoveClient();
-    const toolbar = toolbarStore();
+  it("says a waiting profile pauses the agent, on which computer, and what releases it", () => {
     renderWithClient(
-      <>
-        <AccountWaitSurface
-          epicId="epic-test"
-          chatId="chat-test"
-          providersList={providersList(true)}
-          wait={{ ...SOURCE_WAIT, reason: "waiting-for-traycer" }}
-          client={client}
-          hostId={HOST_ID}
-          toolbarStore={toolbar}
-          canAct
-        >
-          {null}
-        </AccountWaitSurface>
-        <ContinueProfileRequestProbe />
-      </>,
-      queryClient,
+      <AccountWaitSurface
+        epicId="epic-test"
+        chatId="chat-test"
+        providersList={providersList(true)}
+        wait={{ ...SOURCE_WAIT, reason: "waiting-for-traycer" }}
+        hostId={HOST_ID}
+        toolbarStore={toolbarStore()}
+        canAct
+      >
+        {null}
+      </AccountWaitSurface>,
+      new QueryClient(),
     );
 
-    await user.click(
-      screen.getByRole("button", { name: "Move all waiting agents" }),
-    );
-    await screen.findByText("Terminal agent");
-    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    await user.click(
-      screen.getByRole("button", { name: "Restart on another profile" }),
-    );
-
-    expect(previewRequests).toEqual([
-      {
-        extent: "fleet",
-        mode: "waiting",
-        source: { providerId: "claude-code", profileId: PROFILE_A.profileId },
-      },
-    ]);
-    expect(mockState.openAgent).toHaveBeenCalledTimes(1);
-    expect(mockState.openAgent).toHaveBeenCalledWith(
-      "epic-terminal",
-      "agent-terminal",
-      HOST_ID,
-    );
     expect(
-      await screen.findByText(`${HOST_ID}|epic-terminal|agent-terminal`),
+      screen.getByText(
+        `Paused: "Source profile" isn't ready on ${mockLocalHostEntry.label}`,
+      ),
     ).toBeTruthy();
-    expect(toolbar.getState().selection.profileId).toBe(PROFILE_A.profileId);
-    expect(mockState.openSettings).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        "Messages are held until it is, or until you pick another profile.",
+      ),
+    ).toBeTruthy();
   });
 });

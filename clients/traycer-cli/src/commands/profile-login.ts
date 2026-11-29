@@ -301,23 +301,19 @@ export function buildProfileLoginCommand(
             ...typed,
             profileId: isAmbientProfileId(row.profileId) ? null : row.profileId,
           };
-    const switchSource =
+    const sourceProfile =
       opts.target.kind === "switch"
         ? findProfileByIdOrAlias(
             state.profiles,
             parseProfileArgument(opts.target.profile),
           )
         : null;
-    const switching = list.offersSignIns === true && switchSource !== null;
+    const switching = list.offersSignIns === true && sourceProfile !== null;
     const loginTarget: ResolvedTarget = switching
       ? {
           create: { label: null },
           profileId: null,
           switchHint: null,
-          switchSource: {
-            profileId: switchSource.profileId,
-            label: switchSource.label,
-          },
         }
       : target;
     return await runLogin(
@@ -332,10 +328,6 @@ export function buildProfileLoginCommand(
 }
 
 interface ResolvedTarget {
-  readonly switchSource: {
-    readonly profileId: string;
-    readonly label: string;
-  } | null;
   readonly switchHint: string | null;
   readonly create: { readonly label: string | null } | null;
   /** The existing row to sign in; null for a create and for ambient. */
@@ -353,7 +345,6 @@ function resolveTarget(
       },
       profileId: null,
       switchHint: null,
-      switchSource: null,
     };
   }
   const profileId = parseProfileArgument(target.profile);
@@ -361,7 +352,6 @@ function resolveTarget(
   // row sentinel the profile mutations take.
   return {
     create: null,
-    switchSource: null,
     switchHint: switchAccountHint(providerArgument, target.profile),
     profileId: isAmbientProfileId(profileId) ? null : profileId,
   };
@@ -875,7 +865,7 @@ function unusableProfileOutcomeResult(providerId: ProviderId): CommandResult {
 function waitingForProfileResult(providerId: ProviderId): CommandResult {
   return {
     data: { providerId, status: "waiting-for-profile" },
-    human: "Waiting for Traycer. Your sign-in is complete.",
+    human: "Your sign-in is complete. The profile is not ready to use yet.",
     exitCode: 0,
   };
 }
@@ -927,9 +917,6 @@ async function profileResultOf(
         );
       }
       const signInLine = `${outcome.kind === "signed-in" ? "Signed in" : "Already signed in"} as ${printable(profile.label)}`;
-      const switched =
-        target.switchSource !== null &&
-        outcome.profileId !== target.switchSource.profileId;
       return {
         data: {
           providerId,
@@ -937,9 +924,7 @@ async function profileResultOf(
           profile,
           created,
         },
-        human: switched
-          ? `${signInLine}\nNothing was moved from ${printable(target.switchSource.label)}.`
-          : signInLine,
+        human: signInLine,
         exitCode: 0,
       };
     }

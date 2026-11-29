@@ -97,6 +97,7 @@ describe("a row's own state while it is scrolled out of the window", () => {
     expect(mountedChatIds()).toContain("c2");
     expect(mountedChatIds()).toContain("c60");
     expect(screen.getByTestId("epic-sidebar-rename-input-c2")).toBe(input);
+    expect(document.activeElement).toBe(input);
     expect((input as HTMLInputElement).value).toBe("Half-typed name");
   });
 

@@ -1,6 +1,7 @@
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   HOST_DOOR_STATE_POLICY,
+  doorStateRefusesForGood,
   hostDoorStateOfRefusal,
   type DoorAdmissionRelease,
   type HostDoorObserver,
@@ -35,16 +36,44 @@ function hostAdmittedNow(hostId: string): boolean {
   );
 }
 
+const admittedClearListeners = new Set<(hostId: string) => void>();
+
+/**
+ * Calls `listener` with a host id after an admitted open of that host removed
+ * a door state that refuses for good (it blocks and offers no Retry), while
+ * the host still has no door state when the call runs. A sign-out's clear, a
+ * renewal's, a backoff state's and a state the open leaves standing never
+ * call it.
+ */
+export function subscribeDoorStateClearedByAdmission(
+  listener: (hostId: string) => void,
+): () => void {
+  admittedClearListeners.add(listener);
+  return () => {
+    admittedClearListeners.delete(listener);
+  };
+}
+
 function admit(instance: HostInstance): DoorAdmissionRelease {
   admittedNow.set(instance, (admittedNow.get(instance) ?? 0) + 1);
   const hostId = instance.hostId;
   // An open on the held token says nothing about authn: a state only a renewal clears stays.
   const state = hostDoorStateFor(hostId);
   if (
-    state === null ||
+    state !== null &&
     HOST_DOOR_STATE_POLICY[state.kind].clears !== "renewal-succeeded"
-  )
+  ) {
     clearHostDoorState(hostId);
+    if (doorStateRefusesForGood(state.kind)) {
+      // After the transport's admission returns: a listener may send on this
+      // host. A refusal noted since then is the host's state again, and the
+      // admission that clears it next tells the listeners.
+      queueMicrotask(() => {
+        if (hostDoorStateFor(hostId) !== null) return;
+        for (const listener of admittedClearListeners) listener(hostId);
+      });
+    }
+  }
   let released = false;
   return () => {
     if (released) return;

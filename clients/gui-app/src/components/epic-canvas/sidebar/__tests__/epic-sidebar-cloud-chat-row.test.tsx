@@ -53,6 +53,7 @@ import { publishedChatTileId } from "@/stores/epics/canvas/tile-schema/published
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import { TaskHostsViewContext } from "@/hooks/sandboxes/use-chat-sandbox-row-line";
+import { LEAF_ROW } from "./cloud-chat-tree-entries";
 
 /**
  * The row's HOST SCOPE, pinned.
@@ -69,16 +70,16 @@ import { TaskHostsViewContext } from "@/hooks/sandboxes/use-chat-sandbox-row-lin
  * elements, so the open path is verified in the live app instead.
  */
 
-// The serving boundary for a sandbox at rest: only a TEAM sandbox with a
-// serving witness is served. The plan carries a pool throughout, so a null
-// witness is the negotiated absence (a pool whose handshake lacks
-// `chat.serving.subscribe`), the case a no-pool build shares.
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
     importOriginal,
   ),
 );
 
+// The serving boundary for a sandbox at rest: only a TEAM sandbox with a
+// serving witness is served. The plan carries a pool throughout, so a null
+// witness is the negotiated absence (a pool whose handshake lacks
+// `chat.serving.subscribe`), the case a no-pool build shares.
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
   async (importOriginal) => {
@@ -187,14 +188,6 @@ afterEach(() => {
     artifactIconColors: DEFAULT_EPIC_NODE_ICON_COLORS,
   });
 });
-
-/** A leaf row: no subagents beneath it, so nothing to expand. */
-const LEAF_ROW = {
-  hasChildren: false,
-  expanded: false,
-  expansionId: "leaf",
-  onToggleExpanded: () => undefined,
-} as const;
 
 const CHAT: CloudChatSummary = {
   identity: {

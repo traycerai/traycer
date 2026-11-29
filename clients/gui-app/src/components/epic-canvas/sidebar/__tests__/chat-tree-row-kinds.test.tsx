@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -184,7 +190,9 @@ describe("rows of agents being created", () => {
       expect(item.contains(pending[index])).toBe(true);
     });
     for (const row of pending) {
-      expect(row.querySelector('[aria-hidden="true"]')).not.toBeNull();
+      expect(
+        within(row).getByTestId("epic-sidebar-pending-create-spinner"),
+      ).toBeTruthy();
     }
   });
 });
