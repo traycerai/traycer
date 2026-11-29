@@ -95,14 +95,13 @@ const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 function preparedCommentIsCurrent(
   epicId: string,
   draft: AnchoredCommentDraft,
-  readFrame: (path: string) => HTMLIFrameElement | null,
-  frame: HTMLIFrameElement | null,
+  isFrameDocumentCurrent: (() => boolean) | undefined,
 ): boolean {
   const current = useAnchoredDraftStore.getState().byEpicId[epicId];
   return (
     current?.draftId === draft.draftId &&
     current.selection === draft.selection &&
-    (draft.selection === null || readFrame(draft.selection.boardPath) === frame)
+    (isFrameDocumentCurrent?.() ?? true)
   );
 }
 
@@ -121,6 +120,7 @@ export function AnchoredDraftPopover(props: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly onCreated: (threadId: string) => void;
   readonly onClosed: () => void;
+  readonly captureFrameDocument?: (path: string) => () => boolean;
   /** Lets the surface adopt a first comment's tid without reloading the board. */
   readonly onTidInserted?: (
     insertion: AnchoredDraftTidInsertion,
@@ -288,6 +288,7 @@ export function AnchoredDraftPopover(props: {
   }, [draft, paneContainer, insets]);
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
+    isCurrent: () => boolean,
   ): Promise<CommentAnchor | null> => {
     const anchor = target.anchor;
     if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
@@ -305,6 +306,7 @@ export function AnchoredDraftPopover(props: {
       selection: target.selection,
       edit: { kind: "insert-tid-only" },
     });
+    if (!isCurrent()) return null;
     if (!result.ok) {
       setFailure({ draftId: target.draftId, text: result.detail });
       return null;
@@ -329,11 +331,7 @@ export function AnchoredDraftPopover(props: {
         sha256After: result.sha256After,
         splices: result.splices,
       });
-    const resolved: CommentAnchor = { ...anchor, elementId: result.tid };
-    useAnchoredDraftStore
-      .getState()
-      .updateDraft(epicId, target.draftId, { anchor: resolved });
-    return resolved;
+    return { ...anchor, elementId: result.tid };
   };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
@@ -367,21 +365,26 @@ export function AnchoredDraftPopover(props: {
     useAnchoredDraftStore
       .getState()
       .updateDraft(epicId, draft.draftId, { submitting: true });
-    const readFrame = (path: string) =>
-      props.sendToChat?.frameFor(path) ?? null;
-    const frame =
-      draft.selection === null ? null : readFrame(draft.selection.boardPath);
+    const isFrameDocumentCurrent =
+      draft.selection !== null &&
+      (draft.anchor.kind === "element" || draft.anchor.kind === "text") &&
+      draft.anchor.elementId === null
+        ? props.captureFrameDocument?.(draft.selection.boardPath)
+        : undefined;
+    const isCurrent = () =>
+      currentHostClient.current?.getActiveHostId() === hostId &&
+      preparedCommentIsCurrent(epicId, draft, isFrameDocumentCurrent);
     let outcomeUnknown = false;
-    await prepareAnchor(draft)
+    await prepareAnchor(draft, isCurrent)
       .then(async (anchor) => {
-        if (anchor === null) return;
-        if (
-          currentHostClient.current?.getActiveHostId() !== hostId ||
-          !preparedCommentIsCurrent(epicId, draft, readFrame, frame)
-        ) {
+        if (!isCurrent()) {
           setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
           return;
         }
+        if (anchor === null) return;
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(epicId, draft.draftId, { anchor });
         const result = await createThread.mutateAsync({
           epicId,
           artifactId,

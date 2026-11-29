@@ -154,6 +154,7 @@ export function CanvasSelectionProvider(
       const entry = registry.get(insertion.boardPath);
       if (entry.bridge === null || entry.sha256 !== insertion.sha256Before)
         return;
+      const generation = entry.bridge.servedDocumentGeneration();
       const stamped = await entry.bridge
         .stampTid({
           marker: insertion.marker,
@@ -179,6 +180,7 @@ export function CanvasSelectionProvider(
       const current = registry.get(insertion.boardPath);
       if (
         current.bridge !== entry.bridge ||
+        entry.bridge.servedDocumentGeneration() !== generation ||
         current.sha256 !== insertion.sha256Before
       )
         return;
@@ -347,6 +349,14 @@ export function CanvasSelectionProvider(
             onCreated={() => undefined}
             onClosed={() => undefined}
             onTidInserted={adoptInsertedTid}
+            captureFrameDocument={(path) => {
+              const { bridge } = registry.get(path);
+              const generation = bridge?.servedDocumentGeneration() ?? null;
+              return () =>
+                generation !== null &&
+                registry.get(path).bridge === bridge &&
+                bridge?.servedDocumentGeneration() === generation;
+            }}
             sendToChat={{
               scope,
               frameFor: (path) => registry.get(path).frame,

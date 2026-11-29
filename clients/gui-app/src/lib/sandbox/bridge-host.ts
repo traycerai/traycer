@@ -985,6 +985,11 @@ export class SandboxBridgeHost {
     return true;
   }
 
+  /** Stable for in-place edits, invalidated by a new page or teardown. */
+  servedDocumentGeneration(): number | null {
+    return this.phase === "disposed" ? null : this.documents;
+  }
+
   /** The frame element fired `load`. */
   frameLoaded(): void {
     if (this.phase === "disposed") return;
