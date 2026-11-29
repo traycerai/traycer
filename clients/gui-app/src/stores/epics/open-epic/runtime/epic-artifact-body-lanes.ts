@@ -345,11 +345,9 @@ export function createEpicArtifactBodyLanes(
         if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
           reportAttachment(artifactId, "live");
         }
-        if (event.kind === "doc-unavailable" && !event.terminal) {
-          reportAttachment(artifactId, "pending");
-        }
-        if (event.kind === "doc-unavailable" && event.terminal) {
-          finishUnavailable(artifactId, event.code === "body-moved");
+        if (event.kind === "doc-unavailable") {
+          if (event.terminal) finishUnavailable(artifactId, bodyMoved);
+          else reportAttachment(artifactId, "pending");
         }
       },
       // A body has no cursor - its resume state is "which document, and how

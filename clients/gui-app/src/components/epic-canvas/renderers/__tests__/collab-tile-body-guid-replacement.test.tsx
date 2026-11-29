@@ -761,7 +761,8 @@ describe("refused old-GUID body updates across a refresh", () => {
     const rig = createGuidReplacementRig();
     opened.push(rig.handle);
     await rig.announceEpoch();
-    render(tileElement(rig.handle));
+    const queryClient = createAppQueryClient();
+    render(tileElement(rig.handle, queryClient));
     await act(async () => {
       await rig.handle.flush();
       await rig.handle.flush();
@@ -893,7 +894,8 @@ describe("body-only reconnect with a mounted editor", () => {
       const rig = createGuidReplacementRig();
       opened.push(rig.handle);
       await rig.announceEpoch();
-      render(canvasTileElement(rig.handle));
+      const queryClient = createAppQueryClient();
+      render(canvasTileElement(rig.handle, queryClient));
       await act(async () => {
         await rig.handle.flush();
         await rig.handle.flush();
