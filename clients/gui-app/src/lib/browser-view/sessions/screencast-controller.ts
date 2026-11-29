@@ -357,6 +357,13 @@ export function createScreencastController(options: {
    * overtake it and be stale-rejected ahead of it.
    */
   let lastMuxInputSeq: number | null = null;
+  /**
+   * The newest tap, key or text frame sent on the reliable channel that no
+   * `inputAck` has yet covered. Moves and wheels ride the reliable channel
+   * until one does. Bounded by the ack itself: only these frames set it, so
+   * continuous scrolling behind a tap does not hold it open.
+   */
+  let unconsumedReliableSeq: number | null = null;
   /** Whether the arm request in flight is a speculative (hover) one. */
   let pendingArmIsPreArm = false;
   /**
@@ -379,6 +386,14 @@ export function createScreencastController(options: {
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
   let pendingInput: PendingInput[] = [];
+  /**
+   * The last press the person made never reached the page, so its focus is
+   * still on whatever field was chosen before that. Typing goes nowhere until
+   * a press lands: it was meant for the field the lost press would have
+   * chosen. Survives the grant and a lost arm, because neither moves the
+   * page's focus.
+   */
+  let textTargetLost = false;
   let suppressPointerId: number | null = null;
   let pointerClickCount: PointerClickCount | null = null;
   const acceptedPointerDowns = new Map<
@@ -431,18 +446,24 @@ export function createScreencastController(options: {
       ),
   );
 
+  const noteForwardedKey = (frame: ScreencastInputFrame): void => {
+    if (frame.kind !== "keyboard") return;
+    if (frame.type === "rawKeyDown") {
+      const held = forwardedKeyDowns.get(frame.code);
+      forwardedKeyDowns.set(frame.code, {
+        frame,
+        hostIsMac:
+          held === undefined ? options.readHostIsMac() : held.hostIsMac,
+      });
+    } else if (frame.type === "keyUp") forwardedKeyDowns.delete(frame.code);
+  };
+
   const sendInput = (frame: ScreencastInputFrame): void => {
     if (activeArmEpoch === null) return;
-    if (frame.kind === "keyboard") {
-      if (frame.type === "rawKeyDown") {
-        const held = forwardedKeyDowns.get(frame.code);
-        forwardedKeyDowns.set(frame.code, {
-          frame,
-          hostIsMac:
-            held === undefined ? options.readHostIsMac() : held.hostIsMac,
-        });
-      } else if (frame.type === "keyUp") forwardedKeyDowns.delete(frame.code);
+    if (frame.kind === "pointer" && frame.type === "down") {
+      textTargetLost = false;
     }
+    noteForwardedKey(frame);
     // One encoder, two sinks: the DataChannels carry the SAME wire frame the
     // mux would have carried, so the host has a single parse path.
     const wire: BrowserScreencastClientFrame = {
@@ -453,17 +474,40 @@ export function createScreencastController(options: {
     };
     inputSequence += 1;
     const transport = inputTransport;
-    const label =
+    const preferred =
       transport === null || captureMode !== "video"
         ? null
         : inputTransportLabel(frame);
+    // A move or wheel sent on the lossy channel while a reliable frame is
+    // still unconsumed can overtake it, and the host's one sequence would then
+    // reject the tap or key as stale. Behind it, on the ordered reliable
+    // channel, it cannot.
+    const label =
+      preferred === "input-lossy" && unconsumedReliableSeq !== null
+        ? "input-reliable"
+        : preferred;
     if (
       label !== null &&
       transport !== null &&
       transport(label, JSON.stringify(wire))
     ) {
+      if (preferred === "input-reliable") {
+        // The host acks only what arrives on the mux, so the same frame goes
+        // there too, under the same sequence. The host's watermark keeps
+        // exactly one copy, in order: whichever arrives first, everything
+        // after it in either stream carries a higher sequence. The ack that
+        // copy earns is what says this frame has been consumed.
+        unconsumedReliableSeq = wire.seq;
+        lastMuxInputSeq = wire.seq;
+        sendFrame(wire);
+      }
       return;
     }
+    // The host keeps one sequence for the mux and the channels, and the mux
+    // runs behind them: a later frame sent on a channel would arrive first and
+    // have this one rejected as stale. So the frames after it follow it on the
+    // mux until the host acks it, and promotion takes the channel back then.
+    if (transport !== null && captureMode === "video") inputTransport = null;
     lastMuxInputSeq = wire.seq;
     sendFrame(wire);
   };
@@ -542,6 +586,7 @@ export function createScreencastController(options: {
     desiredArmEpoch = null;
     activeArmEpoch = null;
     lastMuxInputSeq = null;
+    unconsumedReliableSeq = null;
     gestureArmed = false;
     activeDialog = null;
     composing = false;
@@ -630,6 +675,19 @@ export function createScreencastController(options: {
     return true;
   };
 
+  const replayWheel = (
+    entry: Extract<PendingInput, { kind: "wheel" }>,
+  ): void => {
+    const frame = buildPointerFrame({
+      event: entry.pointer,
+      type: "wheel",
+      clampToEdge: true,
+      deltaX: entry.deltaX,
+      deltaY: entry.deltaY,
+    });
+    if (frame !== null) sendDiscretePointer(frame);
+  };
+
   /**
    * The input made while the arm request was in flight, replayed in the order
    * it was made now that there is an epoch to stamp it with. Without this the
@@ -642,9 +700,7 @@ export function createScreencastController(options: {
    * that spot - the same refusal the arm buffer applies to a mouse click. A
    * wheel keeps no such promise: it carries a delta, and scrolling by it is
    * right whatever the page has repainted underneath. Text typed after a press
-   * the page never received is dropped too, up to the next press that lands:
-   * it was meant for the field that press would have chosen, and the page's
-   * focus is somewhere else.
+   * the page never received is dropped too (see `textTargetLost`).
    */
   const flushPendingInput = (): void => {
     const queued = pendingInput;
@@ -655,20 +711,11 @@ export function createScreencastController(options: {
     // neither the taps still in this queue, whose counts were stamped when they
     // were made, nor the next tap the finger produces.
     let chainBroken = false;
-    let textTargetLost = false;
     for (const entry of queued) {
       switch (entry.kind) {
-        case "wheel": {
-          const frame = buildPointerFrame({
-            event: entry.pointer,
-            type: "wheel",
-            clampToEdge: true,
-            deltaX: entry.deltaX,
-            deltaY: entry.deltaY,
-          });
-          if (frame !== null) sendDiscretePointer(frame);
+        case "wheel":
+          replayWheel(entry);
           break;
-        }
         case "tap": {
           // Whichever plane stamped it: exactly one of the two tokens is set,
           // and it is the one `correlationToken` was reading when the finger
@@ -687,11 +734,10 @@ export function createScreencastController(options: {
           sendDiscretePointer(
             chainBroken ? { ...entry.up, clickCount: 1 } : entry.up,
           );
-          textTargetLost = false;
           break;
         }
         case "click":
-          textTargetLost = !deliverArmBuffer();
+          if (!deliverArmBuffer()) textTargetLost = true;
           break;
         case "lostPress":
           textTargetLost = true;
@@ -713,6 +759,7 @@ export function createScreencastController(options: {
     // The host resets its `lastSeq` on every arm, so this epoch starts with an
     // empty mux by definition.
     lastMuxInputSeq = null;
+    unconsumedReliableSeq = null;
     preArmDenied = false;
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
@@ -730,7 +777,7 @@ export function createScreencastController(options: {
    */
   const commitText = (text: string): void => {
     if (activeArmEpoch !== null) {
-      sendInput({ kind: "insertText", text });
+      if (!textTargetLost) sendInput({ kind: "insertText", text });
       return;
     }
     armForGesture();
@@ -749,6 +796,12 @@ export function createScreencastController(options: {
       return;
     }
     pendingInput.push({ kind: "text", text: kept });
+  };
+
+  /** A press refused before it reached the page, in the order it was made. */
+  const noteLostPress = (): void => {
+    if (activeArmEpoch !== null) textTargetLost = true;
+    else pendingInput.push({ kind: "lostPress" });
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
@@ -837,6 +890,7 @@ export function createScreencastController(options: {
         deltaY: 0,
       });
       if (frame !== null) sendDiscretePointer(frame);
+      else noteLostPress();
     } else {
       armForGesture();
       if (event.button !== 0) {
@@ -859,6 +913,8 @@ export function createScreencastController(options: {
             isPrimary: true,
           });
           pendingInput.push({ kind: "click" });
+        } else {
+          noteLostPress();
         }
       }
     }
@@ -1105,6 +1161,7 @@ export function createScreencastController(options: {
       // The page receives no click, so the multi-click chain it would have
       // continued does not exist.
       pointerClickCount = null;
+      noteLostPress();
       return;
     }
     const pressed = buildPointerFrame({
@@ -1127,6 +1184,7 @@ export function createScreencastController(options: {
       // been counted. Same invariant as the stale-frame branch above: no
       // click reached the page, so there is no chain to continue.
       pointerClickCount = null;
+      noteLostPress();
       return;
     }
     // A tap is a click, and a click is where typing goes - so the hidden IME
@@ -1182,6 +1240,8 @@ export function createScreencastController(options: {
       return;
     }
     event.preventDefault();
+    // Its keyup is not forwarded either: only a forwarded keydown has one.
+    if (textTargetLost) return;
     const held = forwardedKeyDowns.get(event.code);
     sendInput({
       kind: "keyboard",
@@ -1294,8 +1354,11 @@ export function createScreencastController(options: {
       preArmDenied = true;
     },
     noteInputAck: (armEpoch, lastSeq) => {
-      if (armEpoch !== activeArmEpoch || lastMuxInputSeq === null) return;
-      if (lastSeq < lastMuxInputSeq) return;
+      if (armEpoch !== activeArmEpoch) return;
+      if (unconsumedReliableSeq !== null && lastSeq >= unconsumedReliableSeq) {
+        unconsumedReliableSeq = null;
+      }
+      if (lastMuxInputSeq === null || lastSeq < lastMuxInputSeq) return;
       lastMuxInputSeq = null;
       adoptPendingTransport();
     },
@@ -1491,7 +1554,7 @@ export function createScreencastController(options: {
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
         event.preventDefault();
-        if (text === "") return;
+        if (text === "" || textTargetLost) return;
         sendInput({ kind: "insertText", text });
       },
       onCompositionStart: () => {

@@ -223,6 +223,54 @@ function clickAndTextOrder(stream: FakeStreamSession): string[] {
   return marks;
 }
 
+function keyboardFrames(
+  stream: FakeStreamSession,
+): Array<Record<string, unknown>> {
+  return stream.sentFrames.filter((frame) => frame.kind === "keyboard");
+}
+
+function emitArmedAt(stream: FakeStreamSession, armEpoch: number): void {
+  act(() => {
+    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
+  });
+}
+
+function emitRevoked(
+  stream: FakeStreamSession,
+  armEpoch: number,
+  cause: "stolen" | "denied",
+): void {
+  act(() => {
+    stream.emit(
+      { kind: "revoked", hasBinaryPayload: false, armEpoch, cause },
+      null,
+    );
+  });
+}
+
+function pastePlain(target: HTMLElement, text: string): void {
+  fireEvent.paste(target, {
+    clipboardData: {
+      files: [],
+      items: [],
+      types: ["text/plain"],
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+    },
+  });
+}
+
+/** Press and release with `between` while the finger is down. */
+function tapWithGap(
+  button: HTMLElement,
+  clientX: number,
+  clientY: number,
+  between: () => void,
+): void {
+  fireEvent.pointerDown(button, touchInit({ clientX, clientY, buttons: 1 }));
+  between();
+  fireEvent.pointerUp(button, touchInit({ clientX, clientY, buttons: 0 }));
+}
+
 /**
  * The phone's own arm path: the press itself asks for control, and nothing has
  * touched the hidden IME input yet - which is what lets these tests observe
@@ -780,6 +828,82 @@ describe("BrowserPeekTile touch translation", () => {
       "down:0.5,0.25",
       "up:0.5,0.25",
       "text:y",
+    ]);
+  });
+
+  it("drops text after a tap refused at release, then a later tap types again", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+    // Focusing the tile moves focus to the IME and asks for control. A stolen
+    // revoke leaves that focus where it is.
+    fireEvent.focus(button);
+    emitArmedAt(stream, 1);
+    emitRevoked(stream, 1, "stolen");
+    expect(document.activeElement).toBe(ime);
+
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 2);
+
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops live text after a queued tap went stale before the grant", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+
+    tapAt(button, 200, 300);
+    paintNextFrame(stream, 8);
+    emitArmed(stream);
+
+    expect(clickAndTextOrder(stream)).toEqual([]);
+    fireEvent(ime, insertTextEvent("z"));
+    expect(clickAndTextOrder(stream)).toEqual([]);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(keyboardFrames(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    expect(clickAndTextOrder(stream)).toEqual(["down:0.5,0.25", "up:0.5,0.25"]);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(keyboardFrames(stream)).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+    ]);
+  });
+
+  it("drops keys and a paste after an armed tap the repaint refused", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+    fireEvent.focus(ime);
+    emitArmed(stream);
+
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    pastePlain(ime, "z");
+
+    expect(keyboardFrames(stream)).toEqual([]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(keyboardFrames(stream)).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
     ]);
   });
 });

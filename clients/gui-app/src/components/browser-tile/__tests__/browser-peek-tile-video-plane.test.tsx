@@ -915,9 +915,35 @@ describe("BrowserPeekTile input ack", () => {
     });
     fireEvent.keyDown(imeInput(), { code: "KeyC", key: "c" });
 
-    // Promoted mid-arm: the next key rides the channel and the mux sees none.
-    expect(reliable.sends.length).toBeGreaterThan(0);
-    expect(keyboardFrameCount(stream)).toBe(beforeAck);
+    // Promoted mid-arm: the next key rides the channel, and the mux carries
+    // that same frame under the same seq. Dedup keeps one of them.
+    const channelKeys = reliable.sends.map((payload) => {
+      const frame = JSON.parse(payload) as {
+        readonly seq?: unknown;
+        readonly key?: unknown;
+        readonly type?: unknown;
+      };
+      return {
+        seq: frame.seq,
+        key: frame.key,
+        type: frame.type,
+      };
+    });
+    const copies = stream.sentFrames
+      .filter((frame) => frame.kind === "keyboard")
+      .slice(beforeAck);
+    expect(channelKeys.length).toBeGreaterThan(0);
+    expect(
+      copies.map(
+        (frame) =>
+          `${String(frame.type)}:${String(frame.seq)}:${String(frame.key)}`,
+      ),
+    ).toEqual(
+      channelKeys.map(
+        (frame) =>
+          `${String(frame.type)}:${String(frame.seq)}:${String(frame.key)}`,
+      ),
+    );
   });
 });
 
