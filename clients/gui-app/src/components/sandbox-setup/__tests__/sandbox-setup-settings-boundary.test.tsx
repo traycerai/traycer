@@ -57,13 +57,15 @@ const state = vi.hoisted(() => ({
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
   // "hung": the real list call over a transport that never answers, so the
-  // call's own bound decides when the read fails.
+  // call's own bound decides when the read fails. "wire": the real list call
+  // over a transport that answers `builds` as JSON, so its schema reads them.
   buildsReply: "ok" as
     | "ok"
     | "unavailable"
     | "no-response"
     | "route-missing"
-    | "hung",
+    | "hung"
+    | "wire",
   writeReply: "ok" as "ok" | "route-missing",
   rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
@@ -310,6 +312,16 @@ function makeAuth(cloud: EnvironmentCloud) {
           "https://server.example.invalid",
           () => Promise.resolve(null),
           () => new Promise(() => undefined),
+        ).listSandboxSetupBuilds("bearer", environmentId);
+      if (state.buildsReply === "wire")
+        return createSandboxSetupBuildCalls(
+          "https://server.example.invalid",
+          () => Promise.resolve(null),
+          () =>
+            Promise.resolve({
+              status: 200,
+              text: JSON.stringify({ builds: state.builds }),
+            }),
         ).listSandboxSetupBuilds("bearer", environmentId);
       if (state.buildsReply !== "ok")
         return Promise.resolve({ kind: state.buildsReply });
@@ -610,7 +622,7 @@ type ProposalBuildSpec = {
     }
   | {
       readonly state: "failed";
-      readonly failureKind: "script" | "platform" | "replaced" | "stopped";
+      readonly failureKind: string;
     }
 );
 
@@ -2062,6 +2074,28 @@ describe("sandbox setup Settings boundary", () => {
     expect(screen.queryByText("Replaced")).toBeNull();
   });
 
+  it("draws a build failure of a kind this app does not know as Build failed", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.buildsReply = "wire";
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "image-expired",
+      }),
+    ];
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText("Build failed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open log" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+  });
+
   it("shows Building before the currently approved version has a build row", async () => {
     state.accountResponses.set("version", {
       status: 200,
@@ -2602,6 +2636,127 @@ describe("sandbox setup Settings through failed checks", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  /**
+   * Runs the fake clock a second at a time, for at most 15 s, until `done`
+   * holds, whatever retry a read takes on the way.
+   */
+  async function runClockUntil(done: () => boolean): Promise<void> {
+    for (let second = 0; second < 15 && !done(); second += 1)
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+  }
+
+  /** Fails the version read from now on, until the failure shows in `place`. */
+  async function failVersionPollsUntilShown(place: HTMLElement): Promise<void> {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await runClockUntil(
+      () => within(place).queryByText("Could not load setup.") !== null,
+    );
+    expect(within(place).getByText("Could not load setup.")).toBeTruthy();
+  }
+
+  async function openReview(): Promise<HTMLElement> {
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
+    await settle();
+    return screen.getByRole("dialog");
+  }
+
+  it("keeps a review's refused pill and card, with the error beside them, when a later version poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    state.accountResponses.set("approve", {
+      status: 409,
+      body: { statusCode: 409, error: "Conflict", code: "setup_waiting" },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const dialog = await openReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(within(dialog).getByText("Waiting for an editor")).toBeTruthy();
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    const discard = within(dialog).getByRole("button", { name: "Discard" });
+
+    await failVersionPollsUntilShown(dialog);
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByText("Waiting for an editor")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBe(save);
+    expect(within(dialog).getByRole("button", { name: "Discard" })).toBe(
+      discard,
+    );
+    expect(
+      within(dialog).getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getAllByText("Could not load setup.")).toHaveLength(
+      1,
+    );
+    client.clear();
+  });
+
+  it("keeps a stamped card's refused pill and card, with the error beside them, when a later version poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("ready"),
+    });
+    state.accountResponses.set("approve", {
+      status: 409,
+      body: { statusCode: 409, error: "Conflict", code: "setup_out_of_date" },
+    });
+    const client = appClientOnFakeTime();
+    const view = renderAssistantTool(client, stampedProposeTool);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+
+    await failVersionPollsUntilShown(view.container);
+
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+    client.clear();
+  });
+
+  it("closes the review when its approval answers after a failed version poll", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const approval = {
+      environmentId,
+      os: "linux",
+      versionId,
+      turnOnCount: 4,
+      approvalNumber: 4,
+    };
+    state.actionReplies = [{ status: 200, body: approval, held: true }];
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const dialog = await openReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(state.heldActionResolvers).toHaveLength(1);
+
+    await failVersionPollsUntilShown(dialog);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+
+    const releaseApproval = state.heldActionResolvers[0];
+    releaseApproval({ status: 200, text: JSON.stringify(approval) });
+    // The approval settles only once the reads it invalidates have answered
+    // or failed.
+    await runClockUntil(() => screen.queryByRole("dialog") === null);
+    expect(screen.queryByRole("dialog")).toBeNull();
     client.clear();
   });
 

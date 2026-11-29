@@ -41,6 +41,22 @@ const buildFields = sandboxSetupApprovalSchema.extend({
   payer: z.object({ kind: z.string(), id: idSchema }).nullable(),
 });
 
+const sandboxSetupFailureKindSchema = z.enum([
+  "script",
+  "platform",
+  "replaced",
+  "stopped",
+]);
+type SandboxSetupFailureKind = z.infer<typeof sandboxSetupFailureKindSchema>;
+
+/** A failed build's kind if this app knows it, else null. */
+export function knownSandboxSetupFailureKind(
+  failureKind: string,
+): SandboxSetupFailureKind | null {
+  const known = sandboxSetupFailureKindSchema.safeParse(failureKind);
+  return known.success ? known.data : null;
+}
+
 const buildSchema = z.discriminatedUnion("state", [
   buildFields.extend({
     state: z.enum(["queued", "running", "built", "nothing-new"]),
@@ -50,7 +66,9 @@ const buildSchema = z.discriminatedUnion("state", [
   buildFields.extend({
     state: z.literal("failed"),
     failedStep: z.string(),
-    failureKind: z.enum(["script", "platform", "replaced", "stopped"]),
+    // A kind a later server adds is read, not refused, and drawn as an
+    // ordinary failure; `knownSandboxSetupFailureKind` names the known ones.
+    failureKind: z.string(),
   }),
 ]);
 

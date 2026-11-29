@@ -2,7 +2,10 @@ import {
   useSandboxSetupVersionAction,
   type SandboxSetupVersionIntent,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import {
+  knownSandboxSetupFailureKind,
+  type SandboxSetupBuild,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   isSandboxSetupOn,
   useSandboxSetupBuilds,
@@ -203,9 +206,15 @@ function ApprovedSandboxSetup(props: {
   const missingBuildPill =
     known !== null && isCurrentApproval ? "building" : null;
   const pill = build === undefined ? missingBuildPill : buildPill(build);
+  const failureKind =
+    build?.state === "failed"
+      ? knownSandboxSetupFailureKind(build.failureKind)
+      : undefined;
+  // A kind this app does not know is an ordinary failure: its log opens too.
   const failedBuild =
-    build?.state === "failed" &&
-    (build.failureKind === "script" || build.failureKind === "platform")
+    failureKind === "script" ||
+    failureKind === "platform" ||
+    failureKind === null
       ? build
       : undefined;
   const canFix = isCurrentApproval && failedBuild?.failureKind === "script";
@@ -243,9 +252,10 @@ function buildPill(build: SandboxSetupBuild): SandboxSetupVersionPill | null {
     case "nothing-new":
       return "built";
     case "failed":
-      switch (build.failureKind) {
+      switch (knownSandboxSetupFailureKind(build.failureKind)) {
         case "script":
         case "platform":
+        case null:
           return "failed";
         case "replaced":
           return "replaced";
