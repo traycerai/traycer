@@ -525,12 +525,13 @@ export async function stopHostForRestartWithAttempt(
   controller: Pick<ServiceController, "stopForRestart">,
   label: ServiceLabel,
   options: StopServiceOptions,
-  onAuthorityVerified: (() => void) | null,
+  onAuthorityVerified: (() => void | Promise<void>) | null,
 ): Promise<RestartStop> {
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, contenderOptions);
-  return withServiceMutationAuthority(verify, () => {
-    if (onAuthorityVerified !== null) onAuthorityVerified();
+  return withServiceMutationAuthority(verify, async () => {
+    const notified = onAuthorityVerified?.();
+    if (notified !== undefined) await notified;
     reportBoundedWait("stopping the host service for a restart");
     return controller.stopForRestart(label, options);
   });

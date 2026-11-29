@@ -15,6 +15,7 @@ import {
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle";
 import type { Layer0UnavailableCause } from "@traycer/protocol/host/lifecycle/layer0-frame";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { HostFsLayout } from "./host-paths";
 import { readPidMetadataState } from "./host-lifecycle";
 import {
@@ -54,6 +55,31 @@ export interface DesktopHostStagedRecord {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function readHostActivationTarget(
+  raw: unknown,
+): Extract<HostActivationDeferTarget, { readonly kind: "host" }> | null {
+  if (
+    !isPlainObject(raw) ||
+    raw.kind !== "host" ||
+    typeof raw.attemptId !== "string" ||
+    typeof raw.installGeneration !== "string" ||
+    typeof raw.generation !== "number" ||
+    !Number.isSafeInteger(raw.generation) ||
+    raw.generation <= 0 ||
+    typeof raw.sequence !== "number" ||
+    !Number.isSafeInteger(raw.sequence) ||
+    raw.sequence <= 0
+  )
+    return null;
+  return {
+    kind: "host",
+    attemptId: raw.attemptId,
+    installGeneration: raw.installGeneration,
+    generation: raw.generation,
+    sequence: raw.sequence,
+  };
 }
 
 async function readJsonFile(path: string): Promise<unknown | null> {

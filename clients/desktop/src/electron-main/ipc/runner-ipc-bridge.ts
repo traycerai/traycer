@@ -520,6 +520,11 @@ export interface IpcHostLifecycle {
  * The real `HostController` satisfies this structurally; no explicit
  * `implements` needed.
  */
+type LocalIdleHandoff = Extract<
+  HostActivationDeferTarget,
+  { readonly kind: "host" }
+>;
+
 export interface IpcHostController {
   /**
    * The lifecycle admission verdict sampled synchronously, for a handler that
@@ -552,7 +557,21 @@ export interface IpcHostController {
     // "ready update supersedes activation debt" behaviour.
     promoteReadyStage: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
-  armIdleActivation?(): Promise<MutationOutcome<ActivateInstalledOk> | null>;
+  armIdleActivation?(): Promise<
+    | (MutationOutcome<ActivateInstalledOk> & {
+        readonly activationTarget?: LocalIdleHandoff;
+      })
+    | null
+  >;
+  onIdleActivationHandoff?(
+    listener: (target: LocalIdleHandoff) => void,
+  ): () => void;
+  readIdleActivationPark?(
+    target: LocalIdleHandoff,
+  ): Promise<import("../host/pending-activation-idle-monitor").BoundIdlePark>;
+  activateIdleHandoffWhenIdle?(
+    target: LocalIdleHandoff,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
   deferIdleActivation?(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
   ): Promise<boolean>;
@@ -656,7 +675,9 @@ interface FreshSnapshotWaiter {
  * the interface, it only passes serializable payloads.
  */
 export class RunnerIpcBridge {
-  readActivationPollGeneration: (() => number | null) | null = null;
+  readActivationPollGeneration:
+    | ((status: HostControllerStatus) => number | null)
+    | null = null;
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;

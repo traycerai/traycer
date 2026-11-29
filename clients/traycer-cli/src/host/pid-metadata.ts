@@ -117,6 +117,19 @@ export type HostPidMetadataEvidence =
   | { readonly kind: "unreadable"; readonly cause: string }
   | { readonly kind: "read"; readonly metadata: HostPidMetadata };
 
+export function samePublishedHostProcess(
+  expected: HostPidMetadata,
+  current: HostPidMetadata,
+): boolean {
+  return (
+    current.pid === expected.pid &&
+    current.processStartIdentity === expected.processStartIdentity &&
+    current.startedAt === expected.startedAt &&
+    current.hostId === expected.hostId &&
+    current.websocketUrl === expected.websocketUrl
+  );
+}
+
 export async function readHostPidMetadata(
   environment: Environment | undefined,
 ): Promise<HostPidMetadata | null> {

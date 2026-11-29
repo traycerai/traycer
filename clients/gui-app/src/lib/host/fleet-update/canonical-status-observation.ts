@@ -143,12 +143,11 @@ export function observationFromCanonicalRead(input: {
   if (canonicalReadIsLive(input.health)) return observation;
   return { ...observation, freshUntilMs: EXPIRED_FRESH_UNTIL_MS };
 }
-export type AutomaticActivationPark = Extract<
-  NonNullable<
-    ResponseOfMethod<HostRpcRegistry, "host.status">["updateOperation"]
-  >,
-  { readonly kind: "attempt" }
->;
+export interface AutomaticActivationPark {
+  readonly attemptId: string;
+  readonly generation: number;
+  readonly sequence: number;
+}
 
 export function automaticActivationParkOf(
   status: ResponseOfMethod<HostRpcRegistry, "host.status"> | undefined,

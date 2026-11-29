@@ -75,6 +75,7 @@ const MOCKS = vi.hoisted(() => ({
 }));
 vi.mock("../desktop-agent-shutdown", () => ({
   forceStopHostProcess: MOCKS.forceStopHostProcess,
+  requestCooperativeShutdownReporting: async () => ({ kind: "no-metadata" }),
   forceStopHostProcessReporting: (
     environment: string,
     operation: string,

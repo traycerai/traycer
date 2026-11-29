@@ -1,4 +1,5 @@
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
 import {
   isServiceMutationAuthorityError,
@@ -58,6 +59,7 @@ import {
   SYSTEMCTL_JOB_TIMEOUT_MS,
 } from "../spawn-edge-bounds";
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../systemd-unit-directives";
+import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
 
 // Linux service controller - systemd-user. The unit's ExecStart points
 // at the per-user CLI binary with `host start` (the slot is baked into
@@ -94,7 +96,7 @@ export function createLinuxController(
         options.onHostAddressed ?? null,
       ),
     start: (label) => startService(label, run),
-    restart: (label) => restartService(label, run),
+    restart: (label) => restartService(label, run, true),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
     // No longer `stopService` (Q13). A restart's stop must not disarm the
     // service manager, and `systemctl stop` does exactly that - see
@@ -116,7 +118,7 @@ export function createLinuxController(
     // restart job never ends there.
     relaunchAfterRestart: (label, stop) =>
       stop.forcedRecycle
-        ? restartService(label, run)
+        ? restartService(label, run, false)
         : startService(label, run),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with systemd's user unit here.
@@ -485,6 +487,13 @@ async function stopForRestartService(
   // escalation reaches the host process directly, and a restart that has no
   // user manager to relaunch it would only leave that host down.
   await assertSystemdUserReachable(label, run, "restart");
+  if (
+    !force &&
+    (await tryCooperativeServiceStop(label.environment, "restart", null))
+  ) {
+    await waitForCooperativeUnitExit(label, run);
+    return { forcedRecycle: false };
+  }
   const graces = restartStopGraces();
   // BEFORE the signal. Captured afterwards, this would read whatever the
   // armed manager has started since, and confirm the death of a process that
@@ -654,13 +663,24 @@ async function stopService(
   // read of the record, immediately before the unit is told to stop.
   onHostAddressed: (() => void) | null,
 ): Promise<void> {
-  const before = await readHostPidMetadataEvidence(label.environment);
-  // At most once for the whole route: once this read has reported, the
-  // forced fallback below gets no callback, whatever its own read finds.
   let reportToFallback = onHostAddressed;
-  if (before.kind === "read" && !publishedHostProcessGone(before.metadata)) {
-    onHostAddressed?.();
+  const reportAddressed = (): void => {
+    reportToFallback?.();
     reportToFallback = null;
+  };
+  if (
+    !force &&
+    (await tryCooperativeServiceStop(
+      label.environment,
+      operation,
+      reportAddressed,
+    ))
+  ) {
+    return;
+  }
+  const before = await readHostPidMetadataEvidence(label.environment);
+  if (before.kind === "read" && !publishedHostProcessGone(before.metadata)) {
+    reportAddressed();
   }
   await run("systemctl", ["--user", "stop", unitName(label)], {
     env: undefined,
@@ -998,6 +1018,29 @@ export async function linuxServiceMayRespawn(
   return !(state === "inactive" || state === "failed" || state === "unknown");
 }
 
+async function waitForCooperativeUnitExit(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<void> {
+  // systemctl start can return while the old supervisor is still exiting if
+  // there was no stop job. Wait for the unit instead of recycling it.
+  const deadline = performance.now() + SYSTEMCTL_JOB_TIMEOUT_MS;
+  for (;;) {
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs <= 0) {
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "The host's background service did not finish stopping before the restart.",
+        details: { unit: unitName(label) },
+        exitCode: 1,
+      });
+    }
+    if (!(await linuxServiceMayRespawn(label, run, remainingMs))) return;
+    await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
+  }
+}
+
 /** The sd_booted marker is absent when this Linux system did not boot with systemd. */
 export async function linuxSystemdManagerAbsent(): Promise<boolean> {
   try {
@@ -1095,10 +1138,19 @@ async function startService(
 async function restartService(
   label: ServiceLabel,
   run: ProcessRunner,
+  cooperative: boolean,
 ): Promise<void> {
   // Ahead of the spawn edge: a restart job that cannot reach the manager must
   // not be admitted as a spawn, nor surface the raw bus error.
   await assertSystemdUserReachable(label, run, "restart");
+  if (
+    cooperative &&
+    (await tryCooperativeServiceStop(label.environment, "restart", null))
+  ) {
+    await waitForCooperativeUnitExit(label, run);
+    await startService(label, run);
+    return;
+  }
   // A spawn edge. The restart job's stop half runs AFTER it, so it is inside
   // `SYSTEMCTL_JOB_TIMEOUT_MS` - which is why that, and not the start alone,
   // is this path's spawn-edge bound.

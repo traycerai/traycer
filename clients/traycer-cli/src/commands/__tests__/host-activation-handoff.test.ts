@@ -1,8 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import { formatDarwinProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { noteHostUpdateIdleCapability } from "@traycer/protocol/framework/host-update-idle-capability";
 import type { ResponseOfMethod } from "../../../../shared/host-transport/host-messenger";
 import type { HostAuth } from "../../internal/host-auth";
@@ -15,9 +17,15 @@ const fixture = vi.hoisted(() => ({
   home: "",
   status: null as HostStatusResponse | null,
   pidMetadata: null as HostPidMetadata | null,
+  skipStoreFormatFloors: false,
   resolveHostAuth: vi.fn(),
   hostRpc: vi.fn(),
   activityBusy: vi.fn(),
+  serviceController: {
+    stopForRestart: vi.fn(async () => ({ forcedRecycle: false })),
+    hostStartAdoptionLabel: async (label: { readonly id: string }) => label.id,
+    relaunchAfterRestart: vi.fn(async () => undefined),
+  },
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -40,6 +48,7 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     }),
     callHostRpcAtResolvedEndpoint: (...args: unknown[]) =>
       fixture.hostRpc(...args),
+    callHostRpcAtEndpoint: (...args: unknown[]) => fixture.hostRpc(...args),
   };
 });
 
@@ -87,15 +96,74 @@ vi.mock("../../host/update-service-unstartable", async (importOriginal) => {
   };
 });
 
-import { hostHomeDir, hostInstallDir } from "../../store/paths";
-import { writeHostInstallRecord } from "../../manifest/host-install";
+vi.mock("../../host/store-format-floor", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/store-format-floor")>();
+  return {
+    ...actual,
+    assertHostStoreFormatFloor: async (
+      args: Parameters<typeof actual.assertHostStoreFormatFloor>[0],
+    ) => {
+      if (fixture.skipStoreFormatFloors) return;
+      return actual.assertHostStoreFormatFloor(args);
+    },
+    assertStoreFormatFloorAfterStop: async (
+      args: Parameters<typeof actual.assertStoreFormatFloorAfterStop>[0],
+    ) => {
+      if (fixture.skipStoreFormatFloors) return;
+      return actual.assertStoreFormatFloorAfterStop(args);
+    },
+  };
+});
+
+vi.mock("../../service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../service")>();
+  return {
+    ...actual,
+    createServiceController: () => fixture.serviceController,
+  };
+});
+
+import {
+  hostHomeDir,
+  hostInstallDir,
+  hostPidMetadataPath,
+  hostStagedDir,
+} from "../../store/paths";
+import {
+  readHostInstallRecord,
+  writeHostInstallRecord,
+} from "../../manifest/host-install";
+import {
+  HOST_STAGED_RECORD_SCHEMA_VERSION,
+  writeHostStagedRecordAt,
+} from "../../manifest/host-staged";
+import {
+  currentInstallArch,
+  currentInstallPlatform,
+} from "../../installer/install";
+import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { verifyServiceMutationAuthority } from "../../service/mutation-authority";
+import { __setAsyncProcessStartIdentityReaderForTest } from "../../store/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
-import { readUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
+import {
+  readHostUpdateLastAttempt,
+  readUpdateAttemptRecord,
+  writeHostUpdateLastAttempt,
+} from "@traycer-clients/shared/host-update";
 import type { CommandContext } from "../../runner/runner";
+import type { HostStagedRecord } from "../../manifest/host-staged";
 import { buildHostActivationHandoffCommand } from "../host-activation-handoff";
+import { buildHostApplyCommand } from "../host-apply";
+import { buildHostUpdateCommand } from "../host-update";
+import type { HostUpdateArgs } from "../host-update";
+import { submitDesktopActivationHandoff } from "../../host/desktop-activation-handoff";
 
 const ENVIRONMENT = "production";
 const INSTALLED_VERSION = "1.7.0";
+const TARGET_VERSION = "1.8.0";
+const TARGET_RUNTIME_VERSION = "runtime-installed-2";
+const STAGE_FINGERPRINT = "activation-stage-1.8.0";
 const INSTALLED_RUNTIME_VERSION = "runtime-installed-1";
 const RUNNING_RUNTIME_VERSION = "runtime-running-1";
 const FAKE_AUTH: HostAuth = {
@@ -144,6 +212,24 @@ function installRecord(): HostInstallRecord {
   };
 }
 
+function stagedRecord(install: HostInstallRecord): HostStagedRecord {
+  return {
+    schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+    stageId: STAGE_FINGERPRINT,
+    version: TARGET_VERSION,
+    runtimeVersion: TARGET_RUNTIME_VERSION,
+    archiveSha256: "c".repeat(64),
+    sizeBytes: 1,
+    source: { kind: "registry", value: TARGET_VERSION },
+    signatureKeyId: "test-key",
+    signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+    executablePath: "traycer-host",
+    platform: install.platform,
+    arch: install.arch,
+    executableSha256: null,
+  };
+}
+
 function commandContext(): CommandContext {
   return {
     runtime: {
@@ -178,6 +264,7 @@ beforeEach(async () => {
   });
   fixture.home = await mkdtemp(join(tmpdir(), "traycer-activation-handoff-"));
   fixture.status = statusResponse();
+  fixture.skipStoreFormatFloors = false;
   fixture.pidMetadata = {
     pid: process.pid,
     hostId: "host-local",
@@ -196,6 +283,12 @@ beforeEach(async () => {
     return Promise.resolve(status);
   });
   fixture.activityBusy.mockReset().mockResolvedValue(true);
+  fixture.serviceController.stopForRestart
+    .mockReset()
+    .mockResolvedValue({ forcedRecycle: false });
+  fixture.serviceController.relaunchAfterRestart
+    .mockReset()
+    .mockResolvedValue(undefined);
   await writeHostInstallRecord(ENVIRONMENT, installRecord());
 });
 
@@ -204,9 +297,14 @@ afterEach(async () => {
   fixture.home = "";
   fixture.status = null;
   fixture.pidMetadata = null;
+  fixture.skipStoreFormatFloors = false;
   fixture.resolveHostAuth.mockReset();
   fixture.hostRpc.mockReset();
   fixture.activityBusy.mockReset();
+  fixture.serviceController.stopForRestart.mockReset();
+  fixture.serviceController.relaunchAfterRestart.mockReset();
+  __setAsyncProcessStartIdentityReaderForTest(null);
+  vi.unstubAllEnvs();
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
@@ -232,6 +330,74 @@ describe("host activation-handoff command", () => {
     expect(fixture.activityBusy).not.toHaveBeenCalled();
   });
 
+  it("returns the private removed-by-user result when the Desktop sentinel already exists", async () => {
+    const removalStatePath = join(fixture.home, "desktop-removal-state.json");
+    vi.stubEnv("TRAYCER_DESKTOP_HOST_REMOVAL_STATE_PATH", removalStatePath);
+    await writeFile(
+      removalStatePath,
+      JSON.stringify({ v: 1, value: true, removedByUser: true }),
+    );
+
+    await expect(
+      buildHostActivationHandoffCommand(
+        INSTALLED_VERSION,
+        encodeInstallGeneration(installRecord()),
+      )(commandContext()),
+    ).resolves.toMatchObject({ data: { outcome: "removed-by-user" } });
+
+    expect(fixture.resolveHostAuth).not.toHaveBeenCalled();
+    expect(fixture.hostRpc).not.toHaveBeenCalled();
+    expect(fixture.activityBusy).not.toHaveBeenCalled();
+    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toEqual({
+      kind: "absent",
+    });
+  });
+
+  it("returns removed-by-user when the sentinel appears during the busy probe", async () => {
+    const removalStatePath = join(fixture.home, "desktop-removal-state.json");
+    vi.stubEnv("TRAYCER_DESKTOP_HOST_REMOVAL_STATE_PATH", removalStatePath);
+    const status = fixture.status;
+    const pidMetadata = fixture.pidMetadata;
+    if (status === null) throw new Error("host status fixture is missing");
+    if (pidMetadata === null)
+      throw new Error("pid metadata fixture is missing");
+    noteHostUpdateIdleCapability("host.status", status, true);
+    await writeFile(
+      hostPidMetadataPath(ENVIRONMENT),
+      JSON.stringify(pidMetadata),
+    );
+    const probe = Promise.withResolvers<boolean>();
+    const probeStarted = Promise.withResolvers<void>();
+    fixture.activityBusy.mockImplementation(() => {
+      probeStarted.resolve();
+      return probe.promise;
+    });
+
+    const handoff = submitDesktopActivationHandoff(
+      commandContext(),
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installRecord()),
+    );
+    await probeStarted.promise;
+    await writeFile(
+      removalStatePath,
+      JSON.stringify({ v: 1, value: true, removedByUser: true }),
+    );
+    probe.resolve(true);
+
+    await expect(handoff).resolves.toEqual({ outcome: "removed-by-user" });
+    expect(fixture.activityBusy).toHaveBeenCalledTimes(1);
+    const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
+    expect(
+      attempt.kind === "absent" ||
+        (attempt.kind === "valid" && attempt.value.phase === "superseded"),
+    ).toBe(true);
+    expect(fixture.serviceController.stopForRestart).not.toHaveBeenCalled();
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).not.toHaveBeenCalled();
+  });
+
   it("arms a real activation park when the capability is present and final activity is busy", async () => {
     const installed = installRecord();
     const installGeneration = encodeInstallGeneration(installed);
@@ -239,12 +405,31 @@ describe("host activation-handoff command", () => {
     if (status === null) throw new Error("host status fixture is missing");
     noteHostUpdateIdleCapability("host.status", status, true);
 
-    await expect(
-      buildHostActivationHandoffCommand(
-        INSTALLED_VERSION,
-        installGeneration,
-      )(commandContext()),
-    ).resolves.toMatchObject({ data: { outcome: "armed" } });
+    const result = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      installGeneration,
+    )(commandContext());
+
+    const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
+    if (attempt.kind !== "valid") {
+      throw new Error("the activation handoff did not publish its park");
+    }
+    const target = {
+      kind: "host",
+      attemptId: attempt.value.attemptId,
+      generation: attempt.value.generation,
+      sequence: attempt.value.sequence,
+      installGeneration,
+    } as const;
+    expect(result.data).toEqual({ outcome: "armed", target });
+    expect(
+      await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      command: "host update",
+      outcome: "parked",
+      targetVersion: INSTALLED_VERSION,
+      attemptId: target.attemptId,
+    });
 
     expect(fixture.resolveHostAuth).toHaveBeenCalledWith("optional");
     expect(fixture.hostRpc).toHaveBeenCalledTimes(1);
@@ -254,11 +439,12 @@ describe("host activation-handoff command", () => {
     expect(fixture.activityBusy).toHaveBeenCalledWith(
       "ws://127.0.0.1:5150/rpc",
     );
-    expect(
-      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
-    ).toMatchObject({
+    expect(attempt).toMatchObject({
       kind: "valid",
       value: {
+        attemptId: target.attemptId,
+        generation: target.generation,
+        sequence: target.sequence,
         trigger: "manual",
         targetVersion: INSTALLED_VERSION,
         phase: "waiting-to-activate",
@@ -274,4 +460,490 @@ describe("host activation-handoff command", () => {
       },
     });
   });
+
+  it("serializes two exact-bound activate commands for the same park through the real attempt executor", async () => {
+    const executable = "installed host bytes";
+    const installed = {
+      ...installRecord(),
+      executableSha256: createHash("sha256").update(executable).digest("hex"),
+    };
+    await writeFile(installed.executablePath, executable, { mode: 0o755 });
+    await writeHostInstallRecord(ENVIRONMENT, installed);
+    const installGeneration = encodeInstallGeneration(installed);
+    const status = fixture.status;
+    if (status === null) throw new Error("host status fixture is missing");
+    noteHostUpdateIdleCapability("host.status", status, true);
+    const handoff = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      installGeneration,
+    )(commandContext());
+    const parked = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
+    if (parked.kind !== "valid") {
+      throw new Error("the handoff did not publish its activation park");
+    }
+    const target = {
+      attemptId: parked.value.attemptId,
+      generation: parked.value.generation,
+      sequence: parked.value.sequence,
+    };
+    expect(handoff.data).toMatchObject({ outcome: "armed" });
+    fixture.activityBusy.mockResolvedValue(false);
+
+    const stopEntered = Promise.withResolvers<void>();
+    const releaseStop = Promise.withResolvers<void>();
+    fixture.serviceController.stopForRestart.mockImplementation(async () => {
+      stopEntered.resolve();
+      await releaseStop.promise;
+      return { forcedRecycle: false };
+    });
+    fixture.serviceController.relaunchAfterRestart.mockImplementation(
+      async () => {
+        const currentPid = fixture.pidMetadata;
+        const currentStatus = fixture.status;
+        if (currentPid === null || currentStatus === null) {
+          throw new Error("host activation fixture is missing");
+        }
+        const stamp = formatDarwinProcessStartIdentity(
+          "Sun Jan  1 00:00:00 2023",
+        );
+        if (stamp === null) throw new Error("invalid process stamp fixture");
+        __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+          pid === currentPid.pid ? stamp : null,
+        );
+        fixture.pidMetadata = {
+          ...currentPid,
+          version: INSTALLED_RUNTIME_VERSION,
+          processStartIdentity: stamp,
+          processStartIdentityRead: "present",
+        };
+        fixture.status = {
+          ...currentStatus,
+          hostVersion: INSTALLED_RUNTIME_VERSION,
+        };
+      },
+    );
+    const args: HostUpdateArgs = {
+      force: false,
+      allowDowngrade: false,
+      acceptStoreFormatLoss: false,
+      versionRequest: INSTALLED_VERSION,
+      ackNonce: null,
+      requireCooperativeStop: true,
+      intent: "activate",
+      expectAttempt: target.attemptId,
+      expectGeneration: String(target.generation),
+      expectSequence: String(target.sequence),
+    };
+    const first = buildHostUpdateCommand(args)(commandContext());
+    const firstSettled = first.then(
+      (result) => ({ kind: "resolved" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    const firstAdmission = await Promise.race([
+      stopEntered.promise.then(() => ({ kind: "stop-entered" as const })),
+      firstSettled.then((outcome) => ({ kind: "settled" as const, outcome })),
+    ]);
+    if (firstAdmission.kind === "settled") {
+      if (firstAdmission.outcome.kind === "rejected") {
+        throw firstAdmission.outcome.error;
+      }
+      throw new Error("the first activation settled before reaching stop");
+    }
+
+    const secondWaiting = Promise.withResolvers<void>();
+    const secondBaseContext = commandContext();
+    const secondContext: CommandContext = {
+      ...secondBaseContext,
+      output: {
+        ...secondBaseContext.output,
+        humanRequired: () => secondWaiting.resolve(),
+      },
+    };
+    const second = buildHostUpdateCommand(args)(secondContext);
+    const secondSettled = second.then(
+      (result) => ({ kind: "resolved" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    const secondAdmission = await Promise.race([
+      secondWaiting.promise.then(() => ({ kind: "waiting" as const })),
+      secondSettled.then((outcome) => ({ kind: "settled" as const, outcome })),
+    ]);
+    if (secondAdmission.kind === "settled") {
+      if (secondAdmission.outcome.kind === "rejected") {
+        throw secondAdmission.outcome.error;
+      }
+      throw new Error("the second activation settled before waiting on lock");
+    }
+    releaseStop.resolve();
+
+    const [firstOutcome, secondOutcome] = await Promise.all([
+      firstSettled,
+      secondSettled,
+    ]);
+    if (firstOutcome.kind === "rejected") throw firstOutcome.error;
+    if (secondOutcome.kind === "rejected") throw secondOutcome.error;
+    const firstResult = firstOutcome.result;
+    const secondResult = secondOutcome.result;
+    expect(firstResult.exitCode).toBe(0);
+    expect(secondResult.exitCode).toBe(0);
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledTimes(1);
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: {
+        attemptId: target.attemptId,
+        phase: "complete",
+        execution: "terminal",
+        continuation: null,
+      },
+    });
+    expect(
+      await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      command: "host update",
+      outcome: "complete",
+      targetVersion: INSTALLED_VERSION,
+      attemptId: target.attemptId,
+    });
+  });
+
+  it("parks the committed Mac launch generation when work arrives before the cooperative stop", async () => {
+    const previous = {
+      ...installRecord(),
+      platform: currentInstallPlatform(),
+      arch: currentInstallArch(),
+    };
+    const staged = stagedRecord(previous);
+    await mkdir(hostInstallDir(ENVIRONMENT), { recursive: true });
+    await writeFile(previous.executablePath, "old host", { mode: 0o755 });
+    await writeHostInstallRecord(ENVIRONMENT, previous);
+    await mkdir(hostStagedDir(ENVIRONMENT), { recursive: true });
+    await writeFile(
+      join(hostStagedDir(ENVIRONMENT), staged.executablePath),
+      "new host",
+      { mode: 0o755 },
+    );
+    await writeHostStagedRecordAt(hostStagedDir(ENVIRONMENT), staged);
+    const running = fixture.pidMetadata;
+    if (running === null) throw new Error("pid metadata fixture is missing");
+    await writeFile(hostPidMetadataPath(ENVIRONMENT), JSON.stringify(running));
+
+    const status = fixture.status;
+    if (status === null) throw new Error("host status fixture is missing");
+    noteHostUpdateIdleCapability("host.status", status, true);
+    fixture.activityBusy.mockResolvedValue(false);
+    fixture.serviceController.stopForRestart.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "work arrived after the idle probe",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    const result = await (async () => {
+      fixture.skipStoreFormatFloors = true;
+      try {
+        return await buildHostApplyCommand({
+          force: false,
+          noService: true,
+          expectedStageFingerprint: STAGE_FINGERPRINT,
+          desktopStagedTarget: TARGET_VERSION,
+          acceptStoreFormatLoss: false,
+          respectHold: true,
+          attemptAdoption: null,
+          lifecycleOrigin: "desktop",
+        })(commandContext());
+      } finally {
+        fixture.skipStoreFormatFloors = false;
+      }
+    })();
+
+    const installed = await readHostInstallRecord(ENVIRONMENT);
+    if (installed === null) throw new Error("the committed install is missing");
+    const installGeneration = encodeInstallGeneration(installed);
+    expect(result.data).toMatchObject({
+      outcome: "applied",
+      record: {
+        version: TARGET_VERSION,
+        runtimeVersion: TARGET_RUNTIME_VERSION,
+        installId: installed.installId,
+      },
+      installGeneration,
+      desktopActivationHandoff: "armed",
+    });
+    expect(await readFile(installed.executablePath, "utf8")).toBe("new host");
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: {
+        targetVersion: TARGET_VERSION,
+        phase: "waiting-to-activate",
+        execution: "parked",
+        continuation: "activate",
+        claim: {
+          installedVersion: TARGET_VERSION,
+          installGeneration,
+        },
+      },
+    });
+    expect(fixture.hostRpc).toHaveBeenCalledTimes(1);
+    expect(fixture.activityBusy).toHaveBeenCalledWith(
+      "ws://127.0.0.1:5150/rpc",
+    );
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledTimes(1);
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges the exact existing park without replacing the applied mirror", async () => {
+    const installed = installRecord();
+    const installGeneration = encodeInstallGeneration(installed);
+    const status = fixture.status;
+    if (status === null) throw new Error("host status fixture is missing");
+    noteHostUpdateIdleCapability("host.status", status, true);
+
+    const firstResult = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      installGeneration,
+    )(commandContext());
+    const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
+    if (attempt.kind !== "valid") {
+      throw new Error("the initial handoff did not publish its park");
+    }
+    const target = {
+      kind: "host",
+      attemptId: attempt.value.attemptId,
+      generation: attempt.value.generation,
+      sequence: attempt.value.sequence,
+      installGeneration,
+    } as const;
+    expect(firstResult.data).toMatchObject({ outcome: "armed" });
+
+    await writeHostUpdateLastAttempt(
+      hostHomeDir(ENVIRONMENT),
+      {
+        command: "host apply",
+        initiator: "desktop",
+        outcome: "applied",
+        targetVersion: INSTALLED_VERSION,
+        attemptId: null,
+        code: null,
+        message: null,
+      },
+      { info: () => undefined },
+    );
+    const mirrorPath = join(
+      hostHomeDir(ENVIRONMENT),
+      "update-last-attempt.json",
+    );
+    const appliedMirror = await readFile(mirrorPath, "utf8");
+
+    const repeatedResult = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      installGeneration,
+    )(commandContext());
+
+    expect(await readFile(mirrorPath, "utf8")).toBe(appliedMirror);
+    expect(repeatedResult.data).toEqual({ outcome: "armed", target });
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: {
+        attemptId: target.attemptId,
+        generation: target.generation,
+        sequence: target.sequence,
+        targetVersion: INSTALLED_VERSION,
+        phase: "waiting-to-activate",
+      },
+    });
+    expect(fixture.activityBusy).toHaveBeenCalledTimes(1);
+  });
+
+  it("supersedes after the locked host identity changes and preserves the committed bytes-only apply result", async () => {
+    const installed = installRecord();
+    const installGeneration = encodeInstallGeneration(installed);
+    const status = fixture.status;
+    if (status === null) throw new Error("host status fixture is missing");
+    noteHostUpdateIdleCapability("host.status", status, true);
+    const initialPidMetadata = fixture.pidMetadata;
+    if (initialPidMetadata === null)
+      throw new Error("pid metadata fixture is missing");
+    await writeFile(
+      hostPidMetadataPath(ENVIRONMENT),
+      JSON.stringify(initialPidMetadata),
+    );
+    fixture.activityBusy.mockImplementation(async () => {
+      const current = fixture.pidMetadata;
+      if (current === null) throw new Error("pid metadata fixture is missing");
+      const replaced = { ...current, hostId: "host-replaced" };
+      fixture.pidMetadata = replaced;
+      await writeFile(
+        hostPidMetadataPath(ENVIRONMENT),
+        JSON.stringify(replaced),
+      );
+      return false;
+    });
+    await writeHostUpdateLastAttempt(
+      hostHomeDir(ENVIRONMENT),
+      {
+        command: "host apply",
+        initiator: "desktop",
+        outcome: "applied",
+        targetVersion: INSTALLED_VERSION,
+        attemptId: null,
+        code: null,
+        message: null,
+      },
+      { info: () => undefined },
+    );
+
+    fixture.serviceController.stopForRestart.mockRejectedValueOnce(
+      new Error("fixture observed the forbidden stop"),
+    );
+    const result = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      installGeneration,
+    )(commandContext()).then(
+      (resolved) => ({ kind: "resolved" as const, resolved }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+
+    expect(fixture.activityBusy).toHaveBeenCalledTimes(1);
+    expect(fixture.serviceController.stopForRestart).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      kind: "resolved",
+      resolved: {
+        data: { outcome: "nothing-to-do" },
+      },
+    });
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).not.toHaveBeenCalled();
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({ kind: "valid", value: { phase: "superseded" } });
+    expect(
+      await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      command: "host apply",
+      initiator: "desktop",
+      outcome: "applied",
+      targetVersion: INSTALLED_VERSION,
+    });
+  });
+
+  it.each([
+    "a different pid",
+    "the same pid with a different start stamp",
+  ] as const)(
+    "refuses the cooperative stop after %s arrives during the stop authority scope",
+    async (replacementKind) => {
+      const status = fixture.status;
+      const original = fixture.pidMetadata;
+      if (status === null) throw new Error("host status fixture is missing");
+      if (original === null) throw new Error("pid metadata fixture is missing");
+      noteHostUpdateIdleCapability("host.status", status, true);
+      const startIdentity = formatDarwinProcessStartIdentity(
+        "Sun Jan  1 00:00:00 2023",
+      );
+      if (startIdentity === null)
+        throw new Error("the initial process stamp fixture is invalid");
+      const authenticated = {
+        ...original,
+        processStartIdentity: startIdentity,
+        processStartIdentityRead: "present" as const,
+      };
+      fixture.pidMetadata = authenticated;
+      await writeFile(
+        hostPidMetadataPath(ENVIRONMENT),
+        JSON.stringify(authenticated),
+      );
+
+      await writeHostUpdateLastAttempt(
+        hostHomeDir(ENVIRONMENT),
+        {
+          command: "host apply",
+          initiator: "desktop",
+          outcome: "applied",
+          targetVersion: INSTALLED_VERSION,
+          attemptId: null,
+          code: null,
+          message: null,
+        },
+        { info: () => undefined },
+      );
+      const mirrorPath = join(
+        hostHomeDir(ENVIRONMENT),
+        "update-last-attempt.json",
+      );
+      const appliedMirror = await readFile(mirrorPath, "utf8");
+
+      const stopReached = Promise.withResolvers<void>();
+      const releaseStop = Promise.withResolvers<void>();
+      let acceptedStop = false;
+      fixture.serviceController.stopForRestart.mockImplementation(async () => {
+        stopReached.resolve();
+        await releaseStop.promise;
+        await verifyServiceMutationAuthority();
+        acceptedStop = true;
+        return { forcedRecycle: false };
+      });
+      fixture.activityBusy.mockResolvedValue(false);
+
+      const handoff = buildHostActivationHandoffCommand(
+        INSTALLED_VERSION,
+        encodeInstallGeneration(installRecord()),
+      )(commandContext()).then(
+        (resolved) => ({ kind: "resolved" as const, resolved }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      );
+      await stopReached.promise;
+
+      const replacement =
+        replacementKind === "a different pid"
+          ? {
+              ...authenticated,
+              pid: process.ppid,
+              processStartIdentity: null,
+              processStartIdentityRead: "absent" as const,
+            }
+          : {
+              ...authenticated,
+              processStartIdentity:
+                formatDarwinProcessStartIdentity("Sun Jan  1 00:00:01 2023") ??
+                startIdentity,
+            };
+      fixture.pidMetadata = replacement;
+      await writeFile(
+        hostPidMetadataPath(ENVIRONMENT),
+        JSON.stringify(replacement),
+      );
+      releaseStop.resolve();
+
+      const result = await handoff;
+      expect(fixture.serviceController.stopForRestart).toHaveBeenCalledTimes(1);
+      expect(acceptedStop).toBe(false);
+      expect(result).toMatchObject({
+        kind: "resolved",
+        resolved: {
+          data: { outcome: "nothing-to-do" },
+        },
+      });
+      expect(
+        fixture.serviceController.relaunchAfterRestart,
+      ).not.toHaveBeenCalled();
+      expect(
+        await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+      ).toMatchObject({ kind: "valid", value: { phase: "superseded" } });
+      expect(await readFile(mirrorPath, "utf8")).toBe(appliedMirror);
+    },
+  );
 });

@@ -602,6 +602,7 @@ export interface DesktopHostManagementBridge {
   activateIdleHandoff?(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
+    retryWhenIdle: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
     pin: string,

@@ -335,6 +335,34 @@ describe("requestCooperativeShutdown", () => {
     });
   });
 
+  it("refuses an ordinary service stop after a commit denial and releases the grant", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);
+    MOCKS.verifyProcessIdentityAsync.mockResolvedValue("alive-same");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "expired-token" } })
+      .mockResolvedValueOnce({ denied: "expired-or-unknown" })
+      .mockResolvedValueOnce({ denied: "expired-or-unknown" });
+
+    await expect(
+      requestCooperativeShutdownReporting(
+        "production",
+        "restart",
+        "restart",
+        null,
+      ),
+    ).rejects.toMatchObject({
+      message: "The host's shutdown claim expired. Retry the command.",
+    });
+    expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenLastCalledWith(
+      "lifecycle.releaseShutdown",
+      { token: "expired-token" },
+      {
+        hostId: LIVE_METADATA.hostId,
+        websocketUrl: LIVE_METADATA.websocketUrl,
+      },
+    );
+  });
+
   it("reports hung when the committed host outlives the exit grace", async () => {
     vi.useFakeTimers();
     MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);

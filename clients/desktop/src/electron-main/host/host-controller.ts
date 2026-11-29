@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
+import { DESKTOP_HOST_REMOVAL_STATE_PATH_ENV } from "@traycer-clients/shared/host-lifecycle";
 import { DESKTOP_RELEASE_CHANNEL } from "../../config";
 import { log } from "../app/logger";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
@@ -63,7 +64,12 @@ import {
   type HostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
-import { IDLE_ACTIVATION_ARMED } from "./pending-activation-idle-monitor";
+import {
+  IDLE_ACTIVATION_ARMED,
+  type BoundIdlePark,
+  type BoundIdleTarget,
+  type IdleHandoffOutcome,
+} from "./pending-activation-idle-monitor";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
@@ -97,6 +103,7 @@ import {
 import type { SupervisorRunRead } from "./host-lifecycle-policy";
 import {
   clearHostRemovedByUser,
+  hostRemovalStatePath,
   isHostRemovedByUser,
   markHostRemovedByUser,
 } from "./host-removal-state";
@@ -107,6 +114,7 @@ import {
   deriveUpdateReady,
   isStrictlyNewerHostVersion,
   probeHostBusyVerdict,
+  readHostActivationTarget,
   readDesktopHostInstallRecord,
   readDesktopHostStagedRecord,
   readReachableHostIdentity,
@@ -1263,6 +1271,15 @@ function decodeVerificationReport(value: unknown): DesktopVerificationOutcome {
   }
 }
 
+// The CLI already owns diagnostics for the activation it attempted. In
+// particular a pre-stop refusal must leave the committed apply entry intact.
+type PackagedMacApplyOutcome =
+  | MutationOutcome<ApplyStagedOk>
+  | {
+      readonly kind: "handoff-failed";
+      readonly outcome: MutationOutcome<ApplyStagedOk>;
+    };
+
 export class HostController {
   private readonly environment: Environment;
   private readonly layout: HostFsLayout;
@@ -1921,7 +1938,13 @@ export class HostController {
       // `withDesktopLifecycleOrigin`): every lane call reaches the CLI here or
       // through `runBundled` below.
       args: withDesktopLifecycleOrigin(args),
-      env: null,
+      env:
+        args[1] === "activation-handoff" ||
+        (args[1] === "apply" &&
+          args.includes("--no-service") &&
+          args.includes("--desktop-staged-target"))
+          ? { [DESKTOP_HOST_REMOVAL_STATE_PATH_ENV]: hostRemovalStatePath() }
+          : null,
       idleTimeoutMs: CLI_STREAM_IDLE_TIMEOUT_MS,
       // Every mutation-lane call goes through here - none of them are
       // cancellable (only the download lane's `runDownloadLane`, below, has
@@ -2162,12 +2185,32 @@ export class HostController {
     prePid: number | null,
     expectedInstallGeneration: string | null,
     expectedRuntimeVersion: string | null,
+    allowParkedStampRefusal: boolean,
   ): Promise<void> {
     const readiness = await this.confirmActivationReadiness(
       prePid,
       expectedRuntimeVersion,
     );
-    await this.stampIfNullRuntime(expectedInstallGeneration, readiness);
+    try {
+      await this.stampIfNullRuntime(expectedInstallGeneration, readiness);
+    } catch (err) {
+      if (
+        !allowParkedStampRefusal ||
+        !(err instanceof TraycerCliError) ||
+        err.code !== HOST_UPDATE_ATTEMPT_ACTIVE_CODE ||
+        !isPlainObject(err.details) ||
+        (err.details.phase !== "waiting-for-work" &&
+          err.details.phase !== "waiting-to-activate")
+      )
+        throw err;
+      const installed = await readDesktopHostInstallRecord(this.layout);
+      if (
+        installed === null ||
+        attestedInstallGenerationFromDisk(installed) !==
+          expectedInstallGeneration
+      )
+        throw err;
+    }
     if (!(await this.publishReachableHostSnapshot())) {
       throw new HostReadinessError(
         "Traycer Host became unavailable while activation was being published - run `traycer host doctor` to recover.",
@@ -2303,6 +2346,7 @@ export class HostController {
         args.prePid,
         result.runtimeWasNull ? result.installGeneration : null,
         result.runtimeVersion ?? args.expectedRuntimeVersion,
+        args.allowParkedRegistration === true,
       );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
@@ -3203,7 +3247,7 @@ export class HostController {
       return this.classifyMutationSubprocessError(err, postCommitContinuation);
     }
     try {
-      await this.completeServiceStart(null, null, record.runtimeVersion);
+      await this.completeServiceStart(null, null, record.runtimeVersion, false);
     } catch (err) {
       return this.failedAfterServiceCycle(err);
     }
@@ -4999,7 +5043,7 @@ export class HostController {
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
   ): Promise<MutationOutcome<ApplyStagedOk>> {
-    let outcome: MutationOutcome<ApplyStagedOk>;
+    let outcome: PackagedMacApplyOutcome;
     try {
       outcome = (await this.isPackagedMacOwned())
         ? await this.applyStagedPackagedMac(stage, respectHold)
@@ -5013,6 +5057,7 @@ export class HostController {
       );
       throw err;
     }
+    if (outcome.kind === "handoff-failed") return outcome.outcome;
     await this.concludeLastAttempt(
       stage.version,
       outcome,
@@ -5025,10 +5070,9 @@ export class HostController {
 
   /**
    * The CLI's `host apply` recorded the bytes going in. What came of them is
-   * known only here: the packaged-macOS restart is Desktop's own, and readiness
-   * is waited for by nothing else. A host seen running settles it. Anything else
-   * is news only to a record still waiting on it: what the command already
-   * settled, a refusal or a no-op, stays.
+   * updated here when Desktop observes readiness or handles the fallback
+   * restart. Anything short of readiness is news only to a record still
+   * waiting on it: what the command already settled stays.
    */
   private async concludeLastAttempt(
     targetVersion: string,
@@ -5177,6 +5221,7 @@ export class HostController {
           result.stoppedBeforeSwap ? prePid : null,
           result.runtimeVersion === null ? result.installGeneration : null,
           result.runtimeVersion,
+          false,
         );
       } catch (err) {
         return this.installedNotConverged(describeError(err));
@@ -5199,7 +5244,7 @@ export class HostController {
   private async applyStagedPackagedMac(
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>> {
+  ): Promise<PackagedMacApplyOutcome> {
     const expectedStageFingerprint = stage.fingerprint;
     let raw: unknown;
     try {
@@ -5215,8 +5260,8 @@ export class HostController {
         respectHold ? ["--desktop-staged-target", stage.version] : null,
       );
     } catch (err) {
-      // `--no-service` never busy-checks CLI-side, so any error here is a
-      // genuine apply failure, not a pre-commit busy signal.
+      // The CLI reports the post-swap handoff in the committed apply result.
+      // A thrown error here has no such result.
       await this.recordSilentCliFailure("host apply", stage.version, err);
       return this.classifyApplyLikeError(err, "retry-with-force");
     }
@@ -5231,21 +5276,58 @@ export class HostController {
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
     if (isPlainObject(raw)) {
-      if (raw.desktopActivationHandoff === "armed")
+      if (raw.desktopActivationHandoff === "removed-by-user") {
+        return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+      }
+      if (raw.desktopActivationHandoff === "armed") {
+        const target = readHostActivationTarget(raw.desktopActivationTarget);
+        if (
+          target !== null &&
+          target.installGeneration === result.installGeneration
+        ) {
+          this.idleActivationHandoffListener?.(target);
+        }
         return IDLE_ACTIVATION_ARMED;
-      if (raw.desktopActivationHandoff === "activated") {
+      }
+      if (
+        raw.desktopActivationHandoff === "activated" ||
+        raw.desktopActivationHandoff === "not-activated"
+      ) {
+        const activated = raw.desktopActivationHandoff === "activated";
+        if (activated && !(await this.publishReachableHostSnapshot())) {
+          return {
+            kind: "handoff-failed",
+            outcome: await this.installedNotConverged(
+              "Traycer Host became unavailable while activation was being published - run `traycer host doctor` to recover.",
+            ),
+          };
+        }
         return {
           kind: "ok",
           value: {
             appliedVersion: result.version ?? "",
             applied: true,
-            runningActivated: true,
+            runningActivated: activated,
           },
+        };
+      }
+      if (
+        raw.desktopActivationHandoff === "failed" &&
+        typeof raw.desktopActivationHandoffError === "string"
+      ) {
+        return {
+          kind: "handoff-failed",
+          outcome: await this.installedNotConverged(
+            raw.desktopActivationHandoffError,
+          ),
         };
       }
     }
     // Bytes are committed unconditionally at this point - any busy/failure
     // from here on is POST-COMMIT (continuation: "activate").
+    if (respectHold && (await isHostRemovedByUser())) {
+      return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+    }
     const activation = await this.runLockedMacActivationCycle(
       false,
       "activate",
@@ -5253,30 +5335,6 @@ export class HostController {
       false,
       null,
     );
-    if (
-      respectHold &&
-      activation.kind === "busy" &&
-      isPlainObject(raw) &&
-      raw.desktopActivationHandoff === "nothing-to-do" &&
-      result.version !== null &&
-      result.installGeneration !== null
-    ) {
-      const handoff = await this.submitIdleActivation(
-        result.version,
-        result.installGeneration,
-      );
-      if (handoff !== null) {
-        if (handoff.kind !== "ok") return handoff;
-        return {
-          kind: "ok",
-          value: {
-            appliedVersion: result.version,
-            applied: true,
-            runningActivated: handoff.value.activated,
-          },
-        };
-      }
-    }
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ApplyStagedOk>;
     }
@@ -5332,16 +5390,88 @@ export class HostController {
 
   // ---- activateInstalled -------------------------------------------------
 
-  armIdleActivation(): Promise<MutationOutcome<ActivateInstalledOk> | null> {
-    const unsupported: MutationOutcome<ActivateInstalledOk> = {
+  private pendingIdleActivation: Promise<IdleHandoffOutcome | null> | null =
+    null;
+
+  private idleActivationHandoffListener:
+    | ((target: BoundIdleTarget) => void)
+    | null = null;
+
+  onIdleActivationHandoff(
+    listener: (target: BoundIdleTarget) => void,
+  ): () => void {
+    this.idleActivationHandoffListener = listener;
+    return () => {
+      if (this.idleActivationHandoffListener === listener)
+        this.idleActivationHandoffListener = null;
+    };
+  }
+
+  armIdleActivation(): Promise<IdleHandoffOutcome | null> {
+    if (this.pendingIdleActivation === null) {
+      this.pendingIdleActivation = this.requestIdleActivation().finally(() => {
+        this.pendingIdleActivation = null;
+      });
+    }
+    return this.pendingIdleActivation;
+  }
+
+  async readIdleActivationPark(
+    target: BoundIdleTarget,
+  ): Promise<BoundIdlePark> {
+    if (await isHostRemovedByUser()) return { kind: "gone" };
+    const read = await readUpdateAttemptRecord(this.layout.rootDir);
+    if (read.kind === "absent") return { kind: "gone" };
+    if (read.kind !== "valid") return { kind: "wait" };
+    const { value } = read;
+    if (
+      value.attemptId !== target.attemptId ||
+      value.execution === "terminal" ||
+      value.claim?.installGeneration !== target.installGeneration
+    )
+      return { kind: "gone" };
+    if (
+      value.phase !== "waiting-to-activate" ||
+      value.execution !== "parked" ||
+      value.continuation !== "activate"
+    )
+      return { kind: "wait" };
+    const installed = await readDesktopHostInstallRecord(this.layout);
+    if (installed === null) return { kind: "wait" };
+    if (
+      attestedInstallGenerationFromDisk(installed) !== target.installGeneration
+    ) {
+      return { kind: "gone" };
+    }
+    return {
+      kind: "parked",
+      target: {
+        ...target,
+        generation: value.generation,
+        sequence: value.sequence,
+      },
+    };
+  }
+
+  activateIdleHandoffWhenIdle(
+    target: BoundIdleTarget,
+  ): Promise<MutationOutcome<ActivateInstalledOk>> {
+    return this.activateIdleHandoffAtPosition(target, false, false, true);
+  }
+
+  private requestIdleActivation(): Promise<IdleHandoffOutcome | null> {
+    const unsupported: IdleHandoffOutcome = {
       kind: "ok",
       value: { activated: false },
     };
-    return this.enqueueHostStart<MutationOutcome<ActivateInstalledOk>>(
+    return this.enqueueHostStart<IdleHandoffOutcome>(
       "activate",
       "activate:when-idle",
       "defer",
       async () => {
+        if (await isHostRemovedByUser()) {
+          return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+        }
         if (!(await this.isPackagedMacOwned())) return unsupported;
         const installed = await readDesktopHostInstallRecord(this.layout);
         if (installed === null) return unsupported;
@@ -5358,7 +5488,10 @@ export class HostController {
   private async submitIdleActivation(
     version: string,
     installGeneration: string,
-  ): Promise<MutationOutcome<ActivateInstalledOk> | null> {
+  ): Promise<IdleHandoffOutcome | null> {
+    if (await isHostRemovedByUser()) {
+      return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+    }
     try {
       const result = await this.streamBundled<unknown>([
         "host",
@@ -5370,10 +5503,17 @@ export class HostController {
       ]);
       if (!isPlainObject(result)) return null;
       switch (result.outcome) {
+        case "removed-by-user":
+          return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
         case "unsupported":
           return null;
-        case "armed":
-          return IDLE_ACTIVATION_ARMED;
+        case "armed": {
+          const target = readHostActivationTarget(result.target);
+          return target !== null &&
+            target.installGeneration === installGeneration
+            ? { ...IDLE_ACTIVATION_ARMED, activationTarget: target }
+            : IDLE_ACTIVATION_ARMED;
+        }
         case "activated":
         case "nothing-to-do":
           return {
@@ -5427,11 +5567,23 @@ export class HostController {
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
+    return this.activateIdleHandoffAtPosition(target, force, true, false);
+  }
+
+  private activateIdleHandoffAtPosition(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
+    allowRepark: boolean,
+    requireCooperativeStop: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>> {
     return this.enqueueHostStart<MutationOutcome<ActivateInstalledOk>>(
       "activate",
-      `activate:${target.attemptId}:${target.generation}:${target.sequence}:${force}`,
+      `activate:${target.attemptId}:${target.generation}:${target.sequence}:${force}:${allowRepark}:${requireCooperativeStop}`,
       "defer",
       async () => {
+        if (await isHostRemovedByUser()) {
+          return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+        }
         const read = await readUpdateAttemptRecord(this.layout.rootDir);
         if (
           read.kind !== "valid" ||
@@ -5448,7 +5600,7 @@ export class HostController {
         // position when invoking the bound activation.
         if (
           !samePosition &&
-          (!force || read.value.generation <= target.generation)
+          (!force || !allowRepark || read.value.generation <= target.generation)
         )
           return { kind: "ok", value: { activated: false } };
         try {
@@ -5466,6 +5618,7 @@ export class HostController {
             "--release",
             read.value.targetVersion,
             ...(force ? ["--force"] : []),
+            ...(requireCooperativeStop ? ["--require-cooperative-stop"] : []),
           ]);
           const lifecycle = isPlainObject(result)
             ? result.serviceLifecycle
@@ -5501,6 +5654,30 @@ export class HostController {
     // and an explicit activation never collapse into one job.
     promoteReadyStage: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
+    const handoff = this.pendingIdleActivation;
+    if (force && handoff !== null) {
+      // The lane owns the handoff through the child result. A later Force
+      // can continue only the park acknowledged by that child.
+      return handoff.then((outcome) => {
+        if (outcome === null)
+          return this.activateInstalledNow(force, promoteReadyStage);
+        return outcome.activationTarget === undefined
+          ? outcome
+          : this.activateIdleHandoffAtPosition(
+              outcome.activationTarget,
+              force,
+              false,
+              false,
+            );
+      });
+    }
+    return this.activateInstalledNow(force, promoteReadyStage);
+  }
+
+  private activateInstalledNow(
+    force: boolean,
+    promoteReadyStage: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>> {
     // An activation restarts the host, whoever asked. Refused here as well
     // as by `enqueueHostStart`, so a suspended activation does not first wait
     // on the preflight's download lane.
@@ -5530,6 +5707,12 @@ export class HostController {
             `activate:${force}:${promoteReadyStage}`,
             "defer",
             async () => {
+              if (await isHostRemovedByUser()) {
+                return {
+                  kind: "deferred",
+                  message: HOST_REMOVED_BY_USER_MESSAGE,
+                };
+              }
               // A ready update supersedes activation debt - prevents the
               // restart-old -> stamp -> restart-new double cycle. The reconcile
               // already ran above; this only re-reads the (now-fresh) state and
@@ -5921,6 +6104,7 @@ export class HostController {
             registration.prePid,
             registration.expectedInstallGeneration,
             registration.expectedRuntimeVersion,
+            true,
           );
         } catch (err) {
           return this.failedAfterServiceCycle(err);
@@ -5977,6 +6161,7 @@ export class HostController {
         null,
         result.runtimeWasNull ? result.installGeneration : null,
         result.runtimeVersion,
+        true,
       );
     } catch (err) {
       return this.failedAfterServiceCycle(err);
@@ -6152,6 +6337,7 @@ export class HostController {
         prePid,
         result.runtimeWasNull ? result.installGeneration : null,
         result.runtimeVersion,
+        false,
       );
     } catch (err) {
       return this.failedAfterServiceCycle(err);
@@ -7203,6 +7389,8 @@ function concludedOutcome(
   outcome: MutationOutcome<unknown>,
   hostRunning: boolean,
 ): "complete" | "parked" | "failed" | null {
+  if (outcome.kind !== "ok" && outcome.message === HOST_REMOVED_BY_USER_MESSAGE)
+    return null;
   switch (outcome.kind) {
     case "ok":
       return hostRunning ? "complete" : null;

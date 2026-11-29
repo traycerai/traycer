@@ -36,7 +36,15 @@ const ctx: CommandContext = {
     environment: "production",
     logger: {
       debug: () => undefined,
-      info: () => undefined,
+      info: (message, fields) => {
+        if (
+          boundary === "after-rename" &&
+          message === "Host update could not record its outcome" &&
+          fields.outcome === "applied"
+        ) {
+          process.kill(process.pid, "SIGKILL");
+        }
+      },
       warn: () => undefined,
       error: () => undefined,
     },

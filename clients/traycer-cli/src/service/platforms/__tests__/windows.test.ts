@@ -116,7 +116,10 @@ import {
 import { cliInstallHomeDir } from "../../../store/paths";
 import type { ServiceLabel } from "../../label";
 import type { ServiceController } from "../../index";
-import type { ShutdownClaimIntent } from "@traycer/protocol/host/lifecycle/schemas";
+import {
+  SHUTDOWN_CLAIM_MAX_TTL_MS,
+  type ShutdownClaimIntent,
+} from "@traycer/protocol/host/lifecycle/schemas";
 import type { CooperativeShutdownOutcome } from "../desktop-agent-shutdown";
 import type { ForegroundHostRun } from "../../../host/foreground-host-run";
 
@@ -196,13 +199,12 @@ const mocks = vi.hoisted(() => ({
   // Read only when `readHostPidMetadataEvidence` answers `read` - the mock
   // above defaults to `absent`, which never reaches it.
   publishedHostProcessGone: vi.fn(),
-  // The guard's own ask, mocked whole-module: `askHostToStandDown` imports
-  // only this one export from `./desktop-agent-shutdown` (`windows.ts`
-  // imports only the reporting variant, never the plain
-  // `requestCooperativeShutdown`). Every stop fixture defaults to "no host to
-  // ask" below, which leaves it on the existing task-end and process-scan
-  // logic unless a test stages otherwise.
+  // The outside-tree cooperative ask, mocked whole-module. Ambiguous caller
+  // ancestry uses `requestShutdownClaimReporting` instead and has its own
+  // seam below.
   requestCooperativeShutdownReporting: vi.fn(),
+  requestShutdownClaimReporting: vi.fn(),
+  isShutdownClaimAddressedProcessError: vi.fn(),
 }));
 
 // The liveness probe a record naming another instance is classified by
@@ -242,13 +244,16 @@ vi.mock("../../../host/pid-metadata", () => ({
 }));
 
 vi.mock("../desktop-agent-shutdown", () => ({
+  requestCooperativeShutdown: mocks.requestCooperativeShutdownReporting,
   requestCooperativeShutdownReporting:
     mocks.requestCooperativeShutdownReporting,
+  requestShutdownClaimReporting: mocks.requestShutdownClaimReporting,
+  isShutdownClaimAddressedProcessError:
+    mocks.isShutdownClaimAddressedProcessError,
 }));
 
-// Module-wide defaults for the two mocks above: every fixture's stop is
-// silent (no live record, so the ask is never reported and the guard's own
-// scan is what a test controls instead) unless it stages otherwise. A single
+// Module-wide defaults for the shutdown mocks above: both report no metadata
+// unless a test stages an outcome. A single
 // top-level `beforeEach` reaches every test in the file, nested describes
 // included, so no per-describe block has to repeat it.
 beforeEach(async () => {
@@ -268,6 +273,12 @@ beforeEach(async () => {
   mocks.requestCooperativeShutdownReporting.mockResolvedValue({
     kind: "no-metadata" as const,
   });
+  mocks.requestShutdownClaimReporting.mockReset();
+  mocks.requestShutdownClaimReporting.mockResolvedValue({
+    kind: "no-metadata" as const,
+  });
+  mocks.isShutdownClaimAddressedProcessError.mockReset();
+  mocks.isShutdownClaimAddressedProcessError.mockReturnValue(false);
   // The ownership gate reads the registered task before every verb that
   // changes it (`windows-task-gate.ts`), and fails closed when it cannot tell
   // whose the task is. Every fixture here runs as the account that owns the
@@ -8101,6 +8112,7 @@ describe("Windows cooperative stop", () => {
       expect(mocks.requestCooperativeShutdownReporting).toHaveBeenCalledTimes(
         1,
       );
+      expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
     });
     // Only the guard's read-only scan ran so far: no /End, no kill - `some
     // call is schtasks` would miss a kill script, which is a `powershell.exe`
@@ -8451,6 +8463,7 @@ describe("Windows cooperative stop", () => {
       }
 
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
       expect(calls[0]).toMatchObject({
         command: "schtasks",
         args: ["/End", "/TN", "\\Traycer\\Host-Staging"],
@@ -8987,18 +9000,11 @@ describe("killSupervisedHostTree", () => {
   });
 });
 
-// Every Windows stop that is not forced now asks the
-// running host to stand down (`askHostToStandDown`) before the sweep that
-// used to be the whole stop, so its graceful close - the terminal teardown
-// and the durable store close - runs before anything is killed. The guard in
-// front of that ask exists because the ask is NEVER safe from inside the
-// host's own process tree: a live managed shell does not make the host busy,
-// so a `host restart`/`host service uninstall` typed into an idle agent's
-// shell would be granted the claim, and the host's graceful close - which
-// kills every managed command's process group - would kill the CLI issuing
-// the ask before its `/Run`/`/Delete` ever ran. The guard reads the same slot
-// scan the sweep uses and skips the ask whenever a slot process sits above
-// `process.pid`, or whenever the scan that would prove it cannot run at all.
+// Every non-forced Windows stop reads the caller's slot ancestry before the
+// sweep. Outside that tree, it uses the existing cooperative shutdown path.
+// Inside the tree, or when the table is unreadable, stop/restart holds a
+// claim without committing so the CLI survives the sweep; uninstall keeps its
+// historical scan-and-skip behavior because its `/Delete` must still run.
 describe("the cooperative-shutdown guard", () => {
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
@@ -9082,7 +9088,7 @@ describe("the cooperative-shutdown guard", () => {
   }
 
   it.each(STAND_DOWN_SITES)(
-    "$name asks the host to stand down exactly once, before /End, with (environment, operation, intent) and a null 4th arg",
+    "$name asks the host to stand down exactly once with the operation's intent before /End",
     async ({ operation, intent, invoke }) => {
       const { runner, log } = loggedRunner([
         { processId: 100, parentProcessId: 1, slot: true },
@@ -9104,8 +9110,9 @@ describe("the cooperative-shutdown guard", () => {
         "staging",
         operation,
         intent,
-        null,
+        ...(operation === "uninstall" ? [] : [null]),
       );
+      expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
       const askIndex = log.indexOf("ask");
       const endIndex = log.indexOf("/End");
       expect(askIndex).toBeGreaterThanOrEqual(0);
@@ -9168,6 +9175,7 @@ describe("the cooperative-shutdown guard", () => {
       await invoke(controller, serviceLabelFor("staging"));
 
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
       expect(calls[0]).toMatchObject({
         command: "schtasks",
         args: ["/End", "/TN", "\\Traycer\\Host-Staging"],
@@ -9258,9 +9266,13 @@ describe("the cooperative-shutdown guard", () => {
     return { runner, calls };
   }
 
-  it.each(STAND_DOWN_SITES)(
-    "$name: the guard is not asked when a slot process sits above process.pid, but the sweep still runs and kills only the slot host",
-    async ({ invoke }) => {
+  const CLAIM_ONLY_SITES = STAND_DOWN_SITES.filter(
+    (site) => site.name !== "uninstall",
+  );
+
+  it.each(CLAIM_ONLY_SITES)(
+    "$name requests a claim when a slot process sits above process.pid, then sweeps only the slot host",
+    async ({ operation, intent, invoke }) => {
       const { runner, calls } = guardTrippedRunner();
       const controller = createWindowsController(runner, { now: () => 5000 });
 
@@ -9268,6 +9280,13 @@ describe("the cooperative-shutdown guard", () => {
         () => undefined,
       );
 
+      expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledWith(
+        "staging",
+        operation,
+        intent,
+        null,
+        SHUTDOWN_CLAIM_MAX_TTL_MS,
+      );
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
       expect(
         calls.some(
@@ -9279,19 +9298,323 @@ describe("the cooperative-shutdown guard", () => {
     },
   );
 
-  it("stop refuses to ask when the guard's own scan cannot run, and still rejects the way an unreadable scan always has", async () => {
-    const runner: ProcessRunner = async (command) => {
-      if (command === "powershell.exe") throw new Error("spawn failed");
-      return success("");
+  it.each(CLAIM_ONLY_SITES)(
+    "$name sends a held claim when the caller table is unreadable, then sweeps using the next readable table",
+    async ({ operation, intent, invoke }) => {
+      const base = convergingTableRunner([
+        { processId: 100, parentProcessId: 1, slot: true },
+      ]);
+      let firstScan = true;
+      const runner: ProcessRunner = async (command, args, options) => {
+        if (firstScan && isScanCall(command, args)) {
+          firstScan = false;
+          throw new Error("caller table unavailable");
+        }
+        return base.runner(command, args, options);
+      };
+      const controller = createWindowsController(runner, noTimingDeps);
+
+      await invoke(controller, serviceLabelFor("staging")).catch(
+        () => undefined,
+      );
+
+      expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledWith(
+        "staging",
+        operation,
+        intent,
+        null,
+        SHUTDOWN_CLAIM_MAX_TTL_MS,
+      );
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(
+        base.calls.some(
+          (call) => call.command === "schtasks" && call.args[0] === "/End",
+        ),
+      ).toBe(true);
+      expect(killedPids(base.calls)).toEqual([100]);
+    },
+  );
+
+  it("uninstall keeps its skip when the caller table is unreadable and still sweeps", async () => {
+    const base = convergingTableRunner([
+      { processId: 100, parentProcessId: 1, slot: true },
+    ]);
+    let firstScan = true;
+    const runner: ProcessRunner = async (command, args, options) => {
+      if (firstScan && isScanCall(command, args)) {
+        firstScan = false;
+        throw new Error("caller table unavailable");
+      }
+      return base.runner(command, args, options);
     };
     const controller = createWindowsController(runner, noTimingDeps);
 
+    await controller.uninstall({
+      label: serviceLabelFor("staging"),
+      leaveForegroundRun: null,
+    });
+
+    expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
+    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(killedPids(base.calls)).toEqual([100]);
+  });
+
+  it("uninstall keeps its skip when the caller is in the host tree and still sweeps", async () => {
+    const { runner, calls } = guardTrippedRunner();
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
+    await controller.uninstall({
+      label: serviceLabelFor("staging"),
+      leaveForegroundRun: null,
+    });
+
+    expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
+    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(true);
+    expect(killedPids(calls)).toEqual([100]);
+  });
+
+  it.each(CLAIM_ONLY_SITES)(
+    "$name stops on a busy held claim before /End or any kill",
+    async ({ invoke }) => {
+      mocks.requestShutdownClaimReporting.mockResolvedValue({
+        kind: "busy" as const,
+      });
+      const { runner, calls } = guardTrippedRunner();
+      const controller = createWindowsController(runner, { now: () => 5000 });
+
+      await expect(
+        invoke(controller, serviceLabelFor("staging")),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+      expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledTimes(1);
+      expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+      expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
+        true,
+      );
+      expect(killedPids(calls)).toEqual([]);
+      expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it("holds a granted claim through /End and the tree sweep without committing it", async () => {
+    const events: string[] = [];
+    const release = vi.fn(async () => {
+      events.push("release");
+    });
+    mocks.requestShutdownClaimReporting.mockImplementation(async () => {
+      events.push("claim");
+      return {
+        kind: "granted" as const,
+        expiresNoEarlierThan: performance.now() + 60_000,
+        verifyAddressedProcess: async () => undefined,
+        release,
+      };
+    });
+    const base = guardTrippedRunner();
+    const runner: ProcessRunner = async (command, args, options) => {
+      if (events.includes("claim")) {
+        expect(release).not.toHaveBeenCalled();
+        events.push(isKillCall(command, args) ? "kill" : (args[0] ?? command));
+      }
+      return base.runner(command, args, options);
+    };
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
+    await controller.stop(serviceLabelFor("staging"), { force: false });
+
+    expect(events).toContain("/End");
+    expect(events).toContain("kill");
+    expect(events.indexOf("claim")).toBeLessThan(events.indexOf("/End"));
+    expect(release).not.toHaveBeenCalled();
+    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(killedPids(base.calls)).toEqual([100]);
+  });
+
+  it("releases a granted claim when /End fails before the sweep can finish", async () => {
+    const release = vi.fn(async () => undefined);
+    mocks.requestShutdownClaimReporting.mockResolvedValue({
+      kind: "granted" as const,
+      expiresNoEarlierThan: performance.now() + 60_000,
+      verifyAddressedProcess: async () => undefined,
+      release,
+    });
+    const base = guardTrippedRunner();
+    const runner: ProcessRunner = async (command, args, options) => {
+      if (command === "schtasks" && args[0] === "/End") {
+        base.calls.push({ command, args });
+        throw new Error("task end failed");
+      }
+      return base.runner(command, args, options);
+    };
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
     await expect(
       controller.stop(serviceLabelFor("staging"), { force: false }),
-    ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
+    ).rejects.toBeDefined();
 
+    expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
     expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(killedPids(base.calls)).toEqual([]);
+  });
+
+  it("releases the claim and refuses /End when the addressed host changes after ownership is read", async () => {
+    const label = serviceLabelFor("staging");
+    const events: string[] = [];
+    const definitionDeps = ownedDefinitionDeps(label);
+    const queryTaskXml = vi.fn(async () => {
+      events.push("ownership-read");
+      return { kind: "xml" as const, xml: ownedTaskXml(label) };
+    });
+    setWindowsDefinitionDepsForTests({ ...definitionDeps, queryTaskXml });
+    const successor = new Error("host successor replaced the claimed process");
+    const verifyAddressedProcess = vi.fn(async () => {
+      events.push("verify-addressed-process");
+      throw successor;
+    });
+    const release = vi.fn(async () => undefined);
+    mocks.requestShutdownClaimReporting.mockResolvedValue({
+      kind: "granted" as const,
+      expiresNoEarlierThan: performance.now() + 60_000,
+      verifyAddressedProcess,
+      release,
+    });
+    const { runner, calls } = guardTrippedRunner();
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
+    await expect(controller.stop(label, { force: false })).rejects.toBe(
+      successor,
+    );
+
+    expect(queryTaskXml).toHaveBeenCalled();
+    expect(verifyAddressedProcess).toHaveBeenCalledTimes(1);
+    expect(events.indexOf("ownership-read")).toBeLessThan(
+      events.indexOf("verify-addressed-process"),
+    );
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(release).toHaveBeenCalledTimes(1);
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+  });
+
+  it("releases the claim when PID metadata is absent before the first /End dispatch", async () => {
+    const label = serviceLabelFor("staging");
+    const events: string[] = [];
+    const definitionDeps = ownedDefinitionDeps(label);
+    const queryTaskXml = vi.fn(async () => {
+      events.push("ownership-read");
+      return { kind: "xml" as const, xml: ownedTaskXml(label) };
+    });
+    setWindowsDefinitionDepsForTests({ ...definitionDeps, queryTaskXml });
+    const refusedAbsentAddress = new Error(
+      "the claimed host is no longer the published process",
+    );
+    const verifyAddressedProcess = vi.fn(async (allowAbsent: boolean) => {
+      events.push(`verify-${String(allowAbsent)}`);
+      if (allowAbsent === false) throw refusedAbsentAddress;
+    });
+    const release = vi.fn(async () => undefined);
+    mocks.requestShutdownClaimReporting.mockResolvedValue({
+      kind: "granted" as const,
+      expiresNoEarlierThan: performance.now() + 60_000,
+      verifyAddressedProcess,
+      release,
+    });
+    mocks.isShutdownClaimAddressedProcessError.mockImplementation(
+      (cause: unknown) => cause === refusedAbsentAddress,
+    );
+    const { runner, calls } = guardTrippedRunner();
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
+    await expect(controller.stop(label, { force: false })).rejects.toBe(
+      refusedAbsentAddress,
+    );
+
+    expect(queryTaskXml).toHaveBeenCalled();
+    expect(verifyAddressedProcess).toHaveBeenCalledTimes(1);
+    expect(verifyAddressedProcess).toHaveBeenCalledWith(false);
+    expect(events.indexOf("ownership-read")).toBeLessThan(
+      events.indexOf("verify-false"),
+    );
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+  });
+
+  it("releases and surfaces a successor refusal immediately before PowerShell kill", async () => {
+    const successor = new Error("host successor replaced the claimed process");
+    const release = vi.fn(async () => undefined);
+    let verificationCount = 0;
+    const verifyAddressedProcess = vi.fn(async () => {
+      verificationCount += 1;
+      if (verificationCount === 2) throw successor;
+    });
+    mocks.requestShutdownClaimReporting.mockResolvedValue({
+      kind: "granted" as const,
+      expiresNoEarlierThan: performance.now() + 60_000,
+      verifyAddressedProcess,
+      release,
+    });
+    mocks.isShutdownClaimAddressedProcessError.mockImplementation(
+      (cause: unknown) => cause === successor,
+    );
+    const { runner, calls } = guardTrippedRunner();
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
+    await expect(
+      controller.stop(serviceLabelFor("staging"), { force: false }),
+    ).rejects.toBe(successor);
+
+    expect(verifyAddressedProcess).toHaveBeenCalledTimes(2);
+    expect(verifyAddressedProcess).toHaveBeenNthCalledWith(1, false);
+    expect(verifyAddressedProcess).toHaveBeenNthCalledWith(2, true);
+    expect(mocks.isShutdownClaimAddressedProcessError).toHaveBeenCalledWith(
+      successor,
+    );
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(true);
+    expect(killedPids(calls)).toEqual([]);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+  });
+
+  it("an unreachable claim keeps the existing /End, sweep, and metadata-purge outcome", async () => {
+    mocks.requestShutdownClaimReporting.mockResolvedValue({
+      kind: "unreachable" as const,
+      cause: "dial failed",
+    });
+    const { runner, calls } = guardTrippedRunner();
+    const controller = createWindowsController(runner, { now: () => 5000 });
+
+    await expect(
+      controller.stop(serviceLabelFor("staging"), { force: false }),
+    ).resolves.toBeUndefined();
+
+    expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledTimes(1);
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(true);
+    expect(killedPids(calls)).toEqual([100]);
+    expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith("staging");
   });
 
   // The five `CooperativeShutdownOutcome` kinds a plain stop treats

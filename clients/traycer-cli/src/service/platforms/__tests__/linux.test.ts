@@ -14,6 +14,14 @@ import {
   vi,
 } from "vitest";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
+const cooperativeShutdown = vi.hoisted(() => vi.fn());
+vi.mock("../desktop-agent-shutdown", () => ({
+  requestCooperativeShutdownReporting: cooperativeShutdown,
+}));
+beforeEach(() => {
+  cooperativeShutdown.mockReset().mockResolvedValue({ kind: "no-metadata" });
+});
+
 const pidMetadata = vi.hoisted(() => ({
   metadata: null as { pid: number } | null,
   gone: false,
@@ -514,6 +522,54 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
   afterEach(() => {
     setRestartStopGracesForTests(null);
+  });
+
+  it.each(["stop", "stopForRestart", "restart"] as const)(
+    "honors a final busy claim before dispatching a systemd %s",
+    async (operation) => {
+      cooperativeShutdown.mockResolvedValueOnce({ kind: "busy" });
+      const { controller, commands } = recordingController();
+      const label = labelFor("ai.traycer.host.dev");
+      const stopped =
+        operation === "restart"
+          ? controller.restart(label)
+          : controller[operation](label, { force: false });
+
+      await expect(stopped).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      expect(commands.flat()).not.toContain("stop");
+      expect(commands.flat()).not.toContain("kill");
+      expect(commands.flat()).not.toContain("restart");
+      expect(commands.flat()).not.toContain("start");
+    },
+  );
+
+  it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {
+    cooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
+    const unitStates = ["active", "inactive"];
+    const commands: string[][] = [];
+    const controller = createLinuxController(async (command, args) => {
+      commands.push([command, ...args]);
+      return {
+        stdout: args.includes("is-active") ? (unitStates.shift() ?? "") : "",
+        stderr: "",
+        exitCode: 0,
+      };
+    });
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, { force: false });
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(stopped).toEqual({ forcedRecycle: false });
+    expect(commands.slice(-3).map((command) => command[2])).toEqual([
+      "is-active",
+      "is-active",
+      "start",
+    ]);
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("kill");
   });
 
   it("never issues the manager's stop verb, and never asks the unit whether it is down", async () => {

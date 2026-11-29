@@ -1,21 +1,15 @@
-import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   readUpdateAttemptRecord,
   readHostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
-import {
-  hostHomeDir,
-  hostInstallDir,
-  hostPidMetadataPath,
-  hostStagedDir,
-} from "../../store/paths";
+import { hostHomeDir, hostInstallDir, hostStagedDir } from "../../store/paths";
 import {
   currentInstallArch,
   currentInstallPlatform,
@@ -37,11 +31,8 @@ const STAGED_BYTES = "new host image";
 const WORKER = fileURLToPath(
   new URL("./fixtures/host-apply-crash-worker.ts", import.meta.url),
 );
-const vitestHome = homedir();
-
 let home = "";
 let children: ChildProcess[] = [];
-let servers: Server[] = [];
 const childStderr = new WeakMap<ChildProcess, string>();
 
 function installRecord(): HostInstallRecord {
@@ -172,20 +163,14 @@ async function waitFor<T>(
   }
 }
 
-async function closeServer(server: Server): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => (error === undefined ? resolve() : reject(error)));
-  });
-}
-
 async function readBytes(path: string): Promise<string> {
   return readFile(path, "utf8");
 }
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "traycer-host-apply-crash-"));
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
   await seedInstallAndStage();
 });
 
@@ -195,9 +180,7 @@ afterEach(async () => {
       child.kill("SIGKILL");
     }
   }
-  await Promise.all(servers.splice(0).map(closeServer));
-  process.env.HOME = vitestHome;
-  process.env.USERPROFILE = vitestHome;
+  vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
   home = "";
 });
@@ -210,6 +193,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       const resultPath = join(home, "result.json");
       const child = spawnWorker("before-rename", gatePath, resultPath);
       const exited = childExit(child);
+      void exited.catch(() => undefined);
 
       await writeFile(gatePath, "go");
       await expect(waitFor(exited, "pre-rename child exit")).resolves.toEqual({
@@ -229,56 +213,14 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       });
     });
 
-    it("keeps the committed install and publishes no result when killed in the post-swap busy probe", async () => {
-      let requestArrived: (() => void) | undefined;
-      const requested = new Promise<void>((resolve) => {
-        requestArrived = resolve;
-      });
-      const server = createServer((_request, _response) => {
-        requestArrived?.();
-        // Keep the real activity probe pending until the parent SIGKILLs the
-        // installer process, after the swap and before handoff publication.
-      });
-      servers.push(server);
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => resolve());
-      });
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("fake activity endpoint has no TCP address");
-      }
-      const endpoint = `ws://127.0.0.1:${address.port}/rpc`;
-
-      await mkdir(hostHomeDir(ENVIRONMENT), { recursive: true });
-      await writeFile(
-        hostPidMetadataPath(ENVIRONMENT),
-        JSON.stringify({
-          pid: process.pid,
-          hostId: "crash-test-host",
-          version: "1.7.0",
-          websocketUrl: endpoint,
-          startedAt: "2026-01-01T00:00:00.000Z",
-          processStartIdentity: null,
-        }),
-      );
-
+    it("keeps the committed install and publishes no result when killed after swap completion and before activation handoff", async () => {
       const gatePath = join(home, "start-worker");
       const resultPath = join(home, "result.json");
+      await mkdir(join(hostHomeDir(ENVIRONMENT), "update-last-attempt.json"));
       const child = spawnWorker("after-rename", gatePath, resultPath);
       const exited = childExit(child);
+      void exited.catch(() => undefined);
       await writeFile(gatePath, "go");
-
-      await waitFor(
-        Promise.race([
-          requested,
-          exited.then(() => {
-            throw new Error("installer exited before the post-swap busy probe");
-          }),
-        ]),
-        "post-swap busy probe request",
-      );
-      child.kill("SIGKILL");
       await expect(waitFor(exited, "post-swap child exit")).resolves.toEqual({
         code: null,
         signal: "SIGKILL",
@@ -296,11 +238,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
       });
       expect(
         await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT)),
-      ).toMatchObject({
-        outcome: "applied",
-        targetVersion: "1.8.0",
-        attemptId: null,
-      });
+      ).toBeNull();
       await expect(readFile(resultPath, "utf8")).rejects.toMatchObject({
         code: "ENOENT",
       });

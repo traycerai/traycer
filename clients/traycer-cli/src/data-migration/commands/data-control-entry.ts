@@ -10,6 +10,7 @@ import { dataRootPlatformOf } from "@traycer/protocol/config/data-root";
 import { resolveAgentCliSurface } from "../../agent-surface";
 import { CLI_ERROR_CODES, type CliErrorCode } from "../../runner/errors";
 import { finishAndExit } from "../../runner/exit";
+import { supportsCooperativeStop } from "../../service/cooperative-stop-capability";
 import type {
   ProgressEvent,
   ResultErrorEvent,
@@ -386,6 +387,21 @@ export async function runDataControlEntry(
   // As in the ordinary entry: a reader that closed the pipe (`| head -1`) is
   // not a failure, and must not reach `onFatal` and stop a running move.
   installStdioErrorGuards();
+  // The data control entry also gives older parsers a read-only rejection.
+  if (
+    argv.length === 4 &&
+    argv[2] === "data" &&
+    argv[3] === "--probe-cooperative-stop"
+  ) {
+    if (supportsCooperativeStop(process.platform)) {
+      writeStdout("cooperative-stop-v1\n");
+      await finishAndExit(0);
+    } else {
+      writeStderr("cooperative-stop-unsupported\n");
+      await finishAndExit(1);
+    }
+    return;
+  }
   const io = processDataCommandIo(argv);
   const abort = new AbortController();
   const state: {

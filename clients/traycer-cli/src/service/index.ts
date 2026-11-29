@@ -211,6 +211,7 @@ export type DesktopRegistrationTakeover =
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
   readonly stopIntent?: StopIntentIdentity;
+  readonly macosRawCooperativeStop?: true;
   // True when the host could not be asked to stand down - its RPC endpoint
   // was unreachable, or it acknowledged the claim and then outlived its own
   // force-exit watchdog. The old process may still be running, so the

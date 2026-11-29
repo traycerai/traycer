@@ -61,6 +61,7 @@ export {
   BOOLEAN_SENTINEL_SUPPORTED_VERSIONS,
   booleanSentinelToEvidence,
   decodeBooleanSentinel,
+  DESKTOP_HOST_REMOVAL_STATE_PATH_ENV,
 } from "./durable/sentinel";
 
 export type {

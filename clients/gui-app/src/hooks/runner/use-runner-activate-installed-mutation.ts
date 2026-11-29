@@ -51,7 +51,7 @@ export function useRunnerActivateInstalled(): UseMutationResult<
       }
       if (handoff !== undefined) {
         return (
-          management.activateIdleHandoff?.(handoff, force) ??
+          management.activateIdleHandoff?.(handoff, force, retryWhenIdle) ??
           Promise.resolve({ kind: "ok", value: { activated: false } })
         );
       }

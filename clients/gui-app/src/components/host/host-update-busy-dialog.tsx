@@ -2,6 +2,7 @@ import { toast } from "sonner";
 import type {
   ActivateInstalledOk,
   BusyContinuation,
+  HostActivationDeferTarget,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
 import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
@@ -23,6 +24,10 @@ export interface HostUpdateBusyDialogProps {
   readonly busy: {
     readonly continuation: BusyContinuation;
     readonly message: string;
+    readonly handoff?: Extract<
+      HostActivationDeferTarget,
+      { readonly kind: "host" }
+    >;
   } | null;
   readonly isForcing: boolean;
   readonly onForce: () => void;
@@ -70,7 +75,13 @@ export function HostUpdateBusyDialog(props: HostUpdateBusyDialogProps) {
               isPending: whenIdle.isPending,
               onClick: () => {
                 whenIdle.mutate(
-                  { force: false, retryWhenIdle: true },
+                  {
+                    force: false,
+                    retryWhenIdle: true,
+                    ...(busy.handoff === undefined
+                      ? {}
+                      : { handoff: busy.handoff }),
+                  },
                   {
                     onSuccess: (outcome) => {
                       if (outcome.kind !== "busy") {

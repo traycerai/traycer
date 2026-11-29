@@ -1490,6 +1490,24 @@ describe("runHostUpdate - the activation-debt arm, decided under the lock", () =
 });
 
 describe("runHostUpdate - bound intents", () => {
+  it("rejects the cooperative-only dispatch guard on an ordinary install before entering an attempt", async () => {
+    await expect(
+      runHostUpdate(
+        {
+          ...runArgs({ versionRequest: "2.0.0" }),
+          requireCooperativeStop: true,
+        },
+        {},
+      ),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+
+    expect(await readUpdateAttemptRecord(currentHome.value)).toMatchObject({
+      kind: "absent",
+    });
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+  });
+
   /** Park an upgrade at `waiting-for-work` and return its attempt id. */
   async function parkUpgrade(target: string): Promise<string> {
     world.latest = target;

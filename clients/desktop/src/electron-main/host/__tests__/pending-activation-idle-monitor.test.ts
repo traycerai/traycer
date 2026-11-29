@@ -8,7 +8,11 @@ import {
   type Mock,
 } from "vitest";
 import { createPendingActivationIdleMonitor } from "../pending-activation-idle-monitor";
-import type { PendingActivationIdleMonitorHostController } from "../pending-activation-idle-monitor";
+import type {
+  BoundIdlePark,
+  BoundIdleTarget,
+  PendingActivationIdleMonitorHostController,
+} from "../pending-activation-idle-monitor";
 import type {
   ActivateInstalledOk,
   HostControllerStatus,
@@ -34,6 +38,13 @@ const FAILED: Outcome = {
   message: "activation failed",
   errorCode: null,
 };
+const BOUND_TARGET: BoundIdleTarget = {
+  kind: "host",
+  attemptId: "activation-attempt-1",
+  generation: 4,
+  sequence: 9,
+  installGeneration: "install-generation-1",
+};
 
 function statusWith(
   activation: HostControllerStatus["activation"],
@@ -57,6 +68,23 @@ function statusWith(
   };
 }
 
+function statusWithBoundPark(): HostControllerStatus {
+  const localAttempt = {
+    attemptId: BOUND_TARGET.attemptId,
+    generation: BOUND_TARGET.generation,
+    sequence: BOUND_TARGET.sequence,
+    activationInstallGeneration: BOUND_TARGET.installGeneration,
+    targetVersion: "1.7.0",
+    phase: "waiting-to-activate",
+    continuation: "activate",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    error: null,
+    liveness: "unknown",
+    livenessObservedAtMs: null,
+  } satisfies NonNullable<HostControllerStatus["localAttempt"]>;
+  return { ...statusWith("pendingActivation"), localAttempt };
+}
+
 describe("createPendingActivationIdleMonitor", () => {
   let activation: HostControllerStatus["activation"];
   let verdict: HostBusyVerdict;
@@ -65,11 +93,15 @@ describe("createPendingActivationIdleMonitor", () => {
   let activateInstalled: Mock<
     (force: boolean, promote: boolean) => Promise<Outcome>
   >;
+  let readBoundPark: Mock<(target: BoundIdleTarget) => Promise<BoundIdlePark>>;
+  let activateBound: Mock<(target: BoundIdleTarget) => Promise<Outcome>>;
 
   function build() {
     const hostController: PendingActivationIdleMonitorHostController = {
       getStatus: async () => statusWith(activation),
       activateInstalled,
+      readIdleActivationPark: readBoundPark,
+      activateIdleHandoffWhenIdle: activateBound,
     };
     return createPendingActivationIdleMonitor({
       hostController,
@@ -91,6 +123,13 @@ describe("createPendingActivationIdleMonitor", () => {
     activate = vi.fn(async () => OK_ACTIVATED);
     probe = vi.fn(async () => verdict);
     activateInstalled = vi.fn(async () => activate());
+    readBoundPark = vi.fn(
+      async (target: BoundIdleTarget): Promise<BoundIdlePark> => ({
+        kind: "parked",
+        target,
+      }),
+    );
+    activateBound = vi.fn(async () => OK_ACTIVATED);
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -99,7 +138,7 @@ describe("createPendingActivationIdleMonitor", () => {
   it("arm() with nothing pending resolves ok/not-activated and neither activates nor starts ticking", async () => {
     activation = "activated";
     const monitor = build();
-    await expect(monitor.arm()).resolves.toEqual({
+    await expect(monitor.arm(null)).resolves.toEqual({
       kind: "ok",
       value: { activated: false },
     });
@@ -111,7 +150,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("arm() on a busy host resolves busy/activate without activating, and later ticks retry", async () => {
     const monitor = build();
-    const outcome = await monitor.arm();
+    const outcome = await monitor.arm(null);
     expect(outcome.kind).toBe("busy");
     expect(outcome.kind === "busy" && outcome.continuation).toBe("activate");
     expect(activateInstalled).not.toHaveBeenCalled();
@@ -125,7 +164,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("activates exactly once with (false, false) when the host goes idle, then stops", async () => {
     const monitor = build();
-    await monitor.arm();
+    await monitor.arm(null);
     verdict = "idle";
     await ticks(1);
     expect(activateInstalled).toHaveBeenCalledTimes(1);
@@ -140,7 +179,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("stops when a tick finds nothing pending", async () => {
     const monitor = build();
-    await monitor.arm();
+    await monitor.arm(null);
     activation = "activated";
     await ticks(1);
     probe.mockClear();
@@ -152,7 +191,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("disarm() stops the retries", async () => {
     const monitor = build();
-    await monitor.arm();
+    await monitor.arm(null);
     monitor.disarm();
     probe.mockClear();
     await ticks(3);
@@ -162,7 +201,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("dispose() stops the retries", async () => {
     const monitor = build();
-    await monitor.arm();
+    await monitor.arm(null);
     monitor.dispose();
     probe.mockClear();
     await ticks(3);
@@ -171,7 +210,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("exhausts the budget after 3 failed or thrown attempts and stops", async () => {
     const monitor = build();
-    await monitor.arm();
+    await monitor.arm(null);
     verdict = "idle";
     activate.mockResolvedValueOnce(FAILED);
     activate.mockRejectedValueOnce(new Error("boom"));
@@ -186,7 +225,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
   it("never spends the budget on busy ticks", async () => {
     const monitor = build();
-    await monitor.arm();
+    await monitor.arm(null);
     await ticks(10);
     expect(probe).toHaveBeenCalledTimes(11);
 
@@ -195,6 +234,105 @@ describe("createPendingActivationIdleMonitor", () => {
     expect(activateInstalled).toHaveBeenCalledTimes(1);
     monitor.dispose();
   });
+
+  it("keeps an exact park armed after three failed activation attempts", async () => {
+    const monitor = build();
+    monitor.armBound(BOUND_TARGET);
+    verdict = "idle";
+    activateBound
+      .mockResolvedValueOnce(FAILED)
+      .mockRejectedValueOnce(new Error("activation transport failed"))
+      .mockResolvedValueOnce(FAILED)
+      .mockResolvedValueOnce(OK_ACTIVATED);
+
+    await ticks(3);
+
+    expect(activateBound).toHaveBeenCalledTimes(3);
+    expect(
+      monitor.armedGenerationForStatus(statusWithBoundPark()),
+    ).not.toBeNull();
+    await ticks(1);
+    expect(activateBound).toHaveBeenCalledTimes(4);
+    expect(activateBound).toHaveBeenLastCalledWith(BOUND_TARGET);
+    expect(monitor.armedGenerationForStatus(statusWithBoundPark())).toBeNull();
+    monitor.dispose();
+  });
+
+  it("re-reads and follows the newer position when the same park is re-parked", async () => {
+    const reparked = { ...BOUND_TARGET, generation: 5, sequence: 10 };
+    const monitor = build();
+    monitor.armBound(BOUND_TARGET);
+    verdict = "idle";
+    readBoundPark
+      .mockResolvedValueOnce({ kind: "parked", target: BOUND_TARGET })
+      .mockResolvedValueOnce({ kind: "parked", target: reparked });
+    activateBound
+      .mockResolvedValueOnce({ kind: "ok", value: { activated: false } })
+      .mockResolvedValueOnce(OK_ACTIVATED);
+
+    await ticks(1);
+    expect(
+      monitor.armedGenerationForStatus(statusWithBoundPark()),
+    ).not.toBeNull();
+    await ticks(1);
+
+    expect(activateBound.mock.calls).toEqual([[BOUND_TARGET], [reparked]]);
+    expect(monitor.armedGenerationForStatus(statusWithBoundPark())).toBeNull();
+    monitor.dispose();
+  });
+
+  it("stops exact-bound polling when the attempt becomes terminal", async () => {
+    const monitor = build();
+    monitor.armBound(BOUND_TARGET);
+    readBoundPark.mockResolvedValue({ kind: "gone" });
+
+    await ticks(1);
+    await ticks(3);
+
+    expect(readBoundPark).toHaveBeenCalledTimes(1);
+    expect(probe).not.toHaveBeenCalled();
+    expect(activateBound).not.toHaveBeenCalled();
+    expect(monitor.armedGenerationForStatus(statusWithBoundPark())).toBeNull();
+    monitor.dispose();
+  });
+
+  it("disarms the monitor only when Defer withdraws its exact bound park", async () => {
+    const monitor = build();
+    monitor.armBound(BOUND_TARGET);
+    const status = statusWithBoundPark();
+    const generation = monitor.armedGenerationForStatus(status);
+    if (generation === null) throw new Error("bound monitor did not arm");
+
+    // Without a successful cancellation result, the caller does not disarm.
+    expect(monitor.armedGenerationForStatus(status)).toBe(generation);
+    monitor.disarmBound({ ...BOUND_TARGET, attemptId: "another-attempt" });
+    expect(monitor.armedGenerationForStatus(status)).toBe(generation);
+
+    monitor.disarmBound(BOUND_TARGET);
+    expect(monitor.armedGenerationForStatus(status)).toBeNull();
+    await ticks(3);
+    expect(readBoundPark).not.toHaveBeenCalled();
+    monitor.dispose();
+  });
+
+  it("invalidates a Force read while retaining exact-park polling", async () => {
+    const monitor = build();
+    monitor.armBound(BOUND_TARGET);
+    const status = statusWithBoundPark();
+    const beforeForce = monitor.armedGenerationForStatus(status);
+    if (beforeForce === null) throw new Error("bound monitor did not arm");
+
+    monitor.disarm();
+
+    const afterForce = monitor.armedGenerationForStatus(status);
+    expect(afterForce).not.toBeNull();
+    expect(afterForce).not.toBe(beforeForce);
+    await ticks(1);
+    expect(readBoundPark).toHaveBeenCalledWith(BOUND_TARGET);
+    expect(monitor.armedGenerationForStatus(status)).not.toBeNull();
+    monitor.dispose();
+  });
+
   describe("an attempt superseded while it reads", () => {
     function deferred<T>() {
       let resolve!: (value: T) => void;
@@ -206,7 +344,7 @@ describe("createPendingActivationIdleMonitor", () => {
 
     it("a tick suspended in the probe does not activate after disarm()", async () => {
       const monitor = build();
-      await monitor.arm();
+      await monitor.arm(null);
       const gate = deferred<HostBusyVerdict>();
       probe.mockImplementationOnce(() => gate.promise);
       await ticks(1);
@@ -236,7 +374,7 @@ describe("createPendingActivationIdleMonitor", () => {
         probeHostBusy: probe,
         intervalMs: INTERVAL_MS,
       });
-      await monitor.arm();
+      await monitor.arm(null);
       await ticks(1);
       expect(statusCalls).toBe(2);
 
@@ -248,18 +386,21 @@ describe("createPendingActivationIdleMonitor", () => {
       monitor.dispose();
     });
 
-    it("an arm() suspended in the probe resolves busy after disarm(), activates nothing and starts no timer", async () => {
+    it("an arm() suspended in the probe resolves not-activated after disarm() and starts no timer", async () => {
       const gate = deferred<HostBusyVerdict>();
       probe.mockImplementationOnce(() => gate.promise);
       const monitor = build();
-      const arming = monitor.arm();
+      const arming = monitor.arm(null);
       await vi.advanceTimersByTimeAsync(0);
       expect(probe).toHaveBeenCalledTimes(1);
 
       monitor.disarm();
       gate.resolve("idle");
       const outcome = await arming;
-      expect(outcome.kind).toBe("busy");
+      expect(outcome).toEqual({
+        kind: "ok",
+        value: { activated: false },
+      });
       verdict = "idle";
       probe.mockClear();
       await ticks(3);

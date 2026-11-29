@@ -1075,8 +1075,13 @@ export function HostOverviewPanel(props: {
   // other's write was still going.
   const desktopUpdates = useDesktopAppUpdates();
   const automaticActivation =
-    statusLive && host?.kind !== "sandbox"
-      ? automaticActivationParkOf(statusQuery.data)
+    statusLive &&
+    host?.kind !== "sandbox" &&
+    statusQuery.data?.updatesExternallyManaged !== true
+      ? (automaticActivationParkOf(statusQuery.data) ??
+        (localAttemptObservation?.activationPollArmed === true
+          ? localAttemptObservation
+          : null))
       : null;
   const updates = useHostOverviewUpdates({
     client,

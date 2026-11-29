@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { ArrowDownToLine, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -6,6 +7,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { cn } from "@/lib/utils";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useHostBinding } from "@/lib/host/runtime";
 import type {
   ActivateInstalledOk,
@@ -270,6 +272,10 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const handleActivateOutcome = (
     outcome: MutationOutcome<ActivateInstalledOk>,
   ): void => {
+    if (outcome.kind === "ok" && !outcome.value.activated) {
+      setBusy(null);
+      return;
+    }
     applyMutationOutcome("activate", outcome, {
       setBusy,
       setTerminalOutcome,
@@ -294,7 +300,8 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     Analytics.getInstance().track(AnalyticsEvent.HostUpdateStarted, {
       source: "direct_ui",
     });
-    const target = boundActivationForClick(handoff, busy, force);
+    const target =
+      boundActivationForClick(handoff, busy, force) ?? manualActivationTarget;
     activateInstalledMutation.mutate(
       {
         force,
@@ -303,15 +310,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
       },
       {
         onSuccess: (outcome) => {
-          // The host can win the attempt lock before a bound Restart now.
-          if (
-            target !== undefined &&
-            outcome.kind === "ok" &&
-            !outcome.value.activated
-          ) {
-            setBusy(null);
-            return;
-          }
           if (target !== undefined && outcome.kind === "busy") {
             setBusy({
               intent: "activate",
@@ -345,6 +343,14 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     localUpdate,
     refresh: statusQuery.refetch,
   });
+  const manualActivationTarget = manualActivationPark({
+    status,
+    view: localUpdate.view,
+    handoff,
+    withdrewDisplayedActivation,
+    foregroundUpdateLine,
+    showDebt,
+  });
   const showBannerUpdate = handoff === null && showUpdate;
   const snoozed =
     terminalOutcome === null &&
@@ -367,6 +373,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const hasControllerOffer = showUpdate || showDebt;
   const showOperation = shouldShowUpdateOperation({
     handoff,
+    manualActivation: manualActivationTarget !== undefined,
     withdrewDisplayedActivation,
     view: localUpdate.view,
     hasControllerOffer,
@@ -374,6 +381,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   });
   const shouldShow = shouldShowUpdateBanner({
     handoff,
+    manualActivation: manualActivationTarget !== undefined,
     withdrewDisplayedActivation,
     showOperation,
     terminalOutcome,
@@ -678,11 +686,22 @@ function useIdleActivationBanner(input: {
   readonly localUpdate: LocalHostUpdateOperation;
   readonly refresh: () => Promise<unknown>;
 }) {
-  const [deferringActivation, setDeferringActivation] = useState(false);
   const [withdrawnActivation, setWithdrawnActivation] =
     useState<HostActivationDeferTarget | null>(null);
   const { foregroundUpdateLine, status, localUpdate, refresh } = input;
   const defer = input.management.deferIdleActivation;
+  const deferral = useMutation({
+    mutationFn: (target: HostActivationDeferTarget) =>
+      defer?.(target) ?? Promise.resolve(false),
+    onSuccess: (withdrawn, target) => {
+      if (withdrawn) setWithdrawnActivation(target);
+    },
+    onError: (error) =>
+      toastFromRunnerError(error, "Couldn't update this host."),
+    onSettled: async () => {
+      await Promise.allSettled([refresh(), localUpdate.refreshStatus?.()]);
+    },
+  });
   const observed =
     status !== undefined &&
     ACTIVATION_DEBT_STATES.has(status.activation) &&
@@ -705,28 +724,19 @@ function useIdleActivationBanner(input: {
   const onDeferActivation =
     defer === undefined || handoff === null
       ? null
-      : () => {
-          setDeferringActivation(true);
-          const refreshActivation = () =>
-            Promise.allSettled([refresh(), localUpdate.refreshStatus?.()]);
-          void defer(handoff)
-            .then((withdrawn) => {
-              if (withdrawn) setWithdrawnActivation(handoff);
-              return refreshActivation();
-            }, refreshActivation)
-            .finally(() => setDeferringActivation(false));
-        };
+      : () => deferral.mutate(handoff);
 
   return {
     handoff,
     onDeferActivation,
-    deferringActivation,
+    deferringActivation: deferral.isPending,
     withdrewDisplayedActivation,
   };
 }
 
 function shouldShowUpdateOperation(input: {
   readonly handoff: HostActivationDeferTarget | null;
+  readonly manualActivation: boolean;
   readonly withdrewDisplayedActivation: boolean;
   readonly view: FleetUpdateView;
   readonly hasControllerOffer: boolean;
@@ -734,6 +744,7 @@ function shouldShowUpdateOperation(input: {
 }): boolean {
   return (
     input.handoff === null &&
+    !input.manualActivation &&
     !input.withdrewDisplayedActivation &&
     operationSupersedesControllerStatus(input.view, input.hasControllerOffer) &&
     !isLandingDismissed(input.view, input.dismissedAttemptIds)
@@ -742,6 +753,7 @@ function shouldShowUpdateOperation(input: {
 
 function shouldShowUpdateBanner(input: {
   readonly handoff: HostActivationDeferTarget | null;
+  readonly manualActivation: boolean;
   readonly withdrewDisplayedActivation: boolean;
   readonly showOperation: boolean;
   readonly terminalOutcome: TerminalOutcomeState | null;
@@ -751,6 +763,7 @@ function shouldShowUpdateBanner(input: {
 }): boolean {
   return (
     input.handoff !== null ||
+    input.manualActivation ||
     input.withdrewDisplayedActivation ||
     input.showOperation ||
     input.terminalOutcome !== null ||
@@ -781,26 +794,62 @@ function activationDeferTarget(
   status: HostControllerStatus | undefined,
   localUpdate: LocalHostUpdateOperation,
 ): HostActivationDeferTarget | null {
-  const record = status?.localAttempt;
+  const target = localActivationTarget(status);
   const park = localUpdate.automaticActivation ?? null;
   if (
-    record?.phase === "waiting-to-activate" &&
-    record.activationInstallGeneration !== undefined &&
-    park !== null &&
-    park.attemptId === record.attemptId &&
-    park.generation === record.generation &&
-    park.sequence === record.sequence
+    target !== undefined &&
+    (status?.activationPollGeneration !== undefined ||
+      (park !== null &&
+        park.attemptId === target.attemptId &&
+        park.generation === target.generation &&
+        park.sequence === target.sequence))
   ) {
-    return {
-      kind: "host",
-      attemptId: record.attemptId,
-      generation: record.generation,
-      sequence: record.sequence,
-      installGeneration: record.activationInstallGeneration,
-    };
+    return target;
   }
   const generation = status?.activationPollGeneration;
   return generation === undefined ? null : { kind: "desktop", generation };
+}
+
+function manualActivationPark(input: {
+  readonly status: HostControllerStatus | undefined;
+  readonly view: FleetUpdateView;
+  readonly handoff: HostActivationDeferTarget | null;
+  readonly withdrewDisplayedActivation: boolean;
+  readonly foregroundUpdateLine: string | null;
+  readonly showDebt: boolean;
+}): BoundHostActivation | undefined {
+  // A park can survive the app closing while its host loses cooperative CLI
+  // support. The released Restart control can still take the exact park.
+  if (
+    input.handoff !== null ||
+    input.withdrewDisplayedActivation ||
+    input.foregroundUpdateLine !== null ||
+    !input.showDebt ||
+    input.view.kind !== "waiting-to-activate"
+  ) {
+    return undefined;
+  }
+  const target = localActivationTarget(input.status);
+  return matchesActivationPark(target ?? null, input.view) ? target : undefined;
+}
+
+function localActivationTarget(
+  status: HostControllerStatus | undefined,
+): BoundHostActivation | undefined {
+  const record = status?.localAttempt;
+  if (
+    record?.phase !== "waiting-to-activate" ||
+    record.activationInstallGeneration === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "host",
+    attemptId: record.attemptId,
+    generation: record.generation,
+    sequence: record.sequence,
+    installGeneration: record.activationInstallGeneration,
+  };
 }
 
 function sameActivationDeferTarget(

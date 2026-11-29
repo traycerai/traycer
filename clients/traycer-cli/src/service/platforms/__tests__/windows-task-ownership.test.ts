@@ -78,6 +78,7 @@ vi.mock("../../../host/pid-metadata", () => ({
   publishedHostProcessGone: mocks.publishedHostProcessGone,
 }));
 vi.mock("../desktop-agent-shutdown", () => ({
+  requestCooperativeShutdown: mocks.requestCooperativeShutdownReporting,
   requestCooperativeShutdownReporting:
     mocks.requestCooperativeShutdownReporting,
 }));

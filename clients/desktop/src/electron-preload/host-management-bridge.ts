@@ -65,6 +65,7 @@ export interface HostManagementBridgeSurface {
   activateIdleHandoff(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
+    retryWhenIdle: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
     pin: string,
@@ -159,10 +160,11 @@ export function buildHostManagementBridge(): HostManagementBridgeSurface {
         RunnerHostInvoke.traycerHostDeferIdleActivation,
         target,
       ) as Promise<boolean>,
-    activateIdleHandoff: (handoff, force) =>
+    activateIdleHandoff: (handoff, force, retryWhenIdle) =>
       ipcRenderer.invoke(RunnerHostInvoke.traycerHostActivateInstalled, {
         force,
         handoff,
+        retryWhenIdle,
       }) as Promise<MutationOutcome<ActivateInstalledOk>>,
     installVersion: (pin, force) =>
       ipcRenderer.invoke(RunnerHostInvoke.traycerHostInstallVersion, {

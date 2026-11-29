@@ -33,8 +33,17 @@ import {
 } from "../spawn-edge-bounds";
 import { createCliLogger } from "../../logger";
 import { readCliManifest } from "../../manifest/cli-manifest";
-import { requestCooperativeShutdownReporting } from "./desktop-agent-shutdown";
-import type { ShutdownClaimIntent } from "@traycer/protocol/host/lifecycle/schemas";
+import {
+  isShutdownClaimAddressedProcessError,
+  requestCooperativeShutdown,
+  requestCooperativeShutdownReporting,
+  requestShutdownClaimReporting,
+  type ShutdownClaimOutcome,
+} from "./desktop-agent-shutdown";
+import {
+  SHUTDOWN_CLAIM_MAX_TTL_MS,
+  type ShutdownClaimIntent,
+} from "@traycer/protocol/host/lifecycle/schemas";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import {
@@ -79,6 +88,7 @@ import {
 import { escapeXml, unescapeXml } from "../escape-xml";
 import { serviceLabelFor, windowsTaskName, type ServiceLabel } from "../label";
 import {
+  PROCESS_TIMEOUT_KILL_GRACE_MS,
   ProcessRunError,
   runCommand,
   runCommandForBytes,
@@ -136,6 +146,11 @@ import type {
 // controller without touching schtasks or the PowerShell scan and kill.
 export type ProcessRunner = typeof runCommand;
 
+type WindowsRunnerFactory = (
+  verifyTarget: (() => Promise<void>) | null,
+  beforeRun: ((timeoutMs: number) => void) | null,
+) => ProcessRunner;
+
 /**
  * The clock the kill loop bounds its carry-over with, in epoch MICROSECONDS -
  * the same unit and epoch the scan projects `CreationDate` into, which is the
@@ -179,32 +194,41 @@ export function createWindowsController(
   deps: WindowsControllerDeps,
 ): WindowsServiceController {
   const unverifiedRun: ProcessRunner = runner ?? runCommand;
-  const createRunner =
-    (canRun: (() => boolean) | undefined): ProcessRunner =>
-    async (command, args, options) => {
+  const createRunner: WindowsRunnerFactory =
+    (verifyTarget, beforeRun) => async (command, args, options) => {
       await verifyServiceMutationAuthority();
+      if (verifyTarget !== null) await verifyTarget();
       return runAtStopTargetEdge(() => {
-        if (canRun !== undefined && !canRun())
-          throw new WindowsRecoveryActuatorRefused(WINDOWS_RESTORE_UNCONFIRMED);
+        beforeRun?.(options.timeoutMs);
         return unverifiedRun(command, args, options);
       });
     };
-  const run = createRunner(undefined);
+  const run = createRunner(null, null);
   return {
     prepareUnattendedHostSwap: (label) => prepareUnattendedHostSwap(label, run),
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run, deps),
     status: (label) => statusService(label),
     stop: (label, options) =>
-      stopService(label, run, deps, {
+      stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: { intent: "shutdown", operation: "stop" },
         onHostAddressed: options.onHostAddressed ?? null,
       }),
     start: (label) => startService(label, run, null),
     startForWindowsRecovery: (label, canRun) =>
-      startService(label, run, createRunner(canRun)),
-    restart: (label) => restartService(label, run, deps),
+      startService(
+        label,
+        run,
+        createRunner(null, () => {
+          if (canRun !== undefined && !canRun()) {
+            throw new WindowsRecoveryActuatorRefused(
+              WINDOWS_RESTORE_UNCONFIRMED,
+            );
+          }
+        }),
+      ),
+    restart: (label) => restartService(label, run, deps, createRunner),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
     // No Desktop/SMAppService split on Windows, so the restart halves are the
     // stop and start `host restart` already performed - the named seam exists
@@ -212,7 +236,7 @@ export function createWindowsController(
     // never set: `stopService` ends with the sweep, which kills the tree and
     // waits, so nothing survives to need a recycle.
     stopForRestart: async (label, options) => {
-      await stopService(label, run, deps, {
+      await stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: { intent: "restart", operation: "restart" },
         onHostAddressed: null,
@@ -951,6 +975,7 @@ async function uninstallService(
       run,
       deps,
       callerOnlyKillScope(),
+      null,
     );
   }
   const remove = await gateWindowsTaskVerb(
@@ -1132,17 +1157,10 @@ async function stopService(
   label: ServiceLabel,
   run: ProcessRunner,
   deps: WindowsControllerDeps,
+  createRunner: WindowsRunnerFactory,
   stop: WindowsHostStop,
 ): Promise<void> {
-  const reportAddressed = onceOnly(stop.onHostAddressed);
-  if (!stop.force) {
-    await askHostToStandDown(label, run, stop.standDown, reportAddressed);
-  }
-  const before = await readHostPidMetadataEvidence(label.environment);
-  if (before.kind === "read" && !publishedHostProcessGone(before.metadata)) {
-    reportAddressed?.();
-  }
-  await endTaskAndSweepTree(label, run, deps);
+  await stopTask(label, run, deps, createRunner, stop);
   // The sweep proved the slot empty, so a record still here is one the host
   // did not remove itself. A killed host never honors its "remove pid.json on
   // graceful shutdown" contract, and metadata left behind makes this
@@ -1153,75 +1171,63 @@ async function stopService(
   await removeHostPidMetadata(label.environment);
 }
 
+type WindowsShutdownGrant = Extract<ShutdownClaimOutcome, { kind: "granted" }>;
+
 /**
- * The cooperative half of every Windows stop that is not forced: ask the
- * running host to stand down through its own lifecycle claim, so its graceful
- * close - the terminal teardown and the durable store close - runs before
- * anything is killed. Without it every Windows stop was a kill, and a killed
- * host interrupts whatever its stores were writing.
- *
- * A `busy` answer refuses a `stop` or `restart` with `HOST_BUSY`, as the
- * Desktop-managed macOS restart and takeover refuse it: only `--force`, which
- * never asks, ends a host with work in progress. `uninstall` does not refuse,
- * and neither does a stop that asked nothing (below). Every other outcome goes
- * on to the sweep (`endTaskAndSweepTree`); what differs is what the sweep
- * finds. After `stopped`, `no-host` or `no-metadata` it confirms an empty
- * slot, or ends a supervisor already on its way out. After `unreachable` or
- * `hung` it is the kill it always was. Losing the service mutation authority
- * during the ask throws out of it (`requestCooperativeShutdownReporting`), so
- * it aborts the stop instead of falling back to the kill.
- *
- * NEVER ASKED FROM INSIDE THE HOST'S OWN TREE. A granted claim runs the host's
- * graceful close, and that close kills the process group of every running
- * managed command, while a live managed shell does not make the host busy, so
- * nothing denies the claim. A `host restart` or `host service uninstall` typed
- * into an idle agent's shell would be killed by the stop it asked for, before
- * its `/Run` or `/Delete`. The supervisor then exits 77 (restart owed), and on
- * Windows nothing relaunches on that: Task Scheduler's `RestartOnFailure`
- * covers a failed launch, not a non-zero exit, and the launcher re-runs only
- * on 75. So the host would stay down, or its task stay registered. POSIX
- * survives the same death only because launchd and systemd relaunch on 77. The
- * sweep spares this CLI's own branch (`computeWindowsHostKillSet`), so a CLI
- * with any slot process above it keeps exactly the stop it had before this
- * ask existed. That includes the update reconciler's detached `host update`,
- * which a cooperative close would not kill: the table cannot tell it from a
- * shell, and the uniform answer is the one that regresses no caller. The check
- * reads the same table the sweep reads. A scan that cannot run asks nothing,
- * and the sweep's own scan then fails as it always did.
+ * A claim fences new work. Committing also starts graceful close, which can
+ * kill the managed shell that issued this command before it can finish its
+ * restart. When the process table puts us under a slot process, or we cannot
+ * read the table, keep the claim for the sweep that spares the caller.
  */
 async function askHostToStandDown(
   label: ServiceLabel,
   run: ProcessRunner,
   request: WindowsStandDownRequest,
   onHostAddressed: (() => void) | null,
-): Promise<void> {
+): Promise<WindowsShutdownGrant | null> {
   const logger = createCliLogger(label.environment);
   const table = await scanSlotProcessTable(label, run);
-  if (table === null) {
+  const holdForSweep =
+    table === null || slotProcessIsAncestorOf(table, process.pid);
+  if (holdForSweep && request.operation === "uninstall") {
     logger.info(
-      "Not asking the host to stand down: the process table could not be read; ending its task instead",
+      table === null
+        ? "Not asking the host to stand down: the process table could not be read; ending its task instead"
+        : "Not asking the host to stand down: this command runs inside the host's own process tree, which its close would end; ending its task instead",
       { operation: request.operation },
     );
-    return;
+    return null;
   }
-  if (slotProcessIsAncestorOf(table, process.pid)) {
-    logger.info(
-      "Not asking the host to stand down: this command runs inside the host's own process tree, which its close would end; ending its task instead",
-      { operation: request.operation },
-    );
-    return;
-  }
-  const outcome = await requestCooperativeShutdownReporting(
-    label.environment,
-    request.operation,
-    request.intent,
-    onHostAddressed,
+  const outcome = holdForSweep
+    ? await requestShutdownClaimReporting(
+        label.environment,
+        request.operation,
+        request.intent,
+        onHostAddressed,
+        SHUTDOWN_CLAIM_MAX_TTL_MS,
+      )
+    : request.operation === "uninstall"
+      ? await requestCooperativeShutdown(
+          label.environment,
+          request.operation,
+          request.intent,
+        )
+      : await requestCooperativeShutdownReporting(
+          label.environment,
+          request.operation,
+          request.intent,
+          onHostAddressed,
+        );
+  logger.info(
+    holdForSweep
+      ? "Asked for a shutdown claim before ending the host task"
+      : "Asked the host to stand down before ending its task",
+    {
+      operation: request.operation,
+      intent: request.intent,
+      outcome: outcome.kind,
+    },
   );
-  logger.info("Asked the host to stand down before ending its task", {
-    operation: request.operation,
-    intent: request.intent,
-    outcome: outcome.kind,
-  });
   if (outcome.kind === "busy" && request.operation !== "uninstall") {
     throw cliError({
       code: CLI_ERROR_CODES.HOST_BUSY,
@@ -1231,18 +1237,75 @@ async function askHostToStandDown(
       exitCode: 1,
     });
   }
+  return outcome.kind === "granted" ? outcome : null;
 }
 
-// The sweep every stop ends with, asked or forced: end the task's own
-// instance, then kill whatever the slot still holds, until a scan proves it
-// empty (`killVerifiedProcessTree`).
-async function endTaskAndSweepTree(
+async function stopTask(
   label: ServiceLabel,
   run: ProcessRunner,
   deps: WindowsControllerDeps,
+  createRunner: WindowsRunnerFactory,
+  stop: WindowsHostStop,
 ): Promise<void> {
-  await endOwnedTask(label, run, WINDOWS_SCHTASKS_END_TIMEOUT_MS);
-  await killVerifiedProcessTree(label, run, deps, callerOnlyKillScope());
+  const reportAddressed = onceOnly(stop.onHostAddressed);
+  const grant = stop.force
+    ? null
+    : await askHostToStandDown(label, run, stop.standDown, reportAddressed);
+  let actuatorDispatched = false;
+  const runActuator =
+    grant === null
+      ? run
+      : createRunner(
+          () => grant.verifyAddressedProcess(actuatorDispatched),
+          (timeoutMs) => {
+            // Ownership and target reads can consume the TTL. Check at
+            // dispatch and reserve the child's timeout and exit grace so a
+            // subsequent kill cannot start under an expired claim.
+            if (
+              performance.now() + timeoutMs + PROCESS_TIMEOUT_KILL_GRACE_MS >=
+              grant.expiresNoEarlierThan
+            ) {
+              throw new WindowsShutdownClaimExpiring(label);
+            }
+            // Only after our first actuator can missing metadata be a
+            // consequence of this stop.
+            actuatorDispatched = true;
+          },
+        );
+  try {
+    if (reportAddressed !== null) {
+      const before = await readHostPidMetadataEvidence(label.environment);
+      if (
+        before.kind === "read" &&
+        !publishedHostProcessGone(before.metadata)
+      ) {
+        reportAddressed();
+      }
+    }
+    await endOwnedTask(label, runActuator, WINDOWS_SCHTASKS_END_TIMEOUT_MS);
+    await killVerifiedProcessTree(
+      label,
+      run,
+      deps,
+      callerOnlyKillScope(),
+      runActuator,
+    );
+  } catch (error) {
+    await grant?.release();
+    throw error;
+  }
+}
+
+class WindowsShutdownClaimExpiring extends CliError {
+  constructor(label: ServiceLabel) {
+    super({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message:
+        "The host's shutdown claim is about to expire. Retry the command to finish stopping the host.",
+      details: { label: label.id },
+      exitCode: 1,
+    });
+  }
 }
 
 /**
@@ -1380,6 +1443,7 @@ async function killVerifiedProcessTree(
   run: ProcessRunner,
   deps: WindowsControllerDeps,
   scope: WindowsTreeKillScope,
+  runKill: ProcessRunner | null,
 ): Promise<void> {
   // The root's identity, fixed at its first sighting: the creation time the
   // first scan that placed it recorded. A pid is only a name, and a root that
@@ -1577,7 +1641,7 @@ async function killVerifiedProcessTree(
         created: created.get(pid) ?? 0,
       })),
       label,
-      run,
+      runKill ?? run,
     );
     // Remembered AFTER the kill, from the snapshot the kill was computed from,
     // so each victim's age is the one it had while it was alive. Remembered
@@ -1993,7 +2057,13 @@ async function runHandleBoundKillScript(
     }
     return failed;
   } catch (cause) {
-    if (isServiceMutationAuthorityError(cause)) throw cause;
+    if (
+      isServiceMutationAuthorityError(cause) ||
+      isShutdownClaimAddressedProcessError(cause) ||
+      cause instanceof WindowsShutdownClaimExpiring
+    ) {
+      throw cause;
+    }
     createCliLogger(label.environment).debug(
       "Windows host kill round did not complete; the next scan decides",
       { targets: targets.length, cause: describeCause(cause) },
@@ -2447,6 +2517,7 @@ async function restartService(
   label: ServiceLabel,
   run: ProcessRunner,
   deps: WindowsControllerDeps,
+  createRunner: WindowsRunnerFactory,
 ): Promise<void> {
   // A restart takes this account's host down first, so it is refused here -
   // before its stop half has taken anything down - unless this read proved the
@@ -2459,17 +2530,11 @@ async function restartService(
   if (owner.kind === "not-owned") {
     throw serviceTaskNotOwnedError(label, "run", owner.reason);
   }
-  // Asked first, as a stop is (`askHostToStandDown`); `restart` has the host
-  // publish its restart tombstone. The sweep then reaps the orphaned host tree
-  // before re-running, otherwise the old node keeps its port + install dir and
-  // the fresh task races a stale host.
-  await askHostToStandDown(
-    label,
-    run,
-    { intent: "restart", operation: "restart" },
-    null,
-  );
-  await endTaskAndSweepTree(label, run, deps);
+  await stopTask(label, run, deps, createRunner, {
+    force: false,
+    standDown: { intent: "restart", operation: "restart" },
+    onHostAddressed: null,
+  });
   // Restart reuses the verified start path (baseline + post-/Run evidence)
   // so a stop-then-start that the scheduler accepts but never spawns fails
   // with Last Run Result instead of a silent no-op.
@@ -3459,6 +3524,7 @@ export async function killLingeringSlotProcesses(
     runner ?? runCommand,
     deps,
     callerOnlyKillScope(),
+    null,
   );
 }
 
@@ -3492,11 +3558,17 @@ export async function killSupervisedHostTree(
     return runAtStopTargetEdge(() => unverifiedRun(command, args, options));
   };
   await withServiceMutationAuthority(verifyAuthority, () =>
-    killVerifiedProcessTree(serviceLabelFor(environment), run, deps, {
-      rootPid,
-      excludedPids: new Set([process.pid]),
-      seedSlotMatches: false,
-    }),
+    killVerifiedProcessTree(
+      serviceLabelFor(environment),
+      run,
+      deps,
+      {
+        rootPid,
+        excludedPids: new Set([process.pid]),
+        seedSlotMatches: false,
+      },
+      null,
+    ),
   );
 }
 

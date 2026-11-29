@@ -27,11 +27,14 @@ let store: JsonFileStore<HostRemovalState> | null = null;
 let cached: HostRemovalState | null = null;
 let loadInFlight: Promise<HostRemovalState> | null = null;
 
+export function hostRemovalStatePath(): string {
+  return join(app.getPath("userData"), "host-removal-state.json");
+}
+
 function getStore(): JsonFileStore<HostRemovalState> {
   if (store === null) {
-    const filePath = join(app.getPath("userData"), "host-removal-state.json");
     store = createJsonFileStore<HostRemovalState>(
-      filePath,
+      hostRemovalStatePath(),
       DEFAULT_STATE,
       parseRemovalState,
     );

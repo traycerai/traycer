@@ -55,6 +55,7 @@ vi.mock("../../host/pid-metadata", () => ({
   publishedHostProcessGone: () => false,
 }));
 vi.mock("../../service/platforms/desktop-agent-shutdown", () => ({
+  requestCooperativeShutdown: async () => ({ kind: "no-host" }),
   requestCooperativeShutdownReporting: async () => ({ kind: "no-host" }),
 }));
 vi.mock("../../service/process-runner", async (importOriginal) => {

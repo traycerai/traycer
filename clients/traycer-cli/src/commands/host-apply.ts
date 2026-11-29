@@ -140,25 +140,50 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
         ctx.runtime.logger,
       );
       const activation = activationOf(reported);
-      let handoff: DesktopActivationHandoffOutcome | null = null;
+      let handoff: {
+        readonly desktopActivationHandoff:
+          | Exclude<DesktopActivationHandoffOutcome["outcome"], "nothing-to-do">
+          | "not-activated"
+          | "failed";
+        readonly desktopActivationHandoffError?: string;
+        readonly desktopActivationTarget?: Extract<
+          DesktopActivationHandoffOutcome,
+          { readonly outcome: "armed" }
+        >["target"];
+      } | null = null;
       if (
         reported.outcome === "applied" &&
         args.noService &&
         args.desktopStagedTarget !== undefined
       ) {
         try {
-          handoff = await submitDesktopActivationHandoff(
+          // The swap child owns the cooperative restart and its busy park.
+          const result = await submitDesktopActivationHandoff(
             ctx,
             reported.record.version,
             reported.installGeneration,
-            true,
           );
+          const { outcome } = result;
+          handoff = {
+            desktopActivationHandoff:
+              outcome === "nothing-to-do"
+                ? result.targetRunning
+                  ? "activated"
+                  : "not-activated"
+                : outcome,
+            ...(result.outcome === "armed"
+              ? { desktopActivationTarget: result.target }
+              : {}),
+          };
         } catch (err) {
+          const facts = errorFacts(err);
+          handoff = {
+            desktopActivationHandoff: "failed",
+            desktopActivationHandoffError: facts.message,
+          };
           ctx.runtime.logger.warn(
             "Desktop host activation handoff did not settle after the apply",
-            {
-              ...errorFacts(err),
-            },
+            facts,
           );
         }
       }
@@ -182,7 +207,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
         data: {
           ...reported,
           activation,
-          ...(handoff === null ? {} : { desktopActivationHandoff: handoff }),
+          ...(handoff ?? {}),
           credentialProvision:
             credentialProvisionForResult(credentialProvision),
         },

@@ -1,3 +1,10 @@
+import { readFile } from "node:fs/promises";
+import type { HostUpdateAttemptIdentity } from "@traycer-clients/shared/host-update";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import {
+  decodeBooleanSentinel,
+  DESKTOP_HOST_REMOVAL_STATE_PATH_ENV,
+} from "@traycer-clients/shared/host-lifecycle";
 import { hostStatusSupportsIdleActivation } from "@traycer/protocol/framework/host-update-idle-capability";
 import { resolveHostAuth } from "../internal/host-auth";
 import {
@@ -5,16 +12,25 @@ import {
   PLAIN_DISPATCH,
   resolveEndpoint,
 } from "../internal/host-rpc";
-import { DesktopActivationHostChangedError, runHostUpdate } from "./update-run";
-import { readHostPidMetadata } from "./pid-metadata";
+import {
+  DesktopActivationHostChangedError,
+  runHostUpdate,
+  type HostUpdateRunArgs,
+} from "./update-run";
+import {
+  readHostPidMetadata,
+  readHostPidMetadataEvidence,
+  samePublishedHostProcess,
+  type HostPidMetadata,
+} from "./pid-metadata";
+import { withStopTargetGuard } from "../service/stop-target";
 import type { Environment } from "../runner/environment";
-import { CLI_ERROR_CODES, CliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
-import { assertHostNotBusy } from "./busy-check";
 
-async function localHostTakesActivation(
+async function readIdleActivationHost(
   environment: Environment,
-): Promise<(() => Promise<boolean>) | null> {
+): Promise<HostPidMetadata | null> {
   try {
     const auth = await resolveHostAuth("optional");
     if (auth === null) return null;
@@ -38,85 +54,133 @@ async function localHostTakesActivation(
       status.updatesExternallyManaged === true
     )
       return null;
-    const stillCurrent = async (): Promise<boolean> => {
-      const current = await readHostPidMetadata(environment);
-      return (
-        current !== null &&
-        current.pid === initial.pid &&
-        current.startedAt === initial.startedAt &&
-        current.hostId === initial.hostId &&
-        current.websocketUrl === initial.websocketUrl
-      );
-    };
-    return (await stillCurrent()) ? stillCurrent : null;
+    return initial;
   } catch {
     return null;
   }
 }
 
 export type DesktopActivationHandoffOutcome =
-  | "unsupported"
-  | "armed"
-  | "nothing-to-do"
-  | "activated";
+  | {
+      readonly outcome: "unsupported" | "removed-by-user" | "activated";
+    }
+  | { readonly outcome: "nothing-to-do"; readonly targetRunning: boolean }
+  | {
+      readonly outcome: "armed";
+      readonly target: Extract<
+        HostActivationDeferTarget,
+        { readonly kind: "host" }
+      >;
+    };
 
 export async function submitDesktopActivationHandoff(
   ctx: CommandContext,
   version: string,
   installGeneration: string,
-  onlyWhenBusy: boolean,
 ): Promise<DesktopActivationHandoffOutcome> {
-  if (onlyWhenBusy) {
+  const removalPath = process.env[DESKTOP_HOST_REMOVAL_STATE_PATH_ENV];
+  let removed = false;
+  const removalObserved = async (): Promise<boolean> => {
+    if (removed || removalPath === undefined) return removed;
     try {
-      await assertHostNotBusy(ctx.runtime.environment);
-      return "nothing-to-do";
+      const text = await readFile(removalPath, "utf8");
+      const state = decodeBooleanSentinel(
+        { kind: "bytes", text },
+        "removedByUser",
+      );
+      removed = state.kind === "observed" && state.value;
     } catch (err) {
-      if (!(err instanceof CliError) || err.code !== CLI_ERROR_CODES.HOST_BUSY)
-        throw err;
+      if (!isErrnoException(err) || err.code !== "ENOENT") throw err;
     }
-  }
-  const stillCurrent =
+    return removed;
+  };
+  if (await removalObserved()) return { outcome: "removed-by-user" };
+  const { environment } = ctx.runtime;
+  const host =
     process.platform === "darwin"
-      ? await localHostTakesActivation(ctx.runtime.environment)
+      ? await readIdleActivationHost(environment)
       : null;
-  if (stillCurrent === null) {
-    return "unsupported";
-  }
-  try {
-    const result = await runHostUpdate(
-      {
-        environment: ctx.runtime.environment,
-        logger: ctx.runtime.logger,
-        onProgress: (info) => ctx.progress(info),
-        onUpdateLockWait: (notice) => ctx.output.humanRequired(notice),
-        lockWaitMs: null,
-        versionRequest: version,
-        desktopActivation: { installGeneration, hostCurrent: stillCurrent },
-        allowDowngrade: false,
-        force: false,
-        acceptStoreFormatLoss: false,
-        ackNonce: null,
-        intent: null,
-        expectAttempt: null,
-        expectGeneration: null,
-        expectSequence: null,
-        registryClient: null,
-        verifyBudgetMs: null,
-        verifyPollIntervalMs: null,
-      },
-      {},
+  if (await removalObserved()) return { outcome: "removed-by-user" };
+  if (host === null) return { outcome: "unsupported" };
+
+  const hostCurrent = async (allowAbsent: boolean): Promise<boolean> => {
+    if (await removalObserved()) return false;
+    const current = await readHostPidMetadataEvidence(environment);
+    return (
+      (current.kind === "read" &&
+        samePublishedHostProcess(host, current.metadata)) ||
+      (allowAbsent && current.kind === "absent")
     );
-    if (result.releasedReason === "activation-already-parked") return "armed";
-    return result.legacy.serviceLifecycle.postSwapAction === "none"
-      ? "nothing-to-do"
-      : "activated";
+  };
+  const accepted: { identity: HostUpdateAttemptIdentity | null } = {
+    identity: null,
+  };
+  const args: HostUpdateRunArgs = {
+    environment,
+    logger: ctx.runtime.logger,
+    onProgress: (info) => ctx.progress(info),
+    onUpdateLockWait: (notice) => ctx.output.humanRequired(notice),
+    lockWaitMs: null,
+    versionRequest: version,
+    desktopActivation: {
+      installGeneration,
+      hostCurrent: () => hostCurrent(false),
+      onParked: (identity) => {
+        accepted.identity = identity;
+      },
+    },
+    allowDowngrade: false,
+    force: false,
+    acceptStoreFormatLoss: false,
+    ackNonce: null,
+    intent: null,
+    expectAttempt: null,
+    expectGeneration: null,
+    expectSequence: null,
+    registryClient: null,
+    verifyBudgetMs: null,
+    verifyPollIntervalMs: null,
+  };
+  try {
+    const result = await withStopTargetGuard(
+      async (progress) => {
+        // Only the relaunch may proceed when this stop retired the old pid.
+        if (!(await hostCurrent(progress === "stop-ran"))) {
+          throw new DesktopActivationHostChangedError();
+        }
+      },
+      () => runHostUpdate(args, {}),
+    );
+    if (result.releasedReason !== "activation-already-parked") {
+      if (result.legacy.serviceLifecycle.postSwapAction !== "none") {
+        return { outcome: "activated" };
+      }
+      return {
+        outcome: "nothing-to-do",
+        targetRunning:
+          result.runningVersion === version ||
+          (result.releasedReason === null &&
+            result.foreignRuntimeVersion === null),
+      };
+    }
   } catch (err) {
     if (err instanceof DesktopActivationHostChangedError) {
-      return "unsupported";
+      return (await removalObserved())
+        ? { outcome: "removed-by-user" }
+        : { outcome: "nothing-to-do", targetRunning: false };
     }
-    if (err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_BUSY) {
-      return "armed";
+    if (
+      !(err instanceof CliError) ||
+      err.code !== CLI_ERROR_CODES.HOST_BUSY ||
+      accepted.identity === null
+    ) {
+      throw err;
     }
-    throw err;
   }
+  if (accepted.identity === null)
+    return { outcome: "nothing-to-do", targetRunning: false };
+  return {
+    outcome: "armed",
+    target: { kind: "host", ...accepted.identity, installGeneration },
+  };
 }

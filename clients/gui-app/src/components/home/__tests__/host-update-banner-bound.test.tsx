@@ -159,6 +159,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { noteHostUpdateIdleCapability } from "@traycer/protocol/framework/host-update-idle-capability";
+import { toast } from "sonner";
 import { HOST_UPDATE_SERVICE_DISABLED_MESSAGE } from "@traycer-clients/shared/platform/host-service-notices";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
@@ -421,6 +422,8 @@ afterEach(() => {
   resetHostServiceWriteLatchesForTest();
   resetNegotiatedManifests();
   vi.useRealTimers();
+  vi.mocked(toast.error).mockClear();
+  vi.mocked(toast.success).mockClear();
 });
 
 describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
@@ -503,11 +506,16 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
   );
 
   it.each([
-    ["wins", true],
-    ["loses to a claimed activation", false],
+    ["wins", true, true],
+    [
+      "wins through the app poll after the host drops the capability",
+      true,
+      false,
+    ],
+    ["loses to a claimed activation", false, true],
   ] as const)(
     "shows the idle activation line and exact Defer target when Defer %s",
-    async (_caseName, deferAccepted) => {
+    async (_caseName, deferAccepted, advertisesCapability) => {
       const attempt = baseAttempt({
         attemptId: "automatic-activation-attempt",
         generation: 4,
@@ -519,7 +527,11 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
         continuation: "activate",
       });
       let wireStatus = attemptStatus(attempt);
-      noteHostUpdateIdleCapability("host.status", wireStatus, true);
+      noteHostUpdateIdleCapability(
+        "host.status",
+        wireStatus,
+        advertisesCapability,
+      );
       bindLocalHost({ "host.status": () => wireStatus });
 
       const installGeneration = "install-generation-2.1.0";
@@ -528,6 +540,7 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
         installedVersion: "2.1.0",
         latestVersion: "2.1.0",
         activation: "pendingActivation",
+        ...(advertisesCapability ? {} : { activationPollGeneration: 1 }),
         localAttempt: {
           attemptId: attempt.attemptId,
           generation: attempt.generation,
@@ -634,6 +647,82 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
     },
   );
 
+  it("reports a rejected Defer request and refreshes the host status", async () => {
+    const attempt = baseAttempt({
+      attemptId: "automatic-activation-attempt",
+      generation: 4,
+      sequence: 7,
+      targetVersion: "2.1.0",
+      trigger: "automatic",
+      phase: "waiting-to-activate",
+      execution: "parked",
+      continuation: "activate",
+    });
+    const wireStatus = attemptStatus(attempt);
+    let statusReads = 0;
+    noteHostUpdateIdleCapability("host.status", wireStatus, true);
+    bindLocalHost({
+      "host.status": () => {
+        statusReads += 1;
+        return wireStatus;
+      },
+    });
+    const controllerStatus: HostControllerStatus = {
+      ...UP_TO_DATE_STATUS,
+      installedVersion: "2.1.0",
+      latestVersion: "2.1.0",
+      activation: "pendingActivation",
+      localAttempt: {
+        attemptId: attempt.attemptId,
+        generation: attempt.generation,
+        sequence: attempt.sequence,
+        activationInstallGeneration: "install-generation-2.1.0",
+        targetVersion: attempt.targetVersion,
+        phase: "waiting-to-activate",
+        continuation: "activate",
+        updatedAt: "2026-05-15T00:00:00Z",
+        error: null,
+        liveness: "live",
+        livenessObservedAtMs: Date.now(),
+      },
+    };
+    const deferIdleActivation = vi.fn(() =>
+      Promise.reject(new Error("the activation park changed")),
+    );
+    renderBanner(
+      createFakeRunnerHost({
+        hostManagement: {
+          ...makeManagement(),
+          getHostControllerStatus: vi.fn(() =>
+            Promise.resolve(controllerStatus),
+          ),
+          deferIdleActivation,
+        },
+      }),
+    );
+
+    await screen.findByRole("button", { name: "Defer" });
+    const readsBeforeDefer = statusReads;
+    fireEvent.click(screen.getByRole("button", { name: "Defer" }));
+
+    await waitFor(() => {
+      expect(deferIdleActivation).toHaveBeenCalledWith({
+        kind: "host",
+        attemptId: attempt.attemptId,
+        generation: attempt.generation,
+        sequence: attempt.sequence,
+        installGeneration: "install-generation-2.1.0",
+      });
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't update this host.",
+        expect.objectContaining({
+          description: "the activation park changed",
+        }),
+      );
+      expect(statusReads).toBeGreaterThan(readsBeforeDefer);
+    });
+  });
+
   it("keeps the legacy restart action for a host without the idle-activation capability", async () => {
     bindLocalHost({
       "host.status": () => attemptStatus({ kind: "none" }),
@@ -678,6 +767,70 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
     fireEvent.click(screen.getByTestId("host-busy-when-idle"));
     await waitFor(() => {
       expect(activateInstalled).toHaveBeenNthCalledWith(2, false, true);
+    });
+  });
+
+  it("uses the existing park for a manual restart when neither idle taker is armed", async () => {
+    const attempt = baseAttempt({
+      attemptId: "parked-while-app-closed",
+      generation: 4,
+      sequence: 7,
+      phase: "waiting-to-activate",
+      execution: "parked",
+      continuation: "activate",
+    });
+    bindLocalHost({ "host.status": () => attemptStatus(attempt) });
+    const activateIdleHandoff = vi.fn(() =>
+      Promise.resolve({
+        kind: "busy" as const,
+        continuation: "activate" as const,
+        message: "The host has work in progress.",
+      }),
+    );
+    renderBanner(
+      createFakeRunnerHost({
+        hostManagement: {
+          ...makeManagement(),
+          activateIdleHandoff,
+          getHostControllerStatus: () =>
+            Promise.resolve({
+              ...UP_TO_DATE_STATUS,
+              installedVersion: attempt.targetVersion,
+              activation: "pendingActivation",
+              localAttempt: {
+                attemptId: attempt.attemptId,
+                generation: attempt.generation,
+                sequence: attempt.sequence,
+                activationInstallGeneration: "install-2.1.0",
+                targetVersion: attempt.targetVersion,
+                phase: "waiting-to-activate",
+                continuation: "activate",
+                updatedAt: "2026-05-15T00:00:00Z",
+                error: null,
+                liveness: "live",
+                livenessObservedAtMs: Date.now(),
+              },
+            }),
+        },
+      }),
+    );
+
+    const button = await screen.findByRole("button", { name: "Restart host" });
+    expect(screen.queryByRole("button", { name: "Defer" })).toBeNull();
+    fireEvent.click(button);
+    const target = {
+      kind: "host",
+      attemptId: attempt.attemptId,
+      generation: attempt.generation,
+      sequence: attempt.sequence,
+      installGeneration: "install-2.1.0",
+    };
+    fireEvent.click(await screen.findByTestId("host-busy-when-idle"));
+    await waitFor(() => {
+      expect(activateIdleHandoff.mock.calls).toEqual([
+        [target, false, false],
+        [target, false, true],
+      ]);
     });
   });
 
@@ -1565,6 +1718,40 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
     });
     // Never the attempt-driven copy - the unbound arm has no attempt to read.
     expect(screen.queryByTestId("host-update-banner-force-restart")).toBeNull();
+  });
+
+  it("does not show activation success when an unbound restart is superseded", async () => {
+    hostBindingMock.current = null;
+    clientForHostIdMock.current = () => null;
+    const activationStatus: HostControllerStatus = {
+      ...UP_TO_DATE_STATUS,
+      installedVersion: "1.4.1",
+      latestVersion: "1.4.1",
+      activation: "pendingActivation",
+    };
+    const activateInstalled = vi.fn(() =>
+      Promise.resolve({ kind: "ok" as const, value: { activated: false } }),
+    );
+    renderBanner(
+      createFakeRunnerHost({
+        hostManagement: {
+          ...makeManagement(),
+          getHostControllerStatus: vi.fn(() =>
+            Promise.resolve(activationStatus),
+          ),
+          activateInstalled,
+        },
+      }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restart host" }),
+    );
+
+    await waitFor(() => {
+      expect(activateInstalled).toHaveBeenCalledWith(false, false);
+    });
+    expect(toast.success).not.toHaveBeenCalledWith("Host activated");
   });
 
   // The launch apply waits over a service registration its owner switched off

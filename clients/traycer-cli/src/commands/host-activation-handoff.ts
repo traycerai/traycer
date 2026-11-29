@@ -8,13 +8,19 @@ export function buildHostActivationHandoffCommand(
   installGeneration: string,
 ): CommandFn {
   return async (ctx) => {
-    const outcome = await submitDesktopActivationHandoff(
+    const result = await submitDesktopActivationHandoff(
       ctx,
       version,
       installGeneration,
-      false,
     );
-    return { data: { outcome }, human: null, exitCode: 0 };
+    return {
+      data:
+        result.outcome === "nothing-to-do"
+          ? { outcome: result.outcome }
+          : result,
+      human: null,
+      exitCode: 0,
+    };
   };
 }
 

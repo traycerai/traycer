@@ -84,6 +84,7 @@ import type {
 } from "@traycer/protocol/config/installation-records";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host-controller-status-query";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import {
@@ -836,6 +837,69 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
 // exactly one control per park - Restart for activation debt, Force update…
 // for a staged wait blocked on live work.
 describe("HostOverviewOperationCard — record-derived parks", () => {
+  it("uses the exact local Desktop poll when the host does not advertise idle activation", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.status": () =>
+          statusWith(
+            attemptOperation({
+              phase: "waiting-to-activate",
+              execution: "parked",
+              continuation: "activate",
+              busySessionCount: 0,
+            }),
+          ),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const client = renderPanel();
+    const phase = await screen.findByTestId("host-overview-operation-phase");
+    expect(phase.textContent).toBe("Update installed — restart host to finish");
+
+    act(() => {
+      client.setQueryData(hostControllerStatusQueryOptions(null).queryKey, {
+        download: null,
+        mutation: null,
+        installedVersion: "2.1.0",
+        latestVersion: "2.1.0",
+        stagedVersion: null,
+        installedRuntimeVersion: "2.1.0",
+        runningRuntimeVersion: "1.5.0",
+        updateReady: false,
+        activation: "pendingActivation",
+        reachable: true,
+        removedByUser: false,
+        checkedAt: "2026-05-15T00:00:00Z",
+        lastEnsureFailure: null,
+        updateDeferral: null,
+        activationPollGeneration: 1,
+        localAttempt: {
+          attemptId: "attempt-1",
+          generation: 1,
+          sequence: 1,
+          activationInstallGeneration: "install-2.1.0",
+          targetVersion: "2.1.0",
+          phase: "waiting-to-activate",
+          continuation: "activate",
+          updatedAt: "2026-05-15T00:00:00Z",
+          error: null,
+          liveness: "live",
+          livenessObservedAtMs: Date.now(),
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("host-overview-operation-phase").textContent,
+      ).toBe("Update waits for work to finish"),
+    );
+  });
+
   it("activation debt (kind:'none' peer) renders the restart sentence and ONLY the Restart control", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",

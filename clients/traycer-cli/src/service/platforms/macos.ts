@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   publishedHostProcessGone,
   readHostPidMetadata,
@@ -22,6 +23,7 @@ import {
 } from "../../host/published-process-exit";
 import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
+import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
 import { createCliLogger } from "../../logger";
 import {
   CLI_ERROR_CODES,
@@ -2168,10 +2170,11 @@ async function standDownDesktopManagedHost(
   // The stop half of a restart: this caller relaunches the job immediately
   // afterwards, so the host may publish its restart tombstone and spare every
   // attached client the death-then-recovery bounce.
-  const outcome = await requestCooperativeShutdown(
+  const outcome = await requestCooperativeShutdownReporting(
     label.environment,
     "restart",
     "restart",
+    null,
   );
   if (outcome.kind === "busy") {
     throw cliError({
@@ -2853,6 +2856,22 @@ async function stopService(
     await forceStopCliOwnedHost(label, operation, onHostAddressed);
     return;
   }
+  let reportOnFallback = onHostAddressed;
+  if (
+    await tryCooperativeServiceStop(label.environment, operation, () => {
+      reportOnFallback?.();
+      reportOnFallback = null;
+    })
+  )
+    return;
+  await stopRawServiceBySignal(label, run, reportOnFallback);
+}
+
+async function stopRawServiceBySignal(
+  label: ServiceLabel,
+  run: ProcessRunner,
+  onHostAddressed: (() => void) | null,
+): Promise<void> {
   // Snapshot the live host pid BEFORE signalling so we can confirm the
   // process truly exits. `host restart` does stop→start: if `start`'s
   // kickstart fires while the old process is still winding down, launchd
@@ -3099,8 +3118,45 @@ async function stopServiceForRestart(
   // kickstart, and `kickstart -k` is correct either way - it recycles a running
   // job and starts a stopped one. All it costs is the tail of a deliberate
   // stop's diagnostics, which describe a shutdown nobody is debugging.
-  await stopService(label, run, force, "restart", null);
+  if (force) {
+    await stopService(label, run, true, "restart", null);
+    return { forcedRecycle: true };
+  }
+  if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
+    await waitForRawLaunchAgentToExit(label, run);
+    return { forcedRecycle: false, macosRawCooperativeStop: true };
+  }
+  const currentDesktopAgent = await probeDesktopAgentOwnership(label, run);
+  if (currentDesktopAgent !== null) {
+    await stopDesktopManagedHost(label, currentDesktopAgent, false, null);
+  } else {
+    await stopRawServiceBySignal(label, run, null);
+  }
   return { forcedRecycle: true };
+}
+
+async function waitForRawLaunchAgentToExit(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<void> {
+  // The claim waits for the host child. A plain kickstart also needs the
+  // supervisor's job to have exited, or launchd can silently ignore it.
+  const target = `${guiDomain()}/${label.id}`;
+  const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
+  for (;;) {
+    const remainingMs = Math.ceil(deadline - performance.now());
+    if (remainingMs <= 0) {
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "The host's background service did not finish stopping before the restart.",
+        details: { label: label.id },
+        exitCode: 1,
+      });
+    }
+    if (!(await launchdJobMayRespawn(target, run, remainingMs))) return;
+    await sleep(Math.min(BOOTOUT_JOB_POLL_MS, remainingMs));
+  }
 }
 
 async function relaunchServiceAfterRestart(
@@ -3115,6 +3171,15 @@ async function relaunchServiceAfterRestart(
   // probe also ran on the grant's clock: 10 + 10 + 40s, the whole old 60s
   // window.
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
+    throw cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message:
+        "The host's background service changed during the restart. Retry the command.",
+      details: { label: label.id, agentLabel: desktopAgent.agentLabelId },
+      exitCode: 1,
+    });
+  }
   if (desktopAgent !== null) {
     await kickstartDesktopAgent(desktopAgent, stop.forcedRecycle, run);
     return;
@@ -3137,6 +3202,15 @@ async function restartService(
     return;
   }
   await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+  if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
+    await waitForRawLaunchAgentToExit(label, run);
+    await relaunchServiceAfterRestart(
+      label,
+      { forcedRecycle: false, macosRawCooperativeStop: true },
+      run,
+    );
+    return;
+  }
   await recycleJob(label.id, run);
 }
 

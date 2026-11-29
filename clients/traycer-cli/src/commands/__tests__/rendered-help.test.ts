@@ -1664,6 +1664,9 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // so an id alone cannot say which park was authorized.
         "traycer host update --expect-generation",
         "traycer host update --expect-sequence",
+        // The host and Desktop poll send this on an unattended bound restart.
+        // A CLI that lacks the cooperative stop contract must refuse the argv.
+        "traycer host update --require-cooperative-stop",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
         "traycer host install --desktop-replace-park",

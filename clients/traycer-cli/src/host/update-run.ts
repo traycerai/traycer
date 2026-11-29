@@ -58,6 +58,8 @@ import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { ProgressInfo } from "../runner/output";
 import { createServiceController, serviceLabelFor } from "../service";
+import { noteStopTargetProgress } from "../service/stop-target";
+import { supportsCooperativeStop } from "../service/cooperative-stop-capability";
 import { assertHostNotBusy } from "./busy-check";
 import { readHostPidMetadata } from "./pid-metadata";
 import { refuseUpdateOverUnstartableService } from "./update-service-unstartable";
@@ -258,9 +260,11 @@ export interface HostUpdateRunArgs {
   readonly desktopActivation?: {
     readonly installGeneration: string;
     readonly hostCurrent: () => Promise<boolean>;
+    readonly onParked: (identity: HostUpdateAttemptIdentity) => void;
   };
   readonly allowDowngrade: boolean;
   readonly force: boolean;
+  readonly requireCooperativeStop?: true;
   /**
    * `--accept-store-format-loss`: land the target even when a chat store on
    * this machine is stamped in a format it cannot read.
@@ -469,6 +473,19 @@ export async function runHostUpdate(
   args: HostUpdateRunArgs,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<HostUpdateRunOutcome> {
+  // The host uses this guard if the CLI at its resolved path changed after
+  // the probe. Leave the attempt and its diagnostic exactly as they stood.
+  if (
+    args.requireCooperativeStop === true &&
+    !supportsCooperativeStop(process.platform)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: "cooperative-stop-unsupported",
+      details: null,
+      exitCode: 1,
+    });
+  }
   const { environment, logger } = args;
   const home = hostHomeDir(environment);
   const trigger = triggerFromEnvironment(env);
@@ -488,11 +505,13 @@ export async function runHostUpdate(
   try {
     ack = installDispatchAckStamper(home, args.ackNonce);
   } catch (err) {
-    await writeHostUpdateLastAttempt(
-      home,
-      { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
-      logger,
-    );
+    if (args.desktopActivation === undefined) {
+      await writeHostUpdateLastAttempt(
+        home,
+        { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
+        logger,
+      );
+    }
     throw err;
   }
 
@@ -534,8 +553,8 @@ export async function runHostUpdate(
   // mean for an exit that decides its reason from what the first one already
   // answered (exits 10→11 are precisely that sequence).
   const settlement = createDispatchSettlement(ack, logger);
-  // Every exit below passes through one of the two writes at the foot of this
-  // function, so the last-attempt record cannot miss an arm.
+  // The two settlements below record the public command's outcome and any
+  // activation the Desktop handoff actually performed or parked.
   try {
     // Inside the try, so exits 2 and 3 answer their dispatcher like every
     // other refusal. Nothing has been read or written at this point.
@@ -545,6 +564,22 @@ export async function runHostUpdate(
     // Parsed ONCE, here, beside the intent it qualifies: both are argv
     // authority, and both must be refused before anything is read or written.
     const expectedIdentity = parseBoundExpectedIdentity(args, intent);
+    if (
+      args.requireCooperativeStop === true &&
+      (args.force ||
+        intent !== "activate" ||
+        expectedIdentity === null ||
+        args.versionRequest === null)
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "host update: --require-cooperative-stop requires an unforced exact bound activation on a supported platform",
+        details: null,
+        exitCode: 1,
+      });
+    }
+
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
     await waitOutUpdateLock(args);
@@ -622,20 +657,30 @@ export async function runHostUpdate(
     return outcome;
   } catch (err) {
     await settlement.refused(refusedAckReason(err));
+    if (
+      args.requireCooperativeStop === true &&
+      attempt.claimedAttemptId === null
+    ) {
+      throw err;
+    }
     // A busy host parks by throwing, so the record is read here too.
     const phase = await claimedPhase(attempt);
+    if (
+      args.desktopActivation !== undefined &&
+      (err instanceof DesktopActivationHostChangedError ||
+        (phase !== "waiting-to-activate" && !mirror.disturbed))
+    ) {
+      throw err;
+    }
+    const outcome =
+      outcomeOfPhase(phase) ??
+      outcomeOfThrow(
+        err,
+        attempt.claimedAttemptId !== null && phase !== "superseded",
+      );
     await writeHostUpdateLastAttempt(
       home,
-      {
-        ...attemptFields(attempt),
-        outcome:
-          outcomeOfPhase(phase) ??
-          outcomeOfThrow(
-            err,
-            attempt.claimedAttemptId !== null && phase !== "superseded",
-          ),
-        ...errorFacts(err),
-      },
+      { ...attemptFields(attempt), outcome, ...errorFacts(err) },
       logger,
     );
     throw err;
@@ -802,11 +847,24 @@ async function recordReturnedAttempt(
   attempt: RunAttemptFacts,
   outcome: HostUpdateRunOutcome,
 ): Promise<void> {
+  const returned = returnedOutcome(outcome, attempt.concluded);
+  // A handoff that did no work leaves the preceding apply's result. Likewise,
+  // a guarded idle taker must leave the result of the taker that won its park.
+  if (
+    (args.desktopActivation !== undefined ||
+      args.requireCooperativeStop === true) &&
+    (returned.outcome === "refused" ||
+      returned.outcome === "no-op" ||
+      (returned.outcome === "complete" &&
+        outcome.legacy.serviceLifecycle.postSwapAction === "none"))
+  ) {
+    return;
+  }
   await writeHostUpdateLastAttempt(
     attempt.home,
     {
       ...attemptFields(attempt),
-      ...returnedOutcome(outcome, attempt.concluded),
+      ...returned,
       targetVersion: attempt.targetVersion ?? outcome.legacy.version,
       message: attempt.concluded?.error?.message ?? null,
     },
@@ -1324,10 +1382,15 @@ async function selectClaim(
       const installed = await readHostInstallRecord(args.environment);
       if (installed === null) throw hostNotInstalled(args.environment);
       assertDesktopActivationGeneration(args, installed);
+      if (!(await args.desktopActivation.hostCurrent())) {
+        throw new DesktopActivationHostChangedError();
+      }
+      const identity = attemptIdentityOf(record);
+      args.desktopActivation.onParked(identity);
       return {
         kind: "release",
         boundAttemptId: record.attemptId,
-        boundIdentity: attemptIdentityOf(record),
+        boundIdentity: identity,
         reason: "activation-already-parked",
       };
     }
@@ -2114,11 +2177,11 @@ class AttemptRecordWriter {
     await this.abortOnConcurrentLegacyUpdater(phase);
   }
 
-  park(
+  async park(
     phase: "waiting-for-work" | "waiting-to-activate",
     refresh: AttemptClaimRefresh | null,
-  ): Promise<void> {
-    return this.barrier({
+  ): Promise<HostUpdateAttemptIdentity> {
+    await this.barrier({
       phase,
       continuation: phase === "waiting-for-work" ? "resume-apply" : "activate",
       progress: null,
@@ -2127,6 +2190,7 @@ class AttemptRecordWriter {
       verification: null,
       nowIso: new Date().toISOString(),
     });
+    return this.held;
   }
 
   fail(error: {
@@ -3607,6 +3671,14 @@ async function activationArm(
     ) {
       return;
     }
+    const requireCurrentDesktopHost = async (): Promise<void> => {
+      if (
+        args.desktopActivation !== undefined &&
+        !(await args.desktopActivation.hostCurrent())
+      ) {
+        throw new DesktopActivationHostChangedError();
+      }
+    };
     try {
       // A host that is GONE has no live work to protect, so the gate is not
       // asked on the `no-live-host` reading - the stop reports an absent
@@ -3628,8 +3700,14 @@ async function activationArm(
         // a refused capability arrives here undisturbed and a failure there
         // restores a live writer's taken-over marker. Nothing marks the flag
         // around this call (#1752 round 8).
-        () => input.mirror.markDisturbed(),
+        args.desktopActivation === undefined
+          ? () => input.mirror.markDisturbed()
+          : async () => {
+              await requireCurrentDesktopHost();
+              input.mirror.markDisturbed();
+            },
       );
+      noteStopTargetProgress("stop-ran");
       // CARRY, not refresh - this arm places no bytes.
       //
       // The activation arm stops the host and relaunches it onto an install
@@ -3668,15 +3746,28 @@ async function activationArm(
       selection.activationStartedStoppedHost =
         readingUnderLock.kind === "no-live-host";
     } catch (err) {
+      if (err instanceof DesktopActivationHostChangedError) {
+        await writer.supersede();
+        throw err;
+      }
       if (err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_BUSY) {
-        if (
-          args.desktopActivation !== undefined &&
-          !(await args.desktopActivation.hostCurrent())
-        ) {
-          await writer.supersede();
-          throw new DesktopActivationHostChangedError();
+        let parked: CliError;
+        try {
+          parked = await parkForActivation(
+            input,
+            writer,
+            err,
+            args.desktopActivation === undefined
+              ? null
+              : requireCurrentDesktopHost,
+          );
+        } catch (changed) {
+          if (changed instanceof DesktopActivationHostChangedError) {
+            await writer.supersede();
+          }
+          throw changed;
         }
-        throw await parkForActivation(input, writer, err);
+        throw parked;
       }
       throw err;
     }
@@ -3749,9 +3840,12 @@ async function parkForActivation(
   input: RunArmInput,
   writer: AttemptRecordWriter,
   busy: CliError,
+  confirmHost: (() => Promise<void>) | null,
 ): Promise<CliError> {
   const refresh = await readClaimRefresh(input.args.environment);
-  await writer.park("waiting-to-activate", refresh.refresh);
+  if (confirmHost !== null) await confirmHost();
+  const identity = await writer.park("waiting-to-activate", refresh.refresh);
+  input.args.desktopActivation?.onParked(identity);
   // A stage can be waiting BESIDE the debt: the bytes for a later version are
   // staged while this park owes the restart onto the one already installed.
   // Named the way the apply arm's park names its own (D6), and read from the

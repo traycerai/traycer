@@ -2107,6 +2107,12 @@ function registerHostCommands(program: Command): void {
           "Internal: the attempt sequence the dispatcher observed",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--require-cooperative-stop",
+          "Internal: require a cooperative, exact bound activation",
+        ).hideHelp(),
+      )
       .addHelpText(
         "after",
         [
@@ -2134,6 +2140,9 @@ function registerHostCommands(program: Command): void {
       const release = typeof opts.release === "string" ? opts.release : null;
       return async (ctx) => {
         return buildHostUpdateCommand({
+          ...(opts.requireCooperativeStop === true
+            ? { requireCooperativeStop: true as const }
+            : {}),
           force: opts.force === true,
           allowDowngrade: opts.allowDowngrade === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,

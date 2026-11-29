@@ -116,6 +116,15 @@ describe.skipIf(SKIP)(
       ).toEqual([]);
     }
 
+    it("probes cooperative stop support without touching the home or data slot", async () => {
+      expect(await runCli(home, ["data", "--probe-cooperative-stop"])).toEqual({
+        code: 0,
+        stdout: "cooperative-stop-v1\n",
+        stderr: "",
+      });
+      expect(listTree(home)).toEqual([]);
+    });
+
     it("data status --json on an empty home prints one ok result and creates nothing", async () => {
       const result = await runCli(home, ["data", "status", "--json"]);
 

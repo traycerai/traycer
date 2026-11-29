@@ -3318,6 +3318,7 @@ export interface IHostManagement {
   readonly activateIdleHandoff?: (
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
+    retryWhenIdle: boolean,
   ) => Promise<MutationOutcome<ActivateInstalledOk>>;
   // Pins an explicit version (incl. downgrades), bypassing the staged
   // update. `force` is the Force continuation after a busy outcome that

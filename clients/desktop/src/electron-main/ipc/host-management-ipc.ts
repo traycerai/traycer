@@ -63,7 +63,10 @@ import {
 } from "../host/host-paths";
 import { devDesktopSlotForEnvironment } from "../host/dev-desktop-slot";
 import { createPendingActivationIdleMonitor } from "../host/pending-activation-idle-monitor";
-import { probeHostBusyVerdict } from "../host/host-state";
+import {
+  probeHostBusyVerdict,
+  readHostActivationTarget,
+} from "../host/host-state";
 import {
   readHostNameSettings,
   writeHostNameSettings,
@@ -74,34 +77,9 @@ import {
   serviceRestartResultFromOutcome,
 } from "./host-ipc";
 import { classifyLocalHostIdentity } from "../host/local-host-identity";
-import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 
 export const LONG_OP_TIMEOUT_MS = 10 * 60_000;
 
-function readHostActivationTarget(
-  raw: unknown,
-): Extract<HostActivationDeferTarget, { readonly kind: "host" }> | null {
-  if (
-    !isPlainObject(raw) ||
-    raw.kind !== "host" ||
-    typeof raw.attemptId !== "string" ||
-    typeof raw.installGeneration !== "string" ||
-    typeof raw.generation !== "number" ||
-    !Number.isSafeInteger(raw.generation) ||
-    raw.generation <= 0 ||
-    typeof raw.sequence !== "number" ||
-    !Number.isSafeInteger(raw.sequence) ||
-    raw.sequence <= 0
-  )
-    return null;
-  return {
-    kind: "host",
-    attemptId: raw.attemptId,
-    installGeneration: raw.installGeneration,
-    generation: raw.generation,
-    sequence: raw.sequence,
-  };
-}
 const REGISTRY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -1180,11 +1158,16 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     probeHostBusy: () => probeHostBusyVerdict(activeLayout()),
     intervalMs: undefined,
   });
-  bridge.readActivationPollGeneration = () =>
+  bridge.readActivationPollGeneration = (status) =>
     process.platform === "darwin"
-      ? activationIdleMonitor.armedGeneration()
+      ? activationIdleMonitor.armedGenerationForStatus(status)
       : null;
+  const offIdleHandoff =
+    bridge.options.hostController.onIdleActivationHandoff?.((target) => {
+      activationIdleMonitor.armBound(target);
+    });
   bridge.disposeFns.push(() => {
+    offIdleHandoff?.();
     activationIdleMonitor.dispose();
     bridge.readActivationPollGeneration = null;
   });
@@ -1193,7 +1176,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerHostControllerStatusGet,
     async () => {
       const status = await bridge.options.hostController.getStatus();
-      const generation = bridge.readActivationPollGeneration?.() ?? null;
+      const generation = bridge.readActivationPollGeneration?.(status) ?? null;
       return generation === null
         ? status
         : { ...status, activationPollGeneration: generation };
@@ -1261,22 +1244,24 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerHostActivateInstalled,
     async (_event, raw: unknown) => {
       const force = optionalBoolean(raw, "force");
+      const rawTarget = isPlainObject(raw) ? raw.handoff : undefined;
+      const target =
+        rawTarget === undefined ? null : readHostActivationTarget(rawTarget);
+      if (rawTarget !== undefined && target === null) {
+        return { kind: "ok", value: { activated: false } };
+      }
       // "Restart when idle": the busy dialog's answer for an update that is
       // installed and waiting on a restart. The monitor makes the idle-gated
-      // attempt now and keeps making it while the host stays busy. `force`
-      // wins when both are set, since a Force restart supersedes the wait.
+      // attempt now and keeps making it while the host stays busy. Force
+      // takes priority when the same request carries both flags.
       if (!force && optionalBoolean(raw, "retryWhenIdle")) {
-        const handoff =
-          await bridge.options.hostController.armIdleActivation?.();
-        if (handoff === null || handoff === undefined)
-          return activationIdleMonitor.arm();
-        activationIdleMonitor.disarm();
-        return handoff;
+        if (target !== null) return activationIdleMonitor.armExisting(target);
+        return activationIdleMonitor.arm(() =>
+          bridge.options.hostController.armIdleActivation?.(),
+        );
       }
       if (force) activationIdleMonitor.disarm();
-      if (isPlainObject(raw) && raw.handoff !== undefined) {
-        const target = readHostActivationTarget(raw.handoff);
-        if (target === null) return { kind: "ok", value: { activated: false } };
+      if (target !== null) {
         return (
           (await bridge.options.hostController.activateIdleHandoff?.(
             target,
@@ -1305,11 +1290,12 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       if (raw.kind === "desktop")
         return activationIdleMonitor.defer(raw.generation);
       const target = readHostActivationTarget(raw);
-      return (
-        target !== null &&
-        ((await bridge.options.hostController.deferIdleActivation?.(target)) ??
-          false)
-      );
+      if (target === null) return false;
+      const cancelled =
+        (await bridge.options.hostController.deferIdleActivation?.(target)) ??
+        false;
+      if (cancelled) activationIdleMonitor.disarmBound(target);
+      return cancelled;
     },
   );
 

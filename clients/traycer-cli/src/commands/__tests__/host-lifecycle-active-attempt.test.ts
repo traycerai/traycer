@@ -60,7 +60,9 @@ vi.mock("../../service", async (importOriginal) => {
       stop: async () => {
         state.actuatorCalls.push("stop");
       },
-      start: async () => undefined,
+      start: async () => {
+        state.actuatorCalls.push("start");
+      },
       restart: async () => undefined,
       hostStartAdoptionLabel: async (label: { id: string }) => label.id,
     }),
@@ -109,8 +111,6 @@ vi.mock("../../host/busy-check", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
 let workHome: string;
 
@@ -304,8 +304,8 @@ async function runServiceUninstall(): Promise<unknown> {
 beforeEach(async () => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-lifecycle-attempt-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  vi.stubEnv("HOME", workHome);
+  vi.stubEnv("USERPROFILE", workHome);
   vi.resetModules();
   state.actuatorCalls = [];
   state.idleProbe.mockReset();
@@ -319,10 +319,7 @@ afterEach(() => {
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  vi.unstubAllEnvs();
   osHome.current = "";
   rmSync(workHome, { recursive: true, force: true });
 });

@@ -33,6 +33,7 @@ export interface HostUpdateArgs {
   /** Explicit installs may downgrade; automatic update callers never opt in. */
   readonly allowDowngrade: boolean;
   readonly force: boolean;
+  readonly requireCooperativeStop?: true;
   /** See `HostUpdateRunArgs.acceptStoreFormatLoss`. Forwarded verbatim. */
   readonly acceptStoreFormatLoss: boolean;
   /** `null` stages the latest registry version; an explicit value is a pin. */
@@ -92,6 +93,9 @@ export function buildHostUpdateCommand(args: HostUpdateArgs): CommandFn {
         versionRequest: args.versionRequest ?? null,
         allowDowngrade: args.allowDowngrade,
         force: args.force,
+        ...(args.requireCooperativeStop === true
+          ? { requireCooperativeStop: true as const }
+          : {}),
         acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         ackNonce: args.ackNonce,
         // RAW. The pairing rule and the legal-value check live inside the run,

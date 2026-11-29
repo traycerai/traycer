@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApplyHostOutcome } from "../../installer/apply";
 
 // `host apply`'s success contract: exit 0 means the staged bytes COMMITTED,
@@ -10,6 +10,7 @@ import type { ApplyHostOutcome } from "../../installer/apply";
 const mocks = vi.hoisted(() => ({
   outcome: null as ApplyHostOutcome | null,
   refusal: null as Error | null,
+  desktopHandoffFailure: null as string | null,
   applyHostCalls: 0,
   readHostHeldVersionMock: vi.fn(),
   readHostInstallRecordMock: vi.fn(),
@@ -18,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   credentialProvisionMock: vi.fn(),
   lockEvents: [] as string[],
 }));
+const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
+const DESKTOP_STAGE_FINGERPRINT = "a".repeat(64);
 
 vi.mock("../../host/install-auth", async (importOriginal) => {
   const actual =
@@ -40,6 +43,15 @@ vi.mock("../../installer/apply", () => ({
     options.onWillDisruptHost();
     if (mocks.outcome === null) throw new Error("test outcome not set");
     return mocks.outcome;
+  },
+}));
+
+vi.mock("../../host/desktop-activation-handoff", () => ({
+  submitDesktopActivationHandoff: async () => {
+    if (mocks.desktopHandoffFailure !== null) {
+      throw new Error(mocks.desktopHandoffFailure);
+    }
+    return { outcome: "unsupported" };
   },
 }));
 
@@ -165,6 +177,9 @@ function runApply(
     readonly respectHold?: boolean;
     readonly lifecycleOrigin?: "desktop" | "terminal";
     readonly attemptAdoption?: string | null;
+    readonly noService?: boolean;
+    readonly desktopStagedTarget?: string;
+    readonly expectedStageFingerprint?: string | null;
   },
 ): Promise<{
   readonly data: unknown;
@@ -174,8 +189,11 @@ function runApply(
   mocks.outcome = outcome;
   return buildHostApplyCommand({
     force: false,
-    noService: false,
-    expectedStageFingerprint: null,
+    noService: overrides.noService ?? false,
+    expectedStageFingerprint: overrides.expectedStageFingerprint ?? null,
+    ...(overrides.desktopStagedTarget === undefined
+      ? {}
+      : { desktopStagedTarget: overrides.desktopStagedTarget }),
     respectHold: overrides.respectHold ?? false,
     attemptAdoption: overrides.attemptAdoption ?? null,
     lifecycleOrigin: overrides.lifecycleOrigin ?? "terminal",
@@ -188,6 +206,7 @@ beforeEach(async () => {
     force: true,
   });
   mocks.refusal = null;
+  mocks.desktopHandoffFailure = null;
   mocks.applyHostCalls = 0;
   mocks.readHostHeldVersionMock.mockReset().mockResolvedValue(null);
   mocks.readHostInstallRecordMock.mockReset().mockResolvedValue(null);
@@ -201,6 +220,14 @@ beforeEach(async () => {
     kind: "active",
     minted: true,
   });
+});
+
+afterEach(() => {
+  if (ORIGINAL_PLATFORM === undefined) {
+    Reflect.deleteProperty(process, "platform");
+  } else {
+    Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
+  }
 });
 
 describe("host apply - activation", () => {
@@ -350,6 +377,54 @@ describe("host apply - activation", () => {
     expect(result.human ?? "").toContain("no start was run");
     expect(result.human ?? "").toContain("traycer host status");
     expect(result.human ?? "").not.toContain("NOT running");
+  });
+
+  it("keeps the committed bytes-only apply mirror when the Desktop handoff fails", async () => {
+    const applied = record("1.3.0", "install-test");
+    mocks.desktopHandoffFailure = "fixture handoff stop authority failure";
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "darwin",
+    });
+    const result = await runApply(
+      {
+        outcome: "applied",
+        record: applied,
+        previous: record("1.2.0", "install-test"),
+        runningActivated: false,
+        installGeneration: "gen-1",
+        serviceLifecycle: {
+          priorServiceState: "externally-managed",
+          stoppedBeforeSwap: false,
+          postSwapAction: "none",
+        },
+        postSwapError: null,
+        postSwapWarning: null,
+      },
+      {
+        noService: true,
+        respectHold: true,
+        lifecycleOrigin: "desktop",
+        desktopStagedTarget: applied.version,
+        expectedStageFingerprint: DESKTOP_STAGE_FINGERPRINT,
+      },
+    );
+
+    expect(result.data).toMatchObject({
+      outcome: "applied",
+      activation: "not-attempted",
+      desktopActivationHandoff: "failed",
+      desktopActivationHandoffError: "fixture handoff stop authority failure",
+    });
+    expect(
+      await readHostUpdateLastAttempt(hostHomeDir("production")),
+    ).toMatchObject({
+      command: "host apply",
+      initiator: "desktop",
+      outcome: "applied",
+      targetVersion: applied.version,
+    });
+    expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
   });
 
   // A no-op commits nothing and never probes the running host, so `failed`

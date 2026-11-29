@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import type { HostBusyVerdict } from "../../host/host-state";
 import {
   afterEach,
   beforeEach,
@@ -82,6 +83,117 @@ vi.mock("electron-log", () => ({
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 let workHome: string;
+
+const ACTIVATION_POLL_INTERVAL_MS = 30_000;
+
+type ExactActivationTarget = Extract<
+  HostActivationDeferTarget,
+  { readonly kind: "host" }
+>;
+
+interface MacActivationMonitorHarness {
+  readonly bridge: FakeBridge;
+  readonly activate: (event: unknown, raw: unknown) => Promise<unknown>;
+  readonly getStatus: (event: unknown, raw: unknown) => Promise<unknown>;
+  dispose(): void;
+}
+
+function statusForActivationTarget(
+  target: ExactActivationTarget,
+): HostControllerStatus {
+  return {
+    download: null,
+    mutation: null,
+    installedVersion: "1.7.0",
+    latestVersion: null,
+    stagedVersion: null,
+    installedRuntimeVersion: null,
+    runningRuntimeVersion: null,
+    updateReady: false,
+    activation: "pendingActivation",
+    reachable: true,
+    localAttempt: {
+      attemptId: target.attemptId,
+      generation: target.generation,
+      sequence: target.sequence,
+      activationInstallGeneration: target.installGeneration,
+      targetVersion: "1.7.0",
+      phase: "waiting-to-activate",
+      continuation: "activate",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      error: null,
+      liveness: "unknown",
+      livenessObservedAtMs: null,
+    },
+    removedByUser: false,
+    lastEnsureFailure: null,
+    updateDeferral: null,
+    checkedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function activationPollGeneration(status: unknown): number | null {
+  if (
+    typeof status !== "object" ||
+    status === null ||
+    !("activationPollGeneration" in status)
+  )
+    return null;
+  const generation = status.activationPollGeneration;
+  return typeof generation === "number" ? generation : null;
+}
+
+async function createMacActivationMonitorHarness(
+  probeBusy: () => Promise<HostBusyVerdict>,
+): Promise<MacActivationMonitorHarness> {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(
+    process,
+    "platform",
+  );
+  Object.defineProperty(process, "platform", {
+    configurable: true,
+    enumerable: platformDescriptor?.enumerable ?? true,
+    value: "darwin",
+    writable: platformDescriptor?.writable ?? false,
+  });
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+  vi.doMock("../../host/host-state", async (importOriginal) => {
+    const actual =
+      await importOriginal<typeof import("../../host/host-state")>();
+    return { ...actual, probeHostBusyVerdict: probeBusy };
+  });
+  installFakeCli({ runResult: {}, streamResult: {} });
+  const mgmt = await import("../host-management-ipc");
+  const { RunnerHostInvoke } =
+    await import("../../../ipc-contracts/ipc-channels");
+  const bridge = makeBridge();
+  // G2 is unavailable: these cases exercise the Desktop-owned exact monitor.
+  bridge.options.hostController.armIdleActivationResult = null;
+  mgmt.registerHostManagementIpc(bridge as never);
+  const activate = bridge.handlers.get(
+    RunnerHostInvoke.traycerHostActivateInstalled,
+  );
+  const getStatus = bridge.handlers.get(
+    RunnerHostInvoke.traycerHostControllerStatusGet,
+  );
+  if (activate === undefined || getStatus === undefined) {
+    throw new Error("host activation IPC handlers were not registered");
+  }
+  return {
+    bridge,
+    activate,
+    getStatus,
+    dispose: () => {
+      for (const dispose of bridge.disposeFns) dispose();
+      vi.useRealTimers();
+      if (platformDescriptor !== undefined) {
+        Object.defineProperty(process, "platform", platformDescriptor);
+      }
+      vi.doUnmock("../../host/host-state");
+    },
+  };
+}
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-mgmt-environment-"));
@@ -895,6 +1007,46 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
     });
   });
 
+  it("Force supersedes an in-flight unsupported host handoff without falling back to the idle monitor", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    bridge.options.hostController.getStatusResult = {
+      ...bridge.options.hostController.getStatusResult,
+      activation: "pendingActivation",
+      reachable: true,
+    };
+    const handoff = Promise.withResolvers<null>();
+    const armHandoff = vi
+      .spyOn(bridge.options.hostController, "armIdleActivation")
+      .mockReturnValue(handoff.promise);
+    const getStatus = vi.spyOn(bridge.options.hostController, "getStatus");
+    mgmt.registerHostManagementIpc(bridge as never);
+    const activate = bridge.handlers.get(
+      RunnerHostInvoke.traycerHostActivateInstalled,
+    )!;
+
+    const arming = activate(null, { force: false, retryWhenIdle: true });
+    expect(armHandoff).toHaveBeenCalledTimes(1);
+
+    await expect(activate(null, { force: true })).resolves.toEqual({
+      kind: "ok",
+      value: { activated: true },
+    });
+    handoff.resolve(null);
+
+    await expect(arming).resolves.toEqual({
+      kind: "ok",
+      value: { activated: false },
+    });
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(bridge.options.hostController.calls).toEqual([
+      { method: "activateInstalled", args: [true] },
+    ]);
+  });
+
   it("passes the exact host activation snapshot to the controller's Defer path", async () => {
     installFakeCli({ runResult: {}, streamResult: {} });
     const mgmt = await import("../host-management-ipc");
@@ -921,6 +1073,315 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       method: "deferIdleActivation",
       args: [target],
     });
+  });
+
+  it("arms the existing exact park from Restart when idle without asking the host to create another", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    const target = {
+      kind: "host" as const,
+      attemptId: "still-owed",
+      generation: 4,
+      sequence: 9,
+      installGeneration: "installed-generation",
+    };
+    const readIdleActivationPark = vi.fn(() =>
+      Promise.resolve({
+        kind: "parked" as const,
+        target: { ...target, generation: 5, sequence: 10 },
+      }),
+    );
+    Object.assign(bridge.options.hostController, { readIdleActivationPark });
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerHostActivateInstalled)!(
+        null,
+        {
+          force: false,
+          retryWhenIdle: true,
+          handoff: target,
+        },
+      ),
+    ).resolves.toMatchObject({ kind: "busy", continuation: "activate" });
+    expect(readIdleActivationPark).toHaveBeenCalledWith(target);
+    expect(bridge.options.hostController.calls).toEqual([]);
+  });
+
+  it("keeps the exact Mac monitor through refused Force and retakes the same attempt's repark", async () => {
+    const firstTake =
+      Promise.withResolvers<MutationOutcome<ActivateInstalledOk>>();
+    const firstTakeStarted = Promise.withResolvers<void>();
+    const harness = await createMacActivationMonitorHarness(() =>
+      Promise.resolve("idle"),
+    );
+    const target: ExactActivationTarget = {
+      kind: "host",
+      attemptId: "activation-attempt-force-race",
+      generation: 4,
+      sequence: 9,
+      installGeneration: "install-generation-force-race",
+    };
+    const reparked = { ...target, generation: 5, sequence: 10 };
+    let currentPosition = target;
+    let takeCount = 0;
+    const readIdleActivationPark = vi.fn(() =>
+      Promise.resolve({
+        kind: "parked" as const,
+        target: currentPosition,
+      }),
+    );
+    const activateIdleHandoffWhenIdle = vi.fn(
+      (_position: ExactActivationTarget) => {
+        takeCount += 1;
+        if (takeCount === 1) {
+          firstTakeStarted.resolve();
+          return firstTake.promise;
+        }
+        return Promise.resolve({
+          kind: "ok" as const,
+          value: { activated: true },
+        });
+      },
+    );
+    const activateIdleHandoff = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        value: { activated: false },
+      }),
+    );
+    Object.assign(harness.bridge.options.hostController, {
+      getStatusResult: statusForActivationTarget(target),
+      readIdleActivationPark,
+      activateIdleHandoffWhenIdle,
+      activateIdleHandoff,
+    });
+
+    try {
+      await expect(
+        harness.activate(null, {
+          force: false,
+          retryWhenIdle: true,
+          handoff: target,
+        }),
+      ).resolves.toMatchObject({ kind: "busy", continuation: "activate" });
+      const beforeForce = activationPollGeneration(
+        await harness.getStatus(null, null),
+      );
+      expect(beforeForce).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(ACTIVATION_POLL_INTERVAL_MS);
+      await firstTakeStarted.promise;
+
+      await expect(
+        harness.activate(null, { force: true, handoff: target }),
+      ).resolves.toEqual({ kind: "ok", value: { activated: false } });
+      const afterForce = activationPollGeneration(
+        await harness.getStatus(null, null),
+      );
+      expect(afterForce).not.toBeNull();
+      expect(afterForce).not.toBe(beforeForce);
+      currentPosition = reparked;
+      firstTake.resolve({ kind: "ok", value: { activated: false } });
+
+      await vi.advanceTimersByTimeAsync(ACTIVATION_POLL_INTERVAL_MS);
+
+      expect(readIdleActivationPark.mock.calls).toEqual([
+        [target],
+        [target],
+        [target],
+      ]);
+      expect(activateIdleHandoff).toHaveBeenCalledExactlyOnceWith(target, true);
+      expect(activateIdleHandoffWhenIdle.mock.calls).toEqual([
+        [target],
+        [reparked],
+      ]);
+      expect(harness.bridge.options.hostController.calls).not.toContainEqual({
+        method: "armIdleActivation",
+        args: [],
+      });
+      await expect(harness.getStatus(null, null)).resolves.not.toHaveProperty(
+        "activationPollGeneration",
+      );
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("keeps an exact Restart-when-idle target across a transient read and stops on a conclusive gone", async () => {
+    const harness = await createMacActivationMonitorHarness(() =>
+      Promise.resolve("idle"),
+    );
+    const target: ExactActivationTarget = {
+      kind: "host",
+      attemptId: "activation-attempt-transient-read",
+      generation: 7,
+      sequence: 12,
+      installGeneration: "install-generation-transient-read",
+    };
+    const reparked = { ...target, generation: 8, sequence: 13 };
+    const goneTarget = {
+      ...target,
+      attemptId: "activation-attempt-gone",
+      generation: 2,
+      sequence: 3,
+    };
+    let readState: "wait" | "parked" | "gone" = "wait";
+    const readIdleActivationPark = vi.fn(
+      (_requested: ExactActivationTarget) => {
+        if (readState === "wait") {
+          return Promise.resolve({ kind: "wait" as const });
+        }
+        if (readState === "gone") {
+          return Promise.resolve({ kind: "gone" as const });
+        }
+        return Promise.resolve({ kind: "parked" as const, target: reparked });
+      },
+    );
+    const activateIdleHandoffWhenIdle = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        value: { activated: true },
+      }),
+    );
+    Object.assign(harness.bridge.options.hostController, {
+      getStatusResult: statusForActivationTarget(target),
+      readIdleActivationPark,
+      activateIdleHandoffWhenIdle,
+    });
+
+    try {
+      await expect(
+        harness.activate(null, {
+          force: false,
+          retryWhenIdle: true,
+          handoff: target,
+        }),
+      ).resolves.toMatchObject({ kind: "busy", continuation: "activate" });
+      const generationBeforeRepeat = activationPollGeneration(
+        await harness.getStatus(null, null),
+      );
+      expect(generationBeforeRepeat).not.toBeNull();
+
+      await expect(
+        harness.activate(null, {
+          force: false,
+          retryWhenIdle: true,
+          handoff: target,
+        }),
+      ).resolves.toMatchObject({ kind: "busy", continuation: "activate" });
+      const generationAfterRepeat = activationPollGeneration(
+        await harness.getStatus(null, null),
+      );
+      expect(generationAfterRepeat).toBe(generationBeforeRepeat);
+
+      readState = "parked";
+      await vi.advanceTimersByTimeAsync(ACTIVATION_POLL_INTERVAL_MS);
+      expect(activateIdleHandoffWhenIdle).toHaveBeenCalledExactlyOnceWith(
+        reparked,
+      );
+
+      readState = "gone";
+      await expect(
+        harness.activate(null, {
+          force: false,
+          retryWhenIdle: true,
+          handoff: goneTarget,
+        }),
+      ).resolves.toEqual({ kind: "ok", value: { activated: false } });
+      await expect(harness.getStatus(null, null)).resolves.not.toHaveProperty(
+        "activationPollGeneration",
+      );
+      expect(readIdleActivationPark.mock.calls).toEqual([
+        [target],
+        [target],
+        [target],
+        [goneTarget],
+      ]);
+      expect(harness.bridge.options.hostController.calls).not.toContainEqual({
+        method: "armIdleActivation",
+        args: [],
+      });
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("retains a late exact handoff target after Force supersedes its unbound response", async () => {
+    const harness = await createMacActivationMonitorHarness(() =>
+      Promise.resolve("idle"),
+    );
+    const target: ExactActivationTarget = {
+      kind: "host",
+      attemptId: "activation-attempt-late-handoff",
+      generation: 11,
+      sequence: 16,
+      installGeneration: "install-generation-late-handoff",
+    };
+    const pendingHandoff = Promise.withResolvers<
+      | (MutationOutcome<ActivateInstalledOk> & {
+          readonly activationTarget?: ExactActivationTarget;
+        })
+      | null
+    >();
+    const armIdleActivation = vi
+      .spyOn(harness.bridge.options.hostController, "armIdleActivation")
+      .mockReturnValue(pendingHandoff.promise);
+    harness.bridge.options.hostController.activateInstalledResult = {
+      kind: "ok",
+      value: { activated: false },
+    };
+    const readIdleActivationPark = vi.fn(() =>
+      Promise.resolve({ kind: "parked" as const, target }),
+    );
+    const activateIdleHandoffWhenIdle = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        value: { activated: true },
+      }),
+    );
+    Object.assign(harness.bridge.options.hostController, {
+      getStatusResult: statusForActivationTarget(target),
+      readIdleActivationPark,
+      activateIdleHandoffWhenIdle,
+    });
+
+    try {
+      const arming = harness.activate(null, {
+        force: false,
+        retryWhenIdle: true,
+      });
+      expect(armIdleActivation).toHaveBeenCalledTimes(1);
+      await expect(harness.activate(null, { force: true })).resolves.toEqual({
+        kind: "ok",
+        value: { activated: false },
+      });
+      pendingHandoff.resolve({
+        kind: "busy",
+        continuation: "activate",
+        message: "the exact activation is waiting for idle",
+        activationTarget: target,
+      });
+
+      await expect(arming).resolves.toEqual({
+        kind: "ok",
+        value: { activated: false },
+      });
+      const generation = activationPollGeneration(
+        await harness.getStatus(null, null),
+      );
+      expect(generation).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(ACTIVATION_POLL_INTERVAL_MS);
+
+      expect(readIdleActivationPark.mock.calls).toEqual([[target], [target]]);
+      expect(activateIdleHandoffWhenIdle).toHaveBeenCalledExactlyOnceWith(
+        target,
+      );
+    } finally {
+      harness.dispose();
+    }
   });
 
   it("passes installVersion's installed-not-converged outcome through unchanged", async () => {

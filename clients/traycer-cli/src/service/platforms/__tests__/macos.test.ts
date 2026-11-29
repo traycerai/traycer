@@ -619,13 +619,18 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     });
     MOCKS.cliLoggerWarn.mockReset();
     MOCKS.cliLoggerInfo.mockReset();
-    MOCKS.requestCooperativeShutdown.mockReset();
-    // No test may reach the cooperative flow without staging an explicit
-    // outcome - an unstaged call resolving `undefined` would satisfy
-    // loosely-written assertions by accident.
-    MOCKS.requestCooperativeShutdown.mockRejectedValue(
-      new Error("requestCooperativeShutdown outcome not staged in this test"),
-    );
+    // Legacy stop/restart fixtures operate on launchd before a host publishes
+    // a usable endpoint. Takeover tests still have to stage their outcome.
+    MOCKS.requestCooperativeShutdown
+      .mockReset()
+      .mockImplementation(async (_environment, operation) => {
+        if (operation === "stop" || operation === "restart") {
+          return { kind: "no-metadata" };
+        }
+        throw new Error(
+          "requestCooperativeShutdown outcome not staged in this test",
+        );
+      });
     MOCKS.forceStopHostProcess.mockReset();
     // Same discipline as the cooperative flow above, for the forced-kill seam.
     MOCKS.forceStopHostProcess.mockRejectedValue(
@@ -1738,6 +1743,309 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: expect.stringContaining("timed out"),
     });
+  });
+
+  describe("raw CLI-owned cooperative stop and restart", () => {
+    beforeEach(() => {
+      // Unreachable is the released no-answer path: raw CLI lifecycle control
+      // retains its TERM/recycle fallback when the host cannot cooperate.
+      MOCKS.requestCooperativeShutdown.mockResolvedValue({
+        kind: "unreachable",
+        cause: "fixture host did not answer",
+      });
+    });
+
+    function stageCliOwnedController(): {
+      calls: RecordedCall[];
+      controller: ServiceController;
+    } {
+      const calls: RecordedCall[] = [];
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (command === "launchctl" && args[0] === "print") {
+          if (args[1]?.endsWith(".agent") === true) {
+            return {
+              stdout: "",
+              stderr: "Could not find specified service\n",
+              exitCode: 113,
+            };
+          }
+          return {
+            stdout: `path = /Users/me/Library/LaunchAgents/${label.id}.plist\ntype = LaunchAgent\nlast exit code = 0\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return buildSuccessResult();
+      };
+      return {
+        calls,
+        controller: createMacosController(runner),
+      };
+    }
+
+    function callsNoRawStopOrRecycle(calls: readonly RecordedCall[]): void {
+      expect(
+        calls.some(
+          (call) =>
+            call.command === "launchctl" &&
+            (call.args[0] === "kill" ||
+              (call.args[0] === "kickstart" && call.args[1] === "-k")),
+        ),
+      ).toBe(false);
+    }
+
+    it("asks the CLI-owned host to stop without TERM or launchd recycling", async () => {
+      const { calls, controller } = stageCliOwnedController();
+      MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
+
+      await expect(
+        controller.stop(label, { force: false }),
+      ).resolves.toBeUndefined();
+
+      expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledWith(
+        label.environment,
+        "stop",
+        "shutdown",
+      );
+      callsNoRawStopOrRecycle(calls);
+      expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
+      expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
+    });
+
+    it("waits for the raw supervisor to exit before a plain cooperative kickstart", async () => {
+      const calls: RecordedCall[] = [];
+      const cliTarget = `gui/${process.getuid?.() ?? 0}/${label.id}`;
+      let cliPrints = 0;
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (command !== "launchctl" || args[0] !== "print")
+          return buildSuccessResult();
+        if (args[1]?.endsWith(".agent") === true) {
+          return {
+            stdout: "",
+            stderr: "Could not find specified service\n",
+            exitCode: 113,
+          };
+        }
+        cliPrints += 1;
+        if (cliPrints === 1) {
+          return {
+            stdout: "state = running\npid = 4242\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (cliPrints === 2) {
+          return {
+            stdout: "state = waiting\nlast exit code = 0\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return {
+          stdout: `path = /Users/me/Library/LaunchAgents/${label.id}.plist\ntype = LaunchAgent\nlast exit code = 0\n`,
+          stderr: "",
+          exitCode: 0,
+        };
+      };
+      const controller = createMacosController(runner);
+      MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
+
+      const stopped = await controller.stopForRestart(label, { force: false });
+      await controller.relaunchAfterRestart(label, stopped);
+
+      expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledWith(
+        label.environment,
+        "restart",
+        "restart",
+      );
+      expect(
+        calls.find(
+          (call) =>
+            call.command === "launchctl" && call.args[0] === "kickstart",
+        )?.args,
+      ).toEqual(["kickstart", cliTarget]);
+      expect(cliPrints).toBe(3);
+      callsNoRawStopOrRecycle(calls);
+    });
+
+    it("routes an ordinary raw restart through cooperative stop and plain kickstart", async () => {
+      const { calls, controller } = stageCliOwnedController();
+      MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
+
+      await expect(controller.restart(label)).resolves.toBeUndefined();
+
+      expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledWith(
+        label.environment,
+        "restart",
+        "restart",
+      );
+      expect(
+        calls.find(
+          (call) =>
+            call.command === "launchctl" && call.args[0] === "kickstart",
+        )?.args,
+      ).toEqual(["kickstart", `gui/${process.getuid?.() ?? 0}/${label.id}`]);
+      callsNoRawStopOrRecycle(calls);
+      expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
+    });
+
+    it("does not switch to a Desktop agent registered after the raw cooperative stop", async () => {
+      let desktopRegistered = false;
+      const runner = vi.fn<ProcessRunner>(async (_command, args) => {
+        if (args[0] !== "print") return buildSuccessResult();
+        if (args[1]?.endsWith(".agent") !== true) {
+          return {
+            stdout: "state = waiting\nlast exit code = 0\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return desktopRegistered
+          ? {
+              stdout: "managed_by = com.apple.xpc.ServiceManagement\n",
+              stderr: "",
+              exitCode: 0,
+            }
+          : {
+              stdout: "",
+              stderr: "Could not find specified service",
+              exitCode: 113,
+            };
+      });
+      const controller = createMacosController(runner);
+      MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "stopped" });
+
+      const stopped = await controller.stopForRestart(label, { force: false });
+      desktopRegistered = true;
+      await expect(
+        controller.relaunchAfterRestart(label, stopped),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+      expect(
+        runner.mock.calls.some(([, args]) => args[0] === "kickstart"),
+      ).toBe(false);
+    });
+
+    it("refuses typed busy for raw stop, stopForRestart, and restart without signaling or relaunching", async () => {
+      for (const [invoke, operation, intent] of [
+        [
+          (controller: ServiceController) =>
+            controller.stop(label, { force: false }),
+          "stop",
+          "shutdown",
+        ],
+        [
+          (controller: ServiceController) =>
+            controller.stopForRestart(label, { force: false }),
+          "restart",
+          "restart",
+        ],
+        [
+          (controller: ServiceController) => controller.restart(label),
+          "restart",
+          "restart",
+        ],
+      ] as const) {
+        const { calls, controller } = stageCliOwnedController();
+        MOCKS.requestCooperativeShutdown.mockResolvedValue({ kind: "busy" });
+
+        await expect(
+          invoke(controller).then(
+            () => null,
+            (error: unknown) => error,
+          ),
+        ).resolves.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message: expect.stringContaining("work in progress"),
+        });
+        expect(MOCKS.requestCooperativeShutdown).toHaveBeenCalledWith(
+          label.environment,
+          operation,
+          intent,
+        );
+        callsNoRawStopOrRecycle(calls);
+        expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
+        expect(MOCKS.forceStopHostProcess).not.toHaveBeenCalled();
+        MOCKS.requestCooperativeShutdown.mockClear();
+      }
+    });
+
+    it.each([
+      ["no-host", { kind: "no-host" as const }],
+      ["no-metadata", { kind: "no-metadata" as const }],
+      ["unreachable", { kind: "unreachable" as const, cause: "dial failed" }],
+      ["hung", { kind: "hung" as const, pid: 4242 }],
+    ] as const)(
+      "retains the raw TERM/recycle fallback when cooperative stop is %s",
+      async (_name, outcome) => {
+        const stop = stageCliOwnedController();
+        MOCKS.requestCooperativeShutdown.mockResolvedValue(outcome);
+
+        await expect(
+          stop.controller.stop(label, { force: false }),
+        ).resolves.toBeUndefined();
+        expect(
+          stop.calls.find(
+            (call) => call.command === "launchctl" && call.args[0] === "kill",
+          )?.args,
+        ).toEqual([
+          "kill",
+          "TERM",
+          `gui/${process.getuid?.() ?? 0}/${label.id}`,
+        ]);
+
+        const restart = stageCliOwnedController();
+        MOCKS.requestCooperativeShutdown.mockResolvedValue(outcome);
+        const stopped = await restart.controller.stopForRestart(label, {
+          force: false,
+        });
+        expect(stopped).toEqual({ forcedRecycle: true });
+        await restart.controller.relaunchAfterRestart(label, stopped);
+        expect(
+          restart.calls.find(
+            (call) => call.command === "launchctl" && call.args[0] === "kill",
+          )?.args,
+        ).toEqual([
+          "kill",
+          "TERM",
+          `gui/${process.getuid?.() ?? 0}/${label.id}`,
+        ]);
+        expect(
+          restart.calls.find(
+            (call) =>
+              call.command === "launchctl" && call.args[0] === "kickstart",
+          )?.args,
+        ).toEqual([
+          "kickstart",
+          "-k",
+          `gui/${process.getuid?.() ?? 0}/${label.id}`,
+        ]);
+
+        const directRestart = stageCliOwnedController();
+        MOCKS.requestCooperativeShutdown.mockResolvedValue(outcome);
+        await expect(
+          directRestart.controller.restart(label),
+        ).resolves.toBeUndefined();
+        expect(
+          directRestart.calls.find(
+            (call) =>
+              call.command === "launchctl" && call.args[0] === "kickstart",
+          )?.args,
+        ).toEqual([
+          "kickstart",
+          "-k",
+          `gui/${process.getuid?.() ?? 0}/${label.id}`,
+        ]);
+        expect(
+          directRestart.calls.some(
+            (call) => call.command === "launchctl" && call.args[0] === "kill",
+          ),
+        ).toBe(false);
+      },
+    );
   });
 
   it("waits through delayed host exit when stopping", async () => {
