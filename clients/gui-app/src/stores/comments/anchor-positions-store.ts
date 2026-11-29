@@ -1,7 +1,6 @@
 /**
  * Per-`(epicId, artifactId)` cache of `threadAnchor` mark positions in the
- * Tiptap document. Written by the active tile body whenever the editor
- * transactions fire, read by the comment sidebar to (a) sort threads by
+ * Tiptap document. Written when a tile editor mounts or its document changes, read by the comment sidebar to (a) sort threads by
  * document order and (b) flag orphans whose anchor mark has been deleted.
  *
  * This split exists because the epic left panel mounts the comment surface but
@@ -65,6 +64,40 @@ export const useAnchorPositionsStore = create<AnchorPositionsStore>((set) => ({
     });
   },
 }));
+
+// Editors of the same artifact can overlap during replacement or in split panes.
+const editorReports = new Map<string, Map<symbol, AnchorPositionMap>>();
+
+export function openArtifactAnchorReporter(epicId: string, artifactId: string) {
+  const key = compositeKey(epicId, artifactId);
+  const reporter = Symbol();
+  const reports =
+    editorReports.get(key) ?? new Map<symbol, AnchorPositionMap>();
+  editorReports.set(key, reports);
+
+  return {
+    report(positions: AnchorPositionMap): void {
+      // Most recent report wins, matching the existing publication order.
+      reports.delete(reporter);
+      reports.set(reporter, positions);
+      useAnchorPositionsStore
+        .getState()
+        .setForArtifact(epicId, artifactId, positions);
+    },
+    close(): void {
+      if (!reports.delete(reporter)) return;
+
+      const store = useAnchorPositionsStore.getState();
+      const latest = Array.from(reports.values()).at(-1);
+      if (latest !== undefined) {
+        store.setForArtifact(epicId, artifactId, latest);
+      } else {
+        editorReports.delete(key);
+        store.clearForArtifact(epicId, artifactId);
+      }
+    },
+  };
+}
 
 export function useArtifactAnchorPositions(
   epicId: string,

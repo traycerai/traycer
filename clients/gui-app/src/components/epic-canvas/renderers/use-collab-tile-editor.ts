@@ -7,7 +7,7 @@ import {
   type CollabUser,
 } from "@/editor-core";
 import { AnchorReporter } from "@/editor-core/extensions/anchor-reporter-extension";
-import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
+import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 
 interface UseCollabTileEditorParams {
   readonly doc: Y.Doc;
@@ -71,8 +71,6 @@ export function useCollabTileEditor(
     titlePlaceholderText,
   } = params;
 
-  const setAnchorPositions = useAnchorPositionsStore((s) => s.setForArtifact);
-
   const editor = useEditor(
     {
       extensions: [
@@ -91,7 +89,7 @@ export function useCollabTileEditor(
               AnchorReporter.configure({
                 epicId: anchorScope.epicId,
                 artifactId: anchorScope.artifactId,
-                onAnchorsChanged: setAnchorPositions,
+                openReporter: openArtifactAnchorReporter,
               }),
             ]),
       ],
