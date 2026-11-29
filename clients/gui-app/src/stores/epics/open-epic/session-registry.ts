@@ -737,8 +737,15 @@ export interface RetainedHandleIdentity {
  * `roomId` at all, where nothing was transferred and destroying the handle
  * would destroy the only copy.
  */
+export interface HeldArtifactBody {
+  readonly artifactId: string;
+  readonly source: OpenEpicStoreHandle;
+  readonly release: () => void;
+}
+
 export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
   readonly editsTransferredToReplacement: boolean;
+  readonly heldBodies?: readonly HeldArtifactBody[];
   readonly poolRecovery?: true;
 }
 
@@ -821,6 +828,10 @@ export class OpenEpicSessionRegistry {
    * confirmation), `drainUnsyncedEdits` (the user discarded), and
    * `disposeAll` (sign-out).
    */
+  private readonly heldBodiesByEpic = new Map<
+    string,
+    Map<string, HeldArtifactBody>
+  >();
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
@@ -1426,9 +1437,11 @@ export class OpenEpicSessionRegistry {
       // alone cannot tell "the only copy" apart from "a duplicate of what the
       // replacement now holds" - and retaining the duplicate is what pins the
       // epic as permanently unsyncable. See `ReplacedHandleDisposition`.
+      const heldBodies = previousDisposition.heldBodies ?? [];
       entry.session.pendingRetention =
-        liveHandleHasUnsyncedEdits(previousHandle.store.getState()) &&
-        !previousDisposition.editsTransferredToReplacement
+        heldBodies.length > 0 ||
+        (liveHandleHasUnsyncedEdits(previousHandle.store.getState()) &&
+          !previousDisposition.editsTransferredToReplacement)
           ? previousDisposition
           : null;
       const replacementSession = this.createSession(
@@ -1457,6 +1470,15 @@ export class OpenEpicSessionRegistry {
         entry.session.pendingRetention = null;
         entry.session.poolRecoverySuccessor = null;
         return false;
+      }
+      if (heldBodies.length > 0) {
+        const held = this.heldBodiesByEpic.get(epicId) ?? new Map();
+        for (const body of heldBodies) {
+          // A later swap keeps the original holder and its coverage question.
+          if (held.has(body.artifactId)) body.release();
+          else held.set(body.artifactId, body);
+        }
+        this.heldBodiesByEpic.set(epicId, held);
       }
       this.sessions.pruneWarm();
       this.sessions.notify();
@@ -1694,6 +1716,36 @@ export class OpenEpicSessionRegistry {
     this.warnOnceIfRetentionGrowthLooksWrong();
   }
 
+  heldArtifactBody(epicId: string, artifactId: string): HeldArtifactBody | null {
+    return this.heldBodiesByEpic.get(epicId)?.get(artifactId) ?? null;
+  }
+
+  heldArtifactBodies(epicId: string): readonly HeldArtifactBody[] {
+    return Array.from(this.heldBodiesByEpic.get(epicId)?.values() ?? []);
+  }
+
+  releaseHeldArtifactBody(
+    body: HeldArtifactBody,
+    successor: OpenEpicStoreHandle,
+  ): boolean {
+    const epicId = body.source.epicId;
+    return this.sessions.transact(() => {
+      const held = this.heldBodiesByEpic.get(epicId);
+      if (
+        this.peek(epicId) !== successor ||
+        held === undefined ||
+        held.get(body.artifactId) !== body
+      ) {
+        return false;
+      }
+      held.delete(body.artifactId);
+      if (held.size === 0) this.heldBodiesByEpic.delete(epicId);
+      body.release();
+      this.sessions.notify();
+      return true;
+    });
+  }
+
   bodyCarrySources(epicId: string): readonly OpenEpicStoreHandle[] {
     return (this.retained.get(epicId) ?? [])
       .filter((buffer) => buffer.keepsBodyCarrySource)
@@ -1711,7 +1763,12 @@ export class OpenEpicSessionRegistry {
   ): boolean {
     const epicId = source.epicId;
     return this.sessions.transact(() => {
-      if (this.peek(epicId) !== successor) return false;
+      if (
+        this.peek(epicId) !== successor ||
+        this.heldArtifactBodies(epicId).some((body) => body.source === source)
+      ) {
+        return false;
+      }
       const bucket = this.retained.get(epicId);
       if (bucket === undefined) return false;
       const index = bucket.findIndex(
@@ -1757,6 +1814,9 @@ export class OpenEpicSessionRegistry {
       epicId,
       (this.epicDisposalGeneration.get(epicId) ?? 0) + 1,
     );
+    const held = this.heldBodiesByEpic.get(epicId);
+    this.heldBodiesByEpic.delete(epicId);
+    for (const body of held?.values() ?? []) body.release();
     const bucket = this.retained.get(epicId);
     if (bucket === undefined) return;
     this.retained.delete(epicId);
@@ -2018,6 +2078,10 @@ export class OpenEpicSessionRegistry {
           buffer.handle.dispose();
         }
       }
+      for (const held of this.heldBodiesByEpic.values()) {
+        for (const body of held.values()) body.release();
+      }
+      this.heldBodiesByEpic.clear();
       this.retained.clear();
       this.retainedCount = 0;
       this.retainedSoftCapLogged = false;
