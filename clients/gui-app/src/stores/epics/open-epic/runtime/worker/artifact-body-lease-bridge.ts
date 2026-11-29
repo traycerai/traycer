@@ -57,6 +57,7 @@ export interface MainThreadBodyDocs {
     readonly docGuid: string | null;
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
+    readonly remoteUpdates?: readonly Uint8Array[];
     readonly replay?: {
       readonly source: ArtifactBodyReplaySource;
       readonly tail: readonly Uint8Array[];
@@ -165,15 +166,21 @@ export interface ArtifactBodyLeaseBridge {
     artifactId: string,
     readDocGuid: (artifactId: string) => string | undefined,
   ): void;
-  /** Retain local edits made after the refresh request crossed the bridge. */
-  noteRefreshLocalEdit(
+  /** Retain each local edit until the worker accepts its exact dispatch. */
+  noteLocalEdit(
     docKey: string,
     docGuid: string | null,
     sequence: number,
     update: Uint8Array,
   ): void;
+  confirmLocalEdit(docKey: string, sequence: number): void;
+  retireLocalEdits(docKey: string): void;
   /** Buffer traffic emitted by the new observer before materialize returns. */
-  deferRefreshTraffic(docKey: string, docGuid: string, apply: () => void): void;
+  deferRefreshTraffic(
+    docKey: string,
+    docGuid: string,
+    traffic: BodyRefreshTraffic,
+  ): void;
   /**
    * Re-materialize every awaiting body whose room the projection now calls
    * ready.
@@ -247,17 +254,23 @@ export interface ArtifactBodyLeaseBridge {
   flushLingering(): void;
 }
 
+interface BodyRefreshTraffic {
+  readonly kind: "update" | "awareness";
+  readonly bytes: Uint8Array;
+}
+
+interface BodyLocalEdit {
+  readonly docGuid: string;
+  readonly sequence: number;
+  readonly update: Uint8Array;
+  accepted: boolean;
+}
+
 interface BodyRefresh {
   readonly readDocGuid: (artifactId: string) => string | undefined;
   readonly sourceDocGuid: string | null;
-  readonly localTail: Array<{
-    readonly sequence: number;
-    readonly update: Uint8Array;
-  }>;
-  readonly traffic: Array<{
-    readonly docGuid: string;
-    readonly apply: () => void;
-  }>;
+  readonly localTail: BodyLocalEdit[];
+  readonly traffic: Array<BodyRefreshTraffic & { readonly docGuid: string }>;
 }
 
 interface BodyEntry {
@@ -463,6 +476,7 @@ export function createArtifactBodyLeaseBridge(options: {
 }): ArtifactBodyLeaseBridge {
   const entries = new Map<string, BodyEntry>();
   const refreshing = new Map<string, BodyRefresh>();
+  const unprovenLocalEdits = new Map<string, Map<number, BodyLocalEdit>>();
   /**
    * Bodies whose demand is held worker-side with no bytes yet, by doc key.
    *
@@ -951,7 +965,7 @@ export function createArtifactBodyLeaseBridge(options: {
     // `releaseAwaitingFor` closures fall through to this entry.
     const waiting = awaiting.get(docKey);
     if (waiting !== undefined) awaiting.delete(docKey);
-    installGranted({
+    const installed = installGranted({
       docKey,
       artifactId,
       update: answer.update,
@@ -962,6 +976,11 @@ export function createArtifactBodyLeaseBridge(options: {
       ...(answer.replay === undefined ? {} : { replay: answer.replay }),
       leases: holders + (waiting?.leases ?? 0),
     });
+    if (!installed) {
+      if (waiting !== undefined) awaiting.set(docKey, waiting);
+      holdAwaiting(docKey, artifactId, holders);
+      return { kind: "awaiting", docKey };
+    }
     return { kind: "resident", docKey };
   }
 
@@ -1009,14 +1028,19 @@ export function createArtifactBodyLeaseBridge(options: {
     if (source.sourceDocGuid !== refresh.sourceDocGuid) {
       throw new Error("Body replay source does not match the retired body");
     }
+    // The worker's high sequence can cross a refused dispatch. Its cut
+    // excludes only rows whose exact dispatch it also accepted.
     const tail = refresh.localTail.filter(
-      ({ sequence }) => sequence > source.includedLocalSequence,
+      ({ accepted, sequence }) =>
+        !accepted || sequence > source.includedLocalSequence,
     );
     return {
       source,
       tail: tail.map(({ update }) => update),
-      throughLocalSequence:
-        tail.at(-1)?.sequence ?? source.includedLocalSequence,
+      throughLocalSequence: Math.max(
+        tail.at(-1)?.sequence ?? 0,
+        source.includedLocalSequence,
+      ),
     };
   }
 
@@ -1041,7 +1065,9 @@ export function createArtifactBodyLeaseBridge(options: {
     const refresh: BodyRefresh = {
       readDocGuid,
       sourceDocGuid: entry.docGuid,
-      localTail: [],
+      localTail: [
+        ...(unprovenLocalEdits.get(artifactId)?.values() ?? []),
+      ].filter(({ docGuid }) => docGuid === entry.docGuid),
       traffic: [],
     };
     refreshing.set(artifactId, refresh);
@@ -1069,20 +1095,28 @@ export function createArtifactBodyLeaseBridge(options: {
           answer.docGuid === readDocGuid(artifactId)
         ) {
           const replay = replayForRefresh(answer.replay, refresh);
+          const traffic = refresh.traffic.filter(
+            (frame) => frame.docGuid === answer.docGuid,
+          );
           options.docs.install({
             docKey: artifactId,
             docGuid: answer.docGuid,
             update: answer.update,
             seedMode: answer.seedMode,
             hostStateVector: answer.hostStateVector,
+            remoteUpdates: traffic
+              .filter((frame) => frame.kind === "update")
+              .map((frame) => frame.bytes),
             ...(replay === undefined ? {} : { replay }),
           });
           entry.docGuid = answer.docGuid;
           for (const frame of answer.awarenessFrames) {
             options.docs.applyRemoteAwareness(artifactId, frame);
           }
-          for (const frame of refresh.traffic) {
-            if (frame.docGuid === answer.docGuid) frame.apply();
+          for (const frame of traffic) {
+            if (frame.kind === "awareness") {
+              options.docs.applyRemoteAwareness(artifactId, frame.bytes);
+            }
           }
           options.budget.chargeHot(artifactId, answer.update.byteLength);
         }
@@ -1101,16 +1135,35 @@ export function createArtifactBodyLeaseBridge(options: {
 
   return {
     refreshBody,
-    noteRefreshLocalEdit(docKey, docGuid, sequence, update) {
-      const refresh = refreshing.get(docKey);
-      if (refresh !== undefined && refresh.sourceDocGuid === docGuid) {
-        refresh.localTail.push({ sequence, update });
+    noteLocalEdit(docKey, docGuid, sequence, update) {
+      // Replay can acknowledge an already-present edit with no Yjs bytes.
+      // This marker is not an update a later replay can apply.
+      if (docGuid === null || update.byteLength === 0) return;
+      const edit: BodyLocalEdit = { docGuid, sequence, update, accepted: false };
+      let unproven = unprovenLocalEdits.get(docKey);
+      if (unproven === undefined) {
+        unproven = new Map();
+        unprovenLocalEdits.set(docKey, unproven);
       }
+      unproven.set(sequence, edit);
+      const refresh = refreshing.get(docKey);
+      if (refresh?.sourceDocGuid === docGuid) refresh.localTail.push(edit);
     },
-    deferRefreshTraffic(docKey, docGuid, apply) {
+    confirmLocalEdit(docKey, sequence) {
+      const unproven = unprovenLocalEdits.get(docKey);
+      const edit = unproven?.get(sequence);
+      if (unproven === undefined || edit === undefined) return;
+      edit.accepted = true;
+      unproven.delete(sequence);
+      if (unproven.size === 0) unprovenLocalEdits.delete(docKey);
+    },
+    retireLocalEdits(docKey) {
+      unprovenLocalEdits.delete(docKey);
+    },
+    deferRefreshTraffic(docKey, docGuid, traffic) {
       const refresh = refreshing.get(docKey);
       if (refresh?.readDocGuid(docKey) === docGuid) {
-        refresh.traffic.push({ docGuid, apply });
+        refresh.traffic.push({ docGuid, ...traffic });
       }
     },
     async acquire(artifactId, retention): Promise<ArtifactBodyGrant> {
@@ -1369,10 +1422,9 @@ export function createArtifactBodyLeaseBridge(options: {
       .then(
         (answer) => {
           const stillAwaiting = awaiting.get(docKey);
-          // Every holder released while this was in flight. The release already
-          // posted `body/release`, so there is nothing to install INTO and
-          // nothing to keep waiting for.
-          if (stillAwaiting === undefined) return;
+          // All original holders may have released and a fresh request may
+          // have claimed the same key. Only this attempt's holder may install.
+          if (stillAwaiting !== held) return;
           stillAwaiting.retrying = false;
           // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
           // outcome is handled rather than only on the granted one. On the `@1`
@@ -1440,7 +1492,7 @@ export function createArtifactBodyLeaseBridge(options: {
           // The awaiting count carries across whole. Every one of those holders
           // is still mounted and still owes a release; restarting at one would
           // let the first unmount demote a doc the others hold.
-          installGranted({
+          const installed = installGranted({
             docKey: activeKey,
             artifactId: activeAwaiting.artifactId,
             update: answer.update,
@@ -1451,6 +1503,9 @@ export function createArtifactBodyLeaseBridge(options: {
             ...(answer.replay === undefined ? {} : { replay: answer.replay }),
             leases: activeAwaiting.leases,
           });
+          if (!installed) {
+            awaiting.set(activeKey, activeAwaiting);
+          }
         },
         // The rejection arm, which this call was the only one in this module
         // without. The other three detached bridge calls here already take the
@@ -1462,7 +1517,7 @@ export function createArtifactBodyLeaseBridge(options: {
         // of the session — a permanently blank tile from one transient failure.
         () => {
           const stillAwaiting = awaiting.get(docKey);
-          if (stillAwaiting === undefined) return;
+          if (stillAwaiting !== held) return;
           // Unlatch FIRST, so the entry is retryable again whatever follows.
           stillAwaiting.retrying = false;
           if (stillAwaiting.retryRequested) {
@@ -1532,8 +1587,9 @@ export function createArtifactBodyLeaseBridge(options: {
     readonly awarenessFrames: readonly Uint8Array[];
     readonly replay?: ArtifactBodyReplaySource;
     readonly leases: number;
-  }): void {
-    entries.set(input.docKey, {
+  }): boolean {
+    const previous = entries.get(input.docKey);
+    const entry: BodyEntry = {
       leases: input.leases,
       artifactId: input.artifactId,
       generation: 1,
@@ -1541,23 +1597,33 @@ export function createArtifactBodyLeaseBridge(options: {
       demotingGeneration: null,
       lingerTimer: null,
       lastHeldSeq: (leaseSeq += 1),
-    });
-    options.docs.install({
-      docKey: input.docKey,
-      update: input.update,
-      docGuid: input.docGuid,
-      seedMode: input.seedMode,
-      hostStateVector: input.hostStateVector,
-      ...(input.replay === undefined
-        ? {}
-        : {
-            replay: {
-              source: input.replay,
-              tail: [],
-              throughLocalSequence: input.replay.includedLocalSequence,
-            },
-          }),
-    });
+    };
+    entries.set(input.docKey, entry);
+    try {
+      options.docs.install({
+        docKey: input.docKey,
+        update: input.update,
+        docGuid: input.docGuid,
+        seedMode: input.seedMode,
+        hostStateVector: input.hostStateVector,
+        ...(input.replay === undefined
+          ? {}
+          : {
+              replay: {
+                source: input.replay,
+                tail: [],
+                throughLocalSequence: input.replay.includedLocalSequence,
+              },
+            }),
+      });
+    } catch {
+      if (entries.get(input.docKey) === entry) {
+        if (previous === undefined) entries.delete(input.docKey);
+        else entries.set(input.docKey, previous);
+      }
+      options.reportAwaitingStalled(input.docKey, input.artifactId);
+      return false;
+    }
     // Presence, in the same step as the install and never before it. These
     // frames rode the response precisely because a push could not: the worker
     // attaches its observer inside the materialize handler, so a pushed frame
@@ -1572,6 +1638,7 @@ export function createArtifactBodyLeaseBridge(options: {
     // arrived is part of the population being measured - and it is leased, so
     // it can never be its own victim.
     enforceHotCap();
+    return true;
   }
 
   /**
