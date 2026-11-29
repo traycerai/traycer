@@ -366,10 +366,12 @@ function TaskPanelHeader(props: {
 type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
- * The task's views beyond the six tabs, and the task's own upkeep: how its
- * changes are syncing, first and read rather than pressed, then Usage,
- * worktree cleanup, outstanding changes, the paused export and the music. A
- * status that wants a person to look marks the button too.
+ * The task's views beyond the six tabs, and the task's own upkeep, in the
+ * panel menu board's order: how its changes are syncing, first and read
+ * rather than pressed, with outstanding changes and the paused export under it
+ * while either applies; then Files, Comments, Sharing and the factory; then
+ * Usage, worktree cleanup and archived bots; then the music. A status that
+ * wants a person to look marks the button too.
  */
 function TaskPanelMoreMenu(props: {
   readonly epicId: string;
@@ -467,6 +469,10 @@ function TaskPanelMoreMenuBody(props: {
           }}
         >
           <EpicConnectionStatusLine status={status} />
+          <EpicWriteCommandsMenuItem
+            onSelect={() => setDialog("write-commands")}
+          />
+          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
           <DropdownMenuSeparator />
           {MORE_VIEW_ORDER.map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
@@ -483,7 +489,6 @@ function TaskPanelMoreMenuBody(props: {
               </DropdownMenuItem>
             );
           })}
-          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
           <FactoryMenuItem />
           {snapshotLoaded ? (
             <>
@@ -496,10 +501,7 @@ function TaskPanelMoreMenuBody(props: {
               />
             </>
           ) : null}
-          <EpicWriteCommandsMenuItem
-            onSelect={() => setDialog("write-commands")}
-          />
-          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
+          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
           <SoundtrackMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
