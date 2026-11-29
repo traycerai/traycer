@@ -1189,14 +1189,15 @@ describe("EpicAccessCoordinator", () => {
   });
 
   describe("FORBIDDEN recovery", () => {
-    async function openForbiddenEpic(
-      workState: { isDirty: boolean; unsyncedQueueSize: number },
-      options: { retainDirtyPredecessor?: boolean } = {},
-    ) {
+    async function openForbiddenEpic(workState: {
+      isDirty: boolean;
+      unsyncedQueueSize: number;
+      retainDirtyPredecessor?: boolean;
+    }) {
       const registry = __getOpenEpicRegistryForTests();
       const predecessor = registerSession("epic-1");
       let handle = predecessor;
-      if (options.retainDirtyPredecessor === true) {
+      if (workState.retainDirtyPredecessor === true) {
         predecessor.store.setState({ isDirty: true, unsyncedQueueSize: 1 });
         const successor = openStoreForTest({
           epicId: "epic-1",
@@ -1213,7 +1214,10 @@ describe("EpicAccessCoordinator", () => {
         ).toBe(true);
         handle = successor;
       } else {
-        handle.store.setState(workState);
+        handle.store.setState({
+          isDirty: workState.isDirty,
+          unsyncedQueueSize: workState.unsyncedQueueSize,
+        });
       }
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
@@ -1303,10 +1307,11 @@ describe("EpicAccessCoordinator", () => {
 
     it("re-opens a live-clean successor while keeping its retained dirty predecessor", async () => {
       const { queryClient, requestFreshSnapshotSpy, handle, registry } =
-        await openForbiddenEpic(
-          { isDirty: false, unsyncedQueueSize: 0 },
-          { retainDirtyPredecessor: true },
-        );
+        await openForbiddenEpic({
+          isDirty: false,
+          unsyncedQueueSize: 0,
+          retainDirtyPredecessor: true,
+        });
 
       expect(registry.retainedCountForTests("epic-1")).toBe(1);
       expect(handle.store.getState()).toMatchObject({
