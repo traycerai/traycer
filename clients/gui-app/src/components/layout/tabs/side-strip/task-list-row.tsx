@@ -1,19 +1,10 @@
 import type { ReactElement, ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
+import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import {
-  changeFactoryContactAction,
-  makeTaskAFactoryAction,
-} from "@/components/task-bots/new-conversation-actions";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
@@ -21,48 +12,90 @@ import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
+  SIDE_TAB_TRAILING_CLASS,
 } from "./side-strip-tokens";
+import {
+  JOIN_ON_REVEAL_CLASS,
+  REVEAL_CLASS,
+  SideTabAccent,
+  SideTabDropIndicator,
+  YIELD_TO_CLOSE_CLASS,
+  type SideRowFrame,
+  type SideTabRowClose,
+} from "./side-tab-row";
 
+/**
+ * One open tab in the task list, as paint only: the tab's behaviour (activate,
+ * drag, middle-click close, long-press menu) arrives through `frame`. The
+ * selected row adds its summary line, whose chevron opens the task panel.
+ */
 export function TaskListRow(props: {
+  readonly frame: SideRowFrame;
   readonly row: TaskListGroupInput;
+  /** The tab's name, or its rename input while it is being renamed. */
+  readonly title: ReactNode;
   readonly selected: boolean;
+  /** The row is a draft not yet sent, which says so in place of a time. */
+  readonly draft: boolean;
   readonly needsYouCount: number;
   readonly workingCount: number;
   readonly panelExpanded: boolean;
-  readonly onOpen: () => void;
   readonly onTogglePanel: (() => void) | null;
-  readonly onClose: (() => void) | null;
+  /** The task's bots, leading the selected row's summary line. */
+  readonly mascots: ReactNode;
+  /** Replaces the trailing edge while the tab-number chord is held. */
+  readonly leaderBadge: ReactNode | null;
+  readonly close: SideTabRowClose | null;
+  /** The tab's own colour, drawn as a bar on its leading edge. */
+  readonly accentColor: string | null;
+  readonly dropIndicator: "before" | "after" | null;
+  /** The row is being dragged; its overlay draws it meanwhile. */
+  readonly dragSource: boolean;
   /** What the row's hover card shows; mounted only while the card is open. */
   readonly card: ReactNode;
+  readonly cardEnabled: boolean;
 }): ReactNode {
+  const { frame } = props;
   const mark = rowMark(props.needsYouCount, props.workingCount);
-  const makeFactory = makeTaskAFactoryAction(props.row);
-  const changeContact = changeFactoryContactAction(props.row);
   const body = (
     <div
-      data-testid="task-list-row"
-      data-task-id={props.row.id}
+      {...frame}
+      data-task-list-row={props.row.id}
       data-selected={props.selected ? true : undefined}
       className={cn(
-        "flex flex-col rounded-lg",
+        "group/side-tab relative flex flex-col rounded-lg outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50",
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
+        props.dragSource && "opacity-0",
+        frame.className,
       )}
     >
-      <button
-        type="button"
-        className="flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        onClick={props.onOpen}
-      >
+      <SideTabAccent variant="expanded" color={props.accentColor} />
+      <div className="flex h-8 min-w-0 items-center gap-2 px-2 text-start">
         {props.row.kind === "factory" ? (
           <FactoryBadge color={props.row.badgeColor} className={undefined} />
         ) : null}
-        <span className={cn(SIDE_TAB_TITLE_CLASS, "min-w-0 flex-1 truncate")}>
-          {props.row.title}
+        <span
+          className={cn(
+            SIDE_TAB_TITLE_CLASS,
+            "flex min-w-0 flex-1 items-center truncate",
+          )}
+        >
+          {props.title}
         </span>
-        {props.selected ? null : (
-          <RowMark mark={mark} recentAt={props.row.recentAt} />
-        )}
-      </button>
+        <RowTrailing
+          leaderBadge={props.leaderBadge}
+          close={props.close}
+          mark={
+            props.selected ? null : (
+              <RowMark
+                mark={mark}
+                recentAt={props.row.recentAt}
+                draft={props.draft}
+              />
+            )
+          }
+        />
+      </div>
       {props.selected ? (
         <button
           type="button"
@@ -73,51 +106,83 @@ export function TaskListRow(props: {
             props.onTogglePanel?.();
           }}
         >
+          {props.mascots}
           <SummaryMark
             mark={mark}
             recentAt={props.row.recentAt}
             statusLine={props.row.statusLine}
+            draft={props.draft}
           />
           <ChevronRight className="ms-auto size-3 shrink-0" aria-hidden />
         </button>
       ) : null}
+      <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
     </div>
   );
-  if (
-    props.onClose === null &&
-    makeFactory === null &&
-    changeContact === null
-  ) {
-    return <TaskRowHoverCard trigger={body} card={props.card} />;
-  }
+  // The card stays shut on a row a drag is from or over.
+  const cardEnabled =
+    props.cardEnabled && !props.dragSource && props.dropIndicator === null;
   return (
-    <ContextMenu>
-      <TaskRowHoverCard
-        trigger={<ContextMenuTrigger asChild>{body}</ContextMenuTrigger>}
-        card={props.card}
-      />
-      <ContextMenuContent>
-        {makeFactory === null ? null : (
-          <ContextMenuItem onSelect={makeFactory}>
-            Make this task a factory
-          </ContextMenuItem>
-        )}
-        {changeContact === null ? null : (
-          <ContextMenuItem onSelect={changeContact}>
-            Change contact
-          </ContextMenuItem>
-        )}
-        {props.onClose === null ? null : (
-          <ContextMenuItem onSelect={props.onClose}>Close</ContextMenuItem>
-        )}
-      </ContextMenuContent>
-    </ContextMenu>
+    <TaskRowHoverCard trigger={body} card={props.card} enabled={cardEnabled} />
+  );
+}
+
+/**
+ * The title line's trailing edge: the row's mark, which yields its cell to the
+ * close while the row is hovered or focused, or the leader badge in its place.
+ * With no mark (the selected row) the close takes room only while revealed.
+ */
+function RowTrailing(props: {
+  readonly leaderBadge: ReactNode | null;
+  readonly close: SideTabRowClose | null;
+  readonly mark: ReactNode;
+}): ReactNode {
+  if (props.leaderBadge !== null) return props.leaderBadge;
+  const { close, mark } = props;
+  if (close === null) return mark;
+  return (
+    <span
+      className={cn(
+        "grid shrink-0 items-center justify-items-end",
+        mark === null ? JOIN_ON_REVEAL_CLASS : SIDE_TAB_TRAILING_CLASS,
+      )}
+    >
+      {mark === null ? null : (
+        <span
+          className={cn(
+            "col-start-1 row-start-1 flex items-center",
+            YIELD_TO_CLOSE_CLASS,
+          )}
+        >
+          {mark}
+        </span>
+      )}
+      <span className={cn("col-start-1 row-start-1 flex", REVEAL_CLASS)}>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="muted"
+          aria-label={close.label}
+          data-testid={close.testId}
+          disabled={close.disabled}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            close.onClose();
+          }}
+          className="size-5"
+        >
+          <X className="size-3" />
+        </Button>
+      </span>
+    </span>
   );
 }
 
 function TaskRowHoverCard(props: {
   readonly trigger: ReactElement;
   readonly card: ReactNode;
+  readonly enabled: boolean;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("row");
   return (
@@ -129,7 +194,7 @@ function TaskRowHoverCard(props: {
       side={placement?.side ?? "right"}
       align={placement?.align ?? "start"}
       sideOffset={8}
-      enabled
+      enabled={props.enabled}
       open={null}
       onOpenChange={null}
       testId="task-row-hover-card"
@@ -158,12 +223,20 @@ function rowMark(needsYouCount: number, workingCount: number): RowMarkKind {
   return { kind: "time" };
 }
 
+/** A row's time, drawn only once some read has said when the task moved. */
+function knownTime(recentAt: number): boolean {
+  return recentAt > 0;
+}
+
 function RowMark(props: {
   readonly mark: RowMarkKind;
   readonly recentAt: number;
+  readonly draft: boolean;
 }): ReactNode {
   if (props.mark.kind === "needs-you") return <NeedsYouDot />;
   if (props.mark.kind === "working") return <WorkingDots />;
+  if (props.draft) return <DraftMark />;
+  if (!knownTime(props.recentAt)) return null;
   return <TaskListWhen at={props.recentAt} />;
 }
 
@@ -171,6 +244,7 @@ function SummaryMark(props: {
   readonly mark: RowMarkKind;
   readonly recentAt: number;
   readonly statusLine: string | null;
+  readonly draft: boolean;
 }): ReactNode {
   if (props.statusLine !== null) {
     return (
@@ -182,10 +256,7 @@ function SummaryMark(props: {
     );
   }
   if (props.mark.kind === "needs-you") {
-    const sentence =
-      props.mark.count === 1
-        ? "Needs you"
-        : `${String(props.mark.count)} need you`;
+    const sentence = `${String(props.mark.count)} ${props.mark.count === 1 ? "needs" : "need"} you`;
     return (
       <>
         <NeedsYouDot />
@@ -204,6 +275,8 @@ function SummaryMark(props: {
       </>
     );
   }
+  if (props.draft) return <span className="min-w-0 truncate">Draft</span>;
+  if (!knownTime(props.recentAt)) return null;
   return (
     <span className="min-w-0 truncate">{`Replied · ${formatReplyClock(props.recentAt)}`}</span>
   );
@@ -223,6 +296,12 @@ export function WorkingDots(): ReactNode {
       variant="typing"
       tone="muted"
     />
+  );
+}
+
+function DraftMark(): ReactNode {
+  return (
+    <span className="shrink-0 text-ui-xs text-muted-foreground">draft</span>
   );
 }
 
