@@ -139,7 +139,8 @@ export function reserveEpicSessionBodyCarry(
   const keepsOutgoing =
     ownsOutgoing &&
     (heldBodies.length > 0 ||
-      (continuesCarry && liveHandleHasUnsyncedEdits(outgoing.store.getState())));
+      (continuesCarry &&
+        liveHandleHasUnsyncedEdits(outgoing.store.getState())));
   const sources = keepsOutgoing ? [...inherited, outgoing] : inherited;
   const allHolds = [...previousHolds, ...heldBodies];
   if (sources.length === 0 && allHolds.length === 0) return null;

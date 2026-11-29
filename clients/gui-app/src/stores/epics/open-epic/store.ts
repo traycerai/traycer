@@ -1255,6 +1255,14 @@ interface StagedBodyCarries {
   readonly unplacedCarries: OpenEpicBodyCarryPlacement[];
 }
 
+interface PendingBodyCarries {
+  readonly placements: OpenEpicBodyCarryPlacement[];
+  readonly committed?: {
+    readonly docGuid: string;
+    readonly placement: StagedBodyCarries & { readonly update: Uint8Array };
+  };
+}
+
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
   readonly source: ArtifactBodyReplaySource;
@@ -2255,7 +2263,7 @@ export function createOpenEpicStore(
 
   let nextBodyLocalSequence = 1;
   let bodyCarryBarrier: Promise<void> | null = null;
-  const incomingBodyCarries = new Map<string, OpenEpicBodyCarryPlacement[]>();
+  const incomingBodyCarries = new Map<string, PendingBodyCarries>();
 
   const viewedBodies = new Map<string, number>();
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
@@ -2380,9 +2388,11 @@ export function createOpenEpicStore(
       for (const placement of placements) {
         const held = incomingBodyCarries.get(placement.artifactId);
         if (held === undefined) {
-          incomingBodyCarries.set(placement.artifactId, [placement]);
+          incomingBodyCarries.set(placement.artifactId, {
+            placements: [placement],
+          });
         } else {
-          held.push(placement);
+          held.placements.push(placement);
         }
       }
       bodyCarryBarrier = null;
@@ -2479,7 +2489,17 @@ export function createOpenEpicStore(
         });
         return false;
       }
-      incomingBodyCarries.set(artifactId, [...captures]);
+      incomingBodyCarries.set(artifactId, {
+        placements: [...captures],
+        ...(staged.update === null
+          ? {}
+          : {
+              committed: {
+                docGuid: at.docGuid,
+                placement: { ...staged, update: staged.update },
+              },
+            }),
+      });
       const start = prepareBodyCarry(artifactId, at.docGuid, resident, staged);
       start?.();
       if (staged.update !== null)
@@ -2525,9 +2545,20 @@ export function createOpenEpicStore(
   ): (() => void) | undefined {
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
-    let carries = reserved;
+    let pending = reserved;
+    const committed = reserved.committed;
+    const resumed =
+      staged === undefined && committed?.docGuid === docGuid
+        ? committed.placement
+        : undefined;
+    // A same-GUID reset may install a new renderer while the original
+    // commit is still in flight. Bind and retry the exact admitted update
+    // so the next ACK covers both attempts as the same operation.
+    if (resumed !== undefined) Y.applyUpdate(freshDoc, resumed.update);
     let placement: StagedBodyCarries | null =
-      staged ?? stageBodyCarries(artifactId, freshDoc, carries);
+      staged ??
+      resumed ??
+      stageBodyCarries(artifactId, freshDoc, pending.placements);
     let attemptedGeneration: number | null = null;
     let commitAdmission = staged !== undefined;
     let waitingForWritable = false;
@@ -2538,7 +2569,7 @@ export function createOpenEpicStore(
       return (
         sessionEndedReason === null &&
         bodyDocs.isResidentDoc(artifactId, freshDoc) &&
-        incomingBodyCarries.get(artifactId) === carries
+        incomingBodyCarries.get(artifactId) === pending
       );
     }
 
@@ -2546,7 +2577,11 @@ export function createOpenEpicStore(
       const seed = new Y.Doc();
       try {
         Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));
-        const retryPlacement = stageBodyCarries(artifactId, seed, carries);
+        const retryPlacement = stageBodyCarries(
+          artifactId,
+          seed,
+          pending.placements,
+        );
         if (retryPlacement.update !== null) {
           bodyDocs.applyRemote(artifactId, retryPlacement.update);
         }
@@ -2619,9 +2654,9 @@ export function createOpenEpicStore(
             retryBodyCarryByArtifact.delete(artifactId);
             incomingBodyCarries.delete(artifactId);
           } else {
-            carries = submitted.unplacedCarries;
+            pending = { placements: submitted.unplacedCarries };
             placement = null;
-            incomingBodyCarries.set(artifactId, carries);
+            incomingBodyCarries.set(artifactId, pending);
           }
           for (const carry of submitted.placedCarries) carry.covered();
         })
