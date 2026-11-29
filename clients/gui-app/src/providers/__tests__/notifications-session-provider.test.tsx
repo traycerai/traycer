@@ -1462,9 +1462,11 @@ describe("<NotificationsSessionProvider />", () => {
     ).not.toHaveProperty("host-b");
 
     // The refusal came before any handshake recorded a version for host-b.
-    // The first handshake that records one is a new answer.
-    recordHostBFeedVersion({ major: 1, minor: 9 });
-    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    // The first handshake that records one is a new answer, and that
+    // recording alone opens the stream.
+    act(() => {
+      recordHostBFeedVersion({ major: 1, minor: 9 });
+    });
     await waitFor(() => {
       expect(second.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
     });
@@ -1476,7 +1478,7 @@ describe("<NotificationsSessionProvider />", () => {
     const streamClient = new MockWsStreamClient();
     streamState.client = streamClient;
 
-    const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     await waitFor(() => {
       expect(streamClient.subscribedVersions).toHaveLength(1);
     });
@@ -1486,14 +1488,18 @@ describe("<NotificationsSessionProvider />", () => {
         .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
     });
 
-    // A handshake that records the same version is not a new answer.
-    recordHostBFeedVersion({ major: 1, minor: 9 });
-    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    // Each recording below is a handshake of some client of host-b, the
+    // mounted one or another, and nothing else re-renders the stream.
+    // One that records the same version is not a new answer.
+    act(() => {
+      recordHostBFeedVersion({ major: 1, minor: 9 });
+    });
     expect(streamClient.subscribedVersions).toHaveLength(1);
 
-    // A handshake that records another version is.
-    recordHostBFeedVersion({ major: 1, minor: 10 });
-    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    // One that records another version is.
+    act(() => {
+      recordHostBFeedVersion({ major: 1, minor: 10 });
+    });
     await waitFor(() => {
       expect(streamClient.subscribedVersions).toHaveLength(2);
     });
@@ -1502,8 +1508,65 @@ describe("<NotificationsSessionProvider />", () => {
         .sessionFor("host.notifications.feed.subscribe")
         .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
     });
-    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    act(() => {
+      recordHostBFeedVersion({ major: 1, minor: 10 });
+    });
     expect(streamClient.subscribedVersions).toHaveLength(2);
+  });
+
+  it("keeps serving a host that once refused the origin stream when it returns to the refused version", async () => {
+    recordHostBFeedVersion({ major: 1, minor: 9 });
+    beginHostBOutage([{ ...mockRemoteHostEntry, hostId: "host-b" }]);
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
+
+    render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    await waitFor(() => {
+      expect(streamClient.subscribedVersions).toHaveLength(1);
+    });
+    act(() => {
+      streamClient
+        .sessionFor("host.notifications.feed.subscribe")
+        .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
+    });
+
+    // Learned at another version, the host is asked again and serves.
+    act(() => {
+      recordHostBFeedVersion({ major: 1, minor: 10 });
+    });
+    await waitFor(() => {
+      expect(streamClient.subscribedVersions).toHaveLength(2);
+    });
+    const serving = streamClient.sessionFor(
+      "host.notifications.feed.subscribe",
+    );
+    act(() => {
+      serving.emitServerFrame({
+        kind: "copyDelta",
+        hasBinaryPayload: false,
+        rows: [
+          hostEntry({
+            id: "host-b-row",
+            epicId: "epic-b",
+            chatId: "chat-b",
+            severity: "needs_action",
+          }),
+        ],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+    });
+
+    // A rollback to the refused version does not bring the refusal back.
+    act(() => {
+      recordHostBFeedVersion({ major: 1, minor: 9 });
+    });
+    expect(serving.closeCount).toBe(0);
+    expect(streamClient.subscribedVersions).toHaveLength(2);
+    expect(
+      useHostNotificationsStore.getState().otherOrigins["host-b"]?.byId,
+    ).toHaveProperty("host-b-row");
   });
 
   it("asks a host that did not serve the origin stream again under another transport identity", async () => {

@@ -42,8 +42,9 @@ import {
  * dials a transport no other surface has started: a host below it refuses
  * before anything is sent, and keeps its released behaviour. So does a host
  * that closes the stream with `STREAM_METHOD_NOT_FOUND`, as a team computer
- * does. It is not asked again, in this outage or a later one, until its
- * negotiated version or its identity changes (`origin-stream-not-served.ts`).
+ * does. It is not asked again, in this outage or a later one, until a
+ * handshake learns it at another version, or its identity changes
+ * (`origin-stream-not-served.ts`).
  * A stream closes,
  * and its slice goes, when the lane serves again, the copy is withdrawn, or
  * the host stops qualifying. An origin without a stream reads the copy, with
@@ -128,14 +129,12 @@ function OtherOriginCopyDeltaStream(props: {
       "host.notifications.feed.subscribe",
     ),
   );
-  // Read again on every render, so a handshake that records another
-  // version is seen once anything re-renders this host's stream.
   const notServed = useSyncExternalStore(
     subscribeOriginStreamNotServed,
     () =>
       client !== null &&
       ownerIdentity !== null &&
-      isOriginStreamNotServed(ownerIdentity, hostId),
+      isOriginStreamNotServed(ownerIdentity),
     () => false,
   );
   const authService = useAuthService();
