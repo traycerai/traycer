@@ -2290,9 +2290,11 @@ export function createOpenEpicStore(
     docGuid: string,
     freshDoc: Y.Doc,
   ): (() => void) | undefined {
-    const carries = incomingBodyCarries.get(artifactId);
-    if (carries === undefined) return undefined;
-    let placement = stageBodyCarries(artifactId, freshDoc, carries);
+    const reserved = incomingBodyCarries.get(artifactId);
+    if (reserved === undefined) return undefined;
+    let carries = reserved;
+    let placement: ReturnType<typeof stageBodyCarries> | null =
+      stageBodyCarries(artifactId, freshDoc, carries);
     let attemptedGeneration: number | null = null;
     let waitingForWritable = false;
     let sending = false;
@@ -2304,6 +2306,20 @@ export function createOpenEpicStore(
         bodyDocs.isResidentDoc(artifactId, freshDoc) &&
         incomingBodyCarries.get(artifactId) === carries
       );
+    }
+
+    function restage(): ReturnType<typeof stageBodyCarries> {
+      const seed = new Y.Doc();
+      try {
+        Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));
+        const retryPlacement = stageBodyCarries(artifactId, seed, carries);
+        if (retryPlacement.update !== null) {
+          bodyDocs.applyRemote(artifactId, retryPlacement.update);
+        }
+        return retryPlacement;
+      } finally {
+        seed.destroy();
+      }
     }
 
     function retry(authorityAdvanced: boolean): void {
@@ -2326,23 +2342,15 @@ export function createOpenEpicStore(
       }
       waitingForWritable = false;
 
-      // Only retry semantic placement while no update was staged on this doc.
-      // An already staged update is retried by its Yjs identity, so a same-GUID
-      // reattachment cannot author it a second time.
-      if (attemptedGeneration !== null && placement.update === null) {
-        const seed = new Y.Doc();
-        try {
-          Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));
-          placement = stageBodyCarries(artifactId, seed, carries);
-        } finally {
-          seed.destroy();
-        }
-        if (placement.update !== null) {
-          bodyDocs.applyRemote(artifactId, placement.update);
-        }
+      // Until it is acknowledged, an already staged operation is retried by
+      // its Yjs identity. After that, a later authority change can provide
+      // the anchor for a carry that was previously unplaceable.
+      if (placement === null || (attemptedGeneration !== null && placement.update === null)) {
+        placement = restage();
       }
       attemptedGeneration = generation;
-      if (placement.placedCarries.length === 0) return;
+      const submitted = placement;
+      if (submitted.placedCarries.length === 0) return;
       sending = true;
       void callOrNullOnTeardown(() =>
         runtime.port.call(
@@ -2351,8 +2359,8 @@ export function createOpenEpicStore(
             artifactId,
             docGuid,
             generation,
-            update: placement.update,
-            seedSnapshot: placement.seedSnapshot,
+            update: submitted.update,
+            seedSnapshot: submitted.seedSnapshot,
           },
           NO_TRANSFER,
         ),
@@ -2367,13 +2375,15 @@ export function createOpenEpicStore(
           ) {
             return;
           }
-          retryBodyCarryByArtifact.delete(artifactId);
-          if (placement.unplacedCarries.length === 0) {
+          if (submitted.unplacedCarries.length === 0) {
+            retryBodyCarryByArtifact.delete(artifactId);
             incomingBodyCarries.delete(artifactId);
           } else {
-            incomingBodyCarries.set(artifactId, placement.unplacedCarries);
+            carries = submitted.unplacedCarries;
+            placement = null;
+            incomingBodyCarries.set(artifactId, carries);
           }
-          for (const carry of placement.placedCarries) carry.covered();
+          for (const carry of submitted.placedCarries) carry.covered();
         })
         .catch((cause: unknown) => {
           appLogger.error(
