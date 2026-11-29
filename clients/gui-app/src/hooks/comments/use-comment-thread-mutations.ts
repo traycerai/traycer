@@ -107,7 +107,9 @@ function useThreadInvalidator() {
         viewerUserId,
       ),
     };
-    if (hostId === POOL_HOST_ID)
+    // A successor's first fetch can still be in flight from before the write.
+    // Cancel it so invalidation starts a fresh read instead of joining it.
+    if (exact || hostId === POOL_HOST_ID)
       void queryClient.cancelQueries(scope, { revert: true });
     void queryClient.invalidateQueries(scope);
   };
