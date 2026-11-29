@@ -36,9 +36,18 @@ export function courierThreadSummary(
   })) {
     if (row.role === "user") {
       count += 1;
+      // A user row names its sender only when another person wrote it.
+      const userId = row.senderUserId;
       newest = {
-        // A user row names its sender only when another person wrote it.
-        author: row.senderUserId === undefined ? "you" : "someone",
+        author: userId === undefined ? "you" : "someone",
+        sender:
+          userId === undefined
+            ? null
+            : {
+                userId,
+                name: row.senderLabel ?? "",
+                avatarUrl: row.senderAvatarUrl ?? null,
+              },
         text: row.content,
         at: row.sentAt ?? row.createdAt,
       };
@@ -51,6 +60,7 @@ export function courierThreadSummary(
       count += 1;
       newest = {
         author: "bot",
+        sender: null,
         text: segment.markdown,
         at: courierSegmentTime(segment) ?? row.completedAt ?? row.createdAt,
       };

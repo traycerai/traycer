@@ -3,9 +3,11 @@ import { ChevronRight } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   threadDisplayTitle,
@@ -14,6 +16,8 @@ import {
 } from "@/lib/bots-in-tasks/start-thread";
 import {
   useCourierThreadSummary,
+  type CourierThreadNewest,
+  type CourierThreadSender,
   type CourierThreadSummary,
 } from "@/stores/courier/courier-thread-summary-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -89,8 +93,8 @@ export function CourierThreadChip(props: {
 }
 
 /**
- * Who wrote last in the thread, and what; or that nobody has yet, said only
- * when the whole thread is loaded and holds nothing.
+ * Who wrote last in the thread, by picture and name, and what; or that nobody
+ * has yet, said only when the whole thread is loaded and holds nothing.
  */
 function ThreadChipNewest(props: {
   readonly scope: CourierChatScope;
@@ -106,14 +110,7 @@ function ThreadChipNewest(props: {
   }
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
-      {newest.author === "bot" ? (
-        <TaskChatTabMascot chatId={props.scope.botChatId} />
-      ) : null}
-      {newest.author === "someone" ? null : (
-        <b className="shrink-0 font-semibold text-foreground/80">
-          {newest.author === "you" ? "You" : props.scope.botName}
-        </b>
-      )}
+      <ThreadChipAuthor scope={props.scope} newest={newest} />
       <span className="min-w-0 flex-1 truncate">
         {threadTitleFromText(newest.text)}
       </span>
@@ -123,6 +120,54 @@ function ThreadChipNewest(props: {
         </span>
       )}
     </span>
+  );
+}
+
+/** The newest message's writer: the bot's mascot, or a person's picture, and the name. */
+function ThreadChipAuthor(props: {
+  readonly scope: CourierChatScope;
+  readonly newest: CourierThreadNewest;
+}): ReactNode {
+  const profile = useAuthStore((state) => state.profile);
+  const { newest } = props;
+  if (newest.author === "bot") {
+    return (
+      <>
+        <TaskChatTabMascot chatId={props.scope.botChatId} />
+        <ThreadChipName name={props.scope.botName} />
+      </>
+    );
+  }
+  const person =
+    newest.author === "someone" ? newest.sender : viewerAsSender(profile);
+  if (person === null) return <ThreadChipName name="You" />;
+  return (
+    <>
+      <PersonAvatar
+        userId={person.userId}
+        name={person.name}
+        avatarUrl={person.avatarUrl}
+        size="xs"
+      />
+      {person.name.length === 0 ? null : <ThreadChipName name={person.name} />}
+    </>
+  );
+}
+
+function viewerAsSender(
+  profile: AuthProfile | null,
+): CourierThreadSender | null {
+  if (profile === null) return null;
+  return {
+    userId: profile.userId,
+    name: profile.userName,
+    avatarUrl: profile.avatarUrl ?? null,
+  };
+}
+
+function ThreadChipName(props: { readonly name: string }): ReactNode {
+  return (
+    <b className="shrink-0 font-semibold text-foreground/80">{props.name}</b>
   );
 }
 
