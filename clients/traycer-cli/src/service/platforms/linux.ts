@@ -1018,6 +1018,28 @@ export async function linuxServiceMayRespawn(
   return !(state === "inactive" || state === "failed" || state === "unknown");
 }
 
+export async function linuxServiceIsStartable(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const { exitCode, stdout } = await runCommand(
+    "systemctl",
+    ["--user", "show", "--property=LoadState,UnitFileState", unitName(label)],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: SYSTEMCTL_CALL_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
+    },
+  );
+  const lines = stdout.split("\n");
+  return (
+    exitCode === 0 &&
+    lines.includes("LoadState=loaded") &&
+    (lines.includes("UnitFileState=enabled") ||
+      lines.includes("UnitFileState=enabled-runtime"))
+  );
+}
+
 async function waitForCooperativeUnitExit(
   label: ServiceLabel,
   run: ProcessRunner,

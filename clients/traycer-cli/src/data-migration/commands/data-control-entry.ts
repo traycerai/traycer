@@ -388,13 +388,19 @@ export async function runDataControlEntry(
   // not a failure, and must not reach `onFatal` and stop a running move.
   installStdioErrorGuards();
   // The data control entry also gives older parsers a read-only rejection.
+  const requiresOriginBinding =
+    argv.length === 5 && argv[4] === "--require-origin-binding";
   if (
-    argv.length === 4 &&
+    (argv.length === 4 || requiresOriginBinding) &&
     argv[2] === "data" &&
     argv[3] === "--probe-cooperative-stop"
   ) {
     if (supportsCooperativeStop(process.platform)) {
-      writeStdout("cooperative-stop-v1\n");
+      writeStdout(
+        requiresOriginBinding
+          ? "cooperative-stop-origin-binding-v2\n"
+          : "cooperative-stop-v1\n",
+      );
       await finishAndExit(0);
     } else {
       writeStderr("cooperative-stop-unsupported\n");

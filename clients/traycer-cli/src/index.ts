@@ -2113,6 +2113,18 @@ function registerHostCommands(program: Command): void {
           "Internal: require a cooperative, exact bound activation",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--expect-origin-pid <pid>",
+          "Internal: the PID of the host that requested the resume",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--expect-origin-start-identity <identity>",
+          "Internal: the process start identity of the host that requested the resume",
+        ).hideHelp(),
+      )
       .addHelpText(
         "after",
         [
@@ -2176,6 +2188,16 @@ function registerHostCommands(program: Command): void {
             typeof opts.expectSequence === "string"
               ? opts.expectSequence
               : null,
+          originBindingArgs: {
+            pid:
+              typeof opts.expectOriginPid === "string"
+                ? opts.expectOriginPid
+                : null,
+            startIdentity:
+              typeof opts.expectOriginStartIdentity === "string"
+                ? opts.expectOriginStartIdentity
+                : null,
+          },
         })(ctx);
       };
     },

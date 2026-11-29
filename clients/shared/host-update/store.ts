@@ -17,6 +17,7 @@ import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs"
 import {
   classifyPath,
   errorCode,
+  readRegularFileNoFollow,
   readUpdateAttemptRecordAtPath as readRecordAtPath,
 } from "@traycer/protocol/config/host-update-attempt-fs";
 // The writer's exact-byte round-trip runs its own output back through the
@@ -49,10 +50,12 @@ import {
 import { updateAttemptRecordPath } from "./paths";
 import {
   advanceAttempt,
+  advanceParkSequence,
   decideAttemptClaim,
   decideAttemptRecovery,
   retireParkedAttempt,
   type AttemptAdvance,
+  type ParkSequenceTransition,
   type AttemptClaimRefresh,
   type AttemptClaimRequest,
   type AttemptRecoveryArtifactEvidence,
@@ -71,7 +74,8 @@ import {
 // stay that way. The only public ways to change the canonical record are
 // `commitAttemptMutation` / `pruneTerminalAttemptRecord` /
 // `discardAttemptRecordForUninstall`; the direct-module executor-only channel
-// is separately restricted by the architecture gate.
+// is separately restricted by the architecture gate. The lifecycle contender
+// uses the sequence-only park fence below.
 // Every path takes a lock handle this module's sibling issued and, before
 // touching anything:
 //
@@ -1033,10 +1037,13 @@ type EncodedRecord = {
 
 function encodeValidatedRecord(
   record: HostUpdateAttemptRecord,
+  source: Readonly<Record<string, unknown>> | null,
 ): EncodedRecord | null {
   let bytes: string;
   try {
-    bytes = `${JSON.stringify(record, null, 2)}\n`;
+    const value =
+      source === null ? record : { ...source, sequence: record.sequence };
+    bytes = `${JSON.stringify(value, null, 2)}\n`;
   } catch {
     return null;
   }
@@ -1119,62 +1126,175 @@ async function commitAttemptMutationInternal(options: {
     // the rename. The bytes subsequently fsynced and renamed are therefore
     // exactly the record the transition authorized, not a second invocation
     // of a caller-controlled serializer.
-    const encoded = encodeValidatedRecord(next);
+    const encoded = encodeValidatedRecord(next, null);
     if (encoded === null) {
       return { kind: "rejected", reason: "intent-invalid", canonical };
     }
 
-    // The lease prevents our release from removing this lock after this check
-    // but before rename. A stale-break by another process is still detected
-    // here by token ownership, so both independent authority failures close.
-    const postOwnership = await ownershipRejection(options.handle);
-    if (postOwnership !== null) {
-      return { kind: "rejected", reason: postOwnership, canonical };
-    }
+    return await commitEncodedRecord(
+      options.handle,
+      lease.recordPath,
+      canonical,
+      encoded,
+    );
+  } finally {
+    lease.release();
+  }
+}
 
-    let written: RawWriteOutcome;
-    try {
-      written = await writeRecordAtomic(lease.recordPath, encoded.bytes);
-    } catch (err) {
-      if (err instanceof AttemptRecordDurabilityError) {
-        return {
-          kind: "durability-unverified",
-          cause: err.cause,
-          canonical: await readRecordAtPath(lease.recordPath),
-        };
-      }
-      // Every other throw out of `writeRecordAtomic` (mkdir, temp open/write/
-      // fsync, the rename itself) happened BEFORE a durable rename could
-      // land, so the canonical record is unchanged — but the callers of
-      // `deps.commit` await an outcome and switch on `kind`; a raw rejection
-      // here would bypass their activation-result handling entirely. Fold it
-      // into the same conservative arm: do not proceed, evidence attached.
+async function commitEncodedRecord(
+  handle: UpdateAttemptLockHandle,
+  recordPath: string,
+  canonical: HostUpdateAttemptRead,
+  encoded: EncodedRecord,
+): Promise<AttemptCommitOutcome> {
+  // The lease prevents our release from removing this lock after this check
+  // but before rename. A stale-break by another process is still detected
+  // here by token ownership, so both independent authority failures close.
+  const postOwnership = await ownershipRejection(handle);
+  if (postOwnership !== null) {
+    return { kind: "rejected", reason: postOwnership, canonical };
+  }
+
+  let written: RawWriteOutcome;
+  try {
+    written = await writeRecordAtomic(recordPath, encoded.bytes);
+  } catch (err) {
+    if (err instanceof AttemptRecordDurabilityError) {
       return {
         kind: "durability-unverified",
-        cause: `record-write-failed:${errorCode(err) ?? String(err)}`,
-        canonical: await readRecordAtPath(lease.recordPath),
+        cause: err.cause,
+        canonical: await readRecordAtPath(recordPath),
       };
     }
-    if (written.kind === "refused") {
-      return { kind: "rejected", reason: "record-path-refused", canonical };
-    }
-    const reread = await readRecordAtPath(lease.recordPath);
-    if (reread.kind !== "valid" || !sameRecord(encoded.record, reread.value)) {
-      // The rename completed, but returning success would authorize a caller
-      // to act on a record we cannot positively prove is the exact canonical
-      // value just validated. This is the same operational posture as an
-      // unverifiable directory sync: preserve the evidence, do not proceed.
-      return {
-        kind: "durability-unverified",
-        cause: "post-write-roundtrip-mismatch",
-        canonical: reread,
-      };
-    }
+    // Every other throw out of `writeRecordAtomic` (mkdir, temp open/write/
+    // fsync, the rename itself) happened BEFORE a durable rename could
+    // land, so the canonical record is unchanged — but the callers of
+    // `deps.commit` await an outcome and switch on `kind`; a raw rejection
+    // here would bypass their activation-result handling entirely. Fold it
+    // into the same conservative arm: do not proceed, evidence attached.
     return {
-      kind: "committed",
-      record: reread.value,
-      identity: attemptIdentityOf(reread.value),
+      kind: "durability-unverified",
+      cause: `record-write-failed:${errorCode(err) ?? String(err)}`,
+      canonical: await readRecordAtPath(recordPath),
     };
+  }
+  if (written.kind === "refused") {
+    return { kind: "rejected", reason: "record-path-refused", canonical };
+  }
+  const reread = await readRecordAtPath(recordPath);
+  if (reread.kind !== "valid" || !sameRecord(encoded.record, reread.value)) {
+    // The rename completed, but returning success would authorize a caller
+    // to act on a record we cannot positively prove is the exact canonical
+    // value just validated. This is the same operational posture as an
+    // unverifiable directory sync: preserve the evidence, do not proceed.
+    return {
+      kind: "durability-unverified",
+      cause: "post-write-roundtrip-mismatch",
+      canonical: reread,
+    };
+  }
+  return {
+    kind: "committed",
+    record: reread.value,
+    identity: attemptIdentityOf(reread.value),
+  };
+}
+
+type ParkSequenceRefusal = Extract<ParkSequenceTransition, { kind: "refused" }>;
+
+export type ParkSequenceAdvanceOutcome =
+  | Extract<ParkSequenceTransition, { kind: "advanced" }>
+  | {
+      readonly kind: "refused";
+      readonly reason:
+        | ParkSequenceRefusal["reason"]
+        | "not-admitted"
+        | "lock-not-live"
+        | "record-unavailable"
+        | "io-error";
+    };
+
+const pendingParkAdvances = new WeakMap<
+  UpdateAttemptLockHandle,
+  Promise<ParkSequenceAdvanceOutcome>
+>();
+
+/** Internal store channel for the lifecycle teardown capability. */
+export async function advanceParkSequenceUnderLock(
+  handle: UpdateAttemptLockHandle,
+  expected: HostUpdateAttemptIdentity,
+): Promise<ParkSequenceAdvanceOutcome> {
+  let normalized: HostUpdateAttemptIdentity | null;
+  try {
+    normalized = normalizeIdentity(expected);
+  } catch {
+    normalized = null;
+  }
+  const position = normalized;
+  if (position === null)
+    return { kind: "refused", reason: "position-mismatch" };
+
+  // A lease pins the holder until release. Serializing its calls also makes
+  // two concurrent fences of the same position compare against different reads.
+  const previous = pendingParkAdvances.get(handle) ?? Promise.resolve();
+  const pending = previous.then(() => commitParkSequence(handle, position));
+  pendingParkAdvances.set(handle, pending);
+  try {
+    return await pending;
+  } finally {
+    if (pendingParkAdvances.get(handle) === pending) {
+      pendingParkAdvances.delete(handle);
+    }
+  }
+}
+
+async function commitParkSequence(
+  handle: UpdateAttemptLockHandle,
+  expected: HostUpdateAttemptIdentity,
+): Promise<ParkSequenceAdvanceOutcome> {
+  const leaseOutcome = acquireAttemptMutationLease(handle);
+  if (leaseOutcome.kind !== "leased") {
+    return { kind: "refused", reason: "lock-not-live" };
+  }
+  const { lease } = leaseOutcome;
+  try {
+    if ((await ownershipRejection(handle)) !== null) {
+      return { kind: "refused", reason: "lock-not-live" };
+    }
+    const opened = await readRegularFileNoFollow(lease.recordPath);
+    if (opened.kind !== "text") {
+      return { kind: "refused", reason: "record-unavailable" };
+    }
+    const canonical = decodeHostUpdateAttempt({
+      kind: "bytes",
+      text: opened.text,
+    });
+    if (canonical.kind !== "valid") {
+      return { kind: "refused", reason: "record-unavailable" };
+    }
+    const next = advanceParkSequence(canonical.value, expected);
+    if (next.kind === "refused") return next;
+
+    // Preserve even fields this version of the decoder does not recognize.
+    const source: unknown = JSON.parse(opened.text);
+    if (!isObjectRecord(source)) {
+      return { kind: "refused", reason: "record-unavailable" };
+    }
+    const encoded = encodeValidatedRecord(next.record, source);
+    if (encoded === null) return { kind: "refused", reason: "io-error" };
+    const commit = await commitEncodedRecord(
+      handle,
+      lease.recordPath,
+      canonical,
+      encoded,
+    );
+    if (commit.kind === "rejected" && commit.reason !== "record-path-refused") {
+      return { kind: "refused", reason: "lock-not-live" };
+    }
+    return commit.kind === "committed"
+      ? { kind: "advanced", record: commit.record }
+      : { kind: "refused", reason: "io-error" };
   } finally {
     lease.release();
   }

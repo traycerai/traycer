@@ -13,6 +13,7 @@ import {
   decideLegacyMarkerConcurrency,
   isTerminalPhase,
   readUpdateAttemptRecord,
+  sameAttemptIdentity,
   type AttemptAdvance,
   type AttemptClaimRefresh,
   type AttemptCommitOutcome,
@@ -33,6 +34,8 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { baseDispatchAckReason } from "@traycer/protocol/config/host-update-ack-reason";
 import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-update-attempt";
+import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
+import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
 import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
 import type { ApplyHostOutcome } from "../installer/apply";
@@ -63,6 +66,10 @@ import { supportsCooperativeStop } from "../service/cooperative-stop-capability"
 import { assertHostNotBusy } from "./busy-check";
 import { readHostPidMetadata } from "./pid-metadata";
 import { refuseUpdateOverUnstartableService } from "./update-service-unstartable";
+import {
+  canResumeParkFromOrigin,
+  type UpdateResumeOrigin,
+} from "./update-origin-binding";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { hostHomeDir } from "../store/paths";
@@ -208,6 +215,11 @@ export async function runHostInstallWithAttempt<T>(
 /** The bound intents an argv option may carry (Plan D16). `install` is absent. */
 export type HostUpdateBoundIntent = "activate" | "continue";
 
+export interface HostUpdateOriginBindingArgs {
+  readonly pid: string | null;
+  readonly startIdentity: string | null;
+}
+
 // EVERY EXIT OF THIS FILE AND ITS SHELL, and what each stamps (Plan D7).
 // Fourteen in total; twelve are `runHostUpdate`'s. All of them funnel through
 // ONE once-only settlement (`createDispatchSettlement`), so where two are
@@ -303,6 +315,7 @@ export interface HostUpdateRunArgs {
    */
   readonly expectGeneration: string | null;
   readonly expectSequence: string | null;
+  readonly originBindingArgs?: HostUpdateOriginBindingArgs;
   /** Test seam, as `DownloadAndStageHostOptions.registryClient`. */
   readonly registryClient: RegistryClient | null;
   /** `null` uses the production evidence-loop budget. */
@@ -487,6 +500,10 @@ export async function runHostUpdate(
     });
   }
   const { environment, logger } = args;
+  const originArgs = args.originBindingArgs;
+  const requestsOriginBinding =
+    originArgs !== undefined &&
+    (originArgs.pid !== null || originArgs.startIdentity !== null);
   const home = hostHomeDir(environment);
   const trigger = triggerFromEnvironment(env);
   const attempt: RunAttemptFacts = {
@@ -505,7 +522,7 @@ export async function runHostUpdate(
   try {
     ack = installDispatchAckStamper(home, args.ackNonce);
   } catch (err) {
-    if (args.desktopActivation === undefined) {
+    if (args.desktopActivation === undefined && !requestsOriginBinding) {
       await writeHostUpdateLastAttempt(
         home,
         { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
@@ -564,6 +581,7 @@ export async function runHostUpdate(
     // Parsed ONCE, here, beside the intent it qualifies: both are argv
     // authority, and both must be refused before anything is read or written.
     const expectedIdentity = parseBoundExpectedIdentity(args, intent);
+    const originBinding = parseOriginBinding(args, expectedIdentity);
     if (
       args.requireCooperativeStop === true &&
       (args.force ||
@@ -583,37 +601,54 @@ export async function runHostUpdate(
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
     await waitOutUpdateLock(args);
-    // Every `host update` is an automatic path, whatever its trigger (the
-    // reconciler's detached run included): over a service this account could
-    // not start again - disabled by its owner, or another account's task under
-    // a host started through it - it parks here, after the argv checks and
-    // before the plan, the claim, a download or a stop, and the dispatcher's
-    // ack settles it as the refusal it is. Another account's task with no host
-    // of this account's running through it is not refused: the swap goes on,
-    // and this is the warning its verify leg ends on.
-    const preSwapWarning = await refuseUpdateOverUnstartableService(
-      environment,
-      logger,
-      "host update",
+    // The legacy service check updates deferred markers. A bound idle child
+    // proves eligibility in its first selector, with a read-only service check.
+    const preSwapWarning =
+      originBinding === null
+        ? await refuseUpdateOverUnstartableService(
+            environment,
+            logger,
+            "host update",
+          )
+        : null;
+    const plan = await resolvePlan(args, intent, selection).then(
+      (value): AdvisoryPlan => ({ kind: "resolved", value }),
+      (error: unknown): AdvisoryPlan => ({ kind: "failed", error }),
     );
-    const plan = await resolvePlan(args, intent, selection);
-    attempt.targetVersion = planTargetVersion(plan) ?? attempt.targetVersion;
-    // Again: the plan is not instant, and an update can start inside it.
+    if (plan.kind === "resolved") {
+      attempt.targetVersion =
+        planTargetVersion(plan.value) ?? attempt.targetVersion;
+    } else if (originBinding === null) {
+      throw plan.error;
+    }
+    // A continuation that needs a transfer can wait on the registry. Check
+    // its origin after that wait, and let ineligibility take priority over
+    // advisory plan failures caused by a moved or discarded park.
     await waitOutUpdateLock(args);
     const segment = await runLocalAttemptExecutorSegment(
       {
         platform: currentInstallPlatform(),
         contender: executorContenderOptions(environment),
-        request: (current) =>
-          selectClaim({
+        request: async (current) => {
+          if (originBinding !== null) {
+            await assertOriginBoundPark(
+              args,
+              originBinding,
+              current,
+              settlement,
+            );
+          }
+          if (plan.kind === "failed") throw plan.error;
+          return selectClaim({
             args,
             intent,
             expectedIdentity,
             trigger,
-            plan,
+            plan: plan.value,
             selection,
             current,
-          }),
+          });
+        },
         // This caller performs the activation itself, so a recovered
         // `activate` continuation is handed to `execute` rather than re-parked.
         recoveredActivation: "execute",
@@ -630,10 +665,11 @@ export async function runHostUpdate(
         attempt.targetVersion = claim.record.targetVersion;
         await settlement.claimed(claim);
       },
-      async (capability, claim, complete, advance) =>
-        runArm({
+      async (capability, claim, complete, advance) => {
+        if (plan.kind === "failed") throw plan.error;
+        return runArm({
           args,
-          plan,
+          plan: plan.value,
           selection,
           mirror,
           writerRef,
@@ -643,7 +679,8 @@ export async function runHostUpdate(
           complete,
           advance,
           preSwapWarning,
-        }),
+        });
+      },
     );
     // Ahead of the projection, which can throw over the attempt it concluded.
     concludeAttempt(attempt, segment);
@@ -653,12 +690,14 @@ export async function runHostUpdate(
       selection,
       segment,
     });
-    await recordReturnedAttempt(args, attempt, outcome);
+    if (!requestsOriginBinding || attempt.claimedAttemptId !== null) {
+      await recordReturnedAttempt(args, attempt, outcome);
+    }
     return outcome;
   } catch (err) {
     await settlement.refused(refusedAckReason(err));
     if (
-      args.requireCooperativeStop === true &&
+      (requestsOriginBinding || args.requireCooperativeStop === true) &&
       attempt.claimedAttemptId === null
     ) {
       throw err;
@@ -1095,6 +1134,10 @@ type RunPlan =
       /** `null` when the plan's reading saw no live host to name. */
       readonly runningVersion: string | null;
     };
+
+type AdvisoryPlan =
+  | { readonly kind: "resolved"; readonly value: RunPlan }
+  | { readonly kind: "failed"; readonly error: unknown };
 
 async function resolvePlan(
   args: HostUpdateRunArgs,
@@ -1603,6 +1646,89 @@ function resumeSelection(
 interface BoundExpectedIdentity {
   readonly generation: number;
   readonly sequence: number;
+}
+
+interface OriginBoundPark {
+  readonly origin: UpdateResumeOrigin;
+  readonly expected: HostUpdateAttemptIdentity;
+}
+
+function parseOriginBinding(
+  args: HostUpdateRunArgs,
+  expected: BoundExpectedIdentity | null,
+): OriginBoundPark | null {
+  const { pid, startIdentity } = args.originBindingArgs ?? {
+    pid: null,
+    startIdentity: null,
+  };
+  if (pid === null && startIdentity === null) return null;
+  if (
+    pid === null ||
+    !isProcessStartIdentity(startIdentity) ||
+    args.force ||
+    expected === null ||
+    args.expectAttempt === null ||
+    args.expectAttempt.trim().length === 0
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "host update: --expect-origin-pid and --expect-origin-start-identity require an unforced exact bound update and a valid process start identity",
+      details: null,
+      exitCode: 1,
+    });
+  }
+  return {
+    origin: {
+      pid: parseBoundIdentityComponent(args, "--expect-origin-pid", pid),
+      startIdentity,
+    },
+    expected: { attemptId: args.expectAttempt, ...expected },
+  };
+}
+
+async function assertOriginBoundPark(
+  args: HostUpdateRunArgs,
+  binding: OriginBoundPark,
+  current: HostUpdateAttemptRead,
+  settlement: DispatchSettlement,
+): Promise<void> {
+  if (
+    current.kind !== "valid" ||
+    current.value.execution !== "parked" ||
+    !sameAttemptIdentity(attemptIdentityOf(current.value), binding.expected) ||
+    (args.versionRequest !== null &&
+      args.versionRequest !== current.value.targetVersion)
+  ) {
+    const reason = "refused-attempt-moved";
+    await settlement.refused(reason);
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      message: "The parked host update changed before it could resume.",
+      details: { reason },
+      exitCode: 1,
+    });
+  }
+  const eligibility = await canResumeParkFromOrigin(
+    args.environment,
+    binding.origin,
+  );
+  if (eligibility === "eligible") return;
+  const originChanged = eligibility === "origin-changed";
+  const reason = originChanged
+    ? "refused-origin-changed"
+    : "refused-origin-service-unstartable";
+  await settlement.refused(reason);
+  throw cliError({
+    code: originChanged
+      ? CLI_ERROR_CODES.HOST_NOT_RUNNING
+      : CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
+    message: originChanged
+      ? "The host that requested this update is no longer running."
+      : "The host update is still waiting because the background service cannot start.",
+    details: { reason },
+    exitCode: originChanged ? 1 : HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE,
+  });
 }
 
 /**

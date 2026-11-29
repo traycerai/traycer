@@ -8,6 +8,7 @@ import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   runHostUpdate,
+  type HostUpdateOriginBindingArgs,
   type HostUpdateRunOutcome,
   type LegacyHostUpdateResult,
 } from "../host/update-run";
@@ -64,6 +65,7 @@ export interface HostUpdateArgs {
    */
   readonly expectGeneration: string | null;
   readonly expectSequence: string | null;
+  readonly originBindingArgs?: HostUpdateOriginBindingArgs;
 }
 
 export type {
@@ -106,6 +108,9 @@ export function buildHostUpdateCommand(args: HostUpdateArgs): CommandFn {
         expectAttempt: args.expectAttempt,
         expectGeneration: args.expectGeneration,
         expectSequence: args.expectSequence,
+        ...(args.originBindingArgs === undefined
+          ? {}
+          : { originBindingArgs: args.originBindingArgs }),
         registryClient: null,
         verifyBudgetMs: null,
         verifyPollIntervalMs: null,

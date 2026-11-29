@@ -6,6 +6,7 @@ import {
 } from "@traycer/protocol/config/installation";
 import { encodeInstallGeneration } from "../host-version/install-generation";
 import {
+  advanceParkSequenceUnderLock,
   commitAttemptMutation,
   commitExecutorOnlyAttemptMutation,
   discardAttemptRecordForUninstall,
@@ -14,6 +15,7 @@ import {
   type AttemptCommitOutcome,
   type AttemptDiscardOutcome,
   type AttemptMutationIntent,
+  type ParkSequenceAdvanceOutcome,
   type PublicAttemptMutationIntent,
 } from "./store";
 import type { HostUpdateAttemptRead } from "./decode";
@@ -32,7 +34,10 @@ import {
   deriveAttemptLiveness,
   RECOMMENDED_ATTEMPT_STALENESS_MS,
 } from "./liveness";
-import type { HostUpdateAttemptRecord } from "./record";
+import type {
+  HostUpdateAttemptIdentity,
+  HostUpdateAttemptRecord,
+} from "./record";
 import { attemptIdentityOf, sameAttemptIdentity } from "./record";
 import { updateAttemptLockPath } from "./paths";
 import {
@@ -598,6 +603,18 @@ export async function discardAttemptRecordWithCapability(
     );
   }
   return discardAttemptRecordForUninstall({ handle: state.handle });
+}
+
+/** Fence the exact park after a teardown has proved the addressed process gone. */
+export async function advanceParkSequenceWithCapability(
+  capability: UpdateMutationCapability,
+  expected: HostUpdateAttemptIdentity,
+): Promise<ParkSequenceAdvanceOutcome> {
+  const state = heldCapabilityState(capability);
+  if (state === null || state.admission !== "lifecycle-teardown-maintenance") {
+    return { kind: "refused", reason: "not-admitted" };
+  }
+  return advanceParkSequenceUnderLock(state.handle, expected);
 }
 
 /**

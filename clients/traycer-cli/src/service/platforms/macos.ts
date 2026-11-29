@@ -779,6 +779,37 @@ async function probeLabelLoaded(
   return probe.kind === "observed" ? "loaded" : probe.kind;
 }
 
+/** Read the registration selected by the macOS relaunch path. */
+export async function macosServiceIsStartable(
+  label: ServiceLabel,
+): Promise<boolean> {
+  const agent = await probeDesktopAgentOwnership(label, runCommand);
+  const labelId = agent?.agentLabelId ?? label.id;
+  if (
+    agent === null &&
+    (await probeLabelLoaded(labelId, runCommand)) !== "loaded"
+  ) {
+    return false;
+  }
+  const { exitCode, stdout } = await runCommand(
+    "launchctl",
+    ["print-disabled", guiDomain()],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: LAUNCHCTL_CALL_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
+    },
+  );
+  if (exitCode !== 0 || !/^\s*disabled services\s*=\s*\{/mu.test(stdout)) {
+    return false;
+  }
+  const entry = stdout
+    .split("\n")
+    .find((line) => line.trimStart().startsWith(`"${labelId}"`));
+  return entry === undefined || /=>\s*(?:enabled|false)\s*$/u.test(entry);
+}
+
 // The CLI label is where a start or relaunch goes whenever no Desktop agent is
 // loaded, which is right only while that label HAS a job. With neither label
 // loaded - Desktop's agent booted out by hand, or a registration that was

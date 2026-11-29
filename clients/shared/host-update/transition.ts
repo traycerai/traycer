@@ -853,6 +853,33 @@ export function retireParkedAttempt(
   return supersededRecord(record, nowIso, undefined);
 }
 
+export type ParkSequenceTransition =
+  | { readonly kind: "advanced"; readonly record: HostUpdateAttemptRecord }
+  | {
+      readonly kind: "refused";
+      readonly reason:
+        | "position-mismatch"
+        | "not-parked"
+        | "sequence-exhausted";
+    };
+
+/** Invalidate detached resumes of this position while keeping the park owed. */
+export function advanceParkSequence(
+  record: HostUpdateAttemptRecord,
+  expected: HostUpdateAttemptIdentity,
+): ParkSequenceTransition {
+  if (!sameAttemptIdentity(attemptIdentityOf(record), expected)) {
+    return { kind: "refused", reason: "position-mismatch" };
+  }
+  if (record.execution !== "parked") {
+    return { kind: "refused", reason: "not-parked" };
+  }
+  const sequence = nextAttemptCounter(record.sequence);
+  return sequence === null
+    ? { kind: "refused", reason: "sequence-exhausted" }
+    : { kind: "advanced", record: { ...record, sequence } };
+}
+
 // `null` when either counter can no longer be incremented in a way that
 // provably advances - see `nextAttemptCounter`. Refusing the transition is
 // the only safe answer: a "bump" that returns the same number would leave
