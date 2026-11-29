@@ -125,8 +125,8 @@ export interface EpicRuntimeCorePorts {
       input: RuntimeWorkerCallRequest<"body/accept-carry">,
     ): Promise<boolean>;
     readCarryManifest?(
-    input: RuntimeWorkerCallRequest<"body/read-carry">,
-  ): ArtifactBodyCarryManifest;
+      input: RuntimeWorkerCallRequest<"body/read-carry">,
+    ): ArtifactBodyCarryManifest;
     materialize(
       artifactId: string,
       sourceDocGuid: string | null,
@@ -481,18 +481,24 @@ export function createEpicRuntimeWorkerCore(
       ports.commands.apply(command);
     },
     readBodyTakeoverSeed(input) {
-      return (serving ? ports.bodies.readTakeoverSeed?.(input) : undefined) ??
-        Promise.resolve(null);
+      return (
+        (serving ? ports.bodies.readTakeoverSeed?.(input) : undefined) ??
+        Promise.resolve(null)
+      );
     },
     acceptBodyCarry(input) {
-      return (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
-        Promise.resolve(false);
+      return (
+        (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
+        Promise.resolve(false)
+      );
     },
     readBodyCarryManifest(input) {
-      return (serving ? ports.bodies.readCarryManifest?.(input) : undefined) ?? {
-        bodies: [],
-        complete: false,
-      };
+      return (
+        (serving ? ports.bodies.readCarryManifest?.(input) : undefined) ?? {
+          bodies: [],
+          complete: false,
+        }
+      );
     },
     async updateBody(input) {
       if (!serving) {

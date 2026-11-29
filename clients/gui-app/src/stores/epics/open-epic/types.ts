@@ -403,7 +403,9 @@ export interface ArtifactRoomsSlice {
   /** Identity of the body last established by an artifact lane. */
   readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** Identifies the seed installed on a named body lane within this handle. */
-  readonly bodyGenerationByArtifactId?: Readonly<Partial<Record<string, number>>>;
+  readonly bodyGenerationByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
   /** Demanded artifact bodies whose attachment has not proved live. */
   readonly reconnectingByArtifactId?: Readonly<Partial<Record<string, true>>>;
 }

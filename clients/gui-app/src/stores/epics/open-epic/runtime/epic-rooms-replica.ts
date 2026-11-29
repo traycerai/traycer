@@ -222,7 +222,8 @@ export function createEpicRoomsReplica(
       for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
         stateByArtifactId[artifactId] = availability;
         if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
-        if (generation !== undefined) bodyGenerationByArtifactId[artifactId] = generation;
+        if (generation !== undefined)
+          bodyGenerationByArtifactId[artifactId] = generation;
       }
     }
     const bodySyncingByArtifactId: Record<string, true> = {};

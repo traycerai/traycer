@@ -2291,14 +2291,19 @@ function createEpicSessionController(): EpicSessionController {
         carry?.start();
         return true;
       }
-      const installed = registry.replaceMounted(epicId, outgoing.handle, nextHandle, {
-        hostStamp: getEpicSessionHandleHostId(outgoing.handle),
-        ownerIdentityKey: outgoing.ownerIdentityKey,
-        editsTransferredToReplacement,
-        ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
-        ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
-        ...(poolRecovery ? { poolRecovery: true } : {}),
-      });
+      const installed = registry.replaceMounted(
+        epicId,
+        outgoing.handle,
+        nextHandle,
+        {
+          hostStamp: getEpicSessionHandleHostId(outgoing.handle),
+          ownerIdentityKey: outgoing.ownerIdentityKey,
+          editsTransferredToReplacement,
+          ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
+          ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
+          ...(poolRecovery ? { poolRecovery: true } : {}),
+        },
+      );
       if (installed) carry?.start();
       else carry?.cancel();
       return installed;

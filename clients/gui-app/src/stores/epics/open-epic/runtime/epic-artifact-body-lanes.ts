@@ -338,7 +338,8 @@ export function createEpicArtifactBodyLanes(
           return;
         }
         const bodyMoved =
-          event.kind === "doc-unavailable" && event.terminal &&
+          event.kind === "doc-unavailable" &&
+          event.terminal &&
           event.code === "body-moved";
         onRoomEvent(translated.event, bodyMoved);
         if (open.get(artifactId) !== lane) return;

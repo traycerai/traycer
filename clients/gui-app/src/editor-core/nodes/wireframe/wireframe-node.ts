@@ -1,7 +1,5 @@
 import { mergeAttributes, Node } from "@tiptap/core";
 import type { MarkdownToken, MarkdownParseHelpers } from "@tiptap/core";
-import { ReactNodeViewRenderer } from "@tiptap/react";
-import { WireframeNodeView } from "./wireframe-node-view";
 import {
   matchesFenceLanguage,
   renderFencedBlock,
@@ -97,13 +95,6 @@ export const WireframeNode = Node.create({
       }),
       ["pre", {}, ["code", { class: `language-${FENCE_LANGUAGE}` }, html]],
     ];
-  },
-
-  addNodeView() {
-    return ReactNodeViewRenderer(WireframeNodeView, {
-      stopEvent: () => true,
-      ignoreMutation: () => true,
-    });
   },
 
   markdownTokenName: "code",

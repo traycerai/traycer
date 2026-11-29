@@ -1236,6 +1236,13 @@ export interface OpenEpicBodyCarryPin {
   readonly isCurrent: () => boolean;
 }
 
+interface StagedBodyCarries {
+  readonly seedSnapshot: Uint8Array;
+  readonly update: Uint8Array | null;
+  readonly placedCarries: readonly OpenEpicBodyCarryPlacement[];
+  readonly unplacedCarries: OpenEpicBodyCarryPlacement[];
+}
+
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
   readonly source: ArtifactBodyReplaySource;
@@ -1300,7 +1307,9 @@ export interface OpenEpicStoreHandle {
     signal: AbortSignal,
     scope?: OpenEpicBodyCarryScope,
   ) => OpenEpicBodyCarryPin;
-  readonly readBodySeedRequirements?: () => Promise<ArtifactBodyCarryManifest["seedRequirements"]>;
+  readonly readBodySeedRequirements?: () => Promise<
+    ArtifactBodyCarryManifest["seedRequirements"]
+  >;
   readonly readTakeoverSeed?: (
     artifactId: string,
     cursor: number | null | "release",
@@ -2191,10 +2200,7 @@ export function createOpenEpicStore(
 
   let nextBodyLocalSequence = 1;
   let bodyCarryBarrier: Promise<void> | null = null;
-  const incomingBodyCarries = new Map<
-    string,
-    OpenEpicBodyCarryPlacement[]
-  >();
+  const incomingBodyCarries = new Map<string, OpenEpicBodyCarryPlacement[]>();
 
   const viewedBodies = new Map<string, number>();
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
@@ -2216,7 +2222,8 @@ export function createOpenEpicStore(
     artifactId: string,
     setSuspended: (suspended: boolean) => void,
   ): () => void {
-    const writers = bodyWriters.get(artifactId) ?? new Set<(suspended: boolean) => void>();
+    const writers =
+      bodyWriters.get(artifactId) ?? new Set<(suspended: boolean) => void>();
     bodyWriters.set(artifactId, writers);
     writers.add(setSuspended);
     if (sealedBodyWriters.has(artifactId)) setSuspended(true);
@@ -2228,7 +2235,10 @@ export function createOpenEpicStore(
   }
 
   function sealBodyWriter(artifactId: string): () => void {
-    sealedBodyWriters.set(artifactId, (sealedBodyWriters.get(artifactId) ?? 0) + 1);
+    sealedBodyWriters.set(
+      artifactId,
+      (sealedBodyWriters.get(artifactId) ?? 0) + 1,
+    );
     for (const writer of bodyWriters.get(artifactId) ?? []) writer(true);
     return () => {
       const count = sealedBodyWriters.get(artifactId) ?? 0;
@@ -2250,7 +2260,8 @@ export function createOpenEpicStore(
       scope?.exclude?.has(artifactId) !== true;
     const writersPending = () =>
       Array.from(bodyWriters.keys()).some(
-        (artifactId) => includes(artifactId) && !sealedBodyWriters.has(artifactId),
+        (artifactId) =>
+          includes(artifactId) && !sealedBodyWriters.has(artifactId),
       );
     const lastLocalSequence = () => {
       if (scope === undefined) return nextBodyLocalSequence;
@@ -2290,7 +2301,9 @@ export function createOpenEpicStore(
         scope?.artifactId === undefined ? {} : { artifactId: scope.artifactId },
         NO_TRANSFER,
       );
-      const rendererComplete = !Array.from(refusedBodyUpdateDocKeys).some(includes);
+      const rendererComplete = !Array.from(refusedBodyUpdateDocKeys).some(
+        includes,
+      );
       return {
         ...captured,
         complete: captured.complete && rendererComplete,
@@ -2326,7 +2339,7 @@ export function createOpenEpicStore(
     artifactId: string,
     doc: Y.Doc,
     carries: readonly OpenEpicBodyCarryPlacement[],
-  ) {
+  ): StagedBodyCarries {
     const seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
     const updates: Uint8Array[] = [];
     const placedCarries: OpenEpicBodyCarryPlacement[] = [];
@@ -2353,7 +2366,8 @@ export function createOpenEpicStore(
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
   ): Promise<boolean> {
-    const resident = storeApi?.getState().getArtifactFragment(artifactId)?.doc ?? null;
+    const resident =
+      storeApi?.getState().getArtifactFragment(artifactId)?.doc ?? null;
     function canAdopt(): boolean {
       const rooms = storeApi?.getState().artifactRooms;
       return (
@@ -2386,7 +2400,8 @@ export function createOpenEpicStore(
         ),
       );
       if (answer?.covered !== true || !canAdopt()) return false;
-      if (staged.update !== null) bodyDocs.applyRemote(artifactId, staged.update);
+      if (staged.update !== null)
+        bodyDocs.applyRemote(artifactId, staged.update);
       return true;
     } finally {
       candidate.destroy();
@@ -2398,12 +2413,17 @@ export function createOpenEpicStore(
     (authorityAdvanced: boolean) => void
   >();
 
-  function retryCarriesOnRoomsProjection(rooms: OpenEpicState["artifactRooms"] | undefined): void {
+  function retryCarriesOnRoomsProjection(
+    rooms: OpenEpicState["artifactRooms"] | undefined,
+  ): void {
     if (rooms === undefined) return;
     for (const retry of retryBodyCarryByArtifact.values()) retry(false);
   }
 
-  function writableCarryGeneration(artifactId: string, docGuid: string): number | undefined {
+  function writableCarryGeneration(
+    artifactId: string,
+    docGuid: string,
+  ): number | undefined {
     const rooms = storeApi?.getState().artifactRooms;
     if (
       rooms?.docGuidByArtifactId?.[artifactId] !== docGuid ||
@@ -2423,8 +2443,11 @@ export function createOpenEpicStore(
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     let carries = reserved;
-    let placement: ReturnType<typeof stageBodyCarries> | null =
-      stageBodyCarries(artifactId, freshDoc, carries);
+    let placement: StagedBodyCarries | null = stageBodyCarries(
+      artifactId,
+      freshDoc,
+      carries,
+    );
     let attemptedGeneration: number | null = null;
     let waitingForWritable = false;
     let sending = false;
@@ -2438,7 +2461,7 @@ export function createOpenEpicStore(
       );
     }
 
-    function restage(): ReturnType<typeof stageBodyCarries> {
+    function restage(): StagedBodyCarries {
       const seed = new Y.Doc();
       try {
         Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));
@@ -2475,7 +2498,10 @@ export function createOpenEpicStore(
       // Until it is acknowledged, an already staged operation is retried by
       // its Yjs identity. After that, a later authority change can provide
       // the anchor for a carry that was previously unplaceable.
-      if (placement === null || (attemptedGeneration !== null && placement.update === null)) {
+      if (
+        placement === null ||
+        (attemptedGeneration !== null && placement.update === null)
+      ) {
         placement = restage();
       }
       attemptedGeneration = generation;
@@ -3678,7 +3704,11 @@ export function createOpenEpicStore(
     },
     readTakeoverSeed: async (artifactId, cursor) => {
       const answer = await callOrNullOnTeardown(() =>
-        runtime.port.call("body/takeover-seed", { artifactId, cursor }, NO_TRANSFER),
+        runtime.port.call(
+          "body/takeover-seed",
+          { artifactId, cursor },
+          NO_TRANSFER,
+        ),
       );
       return answer?.seed ?? null;
     },

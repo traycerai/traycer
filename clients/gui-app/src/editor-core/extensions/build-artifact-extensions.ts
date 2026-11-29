@@ -1,4 +1,5 @@
-import type { AnyExtension, Editor } from "@tiptap/core";
+import type { AnyExtension, Editor, NodeViewRenderer } from "@tiptap/core";
+import { ReactNodeViewRenderer } from "@tiptap/react";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
@@ -14,6 +15,32 @@ import { CommentDecorationsExtension } from "./comment-decorations-extension";
 import { CommentShortcutExtension } from "./comment-shortcut-extension";
 import { MarkdownClipboard } from "./markdown-clipboard-extension";
 import { ArtifactFindExtension } from "./artifact-find-extension";
+import { MermaidNodeView } from "../nodes/mermaid/mermaid-node-view";
+import { WireframeNodeView } from "../nodes/wireframe/wireframe-node-view";
+import { ArtifactImageNodeView } from "../nodes/image/artifact-image-node-view";
+import { ArtifactCodeBlockNodeView } from "../nodes/code-block/artifact-code-block-node-view";
+
+const artifactNodeViews = new Map<string, () => NodeViewRenderer>([
+  [
+    "mermaidBlock",
+    () =>
+      ReactNodeViewRenderer(MermaidNodeView, {
+        // The embedded source editor owns events and DOM updates inside the atom.
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+      }),
+  ],
+  [
+    "uiPreviewBlock",
+    () =>
+      ReactNodeViewRenderer(WireframeNodeView, {
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+      }),
+  ],
+  ["image", () => ReactNodeViewRenderer(ArtifactImageNodeView)],
+  ["codeBlock", () => ReactNodeViewRenderer(ArtifactCodeBlockNodeView)],
+]);
 
 /**
  * `@tiptap/extension-collaboration-caret` only reads `provider.awareness` off
@@ -142,11 +169,17 @@ export function buildArtifactExtensions(
   // private `marked`: this function runs once per editor, so each editor's
   // tokenizer registrations live and die with it instead of accumulating on
   // the module singleton (see `createArtifactMarkdownExtension`).
-  return artifactDocumentBundle.extensions.flatMap((extension) =>
-    extension.name === "markdown"
-      ? [createArtifactMarkdownExtension(), ...editorOnlyExtensions]
-      : [extension],
-  );
+  return artifactDocumentBundle.extensions.flatMap((extension) => {
+    if (extension.name === "markdown") {
+      return [createArtifactMarkdownExtension(), ...editorOnlyExtensions];
+    }
+    // Body replay uses the same document schema without loading the
+    // interactive node views or their application dependencies.
+    const addNodeView = artifactNodeViews.get(extension.name);
+    return [
+      addNodeView === undefined ? extension : extension.extend({ addNodeView }),
+    ];
+  });
 }
 
 /**

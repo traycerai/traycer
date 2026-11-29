@@ -399,6 +399,9 @@ interface BodyRig {
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(permissionRole: "editor" | "viewer" | "owner"): Promise<void>;
   holdTransport(): Promise<void>;
+  disconnect(artifactId: string): Promise<void>;
+  recoverRecords(): Promise<void>;
+  recoverBodyTransport(artifactId: string): Promise<void>;
   /** The host reports a non-terminal `unavailable` on the lane that is open. */
   deliverUnavailable(artifactId: string, terminal: boolean): Promise<void>;
   /** The host serves this body on the lane that is open. */
@@ -809,7 +812,7 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
         liveState().onConnectionStatus("open", null, null, null);
-        liveStatus().onSnapshot(statusSnapshot(), true);
+        liveStatus().onSnapshot(statusSnapshot("owner"), true);
         liveState().onSnapshot(stateSnapshot());
         await settle();
       });

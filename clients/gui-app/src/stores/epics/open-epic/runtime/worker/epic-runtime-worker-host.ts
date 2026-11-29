@@ -124,10 +124,9 @@ export interface EpicRuntimeWorkerCore {
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
-  updateBody(input: {
-    readonly docKey: string;
-    readonly update: Uint8Array;
-  }): Promise<{ readonly outcome: SendOutcome }>;
+  updateBody(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Promise<{ readonly outcome: SendOutcome }>;
   /**
    * One metadata mutation against the replica and its optimistic overlay.
    *
@@ -452,10 +451,14 @@ export function startEpicRuntimeWorkerHost(
       value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,
     }),
-    "body/read-carry": (request) => ({
-      value: core?.readBodyCarryManifest?.(request) ?? { bodies: [], complete: false },
-      transfer: NO_TRANSFER,
-    }),
+    "body/read-carry": (request) =>
+      Promise.resolve({
+        value: core?.readBodyCarryManifest?.(request) ?? {
+          bodies: [],
+          complete: false,
+        },
+        transfer: NO_TRANSFER,
+      }),
     "body/update": async (request) => {
       if (core === null) {
         // No core: the body lane this update was destined for does not exist

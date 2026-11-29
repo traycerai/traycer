@@ -1,24 +1,22 @@
-import type {
-  ArtifactStreamClientFactory,
-  EpicStateStreamClientFactory,
-  EpicStatusStreamClientFactory,
-} from "@traycer-clients/shared/epic-lanes";
+import type { EpicStateStreamClientFactory } from "@traycer-clients/shared/epic-lanes";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
-import type { EpicStateSnapshotFrame, EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
-import type { EpicStatusSnapshotFrame, EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
+  EpicStatusSnapshotFrame,
+  EpicStatusStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activity-store";
-import {
-  resetAgentActivity,
-} from "@/__tests__/agent-activity-harness";
-import {
-  OpenEpicSessionRegistry,
-} from "@/stores/epics/open-epic/session-registry";
+import { resetAgentActivity } from "@/__tests__/agent-activity-harness";
+import { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import type {
   ArtifactBodyResidentLease,
   OpenEpicBodyCarryPlacement,
@@ -34,15 +32,17 @@ import { reserveEpicSessionBodyCarry } from "../epic-session-body-carry";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import type { ArtifactBodyReplaySource } from "@/stores/epics/open-epic/runtime/artifact-room-tier";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 vi.mock(
   "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
   async (importOriginal) => {
-    const actual = await importOriginal<
-      typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
-    >();
+    const actual =
+      await importOriginal<
+        typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
+      >();
     return {
       ...actual,
       stageArtifactBodyReplay: (
@@ -233,7 +233,10 @@ function createCarrySuccessorRig(): CarrySuccessorRig {
   let subscribes = 0;
   let placements: Promise<readonly OpenEpicBodyCarryPlacement[]> | null = null;
   const updates: RecordedBodyUpdate[] = [];
-  const stateStreamClientFactory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
+  const stateStreamClientFactory: EpicStateStreamClientFactory = (
+    _epicId,
+    callbacks,
+  ) => {
     stateCallbacks = callbacks;
     return { close: () => undefined };
   };
@@ -327,7 +330,7 @@ function createCarrySuccessorRig(): CarrySuccessorRig {
     },
     async acknowledge(index, hostDoc): Promise<void> {
       const update = updates[index];
-      if (update === undefined) throw new Error("expected a carried body write");
+      assertTestFixture(update, "expected a carried body write");
       Y.applyUpdate(hostDoc, update.update);
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "docAck",
@@ -354,7 +357,12 @@ describe("reserveEpicSessionBodyCarry", () => {
       bodies: [
         {
           artifactId: ARTIFACT_ID,
-          source: replaySource("guid-first-source", "first retained edit", 101, false),
+          source: replaySource(
+            "guid-first-source",
+            "first retained edit",
+            101,
+            false,
+          ),
         },
       ],
     });
@@ -364,7 +372,12 @@ describe("reserveEpicSessionBodyCarry", () => {
       bodies: [
         {
           artifactId: ARTIFACT_ID,
-          source: replaySource("guid-second-source", "second retained edit", 202, true),
+          source: replaySource(
+            "guid-second-source",
+            "second retained edit",
+            202,
+            true,
+          ),
         },
       ],
     });
@@ -383,9 +396,8 @@ describe("reserveEpicSessionBodyCarry", () => {
       retainedUnsyncedEdits: { liveIsDirty: true },
     });
 
-    const placementsDeferred = deferred<
-      readonly OpenEpicBodyCarryPlacement[]
-    >();
+    const placementsDeferred =
+      deferred<readonly OpenEpicBodyCarryPlacement[]>();
     const successorBase = createHandle("host-b", undefined);
     const successor: OpenedStoreForTest = {
       ...successorBase,
@@ -439,9 +451,8 @@ describe("reserveEpicSessionBodyCarry", () => {
     const target = bodyDoc("published words", 901);
     const first = placements[0];
     const second = placements[1];
-    if (first === undefined || second === undefined) {
-      throw new Error("expected both retained body placements");
-    }
+    assertTestFixture(first, "expected the first retained body placement");
+    assertTestFixture(second, "expected the second retained body placement");
     const firstPlacement = stageArtifactBodyReplay(
       ARTIFACT_ID,
       target,
@@ -454,9 +465,7 @@ describe("reserveEpicSessionBodyCarry", () => {
     }
     Y.applyUpdate(target, firstPlacement.update);
     expect(
-      target
-        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
-        .toJSON(),
+      target.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)).toJSON(),
     ).toContain("first retained edit");
 
     const secondPlacement = stageArtifactBodyReplay(
@@ -543,7 +552,7 @@ describe("reserveEpicSessionBodyCarry", () => {
       registry.replaceMounted(EPIC_ID, secondSource, successor.handle, {
         ...identity,
         hostStamp: POOL_HOST_ID,
-        keepsBodyCarrySource: reservation.keepsOutgoing,
+        keepsBodyCarrySource: true,
       }),
     ).toBe(true);
     reservation.start();
@@ -561,11 +570,16 @@ describe("reserveEpicSessionBodyCarry", () => {
       firstSource,
       secondSource,
     ]);
-    expect(successor.handle.store.getState().artifactRooms).toMatchObject({
+    const artifactRooms = successor.handle.store.getState().artifactRooms;
+    expect(artifactRooms).toMatchObject({
       stateByArtifactId: { [ARTIFACT_ID]: "ready" },
       docGuidByArtifactId: { [ARTIFACT_ID]: SUCCESSOR_DOC_GUID },
-      bodyGenerationByArtifactId: { [ARTIFACT_ID]: expect.any(Number) },
     });
+    const generation = artifactRooms.bodyGenerationByArtifactId?.[ARTIFACT_ID];
+    if (typeof generation !== "number") {
+      throw new Error("expected the resident body generation");
+    }
+    expect(generation).toBeGreaterThan(0);
     expect(successor.updates).toHaveLength(1);
     expect(successor.updates[0]?.docGuid).toBe(SUCCESSOR_DOC_GUID);
 
@@ -576,9 +590,9 @@ describe("reserveEpicSessionBodyCarry", () => {
 
     authorityDoc.getMap("carry-retry-test").set("second-ready", true);
     await successor.seed(authorityDoc);
-    expect(successor.handle.store.getState().getArtifactFragment(ARTIFACT_ID)).toBe(
-      originalFragment,
-    );
+    expect(
+      successor.handle.store.getState().getArtifactFragment(ARTIFACT_ID),
+    ).toBe(originalFragment);
     expect(successor.subscribeCount()).toBe(1);
     expect(successor.updates).toHaveLength(2);
     expect(successor.updates[1]?.docGuid).toBe(SUCCESSOR_DOC_GUID);

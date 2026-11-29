@@ -2,7 +2,10 @@ import {
   MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import type { ArtifactBodyCarryManifest, RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  RuntimeWorkerCallRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The artifact-body hot/cold tier: which rooms are live `Y.Doc`s, which are
  * encoded bytes, and what pins one against being demoted.
@@ -750,9 +753,13 @@ export function createArtifactRoomTier(
   function measureReplicaBytes(entry: ArtifactRoomReplicaEntry): number {
     const bodyBytes = Y.encodeStateAsUpdate(entry.doc).byteLength;
     const coveredBytes =
-      entry.coveredDoc === null ? 0 : Y.encodeStateAsUpdate(entry.coveredDoc).byteLength;
+      entry.coveredDoc === null
+        ? 0
+        : Y.encodeStateAsUpdate(entry.coveredDoc).byteLength;
     const carryBytes =
-      entry.carryBaseline === null ? 0 : Y.encodeStateAsUpdate(entry.carryBaseline).byteLength;
+      entry.carryBaseline === null
+        ? 0
+        : Y.encodeStateAsUpdate(entry.carryBaseline).byteLength;
     return bodyBytes + coveredBytes + carryBytes;
   }
 
@@ -860,7 +867,8 @@ export function createArtifactRoomTier(
       entry.coveredDoc ??= new Y.Doc();
       Y.applyUpdate(entry.coveredDoc, update);
     }
-    if (entry.carryBaseline !== null) Y.applyUpdate(entry.carryBaseline, update);
+    if (entry.carryBaseline !== null)
+      Y.applyUpdate(entry.carryBaseline, update);
     Y.applyUpdate(entry.doc, update, BIN_STREAM_ORIGIN);
   }
 
@@ -879,11 +887,17 @@ export function createArtifactRoomTier(
     }
   }
 
-  function recordCarryPlacement(entry: ArtifactRoomReplicaEntry, update: Uint8Array): void {
+  function recordCarryPlacement(
+    entry: ArtifactRoomReplicaEntry,
+    update: Uint8Array,
+  ): void {
     if (entry.coveredDoc === null) return;
     if (entry.carryBaseline === null) {
       entry.carryBaseline = new Y.Doc();
-      Y.applyUpdate(entry.carryBaseline, Y.encodeStateAsUpdate(entry.coveredDoc));
+      Y.applyUpdate(
+        entry.carryBaseline,
+        Y.encodeStateAsUpdate(entry.coveredDoc),
+      );
     }
     Y.applyUpdate(entry.carryBaseline, update);
   }
@@ -906,8 +920,10 @@ export function createArtifactRoomTier(
     entry: ArtifactRoomReplicaEntry,
     sourceDocGuid: string | null,
   ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
-    const covered = entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
-    const coveredUpdate = covered === null ? null : Y.encodeStateAsUpdate(covered);
+    const covered =
+      entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
+    const coveredUpdate =
+      covered === null ? null : Y.encodeStateAsUpdate(covered);
     if (covered === null || coveredUpdate === null || sourceDocGuid === null) {
       return { artifactId, sourceDocGuid, receipt: null, coveredUpdate };
     }
@@ -935,7 +951,10 @@ export function createArtifactRoomTier(
     doc: Y.Doc,
   ): ArtifactSeedCoverage | null {
     const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-    if (Math.ceil(bytes.length / 3) * 4 > MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS) {
+    if (
+      Math.ceil(bytes.length / 3) * 4 >
+      MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS
+    ) {
       return null;
     }
     return { docGuid, snapshotBase64: encodeBase64(bytes) };
@@ -949,7 +968,8 @@ export function createArtifactRoomTier(
     const baseline = entry.carryBaseline ?? entry.coveredDoc;
     return {
       sourceDocGuid,
-      baseUpdate: baseline === null ? localUpdate : Y.encodeStateAsUpdate(baseline),
+      baseUpdate:
+        baseline === null ? localUpdate : Y.encodeStateAsUpdate(baseline),
       localUpdate,
       includedLocalSequence: entry.lastLocalSequence,
     };
@@ -1968,8 +1988,13 @@ export function createArtifactRoomTier(
       for (const entry of replicas.values()) cancelCarryWaiters(entry);
     },
 
-    readCarryManifest({ includeSeedRequirements, artifactId: requestedArtifactId }) {
-      const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
+    readCarryManifest({
+      includeSeedRequirements,
+      artifactId: requestedArtifactId,
+    }) {
+      const seedRequirements: NonNullable<
+        ArtifactBodyCarryManifest["seedRequirements"]
+      >[number][] = [];
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
       let complete = true;
       function capture(
@@ -1989,19 +2014,31 @@ export function createArtifactRoomTier(
       // Read archived incarnations first. A held renderer may still display
       // the archived GUID even when the worker has seeded its successor.
       for (const [artifactId, byGuid] of replacedBodies) {
-        if (requestedArtifactId !== undefined && artifactId !== requestedArtifactId) continue;
+        if (
+          requestedArtifactId !== undefined &&
+          artifactId !== requestedArtifactId
+        )
+          continue;
         for (const [guid, entry] of byGuid) {
           if (includeSeedRequirements === true) {
-            seedRequirements.push(encodeSeedRequirement(artifactId, entry, guid));
+            seedRequirements.push(
+              encodeSeedRequirement(artifactId, entry, guid),
+            );
           }
           capture(artifactId, guid, entry);
         }
       }
       for (const [artifactId, entry] of replicas) {
-        if (requestedArtifactId !== undefined && artifactId !== requestedArtifactId) continue;
+        if (
+          requestedArtifactId !== undefined &&
+          artifactId !== requestedArtifactId
+        )
+          continue;
         const guid = docGuidByRoom.get(artifactId);
         if (includeSeedRequirements === true) {
-          seedRequirements.push(encodeSeedRequirement(artifactId, entry, guid ?? null));
+          seedRequirements.push(
+            encodeSeedRequirement(artifactId, entry, guid ?? null),
+          );
         }
         capture(artifactId, guid, entry);
       }
@@ -2019,7 +2056,10 @@ export function createArtifactRoomTier(
         const covered = target.coveredDoc ?? target.doc;
         return Promise.resolve(
           (target.coveredDoc !== null || !hasLocalWork(target)) &&
-            Y.equalSnapshots(Y.snapshot(covered), Y.decodeSnapshot(seedSnapshot)),
+            Y.equalSnapshots(
+              Y.snapshot(covered),
+              Y.decodeSnapshot(seedSnapshot),
+            ),
         );
       }
       if (
@@ -2035,7 +2075,9 @@ export function createArtifactRoomTier(
           Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
-          reject(new Error("Could not apply the carried artifact edit", { cause }));
+          reject(
+            new Error("Could not apply the carried artifact edit", { cause }),
+          );
         }
       });
     },
@@ -2307,11 +2349,15 @@ export function createArtifactRoomTier(
           Y.applyUpdate(entry.coveredDoc, batch);
           if (
             entry.offeredUpdate !== null &&
-            Y.snapshotContainsUpdate(Y.snapshot(entry.coveredDoc), entry.offeredUpdate)
+            Y.snapshotContainsUpdate(
+              Y.snapshot(entry.coveredDoc),
+              entry.offeredUpdate,
+            )
           ) {
             entry.offeredUpdate = null;
           }
-          if (entry.carryBaseline !== null) Y.applyUpdate(entry.carryBaseline, batch);
+          if (entry.carryBaseline !== null)
+            Y.applyUpdate(entry.carryBaseline, batch);
           noteHotGrowth(artifactRoomId, batch.byteLength);
         }
         entry.inFlightUpdate = null;
