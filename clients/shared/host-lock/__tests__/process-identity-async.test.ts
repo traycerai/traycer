@@ -254,7 +254,7 @@ describe("win32 own-pid async timeout", () => {
         options: { readonly timeout?: number },
         callback: (error: Error | null, stdout: string) => void,
       ) => {
-        if (command === "tasklist") {
+        if (command.endsWith("\\System32\\tasklist.exe")) {
           // Positive liveness for FOREIGN_PID, so the identity probe this
           // test cares about is actually reached.
           callback(null, `"pwsh.exe","${FOREIGN_PID}","Console","1","1 K"`);

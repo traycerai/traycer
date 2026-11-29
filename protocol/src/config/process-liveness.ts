@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { windowsProcessToolPath } from "./windows-process-tools";
 
 /**
  * Does a pid name a running process - asked WITHOUT blocking the event loop.
@@ -41,9 +42,11 @@ export async function probeProcessLivenessAsync(
       return code === "ESRCH" ? "dead" : "indeterminate";
     }
   }
+  const tasklist = windowsProcessToolPath("tasklist");
+  if (tasklist === null) return "indeterminate";
   const stdout = await new Promise<string | null>((resolve) => {
     execFile(
-      "tasklist",
+      tasklist,
       ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"],
       {
         encoding: "utf8",

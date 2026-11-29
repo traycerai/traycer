@@ -19,6 +19,9 @@ import {
   probeProcessLivenessAsync,
   type ProcessLivenessVerdict,
 } from "@traycer/protocol/config/process-liveness";
+import { windowsProcessToolPath } from "@traycer/protocol/config/windows-process-tools";
+
+const POSIX_PS = "/bin/ps";
 
 // Cross-platform process liveness + identity probing. Shared by the CLI's
 // `cli-lock` hardening (holder identity - Host Update Layer Redesign Tech
@@ -55,10 +58,12 @@ export type { ProcessLivenessVerdict };
 export function probeProcessLiveness(pid: number): ProcessLivenessVerdict {
   if (!Number.isInteger(pid) || pid <= 0) return "dead";
   if (process.platform === "win32") {
+    const tasklist = windowsProcessToolPath("tasklist");
+    if (tasklist === null) return "indeterminate";
     let stdout: string;
     try {
       stdout = execFileSync(
-        "tasklist",
+        tasklist,
         ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"],
         // execFileSync copies a failing child's stderr into this process's
         // stderr unless `stdio` is given; captured here, never forwarded.
@@ -673,7 +678,7 @@ function readPosixProcessStartTimeMs(pid: number): number | null {
   ) {
     let stdout: string;
     try {
-      stdout = execFileSync("ps", posixProcessStartTimeArgs(pid), {
+      stdout = execFileSync(POSIX_PS, posixProcessStartTimeArgs(pid), {
         encoding: "utf8",
         timeout: 3000,
         stdio: ["ignore", "pipe", "pipe"],
@@ -703,7 +708,7 @@ async function readPosixProcessStartTimeMsAsync(
     retry += 1
   ) {
     const stdout = await execFileOutput(
-      "ps",
+      POSIX_PS,
       posixProcessStartTimeArgs(pid),
       3000,
       undefined,
@@ -771,18 +776,11 @@ function parseElapsedSeconds(etime: string): number | null {
 }
 
 function readWindowsProcessStartTimeMs(pid: number): number | null {
-  let stdout: string;
-  try {
-    stdout = execFileSync("powershell", windowsProcessStartTimeArgs(pid), {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch {
-    return null;
-  }
-  return parseWindowsProcessStartTime(stdout);
+  const stdout = readWindowsPowerShellSync(
+    windowsProcessStartTimeArgs(pid),
+    undefined,
+  );
+  return stdout === null ? null : parseWindowsProcessStartTime(stdout);
 }
 
 // `readWindowsProcessStartTimeMs` without blocking: the same script.
@@ -790,7 +788,7 @@ async function readWindowsProcessStartTimeMsAsync(
   pid: number,
 ): Promise<number | null> {
   const stdout = await execFileOutput(
-    "powershell",
+    windowsProcessToolPath("powershell"),
     windowsProcessStartTimeArgs(pid),
     5000,
     undefined,
@@ -912,18 +910,14 @@ function readProcessStartIdentityImpl(
       );
     }
     if (process.platform === "win32") {
-      return formatWindowsProcessStartIdentity(
-        execFileSync("powershell", windowsCreationTimeArgs(pid), {
-          encoding: "utf8",
-          windowsHide: true,
-          timeout: 5000,
-          env: DETERMINISTIC_FORMAT_ENV,
-          stdio: ["ignore", "pipe", "pipe"],
-        }),
+      const stdout = readWindowsPowerShellSync(
+        windowsCreationTimeArgs(pid),
+        DETERMINISTIC_FORMAT_ENV,
       );
+      return stdout === null ? null : formatWindowsProcessStartIdentity(stdout);
     }
     return formatDarwinProcessStartIdentity(
-      execFileSync("ps", darwinLstartArgs(pid), {
+      execFileSync(POSIX_PS, darwinLstartArgs(pid), {
         encoding: "utf8",
         timeout: 3000,
         env: DETERMINISTIC_FORMAT_ENV,
@@ -964,7 +958,7 @@ async function readProcessStartIdentityAsyncImpl(
   }
   if (process.platform === "win32") {
     const stdout = await execFileOutput(
-      "powershell",
+      windowsProcessToolPath("powershell"),
       windowsCreationTimeArgs(pid),
       pid === process.pid
         ? OWN_WINDOWS_START_IDENTITY_TIMEOUT_MS
@@ -974,7 +968,7 @@ async function readProcessStartIdentityAsyncImpl(
     return stdout === null ? null : formatWindowsProcessStartIdentity(stdout);
   }
   const stdout = await execFileOutput(
-    "ps",
+    POSIX_PS,
     darwinLstartArgs(pid),
     3_000,
     DETERMINISTIC_FORMAT_ENV,
@@ -1118,20 +1112,11 @@ function readWindowsDeniedReadCreationMicrosImpl(pid: number): number | null {
   if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) {
     return null;
   }
-  try {
-    return parseWindowsDeniedReadFallbackOutput(
-      execFileSync("powershell", windowsDeniedReadFallbackArgs(pid), {
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: WINDOWS_START_IDENTITY_TIMEOUT_MS,
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
-    );
-  } catch {
-    // No such process, any failure other than a denied read, a timeout: the
-    // script exits non-zero and there is nothing to compare.
-    return null;
-  }
+  const stdout = readWindowsPowerShellSync(
+    windowsDeniedReadFallbackArgs(pid),
+    undefined,
+  );
+  return stdout === null ? null : parseWindowsDeniedReadFallbackOutput(stdout);
 }
 
 async function readWindowsDeniedReadCreationMicrosAsyncImpl(
@@ -1141,7 +1126,7 @@ async function readWindowsDeniedReadCreationMicrosAsyncImpl(
     return null;
   }
   const stdout = await execFileOutput(
-    "powershell",
+    windowsProcessToolPath("powershell"),
     windowsDeniedReadFallbackArgs(pid),
     WINDOWS_START_IDENTITY_TIMEOUT_MS,
     undefined,
@@ -1176,14 +1161,34 @@ export function __setAsyncWindowsDeniedReadCreationReaderForTest(
   return previous;
 }
 
+function readWindowsPowerShellSync(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv | undefined,
+): string | null {
+  const powershell = windowsProcessToolPath("powershell");
+  if (powershell === null) return null;
+  try {
+    return execFileSync(powershell, args, {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: WINDOWS_START_IDENTITY_TIMEOUT_MS,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    return null;
+  }
+}
+
 function execFileOutput(
-  command: string,
+  command: string | null,
   args: readonly string[],
   timeout: number,
   // `undefined` inherits this process's environment. Only the start-identity
   // probes override it, to pin the formatting of a stored stamp.
   env: NodeJS.ProcessEnv | undefined,
 ): Promise<string | null> {
+  if (command === null) return Promise.resolve(null);
   return new Promise((resolve) => {
     execFile(
       command,

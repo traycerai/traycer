@@ -56,7 +56,7 @@ const mocks = vi.hoisted(() => {
         };
       }
       // This process's own identity, read once for a lock's metadata.
-      if (command === "ps") {
+      if (command === "/bin/ps") {
         const stdout = args.includes("lstart=")
           ? "Sun Nov  1 07:00:00 2026\n"
           : "00:00\n";

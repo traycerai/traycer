@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatWindowsProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import {
   getPublishedProcessIdentityVerdict,
+  ownProcessStartTimeMsAsync,
   readLiveProcessStartTimeMs,
   verifyProcessIdentity,
   verifyProcessIdentityAsync,
@@ -46,6 +47,9 @@ interface RecordedCall {
 
 let scenario: Win32Scenario | null = null;
 const calls: RecordedCall[] = [];
+const SYSTEM_ROOT = "D:\\Managed Windows";
+const TASKLIST = `${SYSTEM_ROOT}\\System32\\tasklist.exe`;
+const POWERSHELL = `${SYSTEM_ROOT}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 
 class SimulatedNonZeroExit extends Error {
   readonly status: number;
@@ -78,12 +82,12 @@ function dispatchWin32Command(
   if (scenario === null) {
     throw new Error("win32 scenario not configured for this test");
   }
-  if (command === "tasklist") {
+  if (command === TASKLIST) {
     return scenario.livenessAlive
       ? `"tasklist.exe","${String(scenario.pid)}","Services","0","10,000 K"\r\n`
       : "";
   }
-  if (command !== "powershell") {
+  if (command !== POWERSHELL) {
     throw new Error(`unexpected command in win32 scenario: ${command}`);
   }
   const script = scriptTextFromArgs(args);
@@ -154,12 +158,14 @@ beforeEach(() => {
     value: "win32",
     configurable: true,
   });
+  vi.stubEnv("SystemRoot", `${SYSTEM_ROOT}\\`);
   calls.length = 0;
   scenario = null;
 });
 
 afterEach(() => {
   Object.defineProperty(process, "platform", ORIGINAL_PLATFORM_DESCRIPTOR);
+  vi.unstubAllEnvs();
   scenario = null;
 });
 
@@ -184,7 +190,7 @@ function tokenFor(startIdentity: string | null): ProcessIdentityToken {
 function fallbackCalls(): readonly RecordedCall[] {
   return calls.filter(
     (call) =>
-      call.command === "powershell" &&
+      call.command === POWERSHELL &&
       isFallbackScript(scriptTextFromArgs(call.args)),
   );
 }
@@ -199,6 +205,12 @@ describe("verifyProcessIdentity (sync): Windows denied-read fallback", () => {
     };
 
     expect(verifyProcessIdentity(tokenFor(RECORDED_TOKEN))).toBe("alive-same");
+    expect(calls.map((call) => call.command)).toEqual([
+      TASKLIST,
+      POWERSHELL,
+      POWERSHELL,
+    ]);
+    expect(fallbackCalls()).toHaveLength(1);
   });
 
   it("exact read denied, WMI creation 1 microsecond earlier -> alive-same", () => {
@@ -263,6 +275,12 @@ describe("verifyProcessIdentityAsync: Windows denied-read fallback", () => {
     await expect(
       verifyProcessIdentityAsync(tokenFor(RECORDED_TOKEN)),
     ).resolves.toBe("alive-same");
+    expect(calls.map((call) => call.command)).toEqual([
+      TASKLIST,
+      POWERSHELL,
+      POWERSHELL,
+    ]);
+    expect(fallbackCalls()).toHaveLength(1);
   });
 
   it("exact read denied, WMI creation 2 microseconds later -> alive-different", async () => {
@@ -385,4 +403,33 @@ describe("readLiveProcessStartTimeMs: falls back to WMI creation, floored to the
 
     expect(readLiveProcessStartTimeMs(TEST_PID)).toBe(FIELDS_MS);
   });
+});
+
+it("uses relocated system tools for both Windows process-age probes", async () => {
+  scenario = {
+    pid: TEST_PID,
+    livenessAlive: true,
+    exactRead: { iso: RECORDED_ISO },
+    fallback: "unexpected",
+  };
+
+  const startTime = Date.parse(RECORDED_ISO);
+  expect(readLiveProcessStartTimeMs(TEST_PID)).toBe(startTime);
+  await expect(ownProcessStartTimeMsAsync()).resolves.toBe(startTime);
+  expect(calls.map((call) => call.command)).toEqual([
+    TASKLIST,
+    POWERSHELL,
+    POWERSHELL,
+  ]);
+});
+
+it("does not query a current-drive relative SystemRoot", async () => {
+  vi.stubEnv("SystemRoot", "\\Windows");
+  const token = tokenFor(RECORDED_TOKEN);
+
+  expect(verifyProcessIdentity(token)).toBe("indeterminate");
+  await expect(verifyProcessIdentityAsync(token)).resolves.toBe(
+    "indeterminate",
+  );
+  expect(calls).toEqual([]);
 });
