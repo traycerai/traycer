@@ -1375,6 +1375,9 @@ export function createScreencastController(options: {
       frameSize = next;
     },
     setActiveDialog: (dialog) => {
+      // A page dialog takes the keys from here on, so the page it blocks is
+      // not owed a key held before it opened.
+      if (dialog !== null) pendingKey = null;
       activeDialog = dialog;
     },
     resetInputContext: () => {
@@ -1676,6 +1679,9 @@ export function createScreencastController(options: {
       onInput: (event) => {
         if (composing) return;
         event.currentTarget.value = "";
+        // Its keys go nowhere while a page dialog is open, so neither does
+        // what they type.
+        if (activeDialog !== null) return;
         const native = event.nativeEvent;
         if (!(native instanceof InputEvent)) return;
         if (native.inputType === "insertCompositionText") {

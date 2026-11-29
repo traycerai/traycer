@@ -464,6 +464,39 @@ function grantHoverPreArm(stream: FakeStreamSession): void {
   });
 }
 
+/** An accepted host `dialogOpened`. Alert, so the prompt field is absent. */
+function emitDialogOpened(stream: FakeStreamSession, generation: number): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "alert",
+        message: "Page dialog",
+        defaultValue: "",
+      },
+      null,
+    );
+  });
+}
+
+function emitDialogSettled(
+  stream: FakeStreamSession,
+  generation: number,
+): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogSettled",
+        hasBinaryPayload: false,
+        generation,
+      },
+      null,
+    );
+  });
+}
+
 function framesOfKind(
   stream: FakeStreamSession,
   kind: string,
@@ -1917,6 +1950,132 @@ describe("BrowserPeekTile", () => {
         type: "keyUp",
         key: "a",
         code: "KeyA",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("drops a held key when a page dialog opens and sends only the key typed after it settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitDialogOpened(stream, 4);
+    expect(screen.getByRole("dialog", { name: "alert dialog" })).toBeTruthy();
+    expect(document.activeElement).toBe(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    emitDialogSettled(stream, 4);
+
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("does not send a held key when its insertText arrives while a page dialog is open", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitDialogOpened(stream, 5);
+    expect(document.activeElement).toBe(ime);
+    fireEvent(ime, imeInsertEvent("insertText", "a"));
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("sends nothing typed into an open page dialog and sends a letter after it settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 8);
+    const mark = stream.sentFrames.length;
+
+    fireEvent.keyDown(ime, { key: "x", code: "KeyX" });
+    fireEvent(ime, imeInsertEvent("insertText", "x"));
+    fireEvent(ime, imeInsertEvent("insertText", "y"));
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+
+    emitDialogSettled(stream, 8);
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("sends a key typed after a stale dialogOpened is refused", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 7);
+    const mark = stream.sentFrames.length;
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "dialogOpened",
+          hasBinaryPayload: false,
+          generation: 6,
+          type: "alert",
+          message: "Stale dialog",
+          defaultValue: "",
+        },
+        null,
+      );
+    });
+    expect(screen.queryByText("Stale dialog")).toBeNull();
+    emitDialogSettled(stream, 7);
+
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
         seq: 2,
       }),
     ]);
