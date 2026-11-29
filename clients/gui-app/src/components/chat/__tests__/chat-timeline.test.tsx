@@ -1645,9 +1645,7 @@ describe("ChatTimeline setup transcript rows", () => {
     await settleLegendList();
     const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
     expect(cards).toHaveLength(1);
-    expect(virtualItem(cards[0])).toBe(
-      virtualItem(rowOf("message-3")),
-    );
+    expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
 
     // The newer row's placeholder reserves the height it had with the cards:
     // painting them after the older row too would hold them twice.
@@ -1671,9 +1669,7 @@ describe("ChatTimeline setup transcript rows", () => {
     await settleLegendList();
     const repainted = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
     expect(repainted).toHaveLength(1);
-    expect(virtualItem(repainted[0])).toBe(
-      virtualItem(rowOf("message-3")),
-    );
+    expect(virtualItem(repainted[0])).toBe(virtualItem(rowOf("message-3")));
   });
 
   it("hands the setup cards to the older worktree row once the newer row's placeholder is gone", async () => {
@@ -1700,9 +1696,7 @@ describe("ChatTimeline setup transcript rows", () => {
     await settleLegendList();
     const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
     expect(cards).toHaveLength(1);
-    expect(virtualItem(cards[0])).toBe(
-      virtualItem(rowOf("message-1")),
-    );
+    expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-1")));
   });
 
   it("paints setup cards that arrive after their worktree row has painted, and repaints them when they change", async () => {
