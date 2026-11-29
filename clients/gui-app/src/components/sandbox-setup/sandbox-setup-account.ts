@@ -4,7 +4,6 @@ import {
   sendEnvironmentRequestWithBearer,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type { SandboxSetupServerResult } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 
 const osSchema = z.enum(["linux", "windows"]);
 export type SandboxSetupOs = z.infer<typeof osSchema>;
@@ -182,43 +181,6 @@ export class SandboxSetupAccountError extends Error {
   ) {
     super(`Setup request failed (HTTP ${status})`);
   }
-}
-
-/** A builds list read that the server did not answer with a list. */
-export class SandboxSetupBuildsReadError extends Error {
-  constructor(
-    readonly failure: Exclude<
-      SandboxSetupServerResult<unknown>,
-      { readonly kind: "ok" } | { readonly kind: "route-missing" }
-    >,
-  ) {
-    super("Could not load setup builds.");
-  }
-}
-
-/** A 401 is an expired bearer, which the next read's fresh token clears. */
-function statusCanPass(status: number): boolean {
-  return status >= 500 || status === 401 || status === 408 || status === 429;
-}
-
-/**
- * Whether a failed setup read can pass when sent again unchanged: no answer
- * came (a network failure or an abort), or the service answered a 401, 408,
- * 429 or 5xx. Builds' `unauthorized` (a 401 or 403 it does not tell apart)
- * can pass too. Any other answer, or one the app cannot parse, would be the
- * same again, so a setup read stops its interval on it
- * (`sandboxSetupReadInterval`).
- */
-export function sandboxSetupReadFailureCanPass(error: unknown): boolean {
-  if (error instanceof SandboxSetupBuildsReadError) {
-    const { failure } = error;
-    if (failure.kind === "no-response" || failure.kind === "unauthorized")
-      return true;
-    return failure.kind === "refused" && statusCanPass(failure.status);
-  }
-  if (error instanceof SandboxSetupAccountError)
-    return statusCanPass(error.status);
-  return !(error instanceof z.ZodError);
 }
 
 function hasStringCode(body: unknown): boolean {

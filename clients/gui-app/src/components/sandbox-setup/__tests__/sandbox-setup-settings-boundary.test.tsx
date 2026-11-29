@@ -2495,6 +2495,32 @@ describe("sandbox setup Settings through failed checks", () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000));
   }
 
+  /** Every Settings request for the Linux target, the poll's own reads. */
+  const linuxSettingsRequests = () =>
+    state.accountCalls.filter(
+      (call) =>
+        call.operation === "settings" &&
+        JSON.stringify(call.body).includes('"os":"linux"'),
+    ).length;
+
+  /**
+   * The whole second, counted from now on the fake clock, at which each
+   * request past the first `seen` that `count` reports is sent, over a window
+   * of `seconds`. A render sends its first read at second 0, before this runs.
+   */
+  async function requestSeconds(
+    count: () => number,
+    seen: number,
+    seconds: number,
+  ): Promise<number[]> {
+    const sent: number[] = [];
+    for (let at = 0; at <= seconds; at += 1) {
+      await act(() => vi.advanceTimersByTimeAsync(at === 0 ? 0 : 1_000));
+      for (; seen < count(); seen += 1) sent.push(at);
+    }
+    return sent;
+  }
+
   function editableSettings() {
     state.accountResponses.set("settings", {
       status: 200,
@@ -2577,7 +2603,7 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("shows Setup on the next poll once a failed first Settings read recovers, with no focus and no refetch", async () => {
+  it("backs a failed first Settings read off at 5, 10, 20, 40 then 60 s, and shows Setup on the read after the service recovers, with no focus", async () => {
     state.accountResponses.set("settings", {
       status: 500,
       body: { statusCode: 500 },
@@ -2589,14 +2615,24 @@ describe("sandbox setup Settings through failed checks", () => {
       "setup-user",
       { environmentId, os: "linux" },
     );
-    // The first read and its single retry.
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
-    expect(client.getQueryState(linuxSettings)?.status).toBe("error");
+
+    // The app's client retries once, a second after a failure, so a fetch is
+    // two requests 1 s apart and its gap counts from the retry's end. With no
+    // answer ever, the gaps are 5 * 2 ** (errors - 1) s capped at 60 s: the
+    // fetches start at 0, 6 (1 + 5), 17 (7 + 10), 38 (18 + 20), 79 (39 + 40)
+    // and 140 (80 + 60), so 120 s hold five fetches, ten requests.
+    expect(await requestSeconds(linuxSettingsRequests, 0, 120)).toEqual([
+      0, 1, 6, 7, 17, 18, 38, 39, 79, 80,
+    ]);
+    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(5);
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
 
+    // The service answers again before the next fetch, which is not yet due.
     state.accountResponses.delete("settings");
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(19_000));
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     await settle();
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
     client.clear();
@@ -2656,61 +2692,78 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("reads Settings once, with no poll, when its first answer is a coded 404", async () => {
+  it.each([
+    [
+      "Settings",
+      {
+        operation: "settings",
+        body: { statusCode: 404, code: "setup_environment_unavailable" },
+      },
+    ],
+    [
+      "a stamped proposal's version",
+      {
+        operation: "version",
+        body: { statusCode: 404, code: "setup_not_on_team" },
+      },
+    ],
+  ] as const)(
+    "reads %s at the backing-off rate, not every 5 s, when its first answer is a coded 404",
+    async (_label, { operation, body }) => {
+      state.accountResponses.set(operation, { status: 404, body });
+      const client = appClientOnFakeTime();
+      if (operation === "settings") renderSettings(client);
+      else renderStampedProposal(client);
+
+      // A coded 404 is a failure with no answer held, so it backs off like
+      // any other: fetches at 0, 6 and 17 (two requests each, 1 s apart),
+      // where a 5 s poll would also send at 12, 13, 18 and 19 within 20 s.
+      expect(
+        await requestSeconds(
+          operation === "settings"
+            ? linuxSettingsRequests
+            : () =>
+                state.accountCalls.filter((call) => call.operation === "version")
+                  .length,
+          0,
+          20,
+        ),
+      ).toEqual([0, 1, 6, 7, 17, 18]);
+      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
+      client.clear();
+    },
+  );
+
+  it("stops polling Settings that answered off, and for good once a failed read on focus follows", async () => {
     state.accountResponses.set("settings", {
-      status: 404,
-      body: { statusCode: 404, code: "setup_environment_unavailable" },
+      status: 200,
+      body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
     });
     const client = appClientOnFakeTime();
     renderSettings(client);
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await settle();
+    expect(linuxSettingsRequests()).toBe(1);
+    expect(await requestSeconds(linuxSettingsRequests, 1, 61)).toEqual([]);
 
-    const linuxSettings = sandboxSetupQueryKeys.settings(
-      state.auth,
-      "setup-user",
-      { environmentId, os: "linux" },
-    );
-    // One read: the query fetched once, sent as the request and its single
-    // retry, and no poll followed.
-    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(1);
-    expect(
-      state.accountCalls.filter(
-        (call) =>
-          call.operation === "settings" &&
-          JSON.stringify(call.body).includes('"os":"linux"'),
-      ),
-    ).toHaveLength(2);
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
-    client.clear();
-  });
-
-  it("reads a stamped proposal's version once, with no poll, when its first answer is a coded 404", async () => {
-    state.accountResponses.set("version", {
-      status: 404,
-      body: { statusCode: 404, code: "setup_not_on_team" },
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
     });
-    const client = appClientOnFakeTime();
-    renderStampedProposal(client);
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(linuxSettingsRequests()).toBe(3);
 
-    const versionKey = sandboxSetupQueryKeys.version(
-      state.auth,
-      "setup-user",
-      sandboxSetupProposalStamp.environmentId,
-      sandboxSetupProposalStamp.versionId,
-    );
-    // One read: the query fetched once, sent as the request and its single
-    // retry, and no poll followed.
-    expect(client.getQueryState(versionKey)?.errorUpdateCount).toBe(1);
-    expect(
-      state.accountCalls.filter((call) => call.operation === "version"),
-    ).toHaveLength(2);
+    // The held answer says off, so the failed read does not start an interval.
+    expect(await requestSeconds(linuxSettingsRequests, 3, 300)).toEqual([]);
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
 
-  it("keeps a stamped call's card, with the error, and stops polling its ready version once a later read has a state this app does not know", async () => {
+  it("keeps a stamped call's card, with the error, and reads its ready version at the backing-off rate once a later read has a state this app does not know", async () => {
     state.accountResponses.set("settings", {
       status: 200,
       body: approvedSettings,
@@ -2728,55 +2781,58 @@ describe("sandbox setup Settings through failed checks", () => {
       status: 200,
       body: { ...ready, version: { ...ready.version, state: "merged" } },
     });
-    // The poll that fails the parse, and its single retry.
-    await oneFailedPoll();
-    expect(versionReads()).toBe(3);
-
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(versionReads()).toBe(3);
+    // The answer was held at 0. A poll fails at 5 (retry at 6): the next gap
+    // is half the answer's age, 3 s, raised to 5 s, so 11 (retry 12); then
+    // 6 s, so 18 (retry 19); then 9.5 s, so 28.5.
+    expect(await requestSeconds(versionReads, 1, 30)).toEqual([
+      5, 6, 11, 12, 18, 19, 29, 30,
+    ]);
     expect(stampedDrawing()).toBe("card");
     expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+
+    state.accountResponses.set("version", { status: 200, body: ready });
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(stampedDrawing()).toBe("card");
     client.clear();
   });
 
-  it("stops polling Settings that said on once a later answer does not parse", async () => {
+  it("keeps Settings that said on, with the error, and reads them at the backing-off rate once a later answer does not parse", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
-    const linuxSettingsReads = () =>
-      state.accountCalls.filter(
-        (call) =>
-          call.operation === "settings" &&
-          JSON.stringify(call.body).includes('"os":"linux"'),
-      ).length;
-    const before = linuxSettingsReads();
 
     state.accountResponses.set("settings", {
       status: 200,
       body: { setup: { enabled: "yes" } },
     });
-    await oneFailedPoll();
-    expect(linuxSettingsReads()).toBe(before + 2);
+    expect(await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 30)).toEqual([
+      5, 6, 11, 12, 18, 19, 29, 30,
+    ]);
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
 
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(linuxSettingsReads()).toBe(before + 2);
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
 
-  it("shows Settings that said on again on the next poll after one poll is answered 401, with no focus and no refetch", async () => {
+  it("keeps Settings that said on, with the error, and reads them again on the next poll after one poll is refused 403 setup_person_required, with no focus", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
-    // An expired bearer, as after a laptop sleep: the poll and its retry.
     state.accountResponses.set("settings", {
-      status: 401,
-      body: { statusCode: 401 },
+      status: 403,
+      body: { statusCode: 403, code: "setup_person_required" },
     });
     await oneFailedPoll();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
     state.accountResponses.delete("settings");
     await act(() => vi.advanceTimersByTimeAsync(5_000));
@@ -2786,34 +2842,27 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("stops polling a held builds list once a later read fails in a way that cannot pass, and reads it again on focus", async () => {
+  it("keeps a held builds list, with the error, and reads it at the backing-off rate once a later read is unavailable, then recovers with no focus", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
-    const before = state.buildListCalls.length;
+    const builds = () => state.buildListCalls.length;
 
     state.buildsReply = "unavailable";
-    await oneFailedPoll();
+    expect(await requestSeconds(builds, builds(), 30)).toEqual([
+      5, 6, 11, 12, 18, 19, 29, 30,
+    ]);
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
-    const afterFailure = state.buildListCalls.length;
-    expect(afterFailure).toBe(before + 2);
-
-    await act(() => vi.advanceTimersByTimeAsync(61_000));
-    expect(state.buildListCalls).toHaveLength(afterFailure);
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
     state.buildsReply = "ok";
-    act(() => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-    });
-    await settle();
-    expect(state.buildListCalls).toHaveLength(afterFailure + 1);
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
 
-  it("reads the setup offer's decline again on focus once a failure that cannot pass has stopped it", async () => {
+  it("backs a failed decline read off, recovers on its own, then reads it again only on focus", async () => {
     state.fixOpenerAvailable = true;
     state.accountResponses.set("read-decline", {
       status: 403,
@@ -2824,19 +2873,25 @@ describe("sandbox setup Settings through failed checks", () => {
     const declineReads = () =>
       state.accountCalls.filter((call) => call.operation === "read-decline")
         .length;
-    // The first read and its single retry, then no poll.
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(declineReads()).toBe(2);
+    // No answer ever, whatever the refusal: fetches at 0 and 6.
+    expect(await requestSeconds(declineReads, 0, 10)).toEqual([0, 1, 6, 7]);
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
 
+    // The next fetch is at 17; it answers.
     state.accountResponses.set("read-decline", offerReply(4, false));
+    await act(() => vi.advanceTimersByTimeAsync(7_000));
+    await settle();
+    expect(declineReads()).toBe(5);
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+
+    // An answered decline read is never polled; focus reads it once stale.
+    expect(await requestSeconds(declineReads, declineReads(), 61)).toEqual([]);
     act(() => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
     });
     await settle();
-    expect(declineReads()).toBe(3);
-    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    expect(declineReads()).toBe(6);
     client.clear();
   });
 
