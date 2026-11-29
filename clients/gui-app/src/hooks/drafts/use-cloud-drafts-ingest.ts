@@ -1,9 +1,11 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -12,7 +14,10 @@ import {
 } from "@/stores/auth/auth-store";
 import {
   readCloudDraft,
+  readCloudWholeDraft,
   type CloudDraftReadOutcome,
+  type ReadCloudDraftOptions,
+  type CloudWholeDraftHead,
 } from "@/lib/drafts/cloud-draft-reader";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { draftDocumentFromCloudHead } from "@/lib/drafts/cloud-draft-apply";
@@ -22,8 +27,10 @@ import {
   cloudDraftHeadKey,
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
+  cloudDraftHeadSettledForPool,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
+  ingestCloudWholeDraftSummary,
   noteCloudDraftHeadHost,
   releaseCloudDraftHeadRead,
   reserveCloudDraftIngestFence,
@@ -56,8 +63,27 @@ import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
  * whose owner differs from the listing is a different row under the same id,
  * and a different coordinator key.
  */
-function guardMaySkip(summary: CloudChatSummary): boolean {
-  return summary.headSha256 === null || cloudDraftHeadSettled(summary);
+function guardMaySkip(summary: CloudChatSummary, hostId: string): boolean {
+  return (
+    summary.headSha256 === null ||
+    (hostId === POOL_HOST_ID
+      ? cloudDraftHeadSettledForPool(summary)
+      : cloudDraftHeadSettled(summary))
+  );
+}
+
+type ListedDraftHead =
+  | CloudDraftReadOutcome
+  | { readonly kind: "whole"; readonly whole: CloudWholeDraftHead };
+
+function readListedDraftHead(
+  summary: CloudChatSummary,
+  options: ReadCloudDraftOptions,
+): Promise<ListedDraftHead> {
+  if (summary.ownerHostId !== POOL_HOST_ID) return readCloudDraft(options);
+  return readCloudWholeDraft(options).then((whole) =>
+    whole === null ? { kind: "unpublished" } : { kind: "whole", whole },
+  );
 }
 
 /** Attempts per head, including the first. Bounded, with exponential spacing. */
@@ -74,6 +100,15 @@ export function useCloudDraftsIngest(
   hostId: string | null,
 ): void {
   const directory = useCloudDraftsDirectory(client, hostId);
+  const hostDirectory = useHostBinding()?.directory ?? null;
+  const [directoryEpoch, setDirectoryEpoch] = useState(0);
+  useEffect(() => {
+    if (hostId !== POOL_HOST_ID || hostDirectory === null) return;
+    const subscription = hostDirectory.onChange(() =>
+      setDirectoryEpoch((epoch) => epoch + 1),
+    );
+    return () => subscription.dispose();
+  }, [hostDirectory, hostId]);
   // Destructured so the effect depends on the (stable) reader, not on the
   // directory object a method call would otherwise bind.
   const { snapshotIngestSeq } = directory;
@@ -133,9 +168,18 @@ export function useCloudDraftsIngest(
     const exhaustedKeyOf = (summary: CloudChatSummary): string =>
       `${cloudDraftHeadKey(summary)}@${summary.publishedAt ?? "unpublished"}`;
     const tornDown = (): boolean => scope.signal.aborted;
-    const foreign = directory.chats.filter(
-      (chat) => chat.ownerHostId !== hostId,
-    );
+    const pool = readProcessHostRpcTierPlan().pool;
+    const foreign = directory.chats.filter((chat) => {
+      if (chat.ownerHostId === POOL_HOST_ID) return hostId === POOL_HOST_ID;
+      if (chat.ownerHostId === hostId) return false;
+      // An offline owner may have a chat draft that only the pool can apply.
+      const owner = hostDirectory?.findById(chat.ownerHostId);
+      return (
+        hostId === POOL_HOST_ID ||
+        pool === null ||
+        owner?.transportDialability === "dialable"
+      );
+    });
     // A replica whose row the directory no longer lists was deleted on its
     // owner; drop the mirror so it leaves the list here too. Only against a
     // fetched directory - an empty pending one lists nothing. The absence
@@ -243,7 +287,7 @@ export function useCloudDraftsIngest(
         // again rather than leaving the head to nobody. The first attempt
         // holds the claim it just made.
         if (attempt > 0 && !cloudDraftHeadReading(summary)) {
-          if (cloudDraftHeadSettled(summary)) {
+          if (guardMaySkip(summary, hostId)) {
             settle();
             return;
           }
@@ -259,9 +303,9 @@ export function useCloudDraftsIngest(
         // reads the new one and installs that text under it. The request knows
         // whose it is; its continuation does not.
         const readOwner = currentDraftBlobOwnerId();
-        let outcome: CloudDraftReadOutcome;
+        let outcome: ListedDraftHead;
         try {
-          outcome = await readCloudDraft({
+          outcome = await readListedDraftHead(summary, {
             identity: summary.identity,
             port,
             sha256Hex: webCryptoSha256Hex,
@@ -312,7 +356,7 @@ export function useCloudDraftsIngest(
         // the change that resolves the precedence - a row of the viewer's
         // published, retracted or re-owned - is itself a directory change,
         // so the delivery that carries it is the right time to ask.
-        if (outcome.kind !== "ok") {
+        if (outcome.kind !== "ok" && outcome.kind !== "whole") {
           if (outcome.kind === "ambiguous-identity") {
             releaseCloudDraftHeadRead(summary);
           } else {
@@ -321,16 +365,23 @@ export function useCloudDraftsIngest(
           settle();
           return;
         }
-        const document = draftDocumentFromCloudHead(summary, outcome.record);
         // The key stays unsettled through the apply, so a teardown that
         // interrupts it still abandons the claim.
         try {
-          await ingestCloudDraftSummary({
-            hostId,
-            summary,
-            document,
-            readOwner,
-          });
+          if (outcome.kind === "whole") {
+            await ingestCloudWholeDraftSummary({
+              summary,
+              whole: outcome.whole,
+              readOwner,
+            });
+          } else {
+            await ingestCloudDraftSummary({
+              hostId,
+              summary,
+              document: draftDocumentFromCloudHead(summary, outcome.record),
+              readOwner,
+            });
+          }
           settle();
         } catch (error: unknown) {
           // Re-read through the scope: the earlier check narrowed the
@@ -365,7 +416,7 @@ export function useCloudDraftsIngest(
       void attemptRead(0);
     };
     for (const summary of foreign) {
-      if (guardMaySkip(summary)) {
+      if (guardMaySkip(summary, hostId)) {
         // Skipped, but this host still registers as a source for the head's
         // images (once per host; a no-op for a head without any, or one this
         // host already ingested), and is remembered on the row so a stash
@@ -419,7 +470,7 @@ export function useCloudDraftsIngest(
         // walk and read each once. A mount torn down alone (a tab closed)
         // still wakes the survivors, one microtask later.
         queueMicrotask(() => {
-          if (tornDown() || ignored() || guardMaySkip(listed)) return;
+          if (tornDown() || ignored() || guardMaySkip(listed, hostId)) return;
           startRead(listed);
         });
       },
@@ -441,7 +492,9 @@ export function useCloudDraftsIngest(
     directory.chats,
     directory.settled,
     directory.visible,
+    directoryEpoch,
     hostId,
+    hostDirectory,
     snapshotIngestSeq,
   ]);
 }

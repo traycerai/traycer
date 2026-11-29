@@ -15,6 +15,7 @@ import {
 } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import {
+  installAcknowledgedWholeDraft,
   prepareUnsentWholeDraft,
   restoreWholeDraftRunSettings,
   saveUnsentWholeDraft,
@@ -80,11 +81,7 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { installReturnedTaskBox } from "@/stores/epics/new-conversation-modal-store";
-import {
-  emptyLandingDraftWorkspaceSnapshot,
-  persistLandingDraftDesktopProjection,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+import { persistLandingDraftDesktopProjection } from "@/stores/home/landing-draft-store";
 import {
   storeReturnedSandbox,
   type ReturnedSandbox,
@@ -1115,43 +1112,6 @@ function wholeSaveKeptAnotherHead(
       !isJsonValue(submitted) ||
       canonicalJsonStringify(result.head) !== canonicalJsonStringify(submitted))
   );
-}
-
-function installAcknowledgedWholeDraft(
-  draftId: string,
-  head: DraftComposerHeadV11,
-  sha256: string,
-  settings: ChatRunSettings | null,
-): boolean {
-  const landing = useLandingDraftStore.getState();
-  const current = landing.drafts.find((draft) => draft.id === draftId);
-  // The acknowledged revision can refresh an older projection, never a local edit.
-  if (
-    current !== undefined &&
-    (current.wholeDraftAnnotations === undefined ||
-      current.generation > current.syncedGeneration ||
-      current.lastTouchedAt > head.lastTouchedAt ||
-      (current.lastTouchedAt === head.lastTouchedAt &&
-        current.wholeDraftHeadSha256 !== undefined &&
-        current.wholeDraftHeadSha256 >= sha256))
-  )
-    return true;
-  return landing.installLandingDraft({
-    id: draftId,
-    replaceWholeDraft: current,
-    wholeDraftAnnotations: head.portable.annotations,
-    wholeDraftHeadSha256: sha256,
-    content: head.portable.content,
-    selection: null,
-    lastTouchedAt: head.lastTouchedAt,
-    settings,
-    composerMode: head.portable.composerMode,
-    workspace: emptyLandingDraftWorkspaceSnapshot(),
-    closed: true,
-    returnedSandbox: null,
-    namedHostId: null,
-    durability: "saved",
-  });
 }
 
 async function restorePendingReturnCrops(

@@ -13,6 +13,7 @@ import type { ComposerPickerStore } from "../../picker/composer-picker-store";
 export interface ChatListKeymapOptions {
   readonly onSubmit: {
     readonly current: (source: ChatComposerSubmitSource) => void;
+    readonly isAvailable?: () => boolean;
   };
   readonly pickerStore: ComposerPickerStore | null;
 }
@@ -60,7 +61,7 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         // taking its keyboard away. Read imperatively per keypress; the
         // keymap is built once at editor creation and must not go stale
         // across resizes.
-        if (enterInsertsNewline()) {
+        if (onSubmit.isAvailable?.() === false || enterInsertsNewline()) {
           return insertSoftNewline(editor);
         }
         onSubmit.current("enter");

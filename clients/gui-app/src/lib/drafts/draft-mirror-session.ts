@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import {
@@ -13,7 +14,10 @@ import {
   type DraftsUpsertResponse,
 } from "@traycer/protocol/host";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { isDraftsCapabilityMissing } from "./draft-capability";
+import {
+  isDraftsCapabilityMissing,
+  isDraftUpdateRequired,
+} from "./draft-capability";
 import {
   currentDraftBlobOwnerId,
   forgetBlobUnsupportedHost,
@@ -55,9 +59,12 @@ export interface DraftMirrorSink {
     draftId: string,
     outcome: Exclude<DraftDeleteOutcome, "failed">,
   ): void;
-  applyUpsert(document: DraftDocument): Promise<void>;
+  applyUpsert(document: DraftDocument, servingHostId: string): Promise<void>;
   applyDelete(draftId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
+  readonly flushWholeDrafts?: (
+    wanted: ReadonlySet<string> | null,
+  ) => Promise<readonly string[]>;
   /**
    * `ownerHostId` is the host that OWNS this row, which is what makes the
    * revision meaningful: a revision numbers a row on ONE host, so a store
@@ -80,7 +87,8 @@ export interface DraftMirrorSink {
     collectedGeneration: number,
     ownerHostId: string | null,
   ): void;
-  prepareWrite(hostId: string, write: DraftWrite): Promise<DraftWrite>;
+  prepareWrite(hostId: string, write: DraftWrite): Promise<DraftWrite | null>;
+  readonly refuseUnsupportedEdit?: (hostId: string, draftId: string) => boolean;
   dropAbsentFromList(hostId: string, listedIds: ReadonlySet<string>): void;
   /**
    * Adopt dirty unadopted landing drafts onto this host before collecting
@@ -257,7 +265,7 @@ export class DraftMirrorSession {
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
-    if (ids.length === 0) return;
+    if (ids.length === 0 || this.hostId === POOL_HOST_ID) return;
     this.sendFlushFrame(ids);
   }
 
@@ -280,12 +288,13 @@ export class DraftMirrorSession {
     if (held !== undefined && held.kind === "row") return;
     try {
       const prepared = await this.sink.prepareWrite(this.hostId, write);
+      if (prepared === null) return;
       const response = await this.rpc.upsert(prepared);
       this.held.set(response.draft.draftId, {
         kind: "row",
         revision: response.draft.revision,
       });
-      await this.sink.applyUpsert(response.draft);
+      await this.sink.applyUpsert(response.draft, this.hostId);
       this.sink.rememberSynced(
         response.draft.draftId,
         response.draft.revision,
@@ -556,7 +565,7 @@ export class DraftMirrorSession {
         kind: "row",
         revision: frame.revision,
       });
-      await this.sink.applyUpsert(frame.draft);
+      await this.sink.applyUpsert(frame.draft, this.hostId);
       // Re-checked on the far side of the apply's own awaits, like the
       // bootstrap's row loop: the switch can land inside the blob read.
       if (this.sessionOwnerChanged()) return;
@@ -635,6 +644,14 @@ export class DraftMirrorSession {
     if (this.isAbandoned()) return;
     const wanted = draftIds === null ? null : new Set(draftIds);
     // Adopt lazily on the first debounced sync, not on mount.
+    if (
+      this.hostId === POOL_HOST_ID &&
+      this.sink.flushWholeDrafts !== undefined
+    ) {
+      const retryIds = await this.sink.flushWholeDrafts(wanted);
+      if (this.isAbandoned()) return;
+      for (const draftId of retryIds) this.scheduleRetry(draftId);
+    }
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
@@ -701,36 +718,24 @@ export class DraftMirrorSession {
       const prepared = await this.sink.prepareWrite(this.hostId, entry.write);
       // Blob preparation is asynchronous. Submission can fence the row while
       // this write is waiting there, so gate again at actual RPC dispatch.
-      if (this.isAbandoned() || this.writeIsRetired(draftId)) return;
+      if (
+        prepared === null ||
+        this.isAbandoned() ||
+        this.writeIsRetired(draftId)
+      )
+        return;
       const response = await this.rpc.upsert(prepared);
-      if (this.isAbandoned()) return;
-      // A committed write still advances the host frontier after retirement.
-      // Deletion derives its tombstone from this frontier, and another stream
-      // may already have delivered a newer row or tombstone while RPC awaited.
-      if (response.draft.revision > this.revisionOfHeld(draftId)) {
-        this.held.set(draftId, {
-          kind: "row",
-          revision: response.draft.revision,
-        });
-      }
-      if (this.writeIsRetired(draftId)) return;
-      this.sink.rememberSynced(
-        response.draft.draftId,
-        response.draft.revision,
-        entry.generation,
-        response.draft.ownerHostId,
-      );
-      // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
-      // this draft while the upsert was in flight, and a bare map delete
-      // leaves that handle out of `clearAllTimers()`'s reach - it would then
-      // fire after `close()`.
-      this.clearTimer(draftId);
-      if (this.sink.isDirty(response.draft.draftId)) {
-        this.schedule(response.draft.draftId);
-      }
+      await this.acknowledgeUpsert(entry, prepared, response.draft);
     } catch (error: unknown) {
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
+        return;
+      }
+      if (
+        isDraftUpdateRequired(error) &&
+        this.sink.refuseUnsupportedEdit?.(this.hostId, draftId)
+      ) {
+        this.clearTimer(draftId);
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
@@ -741,6 +746,49 @@ export class DraftMirrorSession {
       if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
         this.scheduleRetry(draftId);
       }
+    }
+  }
+
+  private async acknowledgeUpsert(
+    entry: DraftDirtyWrite,
+    prepared: DraftWrite,
+    document: DraftDocument,
+  ): Promise<void> {
+    const draftId = entry.write.draftId;
+    if (this.isAbandoned()) return;
+    // A committed write still advances the host frontier after retirement.
+    // Deletion derives its tombstone from this frontier, and another stream
+    // may already have delivered a newer row or tombstone while RPC awaited.
+    if (document.revision > this.revisionOfHeld(draftId)) {
+      this.held.set(draftId, {
+        kind: "row",
+        revision: document.revision,
+      });
+    }
+    if (this.writeIsRetired(draftId)) return;
+    this.sink.rememberSynced(
+      document.draftId,
+      document.revision,
+      entry.generation,
+      document.ownerHostId,
+    );
+    if (
+      this.hostId === POOL_HOST_ID &&
+      document.kind === "chat-composer" &&
+      prepared.kind === "chat-composer" &&
+      (prepared.lastTouchedAt !== document.lastTouchedAt ||
+        JSON.stringify(prepared.portable.content) !==
+          JSON.stringify(document.portable.content))
+    ) {
+      await this.sink.applyUpsert(document, this.hostId);
+    }
+    // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
+    // this draft while the upsert was in flight, and a bare map delete
+    // leaves that handle out of `clearAllTimers()`'s reach - it would then
+    // fire after `close()`.
+    this.clearTimer(draftId);
+    if (this.sink.isDirty(document.draftId)) {
+      this.schedule(document.draftId);
     }
   }
 
@@ -857,7 +905,7 @@ export class DraftMirrorSession {
         revision: document.revision,
       });
       if (this.sink.isDirty(document.draftId)) continue;
-      await this.sink.applyUpsert(document);
+      await this.sink.applyUpsert(document, this.hostId);
       if (this.isSupersededBoot(generation, bootOwner)) return false;
       this.rememberIncomingSynced(document);
     }

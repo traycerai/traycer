@@ -302,7 +302,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       .getState()
       .drafts.find((d) => d.id === id);
     expect(draft?.adoption).toEqual({ state: "unadopted" });
-    expect(collectLandingDirtyWrites("host-a")).toEqual([]);
+    expect(collectLandingDirtyWrites("host-a", undefined)).toEqual([]);
     useLandingDraftStore
       .getState()
       .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, { from: 1, to: 1 });
@@ -346,7 +346,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       { from: 1, to: 2 },
     );
     expect(
-      collectLandingDirtyWrites("host-a").map((row) => row.draft.id),
+      collectLandingDirtyWrites("host-a", undefined).map((row) => row.draft.id),
     ).toEqual([id]);
     useLandingDraftStore.getState().dropLocalMirror(id);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
@@ -810,7 +810,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       { from: 1, to: 6 },
     );
     expect(collectUnadoptedLandingDrafts().map((d) => d.id)).toEqual([id]);
-    expect(collectLandingDirtyWrites("host-a")).toEqual([]);
+    expect(collectLandingDirtyWrites("host-a", undefined)).toEqual([]);
 
     await adoptUnadoptedLandingDraftsForHost("host-b", null);
     expect(
@@ -822,7 +822,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       useLandingDraftStore.getState().drafts.find((d) => d.id === id)?.adoption,
     ).toEqual({ state: "adopted", hostId: "host-a" });
     expect(
-      collectLandingDirtyWrites("host-a").map((row) => row.draft.id),
+      collectLandingDirtyWrites("host-a", undefined).map((row) => row.draft.id),
     ).toEqual([id]);
   });
 

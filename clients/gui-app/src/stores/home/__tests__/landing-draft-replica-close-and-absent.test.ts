@@ -979,7 +979,7 @@ describe("landing draft store: collectLandingDirtyWrites excludes replica rows",
       activeDraftId: null,
     });
 
-    const dirty = collectLandingDirtyWrites("host-b");
+    const dirty = collectLandingDirtyWrites("host-b", undefined);
     const ids = dirty.map(({ draft }) => draft.id);
 
     expect(ids).not.toContain("dirty-replica");

@@ -55,7 +55,7 @@ describe("composer draft host-mirror bookkeeping", () => {
     expect(dirty[0]?.write.kind).toBe("chat-composer");
     expect(dirty[0]?.write.target.epicId).toBe("epic-1");
     expect(dirty[0]?.write.target.chatId).toBe("chat-1");
-    expect(collectComposerDirtyWrites()[0]?.chatId).toBe("chat-1");
+    expect(collectComposerDirtyWrites(undefined)[0]?.chatId).toBe("chat-1");
   });
 
   it("mirrors a draft carrying a canvas annotation without the annotation, which stays in the local store", () => {
@@ -200,7 +200,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
-    expect(collectComposerDirtyWrites()).toEqual([]);
+    expect(collectComposerDirtyWrites(undefined)).toEqual([]);
   });
 
   it("collects the same draft once it has typed content", () => {
@@ -228,7 +228,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
-    const dirty = collectComposerDirtyWrites();
+    const dirty = collectComposerDirtyWrites(undefined);
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.chatId).toBe("chat-empty");
     expect(dirty[0]?.draft.content).toEqual(TYPED);
@@ -263,7 +263,7 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
       },
     });
 
-    const dirty = collectComposerDirtyWrites();
+    const dirty = collectComposerDirtyWrites(undefined);
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.chatId).toBe("chat-synced");
     expect(dirty[0]?.draft.content).toEqual(EMPTY);
@@ -354,7 +354,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       drafts: { "chat-pending": draftWith(WITH_PENDING_IMAGE) },
     });
 
-    expect(collectComposerDirtyWrites()).toEqual([]);
+    expect(collectComposerDirtyWrites(undefined)).toEqual([]);
   });
 
   it("collects the same draft once the rewrite has landed (hash-only)", () => {
@@ -362,7 +362,7 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       drafts: { "chat-pending": draftWith(WITH_HASH_ONLY_IMAGE) },
     });
 
-    const dirty = collectComposerDirtyWrites();
+    const dirty = collectComposerDirtyWrites(undefined);
     expect(dirty).toHaveLength(1);
     expect(dirty[0]?.chatId).toBe("chat-pending");
   });

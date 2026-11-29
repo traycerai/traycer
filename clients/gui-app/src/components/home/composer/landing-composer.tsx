@@ -175,6 +175,7 @@ import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
+import { canSaveLandingDraftThroughPool } from "@/lib/drafts/draft-mirror-coordinator";
 import { useDraftAuthorityControl } from "@/hooks/drafts/use-draft-authority";
 
 interface LandingComposerProps {
@@ -391,7 +392,11 @@ function ComputerLandingComposer(
     const row = useLandingDraftStore
       .getState()
       .drafts.find((entry) => entry.id === draftId);
-    return row !== undefined && landingRowIsForeign(row);
+    return (
+      row !== undefined &&
+      landingRowIsForeign(row) &&
+      !canSaveLandingDraftThroughPool(row)
+    );
   }, [draftId]);
   const forkDraft = useCallback((): void => {
     if (draftId !== null) forkLandingDraftInPlace(draftId);
