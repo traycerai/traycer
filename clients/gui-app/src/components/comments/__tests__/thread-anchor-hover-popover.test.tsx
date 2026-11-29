@@ -270,6 +270,35 @@ describe("<ThreadAnchorHoverPopover /> editor mount lifecycle", () => {
     fireEvent.click(replacementAnchor);
     expect(onActivateThread).toHaveBeenCalledTimes(2);
   });
+
+  it("retires a visible mouse preview and restores it after the same editor remounts", () => {
+    const { editor, anchor } = makeEditorWithAnchor();
+    renderPopover(editor, vi.fn(), null);
+
+    fireEvent.pointerOver(anchor, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_DELAY_MS);
+    });
+    expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
+    expect(useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID]).toBe(
+      THREAD_ID,
+    );
+
+    act(() => editor.unmount());
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    expect(useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID]).toBeNull();
+
+    const remountedAnchor = appendThreadAnchor(mountEditor(editor));
+    fireEvent.pointerOver(remountedAnchor, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(HOVER_DELAY_MS);
+    });
+
+    expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
+    expect(useCommentThreadsStore.getState().hoverByEpicId[EPIC_ID]).toBe(
+      THREAD_ID,
+    );
+  });
 });
 
 describe("<ThreadAnchorHoverPopover /> mouse", () => {
