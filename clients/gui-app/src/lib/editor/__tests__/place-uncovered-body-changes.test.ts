@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Transform, type Step } from "@tiptap/pm/transform";
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { placeUncoveredBodyChanges } from "../place-uncovered-body-changes";
 
 const schema = new Schema({
@@ -36,7 +37,9 @@ function heading(level: number, text: string): ProseMirrorNode {
   return schema.nodes.heading.create({ level }, schema.text(text));
 }
 
-function blockquote(...paragraphs: readonly ProseMirrorNode[]): ProseMirrorNode {
+function blockquote(
+  ...paragraphs: readonly ProseMirrorNode[]
+): ProseMirrorNode {
   return schema.nodes.blockquote.create(null, paragraphs);
 }
 
@@ -57,7 +60,394 @@ function replay(
   return transform.doc;
 }
 
+const artifactSchema = artifactDocumentBundle.schema;
+
+function artifactParagraph(text: string): ProseMirrorNode {
+  return artifactSchema.nodes.paragraph.create(
+    null,
+    text.length > 0 ? artifactSchema.text(text) : null,
+  );
+}
+
+function artifactDoc(...blocks: readonly ProseMirrorNode[]): ProseMirrorNode {
+  return artifactSchema.nodes.doc.create(null, blocks);
+}
+
+function wordCount(node: ProseMirrorNode, word: string): number {
+  return textOf(node)
+    .split(/\s+/)
+    .filter((candidate) => candidate === word).length;
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 0x1_0000_0000;
+  };
+}
+
+interface GeneratedPlacementCase {
+  readonly base: ProseMirrorNode;
+  readonly local: ProseMirrorNode;
+  readonly seed: ProseMirrorNode;
+  readonly expectedText: string;
+  readonly localToken: string;
+  readonly localTokenCount: number;
+  readonly retainedSeedTokens: readonly {
+    readonly token: string;
+    readonly count: number;
+  }[];
+  readonly removedOverlappingSeedTokens?: readonly string[];
+}
+
+function generatedPlacementCase(
+  kind: number,
+  index: number,
+  random: () => number,
+): GeneratedPlacementCase {
+  const tag = `${index}-${Math.floor(random() * 0x1_000_000).toString(36)}`;
+  const token = (name: string) => `${name}-${tag}`;
+  const left = artifactParagraph(token("anchor-left"));
+  const right = artifactParagraph(token("anchor-right"));
+
+  switch (kind) {
+    case 0: {
+      const baseCenter = `${token("left")} ${token("base")} ${token("right")}`;
+      const localCenter = `${token("left")} ${token("local")} ${token("right")}`;
+      const seedCenter = `${token("seed-only")} ${token("base")} ${token("right")}`;
+      return {
+        base: artifactDoc(left, artifactParagraph(baseCenter), right),
+        local: artifactDoc(left, artifactParagraph(localCenter), right),
+        seed: artifactDoc(left, artifactParagraph(seedCenter), right),
+        expectedText: `${token("anchor-left")}\n${token("seed-only")} ${token("local")} ${token("right")}\n${token("anchor-right")}`,
+        localToken: token("local"),
+        localTokenCount: 1,
+        retainedSeedTokens: [{ token: token("seed-only"), count: 1 }],
+      };
+    }
+    case 1: {
+      const baseText = `${token("prefix")} ${token("base-overlap")} ${token("suffix")}`;
+      const localText = `${token("prefix")} ${token("local-overlap")} ${token("suffix")}`;
+      const seedText = `${token("prefix")} ${token("seed-overlap")} ${token("seed-only")}`;
+      return {
+        base: artifactDoc(left, artifactParagraph(baseText), right),
+        local: artifactDoc(left, artifactParagraph(localText), right),
+        seed: artifactDoc(left, artifactParagraph(seedText), right),
+        expectedText: `${token("anchor-left")}\n${token("prefix")} ${token("local-overlap")} ${token("seed-only")}\n${token("anchor-right")}`,
+        localToken: token("local-overlap"),
+        localTokenCount: 1,
+        retainedSeedTokens: [{ token: token("seed-only"), count: 1 }],
+        removedOverlappingSeedTokens: [token("seed-overlap")],
+      };
+    }
+    case 2: {
+      const splitLeft = token("split-left");
+      const splitRight = token("split-right");
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(token("split-source")),
+          right,
+        ),
+        local: artifactDoc(left, right),
+        seed: artifactDoc(
+          left,
+          artifactParagraph(splitLeft),
+          artifactParagraph(splitRight),
+          right,
+        ),
+        expectedText: `${token("anchor-left")}\n${splitLeft}\n${splitRight}\n${token("anchor-right")}`,
+        localToken: token("split-source"),
+        localTokenCount: 0,
+        retainedSeedTokens: [
+          { token: splitLeft, count: 1 },
+          { token: splitRight, count: 1 },
+        ],
+      };
+    }
+    case 3: {
+      const joined = `${token("join-left")} ${token("join-right")}`;
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(token("join-left")),
+          artifactParagraph(token("join-right")),
+          right,
+        ),
+        local: artifactDoc(
+          left,
+          artifactParagraph(token("join-left")),
+          artifactParagraph(token("local-join")),
+          right,
+        ),
+        seed: artifactDoc(left, artifactParagraph(joined), right),
+        expectedText: `${token("anchor-left")}\n${joined}\n${token("local-join")}\n${token("anchor-right")}`,
+        localToken: token("local-join"),
+        localTokenCount: 1,
+        retainedSeedTokens: [
+          { token: token("join-left"), count: 1 },
+          { token: token("join-right"), count: 1 },
+        ],
+      };
+    }
+    case 4: {
+      const near = token("duplicate-near");
+      const localNear = token("local-near");
+      const seedDuplicate = token("seed-duplicate");
+      const duplicate = token("duplicate");
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(duplicate),
+          artifactParagraph(near),
+          artifactParagraph(duplicate),
+          right,
+        ),
+        local: artifactDoc(
+          left,
+          artifactParagraph(duplicate),
+          artifactParagraph(localNear),
+          artifactParagraph(duplicate),
+          right,
+        ),
+        seed: artifactDoc(
+          left,
+          artifactParagraph(seedDuplicate),
+          artifactParagraph(near),
+          artifactParagraph(duplicate),
+          right,
+        ),
+        expectedText: `${token("anchor-left")}\n${seedDuplicate}\n${near}\n${duplicate}\n${localNear}\n${token("anchor-right")}`,
+        localToken: localNear,
+        localTokenCount: 1,
+        retainedSeedTokens: [{ token: seedDuplicate, count: 1 }],
+      };
+    }
+    case 5: {
+      const duplicate = token("ambiguous-duplicate");
+      const seedRewrite = token("ambiguous-seed");
+      const localEdit = token("ambiguous-local");
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(duplicate),
+          artifactParagraph(duplicate),
+          right,
+        ),
+        local: artifactDoc(
+          left,
+          artifactParagraph(localEdit),
+          artifactParagraph(duplicate),
+          right,
+        ),
+        seed: artifactDoc(
+          left,
+          artifactParagraph(duplicate),
+          artifactParagraph(seedRewrite),
+          right,
+        ),
+        expectedText: `${token("anchor-left")}
+${duplicate}
+${seedRewrite}
+${localEdit}
+${token("anchor-right")}`,
+        localToken: localEdit,
+        localTokenCount: 1,
+        retainedSeedTokens: [
+          { token: duplicate, count: 1 },
+          { token: seedRewrite, count: 1 },
+        ],
+      };
+    }
+    case 6: {
+      const duplicate = token("multiplicity-base");
+      const seedRewrite = token("multiplicity-seed");
+      const localEdit = token("multiplicity-local");
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(duplicate),
+          artifactParagraph(duplicate),
+          right,
+        ),
+        local: artifactDoc(
+          left,
+          artifactParagraph(localEdit),
+          artifactParagraph(localEdit),
+          right,
+        ),
+        seed: artifactDoc(left, artifactParagraph(seedRewrite), right),
+        expectedText: `${token("anchor-left")}
+${seedRewrite}
+${localEdit}
+${localEdit}
+${token("anchor-right")}`,
+        localToken: localEdit,
+        localTokenCount: 2,
+        retainedSeedTokens: [{ token: seedRewrite, count: 1 }],
+      };
+    }
+    case 7: {
+      const unchangedOnSeed = token("changed-locally");
+      const localFirst = token("local-first");
+      const localSecond = token("local-second");
+      const splitFirst = token("seed-first");
+      const splitSecond = token("seed-second");
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(unchangedOnSeed),
+          artifactParagraph(token("second-base")),
+          right,
+        ),
+        local: artifactDoc(
+          left,
+          artifactParagraph(localFirst),
+          artifactParagraph(localSecond),
+          right,
+        ),
+        seed: artifactDoc(
+          left,
+          artifactParagraph(unchangedOnSeed),
+          artifactParagraph(splitFirst),
+          artifactParagraph(splitSecond),
+          right,
+        ),
+        expectedText: `${token("anchor-left")}
+${unchangedOnSeed}
+${splitFirst}
+${splitSecond}
+${localFirst}
+${localSecond}
+${token("anchor-right")}`,
+        localToken: localFirst,
+        localTokenCount: 1,
+        retainedSeedTokens: [
+          { token: unchangedOnSeed, count: 1 },
+          { token: splitFirst, count: 1 },
+          { token: splitSecond, count: 1 },
+        ],
+      };
+    }
+    default: {
+      const old = token("restore-old");
+      const restored = token("restore-new");
+      const bridge = token("bridge");
+      return {
+        base: artifactDoc(
+          left,
+          artifactParagraph(old),
+          artifactParagraph(bridge),
+          right,
+        ),
+        local: artifactDoc(
+          left,
+          artifactParagraph(restored),
+          artifactParagraph(bridge),
+          right,
+        ),
+        seed: artifactDoc(
+          left,
+          artifactParagraph(old),
+          artifactParagraph(bridge),
+          artifactParagraph(restored),
+          right,
+        ),
+        expectedText: `${token("anchor-left")}\n${restored}\n${bridge}\n${restored}\n${token("anchor-right")}`,
+        localToken: restored,
+        localTokenCount: 2,
+        retainedSeedTokens: [{ token: restored, count: 2 }],
+      };
+    }
+  }
+}
+
 describe("placeUncoveredBodyChanges", () => {
+  it("keeps opaque split seed blocks before restoring the unmatched local block", () => {
+    const base = artifactDoc(artifactParagraph("red cat"));
+    const local = artifactDoc(artifactParagraph("red fox"));
+    const seed = artifactDoc(
+      artifactParagraph("rouge"),
+      artifactParagraph("dog"),
+    );
+
+    const placement = placeUncoveredBodyChanges(base, local, seed);
+    const merged = replay(seed, placement.steps);
+
+    expect(textOf(merged)).toBe("rouge\ndog\nred fox");
+    expect(placement.unplaced).toEqual([]);
+  });
+
+  it("keeps an opaque joined seed block before only the changed local block", () => {
+    const base = artifactDoc(
+      artifactParagraph("red"),
+      artifactParagraph("cat"),
+    );
+    const local = artifactDoc(
+      artifactParagraph("red"),
+      artifactParagraph("fox"),
+    );
+    const seed = artifactDoc(artifactParagraph("red cat"));
+
+    const placement = placeUncoveredBodyChanges(base, local, seed);
+    const merged = replay(seed, placement.steps);
+
+    expect(merged.childCount).toBe(2);
+    expect(textOf(merged)).toBe("red cat\nfox");
+    expect(placement.unplaced).toEqual([]);
+  });
+
+  it("preserves generated seed invariants and is idempotent across matched and opaque edits", () => {
+    const random = seededRandom(0x688a9095);
+    for (let index = 0; index < 36; index += 1) {
+      const scenario = generatedPlacementCase(index % 9, index, random);
+      const placement = placeUncoveredBodyChanges(
+        scenario.base,
+        scenario.local,
+        scenario.seed,
+      );
+      expect(placement.unplaced).toEqual([]);
+
+      const merged = replay(scenario.seed, placement.steps);
+      expect(textOf(merged)).toBe(scenario.expectedText);
+      expect(wordCount(merged, scenario.localToken)).toBe(
+        scenario.localTokenCount,
+      );
+      for (const retained of scenario.retainedSeedTokens) {
+        expect(wordCount(merged, retained.token)).toBe(retained.count);
+      }
+      for (const removed of scenario.removedOverlappingSeedTokens ?? []) {
+        expect(wordCount(merged, removed)).toBe(0);
+      }
+
+      const repeated = placeUncoveredBodyChanges(
+        scenario.base,
+        scenario.local,
+        merged,
+      );
+      expect(repeated.unplaced).toEqual([]);
+      const appliedAgain = replay(merged, repeated.steps);
+      expect(
+        appliedAgain.eq(merged),
+        `generated case ${index}: ${textOf(appliedAgain)}`,
+      ).toBe(true);
+      expect(appliedAgain.toJSON()).toEqual(merged.toJSON());
+      expect(wordCount(appliedAgain, scenario.localToken)).toBe(
+        scenario.localTokenCount,
+      );
+      for (const retained of scenario.retainedSeedTokens) {
+        expect(wordCount(appliedAgain, retained.token)).toBe(retained.count);
+      }
+      for (const removed of scenario.removedOverlappingSeedTokens ?? []) {
+        expect(wordCount(appliedAgain, removed)).toBe(0);
+      }
+    }
+  });
+
   it("preserves the matching local block once when the seed also adds another block in that gap", () => {
     const base = doc(paragraph({ text: "A" }), paragraph({ text: "D" }));
     const local = doc(
@@ -128,11 +518,13 @@ describe("placeUncoveredBodyChanges", () => {
 
     const placement = placeUncoveredBodyChanges(base, local, seed);
     const merged = replay(seed, placement.steps);
-    const topLevelTypes = Array.from({ length: merged.childCount }, (_, index) =>
-      merged.child(index).type.name,
+    const topLevelTypes = Array.from(
+      { length: merged.childCount },
+      (_, index) => merged.child(index).type.name,
     );
-    const topLevelText = Array.from({ length: merged.childCount }, (_, index) =>
-      merged.child(index).textContent,
+    const topLevelText = Array.from(
+      { length: merged.childCount },
+      (_, index) => merged.child(index).textContent,
     );
 
     expect(merged.childCount).toBe(2);
@@ -157,6 +549,9 @@ describe("placeUncoveredBodyChanges", () => {
 
     expect(merged.child(0).type.name).toBe("heading");
     expect(textOf(merged)).toBe("blue dog");
+    const repeated = placeUncoveredBodyChanges(base, local, merged);
+    expect(repeated.unplaced).toEqual([]);
+    expect(replay(merged, repeated.steps).eq(merged)).toBe(true);
   });
 
   it("keeps local heading markup while placing disjoint seed paragraph text", () => {
@@ -294,8 +689,11 @@ describe("placeUncoveredBodyChanges", () => {
 
     const placement = placeUncoveredBodyChanges(base, local, seed);
 
-    expect(replay(seed, placement.steps).toJSON()).toEqual(local.toJSON());
-    expect(placement.unplaced).toEqual([]);
+    expect(replay(seed, placement.steps).toJSON()).toEqual(seed.toJSON());
+    expect(placement.unplaced).toHaveLength(1);
+    expect(placement.unplaced[0]?.slice.content.firstChild?.type.name).toBe(
+      "localFirst",
+    );
   });
 
   it("carries a host-applied word after its ACK is lost and a remote removal precedes the new seed", () => {
