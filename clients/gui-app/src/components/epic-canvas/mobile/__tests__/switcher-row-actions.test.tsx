@@ -28,6 +28,7 @@ import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import {
   EpicSessionContext,
+  handleHostIds,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
@@ -46,6 +47,9 @@ import type {
   ChatProjection,
   TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -98,16 +102,27 @@ vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
-  useEpicDeleteArtifact: () => ({
-    mutate: deleteArtifactMutate,
-    isPending: false,
-  }),
-  useEpicRenameArtifact: () => ({
-    mutate: renameArtifactMutate,
-    isPending: false,
-  }),
-}));
+const realArtifactDelete = vi.hoisted(() => ({ active: false }));
+
+vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-node-mutations")
+    >();
+  return {
+    ...actual,
+    useEpicDeleteArtifact: (artifactId: string | null) => {
+      const mutation = actual.useEpicDeleteArtifact(artifactId);
+      return realArtifactDelete.active
+        ? mutation
+        : { mutate: deleteArtifactMutate, isPending: false };
+    },
+    useEpicRenameArtifact: () => ({
+      mutate: renameArtifactMutate,
+      isPending: false,
+    }),
+  };
+});
 
 vi.mock("@/hooks/terminal/use-terminal-kill-for-mutation", () => ({
   useTerminalKillFor: () => ({ mutate: vi.fn(), isPending: false }),
@@ -267,6 +282,7 @@ afterEach(() => {
   handle.store.getState().dispose();
   vi.clearAllMocks();
   deletedArtifacts.available = false;
+  realArtifactDelete.active = false;
 });
 
 function Wrapper(props: { readonly children: ReactNode }): ReactNode {
@@ -961,4 +977,127 @@ describe("delete disclosure", () => {
       ),
     ).toBeTruthy();
   });
+});
+
+it("submits the switcher delete witness for a pool parent with a moved child", async () => {
+  const predecessorReply = Promise.withResolvers<{
+    readonly hostId: string;
+  }>();
+  const predecessorStarted = Promise.withResolvers<void>();
+  const fixture = openPoolWriteAdoptionFixture({
+    epoch: "switcher-confirmation",
+    epicId: EPIC_ID,
+    userId: VIEWER_ID,
+    artifactIds: [ARTIFACT_NODE_ID, "artifact-source", "ticket-child"],
+    initialParents: { "ticket-child": "artifact-source" },
+    write: (_commandId, intent) => {
+      if (
+        intent.kind === "reparent-artifact" &&
+        intent.artifactId === "ticket-child"
+      ) {
+        predecessorStarted.resolve();
+        return predecessorReply.promise;
+      }
+      return Promise.resolve({ hostId: POOL_HOST_ID });
+    },
+  });
+  handleHostIds.set(fixture.handle, POOL_HOST_ID);
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: VIEWER_ID,
+      userName: "Test viewer",
+      email: "viewer@example.com",
+    },
+    { userId: VIEWER_ID, username: "test-viewer" },
+    [],
+  );
+  realArtifactDelete.active = true;
+
+  try {
+    const moveSubmission = fixture.handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: "ticket-child",
+      parentId: ARTIFACT_NODE_ID,
+    });
+    if (moveSubmission === "busy")
+      throw new Error("the fixture unexpectedly occupied its child move");
+    const moveId = await moveSubmission;
+    if (moveId === null) throw new Error("the fixture refused its child move");
+    await predecessorStarted.promise;
+    await waitFor(() => {
+      expect(
+        fixture.handle.store.getState().artifacts.byId["ticket-child"]
+          ?.parentId,
+      ).toBe(ARTIFACT_NODE_ID);
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={fixture.handle}>
+          <SwitcherRowActions
+            epicId={EPIC_ID}
+            tabId={tabId}
+            kind="artifact"
+            nodeId={ARTIFACT_NODE_ID}
+            name="Original artifact title"
+          />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.pointerDown(
+      screen.getByTestId(`switcher-more-${ARTIFACT_NODE_ID}`),
+      { button: 0 },
+    );
+    fireEvent.click(screen.getByTestId(`switcher-delete-${ARTIFACT_NODE_ID}`));
+    expect(
+      await screen.findByTestId("confirm-destructive-dialog"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    let submittedDelete = fixture.handle.store
+      .getState()
+      .writeCommands.find(
+        (command) => command.intent.kind === "delete-artifact",
+      );
+    await waitFor(() => {
+      submittedDelete = fixture.handle.store
+        .getState()
+        .writeCommands.find(
+          (command) => command.intent.kind === "delete-artifact",
+        );
+      expect(submittedDelete).toBeDefined();
+    });
+    if (
+      submittedDelete === undefined ||
+      submittedDelete.intent.kind !== "delete-artifact"
+    ) {
+      throw new Error("the confirmed delete was not submitted locally");
+    }
+    expect(submittedDelete.intent.confirmedWitness).toEqual({
+      kind: "delete-artifact",
+      taskId: EPIC_ID,
+      artifact: { id: ARTIFACT_NODE_ID, kind: "spec", createdAt: 10 },
+      parentId: null,
+      descendants: [
+        {
+          artifact: { id: "ticket-child", kind: "spec", createdAt: 10 },
+          parentId: ARTIFACT_NODE_ID,
+        },
+      ],
+    });
+
+    predecessorReply.resolve({ hostId: POOL_HOST_ID });
+    const [moveOutcome, deleteOutcome] = await Promise.all([
+      fixture.handle.store.getState().waitForWriteCommand(moveId),
+      fixture.handle.store
+        .getState()
+        .waitForWriteCommand(submittedDelete.commandId),
+    ]);
+    expect(moveOutcome.state).toBe("committed");
+    expect(deleteOutcome.state).toBe("committed");
+  } finally {
+    predecessorReply.resolve({ hostId: POOL_HOST_ID });
+    fixture.handle.dispose();
+    useAuthStore.getState().setSignedOut();
+  }
 });
