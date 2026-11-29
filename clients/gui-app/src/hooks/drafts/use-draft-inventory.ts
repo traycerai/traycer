@@ -11,6 +11,11 @@ import {
   hasDraftMirrorSession,
   subscribeDraftMirrorSessions,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useOpenChatIds } from "@/stores/epics/canvas/canvas-selectors";
@@ -46,6 +51,12 @@ function hostIdsWithSession(
   return new Set(candidates.filter((hostId) => hasDraftMirrorSession(hostId)));
 }
 
+function draftInventoryAccount(state: AuthState): string | null {
+  return admitsLocalPlane(state.status)
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
+}
+
 /**
  * The drafts for the start-page picker or avatar dialog, newest first. Keep the
  * consumer SMALL - the picker or dialog, not the whole page: the landing and
@@ -56,6 +67,7 @@ export function useDraftInventory(
   scope: DraftInventoryScope,
   filter: DraftInventoryFilter,
 ): ReadonlyArray<DraftInventoryRow> {
+  const account = useAuthStore(draftInventoryAccount);
   const landing = useLandingDraftStore((state) => state.drafts);
   const composer = useComposerDraftStore((state) => state.drafts);
   const newChat = useNewConversationModalStore(
@@ -82,12 +94,14 @@ export function useDraftInventory(
         filter,
         landing,
         composer,
+        composerAccountId: account,
         newChat,
         openChatIds,
         liveSessionHostIds,
       }),
     [
       activeDraftId,
+      account,
       filter,
       landing,
       composer,
@@ -95,5 +109,35 @@ export function useDraftInventory(
       openChatIds,
       liveSessionHostIds,
     ],
+  );
+}
+
+/** Re-read identity and eligibility for a list action after the row rendered. */
+export function readCurrentDraftInventoryRow(
+  row: DraftInventoryRow,
+): DraftInventoryRow | undefined {
+  const composer = useComposerDraftStore.getState().drafts;
+  const newChat = useNewConversationModalStore.getState().draftPatchesByEpicId;
+  return listDraftInventory({
+    scope: { surface: "landing", activeDraftId: null },
+    filter: "all",
+    landing: useLandingDraftStore.getState().drafts,
+    composer,
+    composerAccountId: draftInventoryAccount(useAuthStore.getState()),
+    newChat,
+    openChatIds: new Set(row.kind === "chat" && row.open ? [row.chatId] : []),
+    liveSessionHostIds: hostIdsWithSession(
+      draftInventoryOwnerHostIds(composer, newChat),
+      readSessionEpoch(),
+    ),
+  }).find(
+    (live) =>
+      live.id === row.id &&
+      live.kind === row.kind &&
+      live.ownerHostId === row.ownerHostId &&
+      (row.kind !== "chat" ||
+        (live.kind === "chat" && live.chatId === row.chatId)) &&
+      (row.kind !== "new-chat" ||
+        (live.kind === "new-chat" && live.epicId === row.epicId)),
   );
 }

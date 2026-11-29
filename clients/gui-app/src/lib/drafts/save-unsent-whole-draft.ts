@@ -112,7 +112,7 @@ export function wholeDraftSubmissionIsSuppressed(
   return (
     row !== undefined &&
     userId !== null &&
-    !admitWholeDraftProjection(row, userId)
+    admitWholeDraftProjection(row, userId) !== "admitted"
   );
 }
 
@@ -194,6 +194,7 @@ export async function flushAcceptedWholeDraftDeletes(
                 () =>
                   currentDraftBlobOwnerId() === userId &&
                   authorizesCloudCapability(useAuthStore.getState().status),
+                undefined,
               ),
               sha256Hex: webCryptoSha256Hex,
             });
@@ -461,9 +462,13 @@ export async function prepareUnsentWholeDraft(
 export function installAcknowledgedWholeDraft(
   draftId: string,
   head: DraftComposerHeadV11,
-  sha256: string,
-  settings: ChatRunSettings | null,
+  projection: {
+    readonly sha256: string;
+    readonly settings: ChatRunSettings | null;
+    readonly scopeId: string | undefined;
+  },
 ): boolean {
+  const { sha256, settings, scopeId } = projection;
   const landing = useLandingDraftStore.getState();
   const current = landing.drafts.find((draft) => draft.id === draftId);
   // The acknowledged revision can refresh an older projection, never a local edit.
@@ -482,6 +487,7 @@ export function installAcknowledgedWholeDraft(
     replaceWholeDraft: current,
     wholeDraftAnnotations: head.portable.annotations,
     wholeDraftHeadSha256: sha256,
+    wholeDraftScopeId: scopeId,
     content: head.portable.content,
     selection: null,
     lastTouchedAt: head.lastTouchedAt,
@@ -505,6 +511,11 @@ export async function saveUnsentWholeDraft(
     readonly draftId: string;
     readonly head: DraftComposerHeadV11;
     readonly publishedHashes?: ReadonlySet<string>;
+    readonly edit?: {
+      readonly scopeId: string;
+      readonly onStaleScope: () => void;
+      readonly onDeleted: () => void;
+    };
   },
   userId: string | null,
   stillCurrent: () => boolean,
@@ -525,14 +536,26 @@ export async function saveUnsentWholeDraft(
         if (!stillCurrent() || hashes.some((hash) => !stored.has(hash)))
           return null;
         const receipt = await client
-          .request("drafts.mutateWhole", { kind: "save", draftId, head })
+          .request("drafts.mutateWhole", {
+            kind: "save",
+            draftId,
+            head,
+            ...(save.edit === undefined
+              ? {}
+              : { editScopeId: save.edit.scopeId }),
+          })
           .catch((error: unknown) => {
+            if (!(error instanceof HostRpcError)) return null;
             if (
-              error instanceof HostRpcError &&
-              (error.code === "CHAT_PUBLICATION_STALE_AUTHORITY" ||
-                error.code === "NOT_FOUND")
+              error.code === "CHAT_PUBLICATION_STALE_AUTHORITY" ||
+              error.code === "NOT_FOUND"
             )
               invalidateDraftBlobConfirmations(POOL_HOST_ID, hashes);
+            if (save.edit !== undefined && stillCurrent()) {
+              if (error.code === "NOT_FOUND") save.edit.onDeleted();
+              if (error.code === "CHAT_PUBLICATION_STALE_AUTHORITY")
+                save.edit.onStaleScope();
+            }
             return null;
           });
         if (receipt?.kind !== "saved" || receipt.draftId !== draftId)

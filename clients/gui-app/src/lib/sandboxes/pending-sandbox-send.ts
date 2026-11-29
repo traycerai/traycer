@@ -1095,7 +1095,13 @@ async function restoreWholeSandboxMessage(
     send.userId,
   );
   if (!stillCurrent()) return { kind: "none" };
-  if (!installAcknowledgedWholeDraft(save.draftId, head, sha256, settings))
+  if (
+    !installAcknowledgedWholeDraft(save.draftId, head, {
+      sha256,
+      settings,
+      scopeId: undefined,
+    })
+  )
     return { kind: "none" };
   return stillCurrent()
     ? { kind: "landing-draft", draftId: save.draftId }
