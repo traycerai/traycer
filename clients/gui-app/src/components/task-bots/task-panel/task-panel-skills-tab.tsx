@@ -6,8 +6,9 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { TaskBotSummary } from "./task-bots-model";
 import {
-  skillDescriptionOf,
+  skillSummaryOf,
   taskSkillEntries,
+  type SkillSummary,
   type TaskSkillEntry,
 } from "./task-artifacts-model";
 import { openBotWithDraft, openTaskArtifact } from "./task-panel-open";
@@ -94,30 +95,57 @@ export function TaskPanelSkillsTab(props: {
   );
 }
 
+const NO_SUMMARY: SkillSummary = { title: null, description: null };
+
 function TaskSkillRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly skill: TaskSkillEntry;
 }): ReactNode {
+  const object = props.skill.artifact.object;
+  return object === undefined ? (
+    <TaskSkillRowView {...props} summary={NO_SUMMARY} />
+  ) : (
+    <SourcedTaskSkillRow {...props} object={object} />
+  );
+}
+
+/** A skill's row once its SKILL.md is read, named as the file names itself. */
+function SourcedTaskSkillRow(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly skill: TaskSkillEntry;
+  readonly object: ArtifactObjectRef;
+}): ReactNode {
+  const source = useArtifactObjectTextQuery(props.sessionHostId, {
+    epicId: props.epicId,
+    sha256: props.object.sha256,
+  });
+  const text = source.data?.kind === "text" ? source.data.text : null;
+  const summary = useMemo(
+    () => (text === null ? NO_SUMMARY : skillSummaryOf(text)),
+    [text],
+  );
+  return <TaskSkillRowView {...props} summary={summary} />;
+}
+
+/** Until its file is read, or when the file names nothing, a skill shows its folder's name. */
+function TaskSkillRowView(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly skill: TaskSkillEntry;
+  readonly summary: SkillSummary;
+}): ReactNode {
   const { skill } = props;
-  const object = skill.artifact.object;
   const inFront = useInFrontOnCanvas(skill.artifact.id);
   return (
     <PanelRow
       testId="task-panel-skill-row"
       nodeId={skill.artifact.id}
       lead={<BookOpen className="size-4" />}
-      title={skill.name}
+      title={props.summary.title ?? skill.name}
       bold={false}
-      subtitle={
-        object === undefined ? null : (
-          <SkillDescription
-            epicId={props.epicId}
-            hostId={props.sessionHostId}
-            object={object}
-          />
-        )
-      }
+      subtitle={props.summary.description}
       right={null}
       active={inFront}
       onClick={() => {
@@ -125,18 +153,4 @@ function TaskSkillRow(props: {
       }}
     />
   );
-}
-
-function SkillDescription(props: {
-  readonly epicId: string;
-  readonly hostId: string;
-  readonly object: ArtifactObjectRef;
-}): ReactNode {
-  const source = useArtifactObjectTextQuery(props.hostId, {
-    epicId: props.epicId,
-    sha256: props.object.sha256,
-  });
-  return source.data?.kind === "text"
-    ? skillDescriptionOf(source.data.text)
-    : null;
 }

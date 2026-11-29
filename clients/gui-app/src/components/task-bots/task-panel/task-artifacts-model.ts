@@ -9,6 +9,10 @@ import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 
 const SKILLS_PREFIX = `${TASK_SKILLS_FOLDER}/`;
 const SKILL_FILE = /^([^/]+)\/SKILL\.md$/;
+const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+/** A `|` or `>` value, with its optional indent and chomping marks. */
+const BLOCK_SCALAR = /^[|>][1-9]?[+-]?[1-9]?$/;
+const HEADING = /^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 
 export interface TaskArtifactEntry {
   readonly artifact: ArtifactProjection;
@@ -106,17 +110,53 @@ function skillNameOf(artifacts: ArtifactsSlice, id: string): string | null {
   return SKILL_FILE.exec(path.slice(SKILLS_PREFIX.length))?.[1] ?? null;
 }
 
-/** The `description` line of a SKILL.md's frontmatter, when it has one. */
-export function skillDescriptionOf(text: string): string | null {
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (frontmatter === null) return null;
-  for (const line of frontmatter[1].split(/\r?\n/)) {
-    const field = /^description:\s*(.*)$/.exec(line);
-    if (field === null) continue;
-    const value = field[1].trim().replace(/^(["'])(.*)\1$/, "$2");
-    return value.length > 0 ? value : null;
-  }
-  return null;
+export interface SkillSummary {
+  readonly title: string | null;
+  readonly description: string | null;
+}
+
+/**
+ * What a SKILL.md says about itself: its title, the heading it opens with or
+ * else its frontmatter `name`, and its frontmatter `description`.
+ */
+export function skillSummaryOf(text: string): SkillSummary {
+  const frontmatter = FRONTMATTER.exec(text);
+  const fields = frontmatter === null ? [] : frontmatter[1].split(/\r?\n/);
+  const body = frontmatter === null ? text : text.slice(frontmatter[0].length);
+  const opening = body.split(/\r?\n/).find((line) => line.trim().length > 0);
+  const heading =
+    opening === undefined ? null : (HEADING.exec(opening)?.[1] ?? null);
+  return {
+    title: heading ?? frontmatterValue(fields, "name"),
+    description: frontmatterValue(fields, "description"),
+  };
+}
+
+function frontmatterValue(
+  fields: ReadonlyArray<string>,
+  key: string,
+): string | null {
+  const at = fields.findIndex((line) => line.startsWith(`${key}:`));
+  if (at === -1) return null;
+  const inline = fields[at].slice(key.length + 1).trim();
+  const value = BLOCK_SCALAR.test(inline)
+    ? blockScalarText(fields.slice(at + 1))
+    : inline.replace(/^(["'])(.*)\1$/, "$2");
+  return value.length > 0 ? value : null;
+}
+
+/**
+ * The indented lines a `|` or `>` value spans, as one run of text: the row
+ * shows either kind on its own line or two.
+ */
+function blockScalarText(lines: ReadonlyArray<string>): string {
+  const end = lines.findIndex(
+    (line) => line.trim().length > 0 && !/^\s/.test(line),
+  );
+  return (end === -1 ? lines : lines.slice(0, end))
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join(" ");
 }
 
 /** The bot a chat answers to: itself, its thread's bot, or its parent's. */
