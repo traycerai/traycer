@@ -204,8 +204,9 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import {
-  artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV12,
+  artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV14,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -1052,7 +1053,7 @@ function deliverArtifactDocWithCoverage(
   doc: Y.Doc,
   seedCoverage: ArtifactSeedCoverage,
 ): void {
-  const frame = artifactSubscribeServerFrameSchemaV13.parse({
+  const frame = artifactSubscribeServerFrameSchemaV14.parse({
     kind: "doc",
     hasBinaryPayload: true,
     authorityEpoch,
