@@ -252,6 +252,7 @@ function supportOtherHostLogsQueryOptions(args: {
   readonly computers: readonly ReportOtherComputer[];
   readonly owner: DraftOwner;
   readonly ownerUserId: string | null;
+  readonly discoveryConcluded: boolean;
 }) {
   const { support, binding, draftId, reportId, computers, owner, ownerUserId } =
     args;
@@ -280,6 +281,12 @@ function supportOtherHostLogsQueryOptions(args: {
       if (owner.userId() !== ownerUserId) {
         throw new Error("The signed-in person changed");
       }
+      // A freeze is kept for the life of the report, so reads cut short by
+      // the host runtime going away are not frozen as computers that did not
+      // answer: the read runs again on the runtime that replaces it.
+      if (getHostBindingSnapshot() !== binding) {
+        throw new Error("The host runtime restarted");
+      }
       const frozen = await support.freezeOtherHostLogs({
         draftId,
         reportId,
@@ -294,7 +301,14 @@ function supportOtherHostLogsQueryOptions(args: {
         lines: frozenLinesByHostId.get(computer.hostId) ?? null,
       }));
     },
-    enabled: support !== null && reportId !== null && computers.length > 0,
+    // Read only through a runtime that is up and has found its computers:
+    // one that is still starting can reach none of them.
+    enabled:
+      support !== null &&
+      reportId !== null &&
+      computers.length > 0 &&
+      binding !== null &&
+      args.discoveryConcluded,
     staleTime: Infinity,
     retry: false,
     refetchOnWindowFocus: false,
@@ -316,6 +330,12 @@ export interface SupportOtherHostLogs {
    * land later.
    */
   readonly frozen: boolean;
+  /**
+   * Whether the draft's owner is still the person signed in, read when
+   * called. A report is built some time after the render that enabled its
+   * button, and must not include the tails if the sign-in changed in between.
+   */
+  readonly ownerHeld: () => boolean;
   /**
    * True while a report set to include these tails is held: discovery of the
    * account's computers has not concluded, or a tail is still being read.
@@ -385,17 +405,23 @@ export function useSupportOtherHostLogs(args: {
       computers,
       owner,
       ownerUserId,
+      discoveryConcluded,
     }),
   );
   const hasRow = computers.length > 0;
-  const outstanding = hasRow ? query.isPending : roster.isPending;
+  // Listed computers are waited for even while the host runtime is away, as
+  // it is for a moment when it restarts; with none listed yet, only a runtime
+  // that is up can still list them.
+  const outstanding = hasRow
+    ? query.isPending || query.isFetching
+    : binding !== null && roster.isPending;
   return {
     query: hasRow ? query : null,
     frozen: hasRow && query.isSuccess,
+    ownerHeld: () => owner.userId() !== null,
     pending:
       args.included &&
       prepared !== undefined &&
-      binding !== null &&
       ownerUserId !== null &&
       !holdOver &&
       outstanding,
