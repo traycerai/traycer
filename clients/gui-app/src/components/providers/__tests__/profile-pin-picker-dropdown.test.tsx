@@ -394,7 +394,7 @@ describe("PickerProfileDropdown pin", () => {
     });
 
     const name = checkedName();
-    expect(name).toContain("Waiting for Traycer");
+    expect(name).toContain("Not ready yet");
     expect(name).not.toContain("Signed out");
   });
 
@@ -436,7 +436,7 @@ describe("PickerProfileDropdown pin", () => {
 
     expect(checkedName()).toContain("Signed out");
     expect(checkedName()).not.toContain("Needs a sign-in");
-    expect(checkedName()).not.toContain("Waiting for Traycer");
+    expect(checkedName()).not.toContain("Not ready yet");
   });
 
   it("a record that is the Terminal login is the null pin and names the computer", () => {

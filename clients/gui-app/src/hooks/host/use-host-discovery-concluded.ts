@@ -39,7 +39,19 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
  * the pairing a caller gating on both would need in order to wait forever.
  */
 export function useHostDiscoveryConcluded(): boolean {
-  return useDirectoryFlag(concludedOf);
+  const binding = useHostBinding();
+  return useDirectoryFlag(binding?.directory ?? null, concludedOf);
+}
+
+/**
+ * {@link useHostDiscoveryConcluded} for a caller that holds the directory
+ * itself because it renders above `HostRuntimeProvider`, where the binding's
+ * context is not in reach.
+ */
+export function useDirectoryDiscoveryConcluded(
+  directory: HostDirectoryService | null,
+): boolean {
+  return useDirectoryFlag(directory, concludedOf);
 }
 
 /**
@@ -49,7 +61,8 @@ export function useHostDiscoveryConcluded(): boolean {
  * for the same reason, and `false` before a binding exists.
  */
 export function useHostDiscoveryFailed(): boolean {
-  return useDirectoryFlag(failedOf);
+  const binding = useHostBinding();
+  return useDirectoryFlag(binding?.directory ?? null, failedOf);
 }
 
 function concludedOf(directory: HostDirectoryService): boolean {
@@ -61,10 +74,9 @@ function failedOf(directory: HostDirectoryService): boolean {
 }
 
 function useDirectoryFlag(
+  directory: HostDirectoryService | null,
   read: (directory: HostDirectoryService) => boolean,
 ): boolean {
-  const binding = useHostBinding();
-  const directory = binding?.directory ?? null;
   const subscribe = useCallback(
     (callback: () => void) => {
       if (directory === null) {

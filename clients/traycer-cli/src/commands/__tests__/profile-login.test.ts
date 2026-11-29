@@ -3501,7 +3501,7 @@ describe("profile login outcomes", () => {
         );
 
         expect(result.human).toBe(
-          "Waiting for Traycer. Your sign-in is complete.",
+          "Your sign-in is complete. The profile is not ready to use yet.",
         );
         expect(result.exitCode).toBe(0);
         expect(result.data).toEqual({
@@ -3674,7 +3674,9 @@ describe("profile login outcomes", () => {
       makeCtx(false, false),
     );
 
-    expect(result.human).toBe("Waiting for Traycer. Your sign-in is complete.");
+    expect(result.human).toBe(
+      "Your sign-in is complete. The profile is not ready to use yet.",
+    );
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
@@ -3776,7 +3778,9 @@ describe("profile login outcomes", () => {
       makeCtx(false, false),
     );
 
-    expect(result.human).toBe("Waiting for Traycer. Your sign-in is complete.");
+    expect(result.human).toBe(
+      "Your sign-in is complete. The profile is not ready to use yet.",
+    );
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
