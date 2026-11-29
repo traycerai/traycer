@@ -2335,11 +2335,16 @@ describe("a setup draft's own stage once its draft is gone", () => {
       );
     const failures = failuresSeen();
     // Taken as the release clears the stage, which it does before it starts
-    // the stop, so a read or wait the stop makes is counted after.
-    let atRelease: { reads: number; sleeps: number } | null = null;
+    // the stop, so a read, wait or stop the release makes is counted after.
+    let atRelease: { reads: number; sleeps: number; stops: number } | null =
+      null;
     const unsubscribe = useStagedSandboxStore.subscribe((state) => {
       if (atRelease !== null || state.bySurface[OWN_KEY] !== undefined) return;
-      atRelease = { reads: listed.mock.calls.length, sleeps: clock.sleeps };
+      atRelease = {
+        reads: listed.mock.calls.length,
+        sleeps: clock.sleeps,
+        stops: auth.verbs.length,
+      };
     });
     onTestFinished(unsubscribe);
 
@@ -2348,11 +2353,12 @@ describe("a setup draft's own stage once its draft is gone", () => {
 
     expect(failures).toEqual([{ kind: "timed-out", ownerLive: false }]);
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
-    // The release read no list and waited no interval, so nothing of it is
-    // left to send another.
+    // The stage was gone before the stop was sent, and the release read no
+    // list and waited no interval, so nothing of it is left to send another.
     expect(atRelease).toEqual({
       reads: listed.mock.calls.length,
       sleeps: clock.sleeps,
+      stops: 0,
     });
     // A refused stop still refreshes the lists.
     expect(refreshFleet).toHaveBeenCalledTimes(1);
