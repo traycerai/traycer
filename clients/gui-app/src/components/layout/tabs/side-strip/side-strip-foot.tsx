@@ -1,7 +1,6 @@
 import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { ChevronsUpDown, LogIn } from "lucide-react";
 import type { HostLeaseStatus } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { UserMenu, UserMenuAvatar } from "@/components/auth/user-menu";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
@@ -377,12 +376,13 @@ function useAccountHostReading(): {
   // `null` follows the effective host: the same machine `hostId` names, read
   // through the requester the selection layer pins for it.
   const messaging = useHostCrossHostMessaging(null);
-  // A door that refuses for good keeps a session redialing, so the lease can
-  // stay `connecting` under a cover that says the host cannot be used.
-  const door = useHostDoorState(hostId);
-  const refused = door !== null && doorStateRefusesForGood(door.kind);
+  // Nobody signed in keeps a session redialing, so the lease can stay
+  // `connecting` under a cover that says the host cannot be used.
+  const nobodySignedIn = useHostDoorState(hostId)?.kind === "nobody-signed-in";
   return {
-    health: refused ? "down" : hostHealthOf(lease?.status ?? null, messaging),
+    health: nobodySignedIn
+      ? "down"
+      : hostHealthOf(lease?.status ?? null, messaging),
     hostName: entry?.label ?? null,
   };
 }

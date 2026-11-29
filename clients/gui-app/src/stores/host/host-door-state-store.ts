@@ -1,8 +1,5 @@
 import { create } from "zustand";
-import {
-  doorStateRefusesForGood,
-  type HostDoorState,
-} from "@traycer-clients/shared/host-transport/host-door-state";
+import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface HostDoorStateStore {
@@ -69,10 +66,12 @@ export function hostDoorStateFor(hostId: string): HostDoorState | null {
   return useHostDoorStateStore.getState().byHost.get(hostId) ?? null;
 }
 
-/** `hostId` has a state whose cover offers no Retry: its door refuses this app for good. */
-export function hostDoorRefusesForGood(hostId: string): boolean {
-  const state = hostDoorStateFor(hostId);
-  return state !== null && doorStateRefusesForGood(state.kind);
+/**
+ * `hostId`'s door says nobody is signed in on it: the one state that refuses
+ * for good while its session keeps redialing.
+ */
+export function hostNobodySignedIn(hostId: string): boolean {
+  return hostDoorStateFor(hostId)?.kind === "nobody-signed-in";
 }
 
 export function useHostDoorState(hostId: string | null): HostDoorState | null {
