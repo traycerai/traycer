@@ -28,13 +28,7 @@ type MixFeedSignals = Pick<MixSignals, "blocking" | "failure" | "done">;
 
 type FeedRow = Pick<
   MergedNotificationRow,
-  | "source"
-  | "severity"
-  | "readAt"
-  | "botAnswer"
-  | "createdAt"
-  | "hostKind"
-  | "globalEntry"
+  "source" | "severity" | "readAt" | "botAnswer" | "createdAt"
 >;
 
 /**

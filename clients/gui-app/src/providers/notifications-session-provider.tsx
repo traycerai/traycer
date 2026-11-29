@@ -106,7 +106,7 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV29,
+  HostNotificationCloudEntryV28,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -495,7 +495,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV29;
+        readonly entry: HostNotificationCloudEntryV28;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,
@@ -566,30 +566,6 @@ function NotificationsSessionBody(
   useEffect(() => {
     markCloudEntityReadRef.current = mergedActions.markEntityAsRead;
   }, [mergedActions]);
-  const reconcileInvitationReadsRef = useRef(
-    mergedActions.reconcileInvitationReads,
-  );
-  useEffect(() => {
-    reconcileInvitationReadsRef.current =
-      mergedActions.reconcileInvitationReads;
-    reconcileInvitationReadsRef.current();
-  }, [mergedActions]);
-  // Either copy of an invitation changing can leave them disagreeing.
-  useEffect(() => {
-    const reconcile = (): void => reconcileInvitationReadsRef.current();
-    const stopRoom = useNotificationsStore.subscribe((state, previous) => {
-      if (state.entries !== previous.entries) reconcile();
-    });
-    const stopCloud = useCloudNotificationsStore.subscribe(
-      (state, previous) => {
-        if (state.rows !== previous.rows) reconcile();
-      },
-    );
-    return () => {
-      stopRoom();
-      stopCloud();
-    };
-  }, []);
   const markCloudEntityRead = useCallback(
     (scope: FocusedNotificationScope): void => {
       markCloudEntityReadRef.current(scope.originHostId, scope.entity);

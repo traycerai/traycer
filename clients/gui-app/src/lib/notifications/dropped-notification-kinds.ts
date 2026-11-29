@@ -2,9 +2,7 @@ import {
   isBotConversationAttention,
   isBotThreadVerdictNotification,
   type HostNotificationKind,
-  type HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
-import { notificationCountsTowardUnread } from "@/lib/notifications/notification-count-gate";
 
 /**
  * The read policy (a row no surface shows or counts) and the live-display
@@ -17,38 +15,14 @@ export {
   isAnnouncedHostNotification as isLiveAnnouncedNotification,
 } from "@traycer/protocol/host/notifications/contracts";
 
-interface FeedSummaryEntry {
+/** What a held row adds to a feed summary: the summaries' own predicates. */
+export function notificationSummaryContribution(entry: {
   readonly kind: HostNotificationKind;
-  readonly severity: HostNotificationSeverity;
+  readonly severity: string;
   readonly readAt: number | null;
   readonly payload: unknown;
-}
-
-interface SummaryContribution {
-  readonly unread: number;
-  readonly attention: number;
-}
-
-const NO_CONTRIBUTION: SummaryContribution = { unread: 0, attention: 0 };
-
-/**
- * What a held row adds to its feed's summary, as the host and the server count
- * it (common `summarizeVisible`): nothing for a kind the count gate leaves
- * out, else one unread, and one attention for what needs the person.
- */
-export function notificationSummaryContribution(
-  entry: FeedSummaryEntry,
-): SummaryContribution {
-  if (
-    entry.readAt !== null ||
-    !notificationCountsTowardUnread({
-      plane: "feed",
-      kind: entry.kind,
-      severity: entry.severity,
-    })
-  ) {
-    return NO_CONTRIBUTION;
-  }
+}): { readonly unread: number; readonly attention: number } {
+  if (entry.readAt !== null) return { unread: 0, attention: 0 };
   const attention =
     entry.severity === "needs_action" ||
     entry.severity === "failure" ||

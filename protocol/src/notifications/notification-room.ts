@@ -28,8 +28,6 @@ type NotificationRoomEventPayloadByKind = {
   [NOTIFICATION_EVENT_TYPES.INVITED]: {
     epicId: string;
     actorName: string;
-    /** Absent on an entry written before the server wrote it. */
-    invitationId?: string;
   };
   [NOTIFICATION_EVENT_TYPES.ROLE_CHANGED]: {
     epicId: string;
@@ -82,9 +80,6 @@ export function createNotificationRoomEntry(
         invited: {
           epicId: entry.event.epicId,
           actorName: entry.event.actorName,
-          ...(entry.event.invitationId === null
-            ? {}
-            : { invitationId: entry.event.invitationId }),
         },
       };
     case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
@@ -210,18 +205,12 @@ export function parseNotificationRoomEntry(
       if (typeof epicId !== "string" || typeof actorName !== "string") {
         return undefined;
       }
-      const invitationId = eventMap.get("invitationId");
 
       return {
         id,
         createdAt,
         readAt,
-        event: {
-          kind,
-          epicId,
-          actorName,
-          invitationId: typeof invitationId === "string" ? invitationId : null,
-        },
+        event: { kind, epicId, actorName },
       };
     }
     case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED: {

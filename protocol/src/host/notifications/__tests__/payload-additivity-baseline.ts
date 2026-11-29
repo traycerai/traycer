@@ -1172,15 +1172,4 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     ],
     discriminator: "scope",
   },
-  task_invited: {
-    type: "object",
-    properties: {
-      kind: { type: "string", const: "task_invited" },
-      taskId: { type: "string", minLength: 1 },
-      taskTitle: { type: "string", maxLength: 200 },
-      invitationId: { type: "string", minLength: 1 },
-      inviterName: { type: "string", minLength: 1, maxLength: 200 },
-    },
-    required: ["kind", "taskId", "taskTitle", "invitationId", "inviterName"],
-  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

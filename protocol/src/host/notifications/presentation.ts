@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV29,
+  type HostNotificationCloudEntryV28,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -38,7 +38,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV28,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -154,16 +154,6 @@ export function formatHostNotificationPresentation(
       return environmentNotificationPresentation(entry.kind, known);
     case "sandbox.notice":
       return sandboxNoticePresentation(known, Date.now());
-    case "task.invited":
-      return known?.kind === "task_invited"
-        ? {
-            title: "Invited to a task",
-            body: `${known.inviterName} invited you to ${known.taskTitle === "" ? "a task" : known.taskTitle}.`,
-          }
-        : {
-            title: "Invited to a task",
-            body: "You were given access to a task.",
-          };
     case "notification.hooks.removed":
       return {
         title: "Notification hooks removed",
@@ -731,7 +721,6 @@ export function hostOperationKnownCopy(
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
@@ -819,7 +808,6 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "interview":
     case "feedback_draft":
     case "workspace_operation_failed":
-    case "task_invited":
       return payload.taskTitle;
     case "worktree_deletion":
       return payload.taskTitle ?? null;
@@ -885,7 +873,6 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return null;
   }
@@ -925,7 +912,6 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return null;
   }
@@ -970,7 +956,6 @@ function knownStoppedReason(
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return null;
   }
@@ -1014,7 +999,6 @@ function knownProviderId(
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return null;
   }
@@ -1077,7 +1061,6 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return false;
   }
@@ -1123,7 +1106,6 @@ function knownAgentStoppedPending(
     case "secret_removed":
     case "sandbox_notice":
     case "readonly_access_retired":
-    case "task_invited":
     case "notification_hooks_removed":
       return "none";
   }

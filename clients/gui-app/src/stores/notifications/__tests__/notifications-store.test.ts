@@ -67,7 +67,6 @@ function invitedEntry(
       kind: NOTIFICATION_EVENT_TYPES.INVITED,
       epicId,
       actorName: "Alice",
-      invitationId: null,
     },
   };
 }

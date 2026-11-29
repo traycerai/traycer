@@ -19,7 +19,6 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { isUnreadGlobalAttention } from "@/lib/notifications/global-notification-severity";
-import { notificationCountsTowardUnread } from "@/lib/notifications/notification-count-gate";
 
 /** The surface `openNotificationsStream` needs from a stream client; the
  * only two members production and test doubles both provide. */
@@ -38,14 +37,12 @@ interface NotificationsState {
   readonly connectionStatus: StreamConnectionStatus;
   readonly entries: ReadonlyArray<NotificationEntry>;
   readonly entryIds: ReadonlyArray<string>;
-  /** Unread entries the count gate admits (`notificationCountsTowardUnread`). */
   readonly unreadCount: number;
-  /** Of those, the ones that count on the bell (`isUnreadGlobalAttention`). */
+  /** Unread entries that count on the bell (`isUnreadGlobalAttention`). */
   readonly attentionCount: number;
   readonly revision: number;
   markAsRead: (notificationId: string) => void;
   markAllAsRead: () => void;
-  clear: (notificationId: string) => void;
   clearAll: () => void;
   reset: () => void;
 }
@@ -108,14 +105,11 @@ function createNotificationsReplica(): NotificationsReplica {
     let attention = 0;
     for (let i = 0; i < arr.length; i++) {
       const parsed = parseNotificationRoomEntry(arr.get(i));
-      if (parsed === undefined) continue;
-      out.push(parsed);
-      if (
-        !notificationCountsTowardUnread({ plane: "room", event: parsed.event })
-      )
-        continue;
-      if (parsed.readAt === null) unread++;
-      if (isUnreadGlobalAttention(parsed)) attention++;
+      if (parsed !== undefined) {
+        out.push(parsed);
+        if (parsed.readAt === null) unread++;
+        if (isUnreadGlobalAttention(parsed)) attention++;
+      }
     }
     out.sort((a, b) => b.createdAt - a.createdAt);
     const entryIds = out.map((entry) => entry.id);
@@ -226,16 +220,6 @@ function createNotificationsStore(
             if (entry.get("readAt") === null) {
               entry.set("readAt", Date.now());
             }
-          }
-        }, LOCAL_ORIGIN);
-      },
-
-      clear: (notificationId) => {
-        const doc = replica.getDoc();
-        const arr = getNotificationsArray(doc);
-        doc.transact(() => {
-          for (let i = arr.length - 1; i >= 0; i--) {
-            if (arr.get(i).get("id") === notificationId) arr.delete(i, 1);
           }
         }, LOCAL_ORIGIN);
       },

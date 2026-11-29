@@ -337,7 +337,6 @@ const activationHookState = vi.hoisted<{
   navigate: NotificationNavigate | null;
 }>(() => ({ navigate: null }));
 const markAsReadMock = vi.hoisted(() => vi.fn<(feedId: string) => void>());
-const reconcileInvitationReadsMock = vi.hoisted(() => vi.fn<() => void>());
 const lastHostDisplay = vi.hoisted(() => ({
   originHostId: null as string | null,
   onToastClick: null as
@@ -368,7 +367,6 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     ...actual,
     useMergedNotificationsActions: () => ({
       markAsRead: markAsReadMock,
-      reconcileInvitationReads: reconcileInvitationReadsMock,
       markAllAsRead: vi.fn(),
       // Cloud view-consumption fan-out. These cases never reach it (jsdom
       // reports the document blurred, so the locally-read focus signal stays
@@ -704,7 +702,6 @@ function invitedEntry(id: string, epicId: string): NotificationEntry {
       kind: NOTIFICATION_EVENT_TYPES.INVITED,
       epicId,
       actorName: "Alice",
-      invitationId: null,
     },
   };
 }
@@ -1192,7 +1189,6 @@ describe("<NotificationsSessionProvider />", () => {
     mockAuth.onChange.mockClear();
     mockAuth.revalidateCurrentContext.mockClear();
     showNotificationMock.mockClear();
-    reconcileInvitationReadsMock.mockClear();
     mockAuth.onChange.mockImplementation(
       (_handler: (status: string) => void) => ({
         dispose: vi.fn(),
@@ -1224,36 +1220,6 @@ describe("<NotificationsSessionProvider />", () => {
     // `stageNotificationPartitionFloors()` from leaking a "host-a"/"host-b"
     // manifest into an unrelated test file.
     resetNegotiatedManifests();
-  });
-
-  it("reconciles invitation reads when the room entries or the cloud rows change", async () => {
-    const queryClient = new QueryClient();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <NotificationsSessionProvider>
-          <div />
-        </NotificationsSessionProvider>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => {
-      expect(reconcileInvitationReadsMock).toHaveBeenCalled();
-    });
-    reconcileInvitationReadsMock.mockClear();
-
-    act(() => {
-      appendEntry(invitedEntry("room-invite", "epic-1"));
-    });
-    expect(reconcileInvitationReadsMock).toHaveBeenCalledTimes(1);
-
-    reconcileInvitationReadsMock.mockClear();
-    act(() => {
-      useCloudNotificationsStore.getState().applySnapshot({
-        rows: [cloudRow("invite-1", 10)],
-        summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-        version: 1,
-      });
-    });
-    expect(reconcileInvitationReadsMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {
@@ -4452,7 +4418,6 @@ describe("<NotificationsSessionProvider />", () => {
         chatId: "chat-a",
       },
       hostKind: "agent.stopped" as const,
-      globalEntry: null,
       severity: "done" as const,
       resolvedAt: null,
       category: "task" as const,

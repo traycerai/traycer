@@ -12,11 +12,6 @@ export interface InvitedEvent {
   kind: typeof NOTIFICATION_EVENT_TYPES.INVITED;
   epicId: string;
   actorName: string;
-  /**
-   * The entry id of the matching `task.invited` row in the person's cloud
-   * feed; null on an entry written before the server wrote that row.
-   */
-  invitationId: string | null;
 }
 
 export interface RoleChangedEvent {

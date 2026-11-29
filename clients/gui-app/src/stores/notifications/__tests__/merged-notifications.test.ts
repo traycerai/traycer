@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV19,
+  HostNotificationsCloudFeedRowV18,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -61,7 +61,6 @@ function globalEntry(
       kind: NOTIFICATION_EVENT_TYPES.INVITED,
       epicId: "epic-1",
       actorName: "Alice",
-      invitationId: null,
     },
   };
 }
@@ -780,7 +779,7 @@ describe("merged notifications feed", () => {
     });
   });
 
-  it("projects a global invitation as collaboration and leaves it in recent", () => {
+  it("projects global category as collaboration, with an invitation as the one attention-grade event", () => {
     const invited = rowFromGlobalEntry(globalEntry("global", 10, null));
     expect(invited).toMatchObject({
       category: "collaboration",
@@ -788,7 +787,8 @@ describe("merged notifications feed", () => {
       severity: "needs_action",
     });
     expect(classifyNotificationLifecycle(invited)).toEqual({
-      section: "recent",
+      section: "attention",
+      tier: "invitation",
     });
 
     const commented = rowFromGlobalEntry({
@@ -969,7 +969,7 @@ describe("merged notifications feed", () => {
 
     function cloudRowOf(
       entry: HostNotificationFeedEntry,
-    ): HostNotificationsCloudFeedRowV19 {
+    ): HostNotificationsCloudFeedRowV18 {
       return {
         entryId: entry.id,
         originHostId: "host-a",

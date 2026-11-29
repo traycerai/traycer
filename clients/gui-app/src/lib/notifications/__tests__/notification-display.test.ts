@@ -8,7 +8,7 @@ import {
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  HostNotificationCloudEntryV29,
+  HostNotificationCloudEntryV28,
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -999,7 +999,7 @@ describe("host channel emission focus gate", () => {
         useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
       });
 
-      function botEntry(id: string): HostNotificationCloudEntryV29 {
+      function botEntry(id: string): HostNotificationCloudEntryV28 {
         return {
           id,
           updatedAt: 10,

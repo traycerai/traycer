@@ -38,7 +38,6 @@ const CATEGORY_BY_HOST_KIND: Readonly<
 > = {
   "team.role.changed": "collaboration",
   "access.readonly.retired": "collaboration",
-  "task.invited": "collaboration",
 };
 
 /**

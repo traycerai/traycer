@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  type NotificationEntry,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
   classifyNotificationLifecycle,
   compareAttentionOrder,
   type NotificationLifecycleInput,
@@ -15,23 +11,7 @@ function input(
 ): NotificationLifecycleInput {
   return {
     readAt: null,
-    hostKind: null,
-    globalEntry: null,
     ...overrides,
-  };
-}
-
-function invitedEntry(): NotificationEntry {
-  return {
-    id: "room-invite",
-    createdAt: 10,
-    readAt: null,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.INVITED,
-      epicId: "epic-1",
-      actorName: "Ada",
-      invitationId: "invite-1",
-    },
   };
 }
 
@@ -44,23 +24,15 @@ describe("classifyNotificationLifecycle", () => {
     ).toEqual({ section: "attention", tier: "blocking" });
   });
 
-  it("places an unread task invitation in recent, in either copy", () => {
+  it("places an unread global needs_action row in attention as an invitation, never blocking", () => {
     expect(
       classifyNotificationLifecycle(
-        input({
-          source: "global",
-          severity: "needs_action",
-          globalEntry: invitedEntry(),
-        }),
+        input({ source: "global", severity: "needs_action" }),
       ),
-    ).toEqual({ section: "recent" });
+    ).toEqual({ section: "attention", tier: "invitation" });
     expect(
       classifyNotificationLifecycle(
-        input({
-          source: "cloud",
-          severity: "needs_action",
-          hostKind: "task.invited",
-        }),
+        input({ source: "global", severity: "needs_action", readAt: 7 }),
       ),
     ).toEqual({ section: "recent" });
   });
@@ -160,8 +132,13 @@ describe("compareAttentionOrder", () => {
     );
   });
 
-  it("orders blocking, then failure, then answer, whatever the timestamps", () => {
+  it("orders blocking, then failure, then answer, then invitation, whatever the timestamps", () => {
     const rows = [
+      {
+        tier: "invitation" as const,
+        createdAt: 4_000,
+        feedId: "global:invite",
+      },
       { tier: "answer" as const, createdAt: 3_000, feedId: "host:answer" },
       { tier: "failure" as const, createdAt: 2_000, feedId: "host:failure" },
       { tier: "blocking" as const, createdAt: 1_000, feedId: "host:prompt" },
@@ -169,7 +146,7 @@ describe("compareAttentionOrder", () => {
 
     expect(
       rows.toSorted(compareAttentionOrder).map((row) => row.feedId),
-    ).toEqual(["host:prompt", "host:failure", "host:answer"]);
+    ).toEqual(["host:prompt", "host:failure", "host:answer", "global:invite"]);
   });
 
   it("orders newest createdAt first within the same tier", () => {

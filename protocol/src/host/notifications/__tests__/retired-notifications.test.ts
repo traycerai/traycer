@@ -3,9 +3,7 @@ import {
   RETIRED_HOST_NOTIFICATION_KINDS,
   RETIRED_HOST_OPERATIONS,
   SILENT_HOST_NOTIFICATION_KINDS,
-  UNCOUNTED_HOST_NOTIFICATION_KINDS,
   isAnnouncedHostNotification,
-  isCountedHostNotification,
   isRetiredHostNotification,
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -50,7 +48,6 @@ const RETIRED_OPERATIONS = [
 const SILENT_KINDS = [
   "team.role.changed",
   "access.readonly.retired",
-  "task.invited",
 ] as const satisfies readonly HostNotificationKind[];
 
 const AGENT_ROW = {
@@ -107,7 +104,7 @@ describe("isRetiredHostNotification", () => {
 });
 
 describe("isAnnouncedHostNotification", () => {
-  it("stays quiet for a silent kind, including a task invitation", () => {
+  it("stays quiet for a silent kind", () => {
     expect([...SILENT_HOST_NOTIFICATION_KINDS].sort()).toEqual(
       [...SILENT_KINDS].sort(),
     );
@@ -128,16 +125,5 @@ describe("isAnnouncedHostNotification", () => {
       isAnnouncedHostNotification(AGENT_ROW, "sandbox-resting:sbx-1:7d"),
     ).toBe(false);
     expect(isAnnouncedHostNotification(AGENT_ROW, null)).toBe(true);
-  });
-});
-
-describe("isCountedHostNotification", () => {
-  it("leaves a task invitation uncounted and counts every other kind", () => {
-    expect([...UNCOUNTED_HOST_NOTIFICATION_KINDS]).toEqual(["task.invited"]);
-    expect(isCountedHostNotification({ kind: "task.invited" })).toBe(false);
-    expect(isCountedHostNotification(AGENT_ROW)).toBe(true);
-    expect(isCountedHostNotification({ kind: "kind.not.on.the.wire" })).toBe(
-      true,
-    );
   });
 });
