@@ -306,13 +306,22 @@ class FakeMain implements DesktopPreferenceBridge {
    * Main's clear: every account key is retired, its file is gone, and the
    * renderer hears `cleared`. The answer was computed before this runs.
    */
-  clear(revision: number): void {
+  clearAll(revision: number): void {
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       this.retired.add(`${key}@*`);
     }
     this.records.clear();
     if (revision > this.revision) this.revision = revision;
     this.emit({ kind: "cleared", requestId: "reset", revision });
+  }
+
+  // The renderer never asks for a clear here; `clearAll` plays main's.
+  clear(request: {
+    readonly requestId: string;
+  }): Promise<{ readonly requestId: string; readonly revision: number }> {
+    return Promise.reject(
+      new Error(`this bridge serves no clear: ${request.requestId}`),
+    );
   }
 
   releaseOpen(): void {
@@ -2107,7 +2116,7 @@ describe("account preferences on the desktop", () => {
       .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
     expect(modelOf(session)).toBe("model-typed");
 
-    session.main.clear(CLEAR_REVISION);
+    session.main.clearAll(CLEAR_REVISION);
     expect(modelOf(session)).toBeNull();
     expectStoresInitial(session);
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);

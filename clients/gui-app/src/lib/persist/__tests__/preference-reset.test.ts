@@ -58,7 +58,10 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   constructor(private readonly opened: PreferenceSnapshot) {}
 
   open: DesktopPreferenceBridge["open"] = () => {
-    for (const change of this.duringOpen) this.emit(change);
+    this.opens += 1;
+    if (this.opens === 1) {
+      for (const change of this.duringOpen) this.emit(change);
+    }
     return Promise.resolve(this.opened);
   };
 
@@ -73,12 +76,18 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   removeItem: DesktopPreferenceBridge["removeItem"] = (request) => {
     this.removes.push(request.id.key);
     if (this.holdRemoves) return new Promise(() => undefined);
-    if (this.rejectRemoves) return Promise.reject(new Error("remove refused"));
-    return Promise.resolve({
+    if (this.rejectRemoves) {
+      const refused = Promise.reject(new Error("remove refused"));
+      this.lastRemoval = refused;
+      return refused;
+    }
+    const returned = Promise.resolve({
       requestId: request.requestId,
       record: { value: null, revision: this.opened.revision + 1 },
-      removeLocalStorage: true,
+      removeLocalStorage: true as const,
     });
+    this.lastRemoval = returned;
+    return returned;
   };
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) =>
@@ -99,6 +108,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
       requestId: request.requestId,
       record: { value: null, revision: this.opened.revision },
     });
+
+  clear: DesktopPreferenceBridge["clear"] = (request) =>
+    Promise.reject(
+      new Error(`this bridge serves no clear: ${request.requestId}`),
+    );
 
   setPins: DesktopPreferenceBridge["setPins"] = (request) =>
     Promise.resolve({
@@ -129,6 +143,10 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   emit(change: PreferenceChange): void {
     for (const listener of this.listeners) listener(change);
   }
+
+  /** Replays `duringOpen` on the first open only. */
+  opens = 0;
+  lastRemoval: Promise<unknown> | null = null;
 }
 
 async function openPreferences(bridge: ScriptedBridge): Promise<void> {
@@ -253,17 +271,18 @@ describe("preference reset", () => {
     expect(settings.useSettingsStore.getState().theme).toBe("light");
   });
 
-  it("accepts a retired change just before a clear while opening, and keeps local copies of keys this window serves from local storage", async () => {
+  it("accepts a retired change just before a clear while opening, and the clear removes local copies", async () => {
     const settingsCopy = JSON.stringify(envelope({ theme: "dark" }));
     const layoutCopy = JSON.stringify(envelope({ name: "layout-copy" }));
     window.localStorage.setItem(SETTINGS_KEY, settingsCopy);
     window.localStorage.setItem(LAYOUT_KEY, layoutCopy);
-    const bridge = new ScriptedBridge(
-      snapshotFor(
-        { [SETTINGS_KEY]: record(envelope({ theme: "dark" }), 4) },
-        4,
-      ),
-    );
+    const bridge = new ScriptedBridge({
+      requestId: "snapshot",
+      revision: 4,
+      records: { [SETTINGS_KEY]: record(envelope({ theme: "dark" }), 4) },
+      localStorageKeys: [LAYOUT_KEY],
+      retiredKeys: [],
+    });
     bridge.duringOpen = [
       { kind: "retired", keys: [SETTINGS_KEY, LAYOUT_KEY] },
       { kind: "cleared", requestId: "clear", revision: 5 },
@@ -272,8 +291,8 @@ describe("preference reset", () => {
     const settings = await import("@/stores/settings/settings-store");
     await untilHydrated(() => settings.useSettingsStore.persist.hasHydrated());
     expect(settings.useSettingsStore.getState().theme).toBe("system");
+    expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(window.localStorage.getItem(LAYOUT_KEY)).toBe(layoutCopy);
   });
 
   it("removes the local storage copy before a refused remove answer", async () => {
@@ -291,7 +310,12 @@ describe("preference reset", () => {
     storage.removeItem(LAYOUT_KEY);
     expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
     expect(bridge.removes).toEqual([LAYOUT_KEY]);
-    await Promise.resolve();
+    const removal = bridge.lastRemoval;
+    if (removal === null) throw new Error("the remove was not sent");
+    await removal.then(
+      () => undefined,
+      () => undefined,
+    );
     expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
   });
 });

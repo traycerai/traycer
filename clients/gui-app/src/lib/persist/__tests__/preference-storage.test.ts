@@ -41,11 +41,19 @@ function snapshotFor(
   records: Readonly<Record<string, PreferenceRecord>>,
   revision: number,
 ): PreferenceSnapshot {
+  return snapshotWithLocal(records, revision, []);
+}
+
+function snapshotWithLocal(
+  records: Readonly<Record<string, PreferenceRecord>>,
+  revision: number,
+  localStorageKeys: readonly string[],
+): PreferenceSnapshot {
   return {
     requestId: "snapshot",
     revision,
     records,
-    localStorageKeys: [],
+    localStorageKeys: [...localStorageKeys],
     retiredKeys: [],
   };
 }
@@ -101,11 +109,13 @@ class ScriptedBridge implements DesktopPreferenceBridge {
       value: null,
       revision: this.opened.revision + 1,
     };
-    return Promise.resolve({
+    const returned = Promise.resolve({
       requestId: request.requestId,
       record: answered,
-      removeLocalStorage: true,
+      removeLocalStorage: true as const,
     });
+    this.lastRemoval = returned;
+    return returned;
   };
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) => {
@@ -132,6 +142,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
       record: { value: null, revision: this.opened.revision },
     });
   };
+
+  clear: DesktopPreferenceBridge["clear"] = (request) =>
+    Promise.reject(
+      new Error(`this bridge serves no clear: ${request.requestId}`),
+    );
 
   setPins: DesktopPreferenceBridge["setPins"] = (request) =>
     Promise.resolve({
@@ -174,6 +189,8 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     // preferenceStorage settles on this promise, the one setItem returned.
     return result.then(() => undefined);
   }
+
+  lastRemoval: Promise<unknown> | null = null;
 }
 
 function parsed(raw: string | null): unknown {
@@ -311,7 +328,11 @@ describe("preference storage ordering", () => {
 
   it("drops retired local copies except keys this window still serves from local storage", async () => {
     const bridge = new ScriptedBridge(
-      snapshotFor({ [SETTINGS_KEY]: record(stateRecord("settings"), 5) }, 5),
+      snapshotWithLocal(
+        { [SETTINGS_KEY]: record(stateRecord("settings"), 5) },
+        5,
+        [LAYOUT_KEY],
+      ),
     );
     window.localStorage.setItem(
       SETTINGS_KEY,
@@ -323,6 +344,7 @@ describe("preference storage ordering", () => {
     );
     await openDesktopPreferences(bridge);
     bridge.emit({ kind: "retired", keys: [SETTINGS_KEY, LAYOUT_KEY] });
+    expect(preferenceStorage.servesFromLocalStorage(LAYOUT_KEY)).toBe(true);
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(parsed(window.localStorage.getItem(LAYOUT_KEY))).toEqual(
       stateRecord("keep"),
@@ -331,9 +353,14 @@ describe("preference storage ordering", () => {
 
   it("never sends a local-storage key's writes to the bridge", async () => {
     const bridge = new ScriptedBridge(
-      snapshotFor({ [SETTINGS_KEY]: record(stateRecord("settings"), 5) }, 5),
+      snapshotWithLocal(
+        { [SETTINGS_KEY]: record(stateRecord("settings"), 5) },
+        5,
+        [LAYOUT_KEY],
+      ),
     );
     await openDesktopPreferences(bridge);
+    expect(preferenceStorage.servesFromLocalStorage(LAYOUT_KEY)).toBe(true);
     const saved = await preferenceStorage.saveConfirmed(
       LAYOUT_KEY,
       JSON.stringify(stateRecord("saved")),
@@ -353,14 +380,13 @@ describe("preference storage ordering", () => {
       clearedAt: 10,
     });
     preferenceStorage.removeItem(LAYOUT_KEY);
-    // The bridge answer deletes the Local Storage copy.
-    await Promise.resolve();
     expect(saved).toBe(true);
     expect(bridge.setItems).toEqual([]);
     expect(bridge.saves).toEqual([]);
     expect(bridge.marks).toEqual([]);
     expect(bridge.clears).toEqual([]);
-    expect(bridge.removes).toEqual([LAYOUT_KEY]);
+    expect(bridge.removes).toEqual([]);
+    expect(preferenceStorage.servesFromLocalStorage(LAYOUT_KEY)).toBe(true);
     expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
   });
 
@@ -412,16 +438,57 @@ describe("preference storage ordering", () => {
     expect(hydrated.arrangement.sidebarSide).toBe("left");
     const writes = bridge.setItems.length;
     preferenceStorage.removeItem(LAYOUT_KEY);
+    const removal = bridge.lastRemoval;
+    if (removal === null) throw new Error("the remove was not sent");
+    await removal.then(() => undefined);
     const storage = layout.useLayoutStore.persist.getOptions().storage;
     if (storage === undefined) throw new Error("layout store has no storage");
-    const read: unknown = await Promise.resolve(storage.getItem(LAYOUT_KEY));
+    const read = storage.getItem(LAYOUT_KEY);
     expect(read).toBeNull();
     expect(recordVersion(read)).toBeNull();
-    await Promise.resolve();
-    const afterAnswer: unknown = await Promise.resolve(
-      storage.getItem(LAYOUT_KEY),
-    );
+    const afterAnswer = storage.getItem(LAYOUT_KEY);
     expect(afterAnswer).toBeNull();
     expect(bridge.setItems.length).toBe(writes);
+  });
+
+  it("serves a missing record from main when the snapshot did not leave it in local storage", async () => {
+    const bridge = new ScriptedBridge(snapshotFor({}, 1));
+    await openDesktopPreferences(bridge);
+    expect(preferenceStorage.servesFromLocalStorage(HISTORY_KEY)).toBe(false);
+    const saved = await preferenceStorage.saveConfirmed(
+      HISTORY_KEY,
+      JSON.stringify(stateRecord("sent")),
+    );
+    expect(saved).toBe(true);
+    expect(bridge.saves).toEqual([HISTORY_KEY]);
+    expect(preferenceStorage.getItem(HISTORY_KEY)).toContain("sent");
+  });
+
+  it("ignores a record for a key this window serves from local storage", async () => {
+    const local = JSON.stringify({ state: { theme: "dark" }, version: 1 });
+    window.localStorage.setItem(SETTINGS_KEY, local);
+    const bridge = new ScriptedBridge(snapshotWithLocal({}, 3, [SETTINGS_KEY]));
+    await openDesktopPreferences(bridge);
+    const settings = await import("@/stores/settings/settings-store");
+    await settings.useSettingsStore.persist.rehydrate();
+    expect(settings.useSettingsStore.getState().theme).toBe("dark");
+    // A null record resets only once a copy is already held, and getItem keeps
+    // reading Local Storage while the key is local. Both have to be ignored:
+    // applying them resets this window to the default.
+    bridge.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: SETTINGS_KEY, accountId: null },
+      record: record({ state: { theme: "light" }, version: 1 }, 6),
+    });
+    bridge.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: SETTINGS_KEY, accountId: null },
+      record: record(null, 7),
+    });
+    expect(settings.useSettingsStore.getState().theme).toBe("dark");
+    expect(preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(true);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(local);
   });
 });

@@ -1,5 +1,25 @@
+/// <reference types="node" />
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+  type DesktopStateClock,
+  type DesktopStateFs,
+  type DesktopStateLogger,
+} from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
+import type {
+  DesktopStateChange,
+  DesktopStateRecord,
+  DesktopStateRecordValue,
+  DesktopStateSnapshot,
+  JsonValue,
+} from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 
 // Mock the projection-debounce module so `flushActiveDesktopPerWindowProjection`
 // is observable; the real implementation would no-op without an active bridge,
@@ -58,6 +78,16 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { persistKey } from "@/lib/persist/keys";
+import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
+import type {
+  DesktopPreferenceBridge,
+  PreferenceChange,
+  PreferenceJson,
+  PreferenceRecord,
+  PreferenceSnapshot,
+  PreferenceStorage,
+} from "@/lib/persist/preference-storage";
+import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
@@ -140,6 +170,30 @@ function fakeDeleteRequest(): {
     error: null as DOMException | null,
   };
   return { request, fire: () => request.onsuccess?.() };
+}
+
+// Install an `indexedDB` whose `deleteDatabase` records the name and returns a
+// request that auto-fires `onsuccess` on the next microtask (after the caller
+// has assigned its handlers), so the awaited deletion resolves.
+function installIndexedDB(args: {
+  databases: () => Promise<{ name: string | undefined }[]>;
+}): { deleted: string[] } {
+  const deleted: string[] = [];
+  const value = {
+    databases: vi.fn(args.databases),
+    deleteDatabase: vi.fn((name: string) => {
+      deleted.push(name);
+      const { request, fire } = fakeDeleteRequest();
+      queueMicrotask(fire);
+      return request;
+    }),
+  };
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    writable: true,
+    value,
+  });
+  return { deleted };
 }
 
 let localStorageMock: Storage;
@@ -348,30 +402,6 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
     "traycer-gui-app:some-other-store",
     "unrelated-app-db",
   ];
-
-  // Install an `indexedDB` whose `deleteDatabase` records the name and returns a
-  // request that auto-fires `onsuccess` on the next microtask (after the caller
-  // has assigned its handlers), so the awaited deletion resolves.
-  function installIndexedDB(args: {
-    databases: () => Promise<{ name: string | undefined }[]>;
-  }): { deleted: string[] } {
-    const deleted: string[] = [];
-    const value = {
-      databases: vi.fn(args.databases),
-      deleteDatabase: vi.fn((name: string) => {
-        deleted.push(name);
-        const { request, fire } = fakeDeleteRequest();
-        queueMicrotask(fire);
-        return request;
-      }),
-    };
-    Object.defineProperty(globalThis, "indexedDB", {
-      configurable: true,
-      writable: true,
-      value,
-    });
-    return { deleted };
-  }
 
   it("deletes known renderer dbs (including skeleton resume); same-prefix + unrelated dbs survive", async () => {
     const { deleted } = installIndexedDB({
@@ -771,5 +801,1122 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
       "blocked",
     );
     expect(reloadSpy).not.toHaveBeenCalled();
+  });
+});
+
+const SETTINGS_KEY = "traycer-gui-app:settings";
+/** A routed key no store in this file writes, so a clear is what first retires it. */
+const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
+/**
+ * Shares the ledger prefix up to its trailing dot. Losing that dot sweeps it.
+ */
+const RATE_LIMIT_NEIGHBOUR = "traycer.rateLimits.manualReadBackup.x";
+
+const ROUTE_STEMS: ReadonlySet<string> = new Set(
+  DESKTOP_STATE_ROUTES.map((route) => route.file),
+);
+
+interface RoutedWindow {
+  readonly preferenceStorage: PreferenceStorage;
+  readonly openDesktopPreferences: (
+    bridge: DesktopPreferenceBridge,
+  ) => Promise<void>;
+  readonly clearAllPersistedStores: (args: {
+    hostClear: (() => Promise<void>) | null;
+  }) => Promise<void>;
+}
+
+interface PreferenceWindow {
+  readonly preferenceStorage: PreferenceStorage;
+  readonly openDesktopPreferences: (
+    bridge: DesktopPreferenceBridge,
+  ) => Promise<void>;
+}
+
+const quietLogger: DesktopStateLogger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
+
+/** The service's answer to one confirmed save, delivered onward unchanged. */
+interface ConfirmedSaveAnswer {
+  readonly requestId: string;
+  readonly saved: boolean;
+  readonly record: PreferenceRecord;
+}
+
+interface ScheduledTimer {
+  readonly id: number;
+  readonly at: number;
+  cancelled: boolean;
+  readonly callback: () => void;
+}
+
+/**
+ * One window's view of the shared service. A reply or a cleared broadcast
+ * can wait in transit; what arrives is the service's own result.
+ */
+class WindowPreferenceBridge implements DesktopPreferenceBridge {
+  holdReplies = false;
+  holdCleared = false;
+  /**
+   * Answers already produced by the service, in call order. Delivery to the
+   * window may wait; the entry is the service's result, not a stand-in.
+   */
+  readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
+  /** Newest cleared revision the service broadcast, or 0 before the first. */
+  clearRevision = 0;
+
+  private readonly listeners = new Set<(change: PreferenceChange) => void>();
+  private readonly parked: Array<() => void> = [];
+  private readonly parkedWaiters: Array<() => void> = [];
+  private readonly heldCleared: PreferenceChange[] = [];
+  private readonly service: DesktopStateService;
+  private readonly stop: () => void;
+
+  constructor(service: DesktopStateService) {
+    this.service = service;
+    this.stop = service.onChange((change) => {
+      const preferenceChange = toPreferenceChange(change);
+      if (preferenceChange.kind === "cleared") {
+        this.clearRevision = preferenceChange.revision;
+        if (this.holdCleared) {
+          this.heldCleared.push(preferenceChange);
+          return;
+        }
+      }
+      this.emit(preferenceChange);
+    });
+  }
+
+  close(): void {
+    this.stop();
+  }
+
+  /**
+   * Resolves once a reply is parked. A confirmed save parks only after the
+   * service has answered, so the parked value is that answer.
+   */
+  replyParked(): Promise<void> {
+    return new Promise((resolve) => {
+      this.parkedWaiters.push(resolve);
+    });
+  }
+
+  releaseReplies(): void {
+    const parked = this.parked.splice(0);
+    for (const deliver of parked) deliver();
+  }
+
+  releaseCleared(): void {
+    const held = this.heldCleared.splice(0);
+    for (const change of held) this.emit(change);
+  }
+
+  open(request: {
+    readonly requestId: string;
+    readonly importReport:
+      | {
+          readonly kind: "complete";
+          readonly values: Readonly<Record<string, string>>;
+        }
+      | { readonly kind: "failed" };
+  }): Promise<PreferenceSnapshot> {
+    return this.deliver(
+      this.service
+        .open(request)
+        .then((snapshot) => toPreferenceSnapshot(snapshot)),
+    );
+  }
+
+  setItem(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly value: PreferenceJson;
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    return this.answered(
+      this.service.setItem({
+        requestId: request.requestId,
+        id: request.id,
+        value: preferenceToRecord(request.value),
+      }),
+    );
+  }
+
+  removeItem(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+    readonly removeLocalStorage: true;
+  }> {
+    return this.deliver(
+      this.service.removeItem(request).then((result) => ({
+        requestId: result.requestId,
+        record: toPreferenceRecord(result.record),
+        removeLocalStorage: result.removeLocalStorage,
+      })),
+    );
+  }
+
+  async saveConfirmed(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly value: PreferenceJson;
+    readonly baseRevision: number;
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+    readonly saved: boolean;
+  }> {
+    const result = await this.service.saveConfirmed({
+      requestId: request.requestId,
+      id: request.id,
+      value: preferenceToRecord(request.value),
+      baseRevision: request.baseRevision,
+    });
+    const answer: ConfirmedSaveAnswer = {
+      requestId: result.requestId,
+      saved: result.saved,
+      record: toPreferenceRecord(result.record),
+    };
+    this.confirmedSaves.push(answer);
+    return this.deliver(Promise.resolve(answer));
+  }
+
+  setClearTime(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly version: number;
+    readonly scopeKey: string;
+    readonly clearedAt: number;
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    return this.answered(this.service.setClearTime(request));
+  }
+
+  markSeen(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly version: number;
+    readonly markKey: string;
+    readonly seenAt: number;
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    return this.answered(this.service.markSeen(request));
+  }
+
+  clear(request: {
+    readonly requestId: string;
+  }): Promise<{ readonly requestId: string; readonly revision: number }> {
+    return this.deliver(this.service.clear(request));
+  }
+
+  setPins(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly version: number;
+    readonly changes: ReadonlyArray<{
+      readonly surfaceKey: string;
+      readonly hostId: string | null;
+    }>;
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    return this.answered(this.service.setPins(request));
+  }
+
+  // These windows stay signed out: no account is ever admitted.
+  admission(): Promise<{
+    readonly admissionId: number;
+    readonly accountId: null;
+  }> {
+    return Promise.resolve({ admissionId: 1, accountId: null });
+  }
+
+  loadAccount(): Promise<never> {
+    return Promise.reject(new Error("no account is admitted in this test"));
+  }
+
+  onAdmission(): { dispose(): void } {
+    return { dispose: () => undefined };
+  }
+
+  onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {
+    this.listeners.add(handler);
+    return {
+      dispose: () => {
+        this.listeners.delete(handler);
+      },
+    };
+  }
+
+  private answered(
+    pending: Promise<{
+      readonly requestId: string;
+      readonly record: DesktopStateRecord;
+    }>,
+  ): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    return this.deliver(
+      pending.then((result) => ({
+        requestId: result.requestId,
+        record: toPreferenceRecord(result.record),
+      })),
+    );
+  }
+
+  private deliver<T>(pending: Promise<T>): Promise<T> {
+    if (!this.holdReplies) return pending;
+    return new Promise((resolve, reject) => {
+      this.parked.push(() => {
+        pending.then(resolve, reject);
+      });
+      const waiters = this.parkedWaiters.splice(0);
+      for (const waiter of waiters) waiter();
+    });
+  }
+
+  private emit(change: PreferenceChange): void {
+    for (const listener of this.listeners) listener(change);
+  }
+}
+
+const openBridges: WindowPreferenceBridge[] = [];
+
+function connect(service: DesktopStateService): WindowPreferenceBridge {
+  const bridge = new WindowPreferenceBridge(service);
+  openBridges.push(bridge);
+  return bridge;
+}
+
+function closeBridges(): void {
+  for (const bridge of openBridges) bridge.close();
+  openBridges.length = 0;
+}
+
+function freshPreferenceDirectory(): Promise<string> {
+  return mkdtemp(join(tmpdir(), "traycer-wipe-preferences-"));
+}
+
+async function loadedService(
+  directory: string,
+  fs: DesktopStateFs,
+  clock: DesktopStateClock,
+): Promise<DesktopStateService> {
+  const service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs,
+    clock,
+    logger: quietLogger,
+  });
+  await service.load();
+  return service;
+}
+
+/**
+ * Fires timers only when `advance` says so, in due order. A retry the service
+ * armed can be driven to its callback without waiting out the delay.
+ */
+class FakeClock implements DesktopStateClock {
+  private timeMs: number;
+  private nextId = 1;
+  private readonly timers: ScheduledTimer[] = [];
+
+  constructor(startMs: number) {
+    this.timeMs = startMs;
+  }
+
+  now(): number {
+    return this.timeMs;
+  }
+
+  schedule(delayMs: number, callback: () => void): { cancel(): void } {
+    const id = this.nextId;
+    this.nextId += 1;
+    const timer: ScheduledTimer = {
+      id,
+      at: this.timeMs + delayMs,
+      cancelled: false,
+      callback,
+    };
+    this.timers.push(timer);
+    return {
+      cancel: () => {
+        timer.cancelled = true;
+      },
+    };
+  }
+
+  /** Whether a timer is armed to fire `delayMs` from now. */
+  hasTimerIn(delayMs: number): boolean {
+    const at = this.timeMs + delayMs;
+    return this.timers.some((timer) => !timer.cancelled && timer.at === at);
+  }
+
+  advance(ms: number): void {
+    const target = this.timeMs + ms;
+    for (;;) {
+      const next = this.nextDue(target);
+      if (next === null) break;
+      this.timeMs = next.at;
+      next.cancelled = true;
+      next.callback();
+    }
+    this.timeMs = target;
+  }
+
+  private nextDue(target: number): ScheduledTimer | null {
+    let next: ScheduledTimer | null = null;
+    for (const timer of this.timers) {
+      if (!isDueBefore(timer, target, next)) continue;
+      next = timer;
+    }
+    return next;
+  }
+}
+
+function isDueBefore(
+  timer: ScheduledTimer,
+  target: number,
+  next: ScheduledTimer | null,
+): boolean {
+  if (timer.cancelled || timer.at > target) return false;
+  if (next === null || timer.at < next.at) return true;
+  return timer.at === next.at && timer.id < next.id;
+}
+
+/**
+ * Real filesystem, except `settings.json` unlink fails until `recover`.
+ * `deletedAfterRecovery` settles once that file's unlink succeeds, which only
+ * a retry the service runs on its own can do.
+ */
+class SettingsUnlinkFs implements DesktopStateFs {
+  readonly deletedAfterRecovery: Promise<void>;
+  private failSettingsUnlink = true;
+  private markDeleted: () => void = () => undefined;
+  private readonly settingsSuffix = `${sep}settings.json`;
+
+  constructor() {
+    this.deletedAfterRecovery = new Promise((resolve) => {
+      this.markDeleted = resolve;
+    });
+  }
+
+  recover(): void {
+    this.failSettingsUnlink = false;
+  }
+
+  mkdir(path: string): Promise<void> {
+    return nodeDesktopStateFs.mkdir(path);
+  }
+
+  readdir(path: string): Promise<readonly string[]> {
+    return nodeDesktopStateFs.readdir(path);
+  }
+
+  readFile(path: string): Promise<string> {
+    return nodeDesktopStateFs.readFile(path);
+  }
+
+  writeFile(path: string, data: string): Promise<void> {
+    return nodeDesktopStateFs.writeFile(path, data);
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return nodeDesktopStateFs.rename(from, to);
+  }
+
+  syncDirectory(path: string): Promise<void> {
+    return nodeDesktopStateFs.syncDirectory(path);
+  }
+
+  async unlink(path: string): Promise<void> {
+    if (!path.endsWith(this.settingsSuffix)) {
+      return nodeDesktopStateFs.unlink(path);
+    }
+    if (this.failSettingsUnlink) {
+      throw new Error(`unlink failed: ${path}`);
+    }
+    await nodeDesktopStateFs.unlink(path);
+    this.markDeleted();
+  }
+}
+
+/**
+ * Real filesystem, except one operation `clear` must refuse on.
+ * `ledger` fails `import.json` reads with EIO, so the ledger stays blocked.
+ * `folder` fails every listing with EIO, so account files stay undiscovered.
+ * `after-load` lists for real until `refuseListings`, then fails listings
+ * with EIO: load has seen the folder, and the failed listing is `clear`'s.
+ */
+class RefusingFs implements DesktopStateFs {
+  private readonly ledgerSuffix = `${sep}import.json`;
+  private readonly failure: "ledger" | "folder" | "after-load";
+  private listingsRefused: boolean;
+
+  constructor(failure: "ledger" | "folder" | "after-load") {
+    this.failure = failure;
+    // `folder` refuses load's listing too. `after-load` stays listable until
+    // `refuseListings`, so load sees the folder.
+    this.listingsRefused = failure === "folder";
+  }
+
+  /** Fail later listings with EIO. Load's listing already returned. */
+  refuseListings(): void {
+    this.listingsRefused = true;
+  }
+
+  mkdir(path: string): Promise<void> {
+    return nodeDesktopStateFs.mkdir(path);
+  }
+
+  readdir(path: string): Promise<readonly string[]> {
+    if (this.listingsRefused) return Promise.reject(ioError("EIO"));
+    return nodeDesktopStateFs.readdir(path);
+  }
+
+  readFile(path: string): Promise<string> {
+    if (this.failure === "ledger" && path.endsWith(this.ledgerSuffix)) {
+      return Promise.reject(ioError("EIO"));
+    }
+    return nodeDesktopStateFs.readFile(path);
+  }
+
+  writeFile(path: string, data: string): Promise<void> {
+    return nodeDesktopStateFs.writeFile(path, data);
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return nodeDesktopStateFs.rename(from, to);
+  }
+
+  syncDirectory(path: string): Promise<void> {
+    return nodeDesktopStateFs.syncDirectory(path);
+  }
+
+  unlink(path: string): Promise<void> {
+    return nodeDesktopStateFs.unlink(path);
+  }
+}
+
+/** A non-ENOENT I/O error. `readEnvelope` treats that as a blocked ledger. */
+function ioError(code: string): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(code);
+  error.code = code;
+  return error;
+}
+
+function toPreferenceChange(change: DesktopStateChange): PreferenceChange {
+  if (change.kind === "retired") {
+    return { kind: "retired", keys: change.keys };
+  }
+  if (change.kind === "cleared") {
+    return {
+      kind: "cleared",
+      requestId: change.requestId,
+      revision: change.revision,
+    };
+  }
+  return {
+    kind: "record",
+    requestId: change.requestId,
+    id: { key: change.id.key, accountId: change.id.accountId },
+    record: toPreferenceRecord(change.record),
+  };
+}
+
+function toPreferenceSnapshot(
+  snapshot: DesktopStateSnapshot,
+): PreferenceSnapshot {
+  const records: { [key: string]: PreferenceRecord } = {};
+  for (const [key, record] of Object.entries(snapshot.records)) {
+    records[key] = toPreferenceRecord(record);
+  }
+  return {
+    requestId: snapshot.requestId,
+    revision: snapshot.revision,
+    records,
+    localStorageKeys: snapshot.localStorageKeys,
+    retiredKeys: snapshot.retiredKeys,
+  };
+}
+
+function toPreferenceRecord(record: DesktopStateRecord): PreferenceRecord {
+  return {
+    value: record.value === null ? null : jsonToPreference(record.value),
+    revision: record.revision,
+  };
+}
+
+function isJsonList(value: JsonValue): value is readonly JsonValue[] {
+  return Array.isArray(value);
+}
+
+function isPreferenceList(
+  value: PreferenceJson,
+): value is readonly PreferenceJson[] {
+  return Array.isArray(value);
+}
+
+function jsonToPreference(value: JsonValue): PreferenceJson {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    typeof value === "number"
+  ) {
+    return value;
+  }
+  if (isJsonList(value)) {
+    return value.map((item) => jsonToPreference(item));
+  }
+  const record: { [key: string]: PreferenceJson } = {};
+  for (const [key, item] of Object.entries(value)) {
+    record[key] = jsonToPreference(item);
+  }
+  return record;
+}
+
+function preferenceToRecord(value: PreferenceJson): DesktopStateRecordValue {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("preference value is not a record");
+  }
+  const record: { [key: string]: JsonValue } = {};
+  for (const [key, item] of Object.entries(value)) {
+    record[key] = preferenceToJson(item);
+  }
+  return record;
+}
+
+function preferenceToJson(value: PreferenceJson): JsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    typeof value === "number"
+  ) {
+    return value;
+  }
+  if (isPreferenceList(value)) {
+    return value.map((item) => preferenceToJson(item));
+  }
+  const record: { [key: string]: JsonValue } = {};
+  for (const [key, item] of Object.entries(value)) {
+    record[key] = preferenceToJson(item);
+  }
+  return record;
+}
+
+function routedChoice(key: string): string {
+  return JSON.stringify({ state: { key }, version: 0 });
+}
+
+function writeEveryRoutedChoice(
+  storage: PreferenceStorage,
+): Map<string, string> {
+  const written = new Map<string, string>();
+  for (const key of DEVICE_PREFERENCE_KEYS) {
+    const stored = routedChoice(key);
+    storage.setItem(key, stored);
+    written.set(key, stored);
+  }
+  return written;
+}
+
+function expectChoiceReads(
+  storage: PreferenceStorage,
+  written: ReadonlyMap<string, string>,
+): void {
+  for (const [key, stored] of written) {
+    expect(storage.getItem(key)).toBe(stored);
+  }
+}
+
+function expectDefaultReads(storage: PreferenceStorage): void {
+  for (const key of DEVICE_PREFERENCE_KEYS) {
+    expect(storage.getItem(key)).toBeNull();
+  }
+}
+
+/** A store file's stem, for `settings.json` and `settings.unreadable-<time>.json`. */
+function routedStem(name: string): string | null {
+  const dot = name.indexOf(".");
+  if (dot <= 0) return null;
+  const stem = name.slice(0, dot);
+  return ROUTE_STEMS.has(stem) ? stem : null;
+}
+
+/** Routed stems only. `import.json` is the retirement ledger, not a store file. */
+async function routedFileNames(directory: string): Promise<string[]> {
+  const names = await readdir(directory);
+  return names.filter((name) => routedStem(name) !== null).sort();
+}
+
+/**
+ * A store file, so the window serves `key` from its record. A blocked ledger
+ * never scans, and a missing file would stay on Local Storage instead.
+ */
+async function writeChoiceFile(directory: string, key: string): Promise<void> {
+  const text = `${JSON.stringify(
+    {
+      formatVersion: 1,
+      body: { version: 0, state: { key } },
+    },
+    null,
+    2,
+  )}\n`;
+  await writeFile(join(directory, fileNameForKey(key)), text);
+}
+
+function fileNameForKey(key: string): string {
+  const route = DESKTOP_STATE_ROUTES.find((item) => item.key === key);
+  if (route === undefined) {
+    throw new Error(`not a desktop state route: ${key}`);
+  }
+  return `${route.file}.json`;
+}
+
+async function expectChoiceFiles(
+  directory: string,
+  written: ReadonlyMap<string, string>,
+): Promise<void> {
+  const names = new Set(await routedFileNames(directory));
+  for (const key of written.keys()) {
+    expect(names.has(fileNameForKey(key))).toBe(true);
+  }
+}
+
+/** A fresh module pair, so this window's storage is the one its wipe clears. */
+async function loadWipeWindow(): Promise<RoutedWindow> {
+  vi.resetModules();
+  const preferences = await import("@/lib/persist/preference-storage");
+  const wipe = await import("@/lib/persist/wipe");
+  return {
+    preferenceStorage: preferences.preferenceStorage,
+    openDesktopPreferences: preferences.openDesktopPreferences,
+    clearAllPersistedStores: wipe.clearAllPersistedStores,
+  };
+}
+
+/** The next launch: a new storage module. The caller opens a new service. */
+async function loadPreferenceWindow(): Promise<PreferenceWindow> {
+  vi.resetModules();
+  const preferences = await import("@/lib/persist/preference-storage");
+  return {
+    preferenceStorage: preferences.preferenceStorage,
+    openDesktopPreferences: preferences.openDesktopPreferences,
+  };
+}
+
+async function launchNext(directory: string): Promise<PreferenceWindow> {
+  const service = await loadedService(
+    directory,
+    nodeDesktopStateFs,
+    systemDesktopStateClock,
+  );
+  const window = await loadPreferenceWindow();
+  await window.openDesktopPreferences(connect(service));
+  return window;
+}
+
+async function openWindow(
+  directory: string,
+  fs: DesktopStateFs,
+  clock: DesktopStateClock,
+): Promise<{
+  service: DesktopStateService;
+  gui: RoutedWindow;
+  bridge: WindowPreferenceBridge;
+}> {
+  const service = await loadedService(directory, fs, clock);
+  const gui = await loadWipeWindow();
+  const bridge = connect(service);
+  await gui.openDesktopPreferences(bridge);
+  return { service, gui, bridge };
+}
+
+describe("clearAllPersistedStores — preference files", () => {
+  let directory = "";
+
+  beforeEach(async () => {
+    // The IndexedDB cases above leave their own factory installed. A wipe that
+    // reaches the renderer-database step needs one whose deletes succeed.
+    installIndexedDB({ databases: () => Promise.resolve([]) });
+    directory = await freshPreferenceDirectory();
+  });
+
+  afterEach(async () => {
+    closeBridges();
+    if (directory !== "") {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("drops every routed file and the next launch reads defaults", async () => {
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    writeEveryRoutedChoice(gui.preferenceStorage);
+    await service.flush();
+    bridge.holdCleared = true;
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+
+    expectDefaultReads(gui.preferenceStorage);
+    expect(await routedFileNames(directory)).toEqual([]);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    bridge.releaseCleared();
+    expectDefaultReads(gui.preferenceStorage);
+
+    const next = await launchNext(directory);
+    expectDefaultReads(next.preferenceStorage);
+    expect(await routedFileNames(directory)).toEqual([]);
+  });
+
+  it("never imports a Local Storage value an interrupted sweep left behind", async () => {
+    const gui = await loadWipeWindow();
+    const service = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    const leftover = JSON.stringify({
+      state: { theme: "leftover" },
+      version: 2,
+    });
+    localStorageMock.setItem(SETTINGS_KEY, leftover);
+    const getItem = vi
+      .spyOn(localStorageMock, "getItem")
+      .mockImplementation(() => {
+        throw new Error("preference scan failed");
+      });
+    try {
+      await gui.openDesktopPreferences(connect(service));
+    } finally {
+      getItem.mockRestore();
+    }
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(leftover);
+    expect(await routedFileNames(directory)).toEqual([]);
+    // A failed scan serves this key from Local Storage, so `retired` keeps
+    // the copy. The sweep is what reaches it, and the sweep stops here.
+    const removeItem = localStorageMock.removeItem.bind(localStorageMock);
+    vi.spyOn(localStorageMock, "removeItem").mockImplementation(
+      (key: string) => {
+        if (key === SETTINGS_KEY) throw new Error("sweep interrupted");
+        removeItem(key);
+      },
+    );
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("sweep interrupted");
+
+    expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(leftover);
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    const next = await launchNext(directory);
+    expect(next.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(await routedFileNames(directory)).toEqual([]);
+  });
+
+  it("removes a copy-served key from Local Storage on retired, before the sweep", async () => {
+    const { gui } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    // Appended after the seed, so the sweep would reach it after `open-epic`.
+    // The window serves the key from its copy, and `retired` removes this
+    // Local Storage value first.
+    const stale = routedChoice(NUDGE_KEY);
+    localStorageMock.setItem(NUDGE_KEY, stale);
+    const removed: string[] = [];
+    const removeItem = localStorageMock.removeItem.bind(localStorageMock);
+    vi.spyOn(localStorageMock, "removeItem").mockImplementation(
+      (key: string) => {
+        removed.push(key);
+        removeItem(key);
+      },
+    );
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+
+    const nudgeIndex = removed.indexOf(NUDGE_KEY);
+    const sweepIndex = removed.indexOf("traycer-gui-app:open-epic:u1:e1");
+    expect(nudgeIndex).toBeGreaterThanOrEqual(0);
+    expect(nudgeIndex).toBeLessThan(sweepIndex);
+    expect(localStorageMock.getItem(NUDGE_KEY)).toBeNull();
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      null,
+    );
+  });
+
+  it("leaves every routed choice in place when tab-recovery reset fails", async () => {
+    const { service, gui } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    const written = writeEveryRoutedChoice(gui.preferenceStorage);
+    await service.flush();
+    const clear = vi.spyOn(service, "clear");
+    resetTabRecoveryHistory.mockRejectedValueOnce(
+      new Error("tab recovery reset failed"),
+    );
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("tab recovery reset failed");
+
+    expect(clear).not.toHaveBeenCalled();
+    expectChoiceReads(gui.preferenceStorage, written);
+    await expectChoiceFiles(directory, written);
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("leaves the other window on defaults when its confirmed save arrives after the clear", async () => {
+    const service = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    const windowA = await loadWipeWindow();
+    await windowA.openDesktopPreferences(connect(service));
+    const windowB = await loadPreferenceWindow();
+    const bridgeB = connect(service);
+    await windowB.openDesktopPreferences(bridgeB);
+    // Open has to finish on the real reply. Only the confirmed save waits.
+    bridgeB.holdReplies = true;
+    expect(windowA.preferenceStorage).not.toBe(windowB.preferenceStorage);
+    const stored = routedChoice(SETTINGS_KEY);
+    const parked = bridgeB.replyParked();
+    const pending = windowB.preferenceStorage.saveConfirmed(
+      SETTINGS_KEY,
+      stored,
+    );
+    await parked;
+
+    await windowA.clearAllPersistedStores({ hostClear: null });
+
+    bridgeB.releaseReplies();
+    // Main saved the bytes. The window answers false: the clear is newer,
+    // so those bytes are not the record it holds.
+    expect(await pending).toBe(false);
+    expect(bridgeB.confirmedSaves).toHaveLength(1);
+    const answer = bridgeB.confirmedSaves[0];
+    // The service committed B's record before the clear. The window still
+    // shows defaults because that revision is older than the clear.
+    expect(answer.saved).toBe(true);
+    expect(answer.record.value).not.toBeNull();
+    expect(JSON.stringify(answer.record.value)).toBe(stored);
+    expect(answer.record.revision).toBeLessThan(bridgeB.clearRevision);
+    expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(await routedFileNames(directory)).toEqual([]);
+  });
+
+  it("rejects and does not sweep when deleting a preference file fails", async () => {
+    const clock = new FakeClock(1_700_000_000_000);
+    const fs = new SettingsUnlinkFs();
+    const { service, gui } = await openWindow(directory, fs, clock);
+    const stored = routedChoice(SETTINGS_KEY);
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state could not finish the clear yet");
+
+    // Accepted in memory at the broadcast, while the file delete is still owed.
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(await routedFileNames(directory)).toContain("settings.json");
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // The first owed-work delay: main retries the delete on its own.
+    expect(clock.hasTimerIn(1_000)).toBe(true);
+    fs.recover();
+    clock.advance(1_000);
+    await fs.deletedAfterRecovery;
+
+    expect(await routedFileNames(directory)).not.toContain("settings.json");
+    const next = await launchNext(directory);
+    expectDefaultReads(next.preferenceStorage);
+  });
+
+  it("rejects and leaves the choice when the retirement ledger cannot be read", async () => {
+    const stored = routedChoice(SETTINGS_KEY);
+    await writeChoiceFile(directory, SETTINGS_KEY);
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      new RefusingFs("ledger"),
+      systemDesktopStateClock,
+    );
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state cannot save retired keys; not cleared");
+
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
+    expect(bridge.clearRevision).toBe(0);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects and leaves the choice when the preference folder cannot be listed", async () => {
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      new RefusingFs("folder"),
+      systemDesktopStateClock,
+    );
+    const stored = routedChoice(SETTINGS_KEY);
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state cannot list its folder; not cleared");
+
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
+    expect(bridge.clearRevision).toBe(0);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects and leaves the choice when the folder cannot be listed at clear", async () => {
+    const fs = new RefusingFs("after-load");
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      fs,
+      systemDesktopStateClock,
+    );
+    const stored = routedChoice(SETTINGS_KEY);
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+    // Load listed the folder. This failure is `clear`'s listing.
+    fs.refuseListings();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state cannot list its folder; not cleared");
+
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
+    expect(bridge.clearRevision).toBe(0);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("sweeps the rate-limit read ledger and leaves a near neighbour", async () => {
+    const gui = await loadWipeWindow();
+    const ledgerKey = `${LEDGER_KEY_PREFIX}host-1:provider-1:profile-1`;
+    localStorageMock.setItem(ledgerKey, "1");
+    sessionStorageMock.setItem(ledgerKey, "1");
+    localStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
+    sessionStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+
+    expect(localStorageMock.getItem(ledgerKey)).toBeNull();
+    expect(sessionStorageMock.getItem(ledgerKey)).toBeNull();
+    expect(localStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
+    expect(sessionStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
+    expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
+    expect(sessionStorageMock.getItem("traycer.session")).toBe(
+      "secret-session",
+    );
+  });
+
+  it("skips preference files and still finishes when no desktop bridge is open", async () => {
+    const gui = await loadWipeWindow();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).resolves.toBeUndefined();
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(localStorageMock.getItem(SETTINGS_KEY)).toBeNull();
+    expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
+  });
+});
+
+describe("clearAllPersistedStores — a write after the clear", () => {
+  let directory = "";
+
+  beforeEach(async () => {
+    installIndexedDB({ databases: () => Promise.resolve([]) });
+    directory = await freshPreferenceDirectory();
+  });
+
+  afterEach(async () => {
+    closeBridges();
+    if (directory !== "") {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a write landed after the clear when the clear's broadcast arrives", async () => {
+    const { gui, bridge } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    bridge.holdCleared = true;
+    await gui.clearAllPersistedStores({ hostClear: null });
+    const stored = JSON.stringify({
+      state: { marker: "after-clear" },
+      version: 3,
+    });
+
+    const saved = await gui.preferenceStorage.saveConfirmed(
+      SETTINGS_KEY,
+      stored,
+    );
+
+    expect(saved).toBe(true);
+    bridge.releaseCleared();
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    const onDisk = await readFile(
+      join(directory, fileNameForKey(SETTINGS_KEY)),
+      "utf8",
+    );
+    expect(onDisk).toContain("after-clear");
   });
 });

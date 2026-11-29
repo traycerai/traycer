@@ -162,6 +162,9 @@ export interface DesktopPreferenceBridge {
     readonly accountId: string;
     readonly importReport: PreferenceImportReport;
   }): Promise<PreferenceAccountLoadResult>;
+  clear(request: {
+    readonly requestId: string;
+  }): Promise<{ readonly requestId: string; readonly revision: number }>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
   };
@@ -193,8 +196,8 @@ export interface PreferenceClearTime {
  *
  * On the desktop it reads the window's snapshot of the main process's files
  * and sends every change there; a key the snapshot leaves in Local Storage
- * (its scan failed) reads and writes Local Storage as before. On the web and
- * the phone every key is Local Storage.
+ * (a scan failed this launch) reads and writes Local Storage as before, for
+ * the window's life. On the web and the phone every key is Local Storage.
  */
 export interface PreferenceStorage {
   getItem(key: string): string | null;
@@ -221,6 +224,11 @@ export interface PreferenceStorage {
     key: string,
     listener: (notice: PreferenceNotice) => void,
   ): () => void;
+  /**
+   * Whether this window reads and writes `key` in Local Storage: always on the
+   * web and the phone, and on the desktop for a key its scan could not import.
+   */
+  servesFromLocalStorage(key: string): boolean;
 }
 
 /**
@@ -238,7 +246,7 @@ interface PreferenceBackend {
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
   readonly saveConfirmed: (key: string, value: string) => Promise<boolean>;
-  /** Whether Local Storage's `storage` event reports another window's change to `key`. */
+  /** Also whether Local Storage's `storage` event reports another window's change to `key`. */
   readonly servesFromLocalStorage: (key: string) => boolean;
 }
 
@@ -280,6 +288,12 @@ const localStorageBackend: PreferenceBackend = {
 };
 
 let backend: PreferenceBackend = localStorageBackend;
+/**
+ * The main process this window opened its preferences from, kept even when
+ * the open failed: its files may still hold records a reset must delete.
+ * `null` on the web and the phone.
+ */
+let desktopBridge: DesktopPreferenceBridge | null = null;
 const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
 let storageEventsHeard = false;
 
@@ -342,6 +356,10 @@ export const preferenceStorage: PreferenceStorage = {
     return () => {
       keyListeners.delete(listener);
     };
+  },
+  servesFromLocalStorage: (key) => {
+    requireRouted(key);
+    return backend.servesFromLocalStorage(key);
   },
 };
 
@@ -604,7 +622,11 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly bridge: DesktopPreferenceBridge;
   private readonly snapshotRevision: number;
   private readonly copies = new Map<string, PreferenceCopy>();
-  /** Keys no complete scan has imported yet: read and written in Local Storage. */
+  /**
+   * Keys the snapshot left in Local Storage (a scan failed this launch): read
+   * and written there for the window's life, like on the web. Only a clear,
+   * which empties both places, moves them to the main process.
+   */
   private readonly localKeys = new Set<string>();
   /** A reset is being heard: writes made now are a store resetting itself. */
   private resetting = false;
@@ -619,13 +641,14 @@ class DesktopPreferences implements PreferenceBackend {
   constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
+    for (const key of snapshot.localStorageKeys) {
+      if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
+    }
     for (const key of DEVICE_PREFERENCE_KEYS) {
       const record = Object.hasOwn(snapshot.records, key)
         ? snapshot.records[key]
         : undefined;
-      if (record === undefined) {
-        this.localKeys.add(key);
-      } else {
+      if (record !== undefined && !this.localKeys.has(key)) {
         this.copies.set(key, newCopy(serialize(record.value), record.revision));
       }
     }
@@ -662,10 +685,13 @@ class DesktopPreferences implements PreferenceBackend {
 
   removeItem = (key: string): void => {
     if (this.resetting) return;
-    // The delete retires the key wherever it lives, so its Local Storage copy
-    // goes now, whatever the main process answers: a refused answer means
-    // the delete has not finished, never that it was undone.
-    this.localKeys.delete(key);
+    if (this.localKeys.has(key)) {
+      removeFromLocalStorage(key);
+      return;
+    }
+    // The Local Storage copy goes now, whatever the main process answers: a
+    // refused answer means the delete has not finished, never that it was
+    // undone.
     removeFromLocalStorage(key);
     const copy = this.copyOf(key);
     copy.value = null;
@@ -765,7 +791,7 @@ class DesktopPreferences implements PreferenceBackend {
   receive(change: PreferenceChange): void {
     switch (change.kind) {
       case "retired":
-        // A key this window still reads from Local Storage keeps its copy there.
+        // A key this window serves from Local Storage keeps its copy there.
         for (const key of change.keys) {
           if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
             removeFromLocalStorage(key);
@@ -796,17 +822,29 @@ class DesktopPreferences implements PreferenceBackend {
    * broadcast, so a write applied or held between the two is newer than the
    * clear and stays; a repeated clear changes nothing. The bound account's
    * copies are cleared the same way, and a load answered before the clear
-   * installs as cleared. Local
-   * Storage is not touched: the clear retired every account's buckets, so no
-   * later scan imports them.
+   * installs as cleared; their Local Storage buckets are not touched, since
+   * the clear retired every account's buckets and no later scan imports
+   * them.
    */
   private receiveCleared(revision: number): void {
     if (revision <= this.snapshotRevision) return;
     this.clearedRevision = Math.max(this.clearedRevision, revision);
-    for (const key of DEVICE_PREFERENCE_KEYS) this.localKeys.delete(key);
-    const advanced = DEVICE_PREFERENCE_KEYS.filter((key) =>
-      clearCopy(this.copyOf(key), revision),
-    );
+    const advanced: string[] = [];
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      // The clear retired every key: one this window served from Local
+      // Storage is emptied there, edits made before this notice included, and
+      // is the main process's from now on, so later edits outlive the sweep.
+      if (this.localKeys.delete(key)) removeFromLocalStorage(key);
+      const copy = this.copyOf(key);
+      if (copy.held !== null && copy.held.revision <= revision) {
+        copy.held = null;
+      }
+      if (revision > copy.revision) {
+        copy.revision = revision;
+        copy.value = null;
+        advanced.push(key);
+      }
+    }
     const account = this.account;
     let accountAdvanced = false;
     if (account !== null) {
@@ -829,9 +867,8 @@ class DesktopPreferences implements PreferenceBackend {
     if (record.revision <= this.snapshotRevision) return;
     const key = id.key;
     if (id.accountId !== null || !DEVICE_KEYS.has(key)) return;
-    // A key the snapshot left in Local Storage stays there for this window's
-    // life: the main process may refuse its writes, and a later complete scan
-    // imports what it holds.
+    // Served from Local Storage for this window's life: a failed scan froze
+    // the import, so the main process takes no such key over this launch.
     if (this.localKeys.has(key)) return;
     const copy = this.copyOf(key);
     if (copy.inFlight.size > 0) {
@@ -1255,6 +1292,7 @@ function removeFromLocalStorage(key: string): void {
 export async function openDesktopPreferences(
   bridge: DesktopPreferenceBridge,
 ): Promise<void> {
+  desktopBridge = bridge;
   const importReport = scanLocalStorage();
   // Changes heard before the snapshot is installed are replayed into it; the
   // snapshot's revision drops the ones it already holds.
@@ -1449,6 +1487,25 @@ function scanAccount(accountId: string): PreferenceImportReport {
     return { kind: "complete", values };
   } catch {
     return { kind: "failed" };
+  }
+}
+
+/**
+ * Delete every preference file and retire every routed key, so no Local
+ * Storage value is imported afterwards. Rejects when a file could not be
+ * deleted. Every window, this one included, then holds no record and drops
+ * any answer to a write sent before the clear. Nothing to do where there is
+ * no main process.
+ */
+export async function clearDesktopPreferences(): Promise<void> {
+  if (desktopBridge === null) return;
+  const requestId = newRequestId();
+  const result = await desktopBridge.clear({ requestId });
+  // The broadcast says the same, but this window's copy must not wait on it:
+  // the steps after this one run before the broadcast need arrive. A window
+  // whose open failed has no copy, only Local Storage, which the sweep empties.
+  if (backend instanceof DesktopPreferences) {
+    backend.receive({ kind: "cleared", requestId, revision: result.revision });
   }
 }
 
