@@ -18,7 +18,7 @@
  * tabs keeps each one's UI state isolated. Not persisted - pure ephemeral.
  */
 import { create } from "zustand";
-import type { Doc } from "yjs";
+import type { Doc, RelativePosition } from "yjs";
 import type { Editor } from "@tiptap/core";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -44,6 +44,11 @@ export interface DraftRange {
   /** The body document in which these offsets were captured. */
   readonly bodyDoc: Doc;
   readonly bodyEditor?: symbol;
+  /** Anchors owned by bodyDoc. A replacement document gets new anchors. */
+  readonly bodyRelativeRange?: {
+    readonly from: RelativePosition;
+    readonly to: RelativePosition;
+  } | null;
   /** Composer state survives a body/editor remount, but never this draft ID. */
   readonly composer?: {
     readonly content: JsonContent | null;
@@ -73,7 +78,12 @@ export interface CommentThreadsStore {
   readonly updateDraft: (
     epicId: string,
     draftId: string,
-    patch: Partial<Pick<DraftRange, "bodyDoc" | "bodyEditor" | "composer">>,
+    patch: Partial<
+      Pick<
+        DraftRange,
+        "bodyDoc" | "bodyEditor" | "bodyRelativeRange" | "composer"
+      >
+    >,
   ) => void;
   readonly setCurrentArtifact: (
     epicId: string,
