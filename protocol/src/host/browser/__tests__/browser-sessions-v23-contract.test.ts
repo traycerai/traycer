@@ -34,7 +34,7 @@ const serverFrames = [
     kind: "startNativeCapture",
     ...address,
     captureGeneration: 1,
-    captureToken: "0123456789abcdef",
+    captureToken: "capture-token-fixture",
     format: "jpeg",
     quality: 80,
     maxFramesPerSecond: 30,
