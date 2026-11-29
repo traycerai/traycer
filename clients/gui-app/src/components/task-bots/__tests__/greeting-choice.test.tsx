@@ -487,6 +487,10 @@ async function passTime(ms: number): Promise<void> {
   });
 }
 
+function countOf(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
+
 beforeEach(() => {
   localStorage.clear();
   vi.useFakeTimers();
@@ -521,6 +525,27 @@ describe("a new bot's greeting choice", () => {
     greeting.unmount();
   });
 
+  it("a choice whose rename answers after the person sent their own message is not sent", async () => {
+    const modules = await loadModules();
+    const greeting = await mountGreeting({
+      modules,
+      renameAnswer: "held",
+      modelResolved: true,
+    });
+
+    await greeting.clickChoice();
+    await greeting.emptyBox();
+    await greeting.typeInBox("mine");
+    expect(greeting.box()).toBe("mine");
+    await greeting.pressSend();
+    expect(greeting.sent()).toEqual(["mine"]);
+
+    await greeting.answerRename();
+    await passTime(10_000);
+    expect(greeting.sent()).toEqual(["mine"]);
+    greeting.unmount();
+  });
+
   it("a choice is sent even when the rename never answers", async () => {
     const modules = await loadModules();
     const greeting = await mountGreeting({
@@ -534,6 +559,35 @@ describe("a new bot's greeting choice", () => {
 
     expect(greeting.renameRequests()).toHaveLength(1);
     expect(greeting.sent()).toEqual([CHOICE]);
+    greeting.unmount();
+  });
+
+  it("a reload while the rename is out leaves the choice in the box, unsent, and clicking it again sends it once", async () => {
+    const before = await mountGreeting({
+      modules: await loadModules(),
+      renameAnswer: "held",
+      modelResolved: false,
+    });
+    await before.clickChoice();
+    expect(before.sent()).toEqual([]);
+    before.unmount();
+    cleanup();
+
+    const greeting = await mountGreeting({
+      modules: await loadModules(),
+      renameAnswer: "held",
+      modelResolved: true,
+    });
+    expect(greeting.box()).toBe(CHOICE);
+    expect(greeting.sent()).toEqual([]);
+
+    await greeting.clickChoice();
+    await greeting.answerHeldRenames();
+    await passTime(10_000);
+    expect(greeting.sent()).toEqual([CHOICE]);
+    expect(
+      greeting.boxHistory().filter((text) => countOf(text, CHOICE) > 1),
+    ).toEqual([]);
     greeting.unmount();
   });
 });

@@ -18,6 +18,7 @@ import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
 import {
   chooseIntroChoice,
+  chooseIntroChoiceOnceNamed,
   chooseSomethingElse,
   useIntroGreetingShown,
   useSomethingElseChosen,
@@ -70,20 +71,6 @@ export function IntroDraftHero(props: {
   );
 }
 
-/** How long a chosen first message waits for its bot's name before it is sent without it. */
-const NAMING_WAIT_MS = 5_000;
-
-/** Resolves once `named` settles, or after `NAMING_WAIT_MS` should it not. */
-function namedOrTimedOut(named: Promise<void>): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, NAMING_WAIT_MS);
-    void named.finally(() => {
-      window.clearTimeout(timer);
-      resolve();
-    });
-  });
-}
-
 /**
  * A new top-level bot's greeting, in its empty chat: at the top of the tile,
  * in the column its message box takes.
@@ -95,15 +82,17 @@ export function NewBotIntro(props: {
   const { composerKey } = props.greeting;
   const nameBot = useNameNewBot(composerKey);
   const naming = useRef(false);
-  // The bot is named after the choice before the choice is sent, so the host
-  // does not title it from the message. A name that does not arrive holds the
-  // message back only so long: the name is the bot's, the message the person's.
+  // The choice goes in the box at once and is sent once the bot is named
+  // after it, so the host does not title the bot from the message.
   const choose = (choice: IntroChoice): void => {
     if (naming.current) return;
     naming.current = true;
-    void namedOrTimedOut(nameBot(choice)).then(() => {
+    void chooseIntroChoiceOnceNamed(
+      composerKey,
+      choice.label,
+      nameBot(choice),
+    ).then(() => {
       naming.current = false;
-      chooseIntroChoice(composerKey, choice.label);
     });
   };
   return (
