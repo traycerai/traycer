@@ -28,12 +28,16 @@ const facts = vi.hoisted(() => ({
   retryStatus: vi.fn(),
   retryLists: vi.fn(),
 }));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({
+vi.mock("@/providers/use-runner-host", () => {
+  const runnerHost = {
     selectionAuthority: { activate: () => Promise.resolve({ ok: true }) },
     hostManagement: null,
-  }),
-}));
+  };
+  return {
+    useRunnerHost: () => runnerHost,
+    useRunnerHostOrNull: () => runnerHost,
+  };
+});
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture, hostScopeOptionFixture } =
     await import("../host-scope-fixture");

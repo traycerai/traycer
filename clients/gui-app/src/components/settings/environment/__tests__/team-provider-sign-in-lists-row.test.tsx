@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
+import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   admitCurrentUserToTeamWindow,
@@ -326,6 +327,38 @@ describe("a team Switch account whose destination is not listed yet", () => {
       }),
     ).toBeTruthy();
     expect(colourWrites()).toEqual([]);
+  });
+
+  it("lets the person retry when the list fails while waiting for the existing account", async () => {
+    const { harness } =
+      await startSwitchBeforeDestinationIsListed("already-signed-in");
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(2);
+    });
+    await advance(REASK_MS);
+
+    teamProfileRecordHttpBoundary.list = { status: 503, body: null };
+    await advance(POLL_MS);
+    const dialog = screen.getByRole("dialog", { name: "Add a profile" });
+    expect(
+      await within(dialog).findByText(PROVIDER_STATE_UNREADABLE_COPY),
+    ).toBeTruthy();
+
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING, SWITCHED]),
+    };
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Retry" }),
+    );
+    await userEvent.click(
+      await within(dialog).findByRole("button", { name: "Use" }),
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Claude Code profile: Zelda's team account",
+      }),
+    ).toBeTruthy();
   });
 
   it("saves both colors when two switched profiles arrive after sign-in", async () => {

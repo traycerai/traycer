@@ -1707,6 +1707,36 @@ describe("<WindowHostModalHost />", () => {
     expect(dialed.count()).toBe(1);
   });
 
+  it("a hold with no runner host above it renders, and builds no session for a computer nobody is signed in on", async () => {
+    const { hostId, peer, fixture, dialed } = await startRemoteHost();
+    const sessions = watchSessions();
+    act(() => {
+      appHostDoorObserver(hostId).refused(
+        remoteDoorRefusal(NOBODY_SIGNED_IN_CASE),
+      );
+    });
+    expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
+
+    // The runtime, its auth and the computer's row are there; only the runner
+    // host is not. The hold builds inside the render's effects.
+    expect(() =>
+      render(
+        <HostRuntimeContext.Provider value={fixture.binding}>
+          <HoldProbe hostId={hostId} />
+        </HostRuntimeContext.Provider>,
+      ),
+    ).not.toThrow();
+
+    expect(sessions.startedCount()).toBe(0);
+    expect(dialed.count()).toBe(0);
+    expect(peer.openCount).toBe(0);
+
+    // Control: the same tree under a runner host holds the computer.
+    render(inRuntime(fixture, <HoldProbe hostId={hostId} />));
+
+    expect(sessions.startedCount()).toBe(1);
+  });
+
   it.each([
     "never built",
     "closed for good, inside its kept refusal's time",
