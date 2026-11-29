@@ -89,6 +89,49 @@ function BotLine(props: {
   );
 }
 
+/**
+ * The selected task's line while something runs, in the panel's words: its
+ * bots' running agents counted, a bot or a thread running its own turn not.
+ * Without an open session there is nothing to tell them apart, so it counts
+ * none.
+ */
+export function TaskSummaryWorkingLine(props: {
+  readonly taskId: string;
+}): ReactNode {
+  const handle = useOpenTaskHandle(props.taskId);
+  if (handle === null) return <span className="min-w-0 truncate">Working</span>;
+  return (
+    <EpicSessionContext.Provider value={handle}>
+      <WorkingBotsLine taskId={props.taskId} />
+    </EpicSessionContext.Provider>
+  );
+}
+
+function WorkingBotsLine(props: { readonly taskId: string }): ReactNode {
+  const bots = useOpenTaskBots(props.taskId);
+  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const now = useSampledNow();
+  let agents = 0;
+  let working: TaskBotSummary | null = null;
+  for (const bot of bots) {
+    if (bot.state.kind !== "working") continue;
+    agents += bot.state.agents;
+    working ??= bot;
+  }
+  if (working === null)
+    return <span className="min-w-0 truncate">Working</span>;
+  return (
+    <span className="min-w-0 truncate">
+      {botStateLine(
+        { kind: "working", agents },
+        working.chat,
+        { byChatId },
+        now,
+      )}
+    </span>
+  );
+}
+
 function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {
   let latest: TaskBotSummary | null = null;
   for (const bot of bots) {

@@ -29,7 +29,11 @@ import { joinedAttribute, useSideTabJoin } from "./side-tab-join";
 import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
-import { TaskSummaryIdleLine, TaskSummaryMascots } from "./task-summary-bots";
+import {
+  TaskSummaryIdleLine,
+  TaskSummaryMascots,
+  TaskSummaryWorkingLine,
+} from "./task-summary-bots";
 
 /**
  * A lone tab's row in the task list: its reorder frame, displaced along y,
@@ -150,6 +154,7 @@ export function TaskListTabItem(props: {
             onTogglePanel={props.onTogglePanel}
             mascots={summary.mascots}
             idleLine={summary.idleLine}
+            workingLine={summary.workingLine}
             leaderBadge={
               item.leaderBadge === null ? null : (
                 <LeaderDigitBadge
@@ -199,12 +204,17 @@ function selectedSummaryOf(
   tab: HeaderTab,
   selected: boolean,
   recentAt: number,
-): { readonly mascots: ReactNode; readonly idleLine: ReactNode } {
+): {
+  readonly mascots: ReactNode;
+  readonly idleLine: ReactNode;
+  readonly workingLine: ReactNode;
+} {
   if (!selected || tab.kind !== "epic")
-    return { mascots: null, idleLine: null };
+    return { mascots: null, idleLine: null, workingLine: null };
   return {
     mascots: <TaskSummaryMascots taskId={tab.epicId} />,
     idleLine: <TaskSummaryIdleLine taskId={tab.epicId} fallbackAt={recentAt} />,
+    workingLine: <TaskSummaryWorkingLine taskId={tab.epicId} />,
   };
 }
 

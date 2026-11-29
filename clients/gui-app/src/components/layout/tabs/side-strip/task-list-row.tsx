@@ -60,6 +60,11 @@ export function TaskListRow(props: {
    * runs; `null` for a row with nothing to say then.
    */
   readonly idleLine: ReactNode;
+  /**
+   * The selected row's summary while something runs and nothing needs the
+   * person; `null` for a row with nothing to say then.
+   */
+  readonly workingLine: ReactNode;
   /** Replaces the trailing edge while the tab-number chord is held. */
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
@@ -137,6 +142,7 @@ export function TaskListRow(props: {
             statusLine={props.row.statusLine}
             draft={props.draft}
             idleLine={props.idleLine}
+            workingLine={props.workingLine}
           />
           {props.panelExpanded ? (
             <ChevronDown className="ms-auto size-3 shrink-0" aria-hidden />
@@ -243,7 +249,7 @@ export function TaskListFoldMark(props: {
 
 type RowMarkKind =
   | { readonly kind: "needs-you"; readonly count: number }
-  | { readonly kind: "working"; readonly count: number }
+  | { readonly kind: "working" }
   | { readonly kind: "stopped"; readonly at: number }
   | { readonly kind: "time" };
 
@@ -253,7 +259,7 @@ function rowMark(
   stoppedAt: number | null,
 ): RowMarkKind {
   if (needsYouCount > 0) return { kind: "needs-you", count: needsYouCount };
-  if (workingCount > 0) return { kind: "working", count: workingCount };
+  if (workingCount > 0) return { kind: "working" };
   if (stoppedAt !== null) return { kind: "stopped", at: stoppedAt };
   return { kind: "time" };
 }
@@ -281,6 +287,7 @@ function SummaryMark(props: {
   readonly statusLine: string | null;
   readonly draft: boolean;
   readonly idleLine: ReactNode;
+  readonly workingLine: ReactNode;
 }): ReactNode {
   if (props.statusLine !== null) {
     return (
@@ -304,13 +311,10 @@ function SummaryMark(props: {
     );
   }
   if (props.mark.kind === "working") {
-    const agents = props.mark.count === 1 ? "agent" : "agents";
     return (
       <>
         <WorkingDots />
-        <span className="min-w-0 truncate">
-          {`Working · ${String(props.mark.count)} ${agents}`}
-        </span>
+        {props.workingLine}
       </>
     );
   }
