@@ -61,7 +61,7 @@ import {
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { authQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
@@ -2064,6 +2064,99 @@ describe("a setup draft's own stage once its draft is gone", () => {
     await removed;
 
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+  });
+
+  it("refreshes what the line's Stop refreshes once the release's stop is sent: the directory, the fleet, the host and sandbox lists, and the cost view", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, directory, refreshFleet, deps } = harness(
+      { lists: [SETTINGS_FAILED] },
+      true,
+    );
+    await runOwnStage(deps);
+    const refreshesBefore = directory.refreshes;
+    const invalidated = vi.spyOn(deps.queryClient, "invalidateQueries");
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(directory.refreshes).toBe(refreshesBefore + 1);
+    expect(refreshFleet).toHaveBeenCalledTimes(1);
+    expect(
+      invalidated.mock.calls.map(([filters]) => filters?.queryKey),
+    ).toEqual([
+      authQueryKeys.registeredHostsAll(),
+      sandboxQueryKeys.costsAll(),
+    ]);
+  });
+
+  it("sends the stop again when the control plane refused the bearer, as a 409 or 5xx would", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness(
+      {
+        lists: [SETTINGS_FAILED],
+        verbs: [
+          { kind: "unauthorized" },
+          { kind: "ok", settled: true, state: "stopped" },
+        ],
+      },
+      true,
+    );
+    await runOwnStage(deps);
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([
+      { sandboxId: SANDBOX_ID, verb: "stop" },
+      { sandboxId: SANDBOX_ID, verb: "stop" },
+    ]);
+  });
+
+  it("never stops a sandbox the stage handed off: when the draft's resubmit is refused and its tab closes, the stage is removed with no stop and the window stays pinned to it", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness({}, true);
+    await runOwnStage(deps);
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "handoff",
+      createdSandboxId: SANDBOX_ID,
+    });
+    // The composer's resubmit on the new host is refused (no agent it can run).
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { failure: { kind: "no-provider" } });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
+    ).toBe(NEW_HOST_ID);
+  });
+
+  it("takes no hold on a draft still open with no composer when its run ends with no stage left", async () => {
+    installSetupOriginDraft(DRAFT_ID, SETUP_ORIGIN);
+    tabCommandCoordinator.activateTab({
+      kind: "draft",
+      draftId: DRAFT_ID,
+      settings: null,
+      create: false,
+    });
+    useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
+    // Only a terminal ask started it, so the handoff clears the stage.
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { sendTaken: false, ownerId: DRAFT_ID });
+    const { deps } = harness({}, true);
+
+    await runOwnStage(deps);
+
+    expect(readStagedSandbox(OWN_KEY)).toBeNull();
+    expect(handoffOwnerLive(OWN_KEY, DRAFT_ID)).toBe(false);
   });
 
   it("in the window the draft moved out of mid-create, waits for a sandbox that comes up after the budget ran out, then stops it and removes the stage", async () => {

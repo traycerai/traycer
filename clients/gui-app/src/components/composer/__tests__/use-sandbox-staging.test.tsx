@@ -546,6 +546,7 @@ describe("a staged name at create", () => {
       completed = runStagedSandbox(surfaceKey, fresh, request, {
         auth,
         directory,
+        refreshFleet: () => undefined,
         queryClient: client,
         userId: null,
         wake: () => Promise.resolve(false),

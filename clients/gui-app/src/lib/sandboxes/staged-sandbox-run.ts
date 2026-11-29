@@ -39,6 +39,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
+import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
@@ -97,6 +98,8 @@ export interface StagedSandboxRunDeps {
   ) => Promise<EnvironmentStatusResponseV11 | "unsupported" | null>;
   readonly auth: AuthService;
   readonly directory: HostDirectoryService;
+  /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
+  readonly refreshFleet: () => void;
   /**
    * The run's requests go through it: the list and the team's environment as
    * the queries every surface reads, the create as a keyed mutation, so the
@@ -983,25 +986,30 @@ const releasingOwnStages = new Set<string>();
  * stage created, which failed, stopped short or was cancelled, is stopped as
  * the line's Stop would, once it is up; then the entry is removed. An
  * existing sandbox the stage only picked or woke is never stopped: it may
- * carry the person's other tasks. A healthy run hands off and pins the window
- * as any send's does.
+ * carry the person's other tasks. Nor is one the stage handed off, whatever
+ * its resubmit then met: the handoff pinned the window to it, and the
+ * window's own picker and composer hold it, as after a healthy handoff. Its
+ * entry is only removed.
  */
 async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
-  if (draftId === null || ownStageDraftOpen(surfaceKey, draftId)) return;
+  if (draftId === null) return;
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) {
     ownStageDeps.delete(surfaceKey);
     return;
   }
   if (
+    ownStageDraftOpen(surfaceKey, draftId) ||
     stagedRunActive(surfaceKey) ||
     !ownStageReleasable(stage) ||
     releasingOwnStages.has(surfaceKey)
   )
     return;
   const createdSandboxId =
-    stage.target.kind === "new" ? stage.createdSandboxId : null;
+    stage.target.kind === "new" && stage.phase !== "handoff"
+      ? stage.createdSandboxId
+      : null;
   const deps = ownStageDeps.get(surfaceKey);
   if (createdSandboxId === null || deps === undefined) {
     useStagedSandboxStore.getState().clear(surfaceKey);
@@ -1078,17 +1086,34 @@ async function stopOrphanedSandbox(
         response.sandboxes.find((item) => item.id === sandboxId) ?? null;
       if (row === null || !sandboxMayBeUp(row)) return;
       if (row.state === "awake") {
+        const context = { userId: signedInUserId() };
         const answer = await deps.auth.runSandboxVerb(
           sandboxId,
           "stop",
           null,
           SANDBOX_VERB_FETCH_TIMEOUT_MS,
         );
+        if (answer.kind === "ok" && settledForStartingAccount(context))
+          refreshAfterStop(deps);
         if (!stopAnswerRetries(answer)) return;
       }
     }
     await deps.sleep(POLL_INTERVAL_MS);
   }
+}
+
+/**
+ * What the line's Stop refreshes once its verb settles (`useSandboxVerb`):
+ * the directory, the fleet, the host and sandbox lists, and the cost view,
+ * since the burn moved.
+ */
+function refreshAfterStop(deps: StagedSandboxRunDeps): void {
+  void deps.directory.refresh();
+  deps.refreshFleet();
+  void deps.queryClient.invalidateQueries({
+    queryKey: authQueryKeys.registeredHostsAll(),
+  });
+  refreshSandboxCostQueries(deps.queryClient, sandboxQueryKeys.costsAll());
 }
 
 /** Whether the row is awake or still coming up, so a stop may be owed. */
@@ -1113,11 +1138,15 @@ function sandboxMayBeUp(row: SandboxSummary): boolean {
 
 /**
  * Whether a stop's answer leaves the sandbox up for another try: the row
- * moved under it, or the control plane did not answer. A stop that took, a
- * row that is gone or frozen, and any other refusal end the release.
+ * moved under it, the control plane did not answer, or it refused the bearer.
+ * A bearer that expired while its refresh keeps failing is refused until the
+ * refresh lands, and a session that lost its refresh token sends none until
+ * the person signs in again; either can end inside the budget. A stop that
+ * took, a row that is gone or frozen, and any other refusal end the release.
  */
 function stopAnswerRetries(answer: SandboxLifecycleVerbFetchResult): boolean {
-  if (answer.kind === "network-error") return true;
+  if (answer.kind === "network-error" || answer.kind === "unauthorized")
+    return true;
   if (answer.kind !== "refused") return false;
   return (
     answer.code !== SANDBOX_REFUSAL_CODE_NOT_FOUND &&
