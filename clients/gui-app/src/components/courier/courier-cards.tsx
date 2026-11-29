@@ -99,6 +99,9 @@ export function CourierBotBubble(props: {
       className={cn(
         "w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere] [&_:not(pre)>code]:inline-block [&_:not(pre)>code]:max-w-full [&_:not(pre)>code]:leading-normal",
         COURIER_BOT_FILL,
+        // The outline brightens while the bubble's actions show.
+        props.focusable &&
+          "transition-colors group-hover/courier-bubble:border-foreground/25 group-focus-within/courier-bubble:border-foreground/25",
       )}
     >
       {props.children}
