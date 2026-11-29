@@ -161,14 +161,16 @@ export function PanelFooter(props: {
  * the list holds, and the action that adds to it when there is one. Until the
  * task's records answer, it cannot say the list is empty, so it draws rows on
  * their way instead. Either way it marks itself so the panel's footer, which
- * explains a list that has rows, steps aside while it shows.
+ * explains a list that has rows, steps aside while it shows. A list with no
+ * `text` says nothing once its records answer: its heading's count is enough.
  */
 export function PanelEmpty(props: {
-  readonly text: string;
+  readonly text: string | null;
   readonly action: ReactNode;
 }): ReactNode {
   const loaded = useEpicSnapshotLoaded();
   if (!loaded) return <PanelLoadingRows />;
+  if (props.text === null) return null;
   return (
     <div
       className="flex flex-col items-start gap-2 px-2 py-3"

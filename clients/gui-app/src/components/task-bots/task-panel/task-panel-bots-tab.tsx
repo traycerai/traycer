@@ -92,7 +92,7 @@ export function TaskPanelBotsTab(props: {
         }
       />
       {props.bots.length === 0 ? (
-        <PanelEmpty text="No bots in this task yet." action={null} />
+        <PanelEmpty text={null} action={null} />
       ) : (
         props.bots.map((bot) => (
           <TaskBotBlock
