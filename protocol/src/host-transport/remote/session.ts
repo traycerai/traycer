@@ -20,7 +20,9 @@ import {
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   HOST_TUNNEL_OPEN_METHOD,
+  LOOPBACK_TUNNEL_OPEN_METHOD,
   streamMethodForbidsChunking,
+  streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
 import {
   buildStreamManifest,
@@ -195,6 +197,7 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   // Tunnel data must yield to interactive traffic exactly as a bulk transfer
   // does; its own per-stream window (`tunnel-stream.ts`) sits above this.
   HOST_TUNNEL_OPEN_METHOD,
+  LOOPBACK_TUNNEL_OPEN_METHOD,
 ]);
 
 function qosForStreamMethod(method: string): QosClassValue {
@@ -1011,7 +1014,7 @@ interface ActiveConnection {
    * go out compressed.
    */
   bodyCompressionSupported: boolean;
-  /** Whether the HOST advertised `SESSION_CAPABILITY_TUNNEL_STREAMS`; gates `host.tunnel.open` in `openSubscription`. */
+  /** Whether the HOST advertised `SESSION_CAPABILITY_TUNNEL_STREAMS`; gates every tunnel stream (`streamMethodIsTunnel`) in `openSubscription`. */
   tunnelStreamsSupported: boolean;
   /**
    * The relay's last word on the host leg. A session that negotiated resume
@@ -3851,6 +3854,11 @@ export class RemoteSession<
       this.goTerminalFatal(compat.details);
       return;
     }
+    // Set with the manifest, before either capability publish below: a tunnel
+    // stream's support is the manifest AND this tag (`streamMethodCapability`).
+    connection.tunnelStreamsSupported = parsed.data.capabilities.includes(
+      SESSION_CAPABILITY_TUNNEL_STREAMS,
+    );
     connection.hostManifest = parsed.data.manifest;
     connection.hostRpcMerged = hostRpcMerged;
     // This is the first moment a remote session can answer a stream
@@ -3877,9 +3885,6 @@ export class RemoteSession<
     );
     connection.bodyCompressionSupported = parsed.data.capabilities.includes(
       SESSION_CAPABILITY_BODY_COMPRESSION,
-    );
-    connection.tunnelStreamsSupported = parsed.data.capabilities.includes(
-      SESSION_CAPABILITY_TUNNEL_STREAMS,
     );
     connection.resumeNegotiated = parsed.data.capabilities.includes(
       SESSION_CAPABILITY_RESUME,
@@ -4441,7 +4446,7 @@ export class RemoteSession<
       return;
     }
     if (
-      stream.method === HOST_TUNNEL_OPEN_METHOD &&
+      streamMethodIsTunnel(stream.method) &&
       !connection.tunnelStreamsSupported
     ) {
       // Refused HERE, before any SUBSCRIBE: a host that never advertised the
@@ -4635,9 +4640,17 @@ export class RemoteSession<
   }
 
   private streamMethodCapability(method: string): StreamMethodCapability {
-    const hostManifest = this.connection?.hostManifest;
-    if (hostManifest === null || hostManifest === undefined) {
+    const connection = this.connection;
+    const hostManifest = connection?.hostManifest ?? null;
+    if (connection === null || hostManifest === null) {
       return UNKNOWN_STREAM_METHOD_CAPABILITY;
+    }
+    // A tunnel listed in the manifest is still unusable without the session
+    // tag: `openSubscription` refuses it before any SUBSCRIBE. Answering
+    // "unsupported" here keeps every reader of this capability (the phone's
+    // "Open on this phone" gate among them) in step with that refusal.
+    if (streamMethodIsTunnel(method) && !connection.tunnelStreamsSupported) {
+      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
     }
     let cache = this.streamMethodCapabilityCache;
     if (cache === null || cache.hostManifest !== hostManifest) {

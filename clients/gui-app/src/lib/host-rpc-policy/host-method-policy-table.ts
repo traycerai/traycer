@@ -1153,6 +1153,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // "Open on this phone": a grant is minted per (task, port) and ended once;
+  // `fifo` so a release never overtakes the create it ends.
+  "loopbackGrant.create": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "loopbackGrant.release": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Dial-only, like `host.agent.createFromRemoteSender` below: the agent's
   // host calls these on the machine its browser realm lives on, never the
   // renderer. They are here because this table is exhaustive over the

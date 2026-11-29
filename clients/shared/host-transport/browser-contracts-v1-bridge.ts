@@ -1,9 +1,10 @@
-import type {
-  BrowserScreencastOpenRequest,
-  BrowserSessionInfo,
-  BrowserSessionsClientFrame,
-  BrowserSessionsServerFrame,
-  BrowserTabInfo,
+import {
+  projectBrowserCdpResultToV20,
+  type BrowserScreencastOpenRequest,
+  type BrowserSessionInfo,
+  type BrowserSessionsClientFrame,
+  type BrowserSessionsServerFrame,
+  type BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserScreencastOpenRequestV10,
@@ -64,10 +65,17 @@ type PassedThroughClientFrameKind = Exclude<
   | "moveTab"
   | "electronTabLifecycleReady"
   | "electronTabLifecycleReadyOnDemand"
+  | "cdpResult"
   | "requestSnapshot"
   | "setViewport"
   | "reportViewport"
   | "electronViewportResult"
+  | "nativeCaptureRouteCapability"
+  | "nativeCaptureBindingCapability"
+  | "nativeCaptureStopped"
+  | "electronTabTakeover"
+  | "electronDialogOpened"
+  | "electronDialogClosed"
 >;
 
 /**
@@ -260,6 +268,14 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronViewportResult":
     case "electronTabLifecycleReadyOnDemand":
     case "requestSnapshot":
+    // Native capture and its dialogs exist from `browser.sessions@2.3`: a
+    // `@1` host never starts a capture, so none of these has a reader there.
+    case "nativeCaptureRouteCapability":
+    case "nativeCaptureBindingCapability":
+    case "nativeCaptureStopped":
+    case "electronTabTakeover":
+    case "electronDialogOpened":
+    case "electronDialogClosed":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":
@@ -278,11 +294,26 @@ export function projectBrowserSessionsClientFrameToV10(
           coLocatedHostId: frame.coLocatedHostId,
         },
       };
+    case "cdpResult": {
+      // A `@1` host only ever asks for the 2.0 vocabulary, so a 2.3 result has
+      // no request to answer there.
+      const result = projectBrowserCdpResultToV20(frame.result);
+      return result === null
+        ? { kind: "ignored" }
+        : {
+            kind: "frame",
+            frame: {
+              kind: "cdpResult",
+              hasBinaryPayload: false,
+              requestId: frame.requestId,
+              result,
+            },
+          };
+    }
     // Identical on both lines.
     case "openTab":
     case "closeTab":
     case "captureTabPreview":
-    case "cdpResult":
     case "electronTabProvisioned":
     case "electronTabCreateFailed":
     case "electronTabState":

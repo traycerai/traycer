@@ -16,10 +16,15 @@ import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   browserCdpCommandSchema,
+  browserCdpCommandV20Schema,
   browserCdpResultSchema,
+  browserCdpResultV20Schema,
   browserCdpTargetSchema,
+  projectBrowserCdpCommandToV20,
+  projectBrowserCdpResultToV20,
 } from "@traycer/protocol/host/browser/cdp-contracts";
 import {
+  BROWSER_VIEWPORT_MAX_EDGE,
   browserViewportGeometrySchema,
   browserViewportIntentSchema,
   browserViewportStateSchema,
@@ -536,6 +541,18 @@ const cdpRequestFrameFields = {
   target: browserCdpTargetSchema,
 } as const;
 
+/** `browser.sessions@2.0` to `@2.2`: the frozen twelve-command vocabulary. */
+const browserCdpRequestFrameV20Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpRequest"),
+      ...cdpRequestFrameFields,
+      command: browserCdpCommandV20Schema,
+    })
+    .strict(),
+);
+
+/** `browser.sessions@2.3`: the vocabulary plus pointer input, history navigation and reload. */
 const browserCdpRequestFrameSchema = lazySchema(() =>
   z
     .object({
@@ -703,7 +720,7 @@ export const browserSessionsServerFrameV20Schema = lazySchema(() =>
         ...requestFrameFields,
       })
       .strict(),
-    browserCdpRequestFrameSchema,
+    browserCdpRequestFrameV20Schema,
     z
       .object({
         kind: z.literal("createElectronTab"),
@@ -876,8 +893,11 @@ export const browserSessionsServerFrameV20Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-/** Additive 2.1 frames are emitted only to a negotiated 2.1 peer. */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/**
+ * Additive 2.1 frames are emitted only to a negotiated 2.1 peer. The server
+ * line of `@2.1` and `@2.2`, frozen: 2.2 changed only client frames.
+ */
+export const browserSessionsServerFrameV21Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV20Schema.options,
     browserViewportStateSchema.extend({
@@ -898,8 +918,8 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
       .strict(),
   ]),
 );
-export type BrowserSessionsServerFrame = z.infer<
-  typeof browserSessionsServerFrameSchema
+export type BrowserSessionsServerFrameV21 = z.infer<
+  typeof browserSessionsServerFrameV21Schema
 >;
 
 /**
@@ -940,6 +960,16 @@ export function canonicalDesktopIdentityAttestBytes(input: {
     }),
   );
 }
+
+const browserCdpResultFrameV20Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpResult"),
+      ...requestFrameFields,
+      result: browserCdpResultV20Schema,
+    })
+    .strict(),
+);
 
 export const browserSessionsClientFrameV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -1007,13 +1037,7 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         tabId: z.string(),
       })
       .strict(),
-    z
-      .object({
-        kind: z.literal("cdpResult"),
-        ...requestFrameFields,
-        result: browserCdpResultSchema,
-      })
-      .strict(),
+    browserCdpResultFrameV20Schema,
     z
       .object({
         // One settlement for one host-minted birth. Receipt means only that the
@@ -1260,7 +1284,8 @@ export const browserSessionsClientFrameV21Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The client line of `@2.2`, frozen. */
+export const browserSessionsClientFrameV22Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV21Schema.options,
     z
@@ -1278,9 +1303,377 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
       .strict(),
   ]),
 );
+export type BrowserSessionsClientFrameV22 = z.infer<
+  typeof browserSessionsClientFrameV22Schema
+>;
+
+/**
+ * The options of a frozen frame union without the arms a later minor replaces.
+ * By identity, not by kind: a replaced arm is the very schema the frozen union
+ * holds, and nothing else in it can be that object.
+ */
+function withoutArms<Arm, Replaced extends Arm>(
+  arms: readonly Arm[],
+  replaced: readonly Replaced[],
+): Exclude<Arm, Replaced>[] {
+  return arms.filter(
+    (arm): arm is Exclude<Arm, Replaced> =>
+      !replaced.some((candidate) => candidate === arm),
+  );
+}
+
+// --- browser.sessions@2.3: native capture, history navigation, dialogs ------
+//
+// Everything below reaches a peer only at a negotiated 2.3. The 2.2 lines above
+// are frozen, and a 2.2 peer's strict schemas reject every addition: a new
+// frame kind or a 2.3 CDP command. No frame 2.2 already spoke changes shape -
+// a widened arm would put its new keys on every existing sender's frame - so a
+// sender wraps its send path in `projectBrowserSessions{Server,Client}FrameToV22`
+// for a peer below 2.3, and that only ever withholds a 2.3 addition.
+
+/**
+ * The largest JPEG one `nativeCapture.open` frame may carry. The producer
+ * re-encodes, then drops, a frame over it; the host refuses the stream on one.
+ */
+export const NATIVE_CAPTURE_MAX_FRAME_BYTES = 2_097_152;
+
+/**
+ * Bounds on a reported dialog's page-supplied text. The desktop truncates to
+ * them before sending: an over-long field would fail the strict parse, and a
+ * dropped frame is a dialog nobody can answer.
+ */
+export const BROWSER_DIALOG_MESSAGE_MAX_CHARS = 16_384;
+export const BROWSER_DIALOG_URL_MAX_CHARS = 8_192;
+
+/**
+ * What a desktop can capture: declared per route by
+ * `nativeCaptureRouteCapability` (placement asks whether a route can stream)
+ * and per binding by `nativeCaptureBindingCapability` (capture starts only on a
+ * binding that declared it). When the two disagree, the binding's declaration
+ * is the one that counts. A desktop that declares neither captures nothing.
+ */
+export const nativeCaptureCapabilitySchema = lazySchema(() =>
+  z
+    .object({
+      formats: z.array(z.enum(["jpeg"])).min(1),
+      maxFrameBytes: z
+        .number()
+        .int()
+        .positive()
+        .max(NATIVE_CAPTURE_MAX_FRAME_BYTES),
+    })
+    .strict(),
+);
+export type NativeCaptureCapability = z.infer<
+  typeof nativeCaptureCapabilitySchema
+>;
+
+/** One native binding: the durable tab and the exact incarnation holding it. */
+const nativeBindingFields = {
+  sessionId: lazySchema(() => z.string()),
+  tabId: lazySchema(() => z.string()),
+  registrationId: lazySchema(() => z.string()),
+} as const;
+
+/**
+ * Host-minted, from one counter per host that is never reused, so a frame or
+ * stream naming an older capture of the same binding is refused by value.
+ */
+const captureGenerationSchema = lazySchema(() =>
+  z.number().int().nonnegative(),
+);
+
+/** Encoder bounds for one capture; a `configure` on the capture stream replaces them. */
+export const nativeCaptureParamsSchema = lazySchema(() =>
+  z
+    .object({
+      quality: z.number().int().min(1).max(100),
+      maxFramesPerSecond: z.number().int().min(1).max(60),
+      /** Device-pixel bound on the encoded JPEG. */
+      maxWidth: z.number().int().positive().max(BROWSER_VIEWPORT_MAX_EDGE),
+      maxHeight: z.number().int().positive().max(BROWSER_VIEWPORT_MAX_EDGE),
+    })
+    .strict(),
+);
+export type NativeCaptureParams = z.infer<typeof nativeCaptureParamsSchema>;
+
+/** Desktop-minted, unique within its registration. */
+const browserDialogIdSchema = lazySchema(() => z.string().min(1).max(128));
+
+const browserDialogTypeSchema = lazySchema(() =>
+  z.enum(["alert", "beforeunload", "confirm", "prompt"]),
+);
+
+/**
+ * Why a producer stopped without being asked to. A closed enum on purpose: the
+ * host counts these as bounded outcome codes. Lock and sleep are not a stop;
+ * they are `drawState: "blocked"` on the capture stream.
+ */
+export const nativeCaptureStoppedReasonSchema = lazySchema(() =>
+  z.enum(["stopped", "guest_gone", "source_unavailable", "capture_failed"]),
+);
+export type NativeCaptureStoppedReason = z.infer<
+  typeof nativeCaptureStoppedReasonSchema
+>;
+
+/** Who settled a dialog; `page` is gone unanswered (navigation, guest destroyed). Closed, for counters. */
+export const browserDialogAnsweredBySchema = lazySchema(() =>
+  z.enum(["desktop", "host", "page"]),
+);
+export type BrowserDialogAnsweredBy = z.infer<
+  typeof browserDialogAnsweredBySchema
+>;
+
+const browserCdpResultFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpResult"),
+      ...requestFrameFields,
+      result: browserCdpResultSchema,
+    })
+    .strict(),
+);
+
+const browserSessionsServerFrameV23Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // Start one capture of one binding. The desktop answers by opening
+        // `nativeCapture.open` with this exact fence and token, or with
+        // `nativeCaptureStopped` when it cannot.
+        kind: z.literal("startNativeCapture"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        captureGeneration: captureGenerationSchema,
+        // Presented on the capture stream's open request. Minted per start, so
+        // the stream is tied to the attested subscriber that received it.
+        captureToken: z.string().min(16).max(256),
+        format: z.literal("jpeg"),
+        ...nativeCaptureParamsSchema.shape,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // The desktop closes that generation's capture stream. Answered by
+        // nothing else: a stop is not echoed as `nativeCaptureStopped`.
+        kind: z.literal("stopNativeCapture"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        captureGeneration: captureGenerationSchema,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // The host's verdict on one reported dialog: sent promptly for every
+        // `electronDialogOpened`, and again with `desktop` when the remote
+        // owner disconnects, expires or is taken over. The desktop presents the
+        // dialog only while the owner is `desktop`, and never auto-dismisses.
+        kind: z.literal("electronDialogOwner"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        dialogId: browserDialogIdSchema,
+        owner: z.enum(["desktop", "remote"]),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // The remote owner's answer. The desktop drops it when `dialogId` is no
+        // longer the open dialog, so a late answer never settles a newer one.
+        kind: z.literal("answerElectronDialog"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        dialogId: browserDialogIdSchema,
+        accept: z.boolean(),
+        promptText: z.string().max(BROWSER_DIALOG_MESSAGE_MAX_CHARS).nullable(),
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` server line, `@2.3`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpRequestFrameSchema,
+    ...withoutArms(browserSessionsServerFrameV21Schema.options, [
+      browserCdpRequestFrameV20Schema,
+    ]),
+    ...browserSessionsServerFrameV23Arms,
+  ]),
+);
+export type BrowserSessionsServerFrame = z.infer<
+  typeof browserSessionsServerFrameSchema
+>;
+
+const browserSessionsClientFrameV23Arms = [
+  lazySchema(() =>
+    z
+      .object({
+        // This subscriber's route can stream its desktop-app tabs. Sent right
+        // after `electronTabLifecycleReady` / `...OnDemand`, and read by
+        // placement only.
+        kind: z.literal("nativeCaptureRouteCapability"),
+        ...textFrameFields,
+        nativeCapture: nativeCaptureCapabilitySchema,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // This binding can be captured. Sent right after its
+        // `electronTabProvisioned`; the host may read it before or after it
+        // commits the binding, and starts a capture on no binding without it.
+        kind: z.literal("nativeCaptureBindingCapability"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        nativeCapture: nativeCaptureCapabilitySchema,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // The producer stopped on its own, or could not start the generation
+        // a `startNativeCapture` named.
+        kind: z.literal("nativeCaptureStopped"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        captureGeneration: captureGenerationSchema,
+        reason: nativeCaptureStoppedReasonSchema,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // A deliberate pointer-down, key or wheel on the desktop tile, read in
+        // main from the guest. The host takes person-control and Fit back to
+        // the desktop and revokes the remote arm.
+        kind: z.literal("electronTabTakeover"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        trigger: z.enum(["pointer", "keyboard", "wheel"]),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // A JavaScript dialog opened in a binding that is being captured. The
+        // desktop holds its own presentation until `electronDialogOwner`.
+        kind: z.literal("electronDialogOpened"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        dialogId: browserDialogIdSchema,
+        type: browserDialogTypeSchema,
+        message: z.string().max(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+        defaultPrompt: z.string().max(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+        // Never logged and never in telemetry, host-side.
+        url: z.string().max(BROWSER_DIALOG_URL_MAX_CHARS),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
+        // Every settlement of a reported dialog, whoever answered it.
+        kind: z.literal("electronDialogClosed"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+        dialogId: browserDialogIdSchema,
+        accepted: z.boolean(),
+        answeredBy: browserDialogAnsweredBySchema,
+      })
+      .strict(),
+  ),
+] as const;
+
+/** The live `browser.sessions` client line, `@2.3`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpResultFrameSchema,
+    ...withoutArms(browserSessionsClientFrameV22Schema.options, [
+      browserCdpResultFrameV20Schema,
+    ]),
+    ...browserSessionsClientFrameV23Arms,
+  ]),
+);
 export type BrowserSessionsClientFrame = z.infer<
   typeof browserSessionsClientFrameSchema
 >;
+
+/** The server frame kinds `@2.3` added; a 2.2 peer is sent none of them. */
+export const BROWSER_SESSIONS_V23_SERVER_FRAME_KINDS = [
+  "startNativeCapture",
+  "stopNativeCapture",
+  "electronDialogOwner",
+  "answerElectronDialog",
+] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
+
+/** The client frame kinds `@2.3` added; a 2.2 peer is sent none of them. */
+export const BROWSER_SESSIONS_V23_CLIENT_FRAME_KINDS = [
+  "nativeCaptureRouteCapability",
+  "nativeCaptureBindingCapability",
+  "nativeCaptureStopped",
+  "electronTabTakeover",
+  "electronDialogOpened",
+  "electronDialogClosed",
+] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
+
+/**
+ * A 2.3 server frame as a 2.2 peer may receive it, or `null` for a 2.3 frame
+ * kind or a `cdpRequest` carrying a 2.3 command. Frames 2.2 already spoke pass
+ * through unchanged. Only the 2.3 additions are projected here; the 2.1
+ * viewport frames keep their own gate.
+ */
+export function projectBrowserSessionsServerFrameToV22(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV21 | null {
+  switch (frame.kind) {
+    case "startNativeCapture":
+    case "stopNativeCapture":
+    case "electronDialogOwner":
+    case "answerElectronDialog":
+      return null;
+    case "cdpRequest": {
+      const command = projectBrowserCdpCommandToV20(frame.command);
+      return command === null ? null : { ...frame, command };
+    }
+    default:
+      return frame;
+  }
+}
+
+/**
+ * A 2.3 client frame as a 2.2 peer may receive it, or `null` for a 2.3 frame
+ * kind or a `cdpResult` answering a 2.3 command. Frames 2.2 already spoke pass
+ * through unchanged.
+ */
+export function projectBrowserSessionsClientFrameToV22(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV22 | null {
+  switch (frame.kind) {
+    case "nativeCaptureRouteCapability":
+    case "nativeCaptureBindingCapability":
+    case "nativeCaptureStopped":
+    case "electronTabTakeover":
+    case "electronDialogOpened":
+    case "electronDialogClosed":
+      return null;
+    case "cdpResult": {
+      const result = projectBrowserCdpResultToV20(frame.result);
+      return result === null ? null : { ...frame, result };
+    }
+    default:
+      return frame;
+  }
+}
 
 /**
  * The `browser.sessions` server frames a desktop RENDERER may see.
@@ -1305,6 +1698,11 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "desktopIdentityChallenge",
   "primaryProfileCaptureAck",
   "primaryProfileForgetLedgerAck",
+  // 2.3: native capture and dialog control are produced and consumed in main.
+  "startNativeCapture",
+  "stopNativeCapture",
+  "electronDialogOwner",
+  "answerElectronDialog",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -1418,13 +1816,27 @@ export const browserSessionsV21 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 1 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV21Schema,
   clientFrameSchema: browserSessionsClientFrameV21Schema,
 });
 
 export const browserSessionsV22 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 2 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV21Schema,
+  clientFrameSchema: browserSessionsClientFrameV22Schema,
+});
+
+/**
+ * Native capture of desktop-app tabs, pointer input, history navigation and
+ * reload, and dialog control. Capture and its dialogs are behind both this
+ * minor and the desktop's capability frames, so a 2.3 desktop that declares
+ * nothing behaves as a 2.2 one.
+ */
+export const browserSessionsV23 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 3 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,
@@ -1555,7 +1967,7 @@ export type BrowserScreencastOpenRequest = z.infer<
   typeof browserScreencastOpenRequestSchema
 >;
 
-const browserScreencastMetadataSchema = lazySchema(() =>
+export const browserScreencastMetadataSchema = lazySchema(() =>
   z
     .object({
       offsetTop: z.number(),

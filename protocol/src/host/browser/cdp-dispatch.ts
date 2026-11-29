@@ -85,11 +85,42 @@ export async function dispatchCuratedCdp(
     case "cdpEvaluate":
     case "cdpCallFunctionOn":
       return remoteObjectResult(command.kind, await sendCommand(send, command));
+    case "cdpGetNavigationHistory": {
+      const response = requireRecord(
+        await sendCommand(send, command),
+        "Page.getNavigationHistory",
+      );
+      if (!Array.isArray(response.entries)) {
+        throw invalidResponse("Page.getNavigationHistory.entries");
+      }
+      return {
+        kind: command.kind,
+        ok: true,
+        currentIndex: requireNumber(
+          response.currentIndex,
+          "Page.getNavigationHistory.currentIndex",
+        ),
+        entries: response.entries.map((value: unknown) => {
+          const entry = requireRecord(value, "Page.getNavigationHistory.entry");
+          return {
+            id: requireNumber(entry.id, "Page.getNavigationHistory.entry.id"),
+            url: requireString(
+              entry.url,
+              "Page.getNavigationHistory.entry.url",
+            ),
+            title: nullableString(entry.title) ?? "",
+          };
+        }),
+      };
+    }
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
+    case "cdpDispatchPointerEvent":
     case "cdpInsertText":
     case "cdpDispatchKeyEvent":
     case "cdpSetDeviceMetricsOverride":
+    case "cdpNavigateToHistoryEntry":
+    case "cdpReload":
       await sendCommand(send, command);
       return { kind: command.kind, ok: true };
     case "cdpDescribeNode": {
