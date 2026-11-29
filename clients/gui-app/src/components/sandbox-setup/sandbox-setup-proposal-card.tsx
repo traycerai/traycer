@@ -51,7 +51,7 @@ export function SandboxSetupProposalCard(props: SandboxSetupProposalCardProps) {
   // card away, "on" keeps it drawn with the failure beside it. A stamped
   // card is drawn only under an "on" answer; a review is opened from
   // settings that said on, so its first failure shows.
-  if (read === undefined || !isSandboxSetupOn(read))
+  if (read === undefined || read === null || !isSandboxSetupOn(read))
     return read === undefined && source.kind === "review" && query.isError ? (
       <SandboxSetupError operation="load" />
     ) : null;
@@ -89,7 +89,11 @@ function TranscriptProposalCard(
     os: props.read.version.os,
   });
   const readFailed = props.versionFailed || settings.isError;
-  if (settings.data !== undefined && isSandboxSetupOn(settings.data))
+  if (
+    settings.data !== undefined &&
+    settings.data !== null &&
+    isSandboxSetupOn(settings.data)
+  )
     return (
       <ReadProposalCard
         {...props}
