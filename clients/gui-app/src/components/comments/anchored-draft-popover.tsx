@@ -105,6 +105,15 @@ function preparedCommentIsCurrent(
   );
 }
 
+function captureMarkerFrame(
+  { anchor, selection }: AnchoredCommentDraft,
+  capture: ((path: string) => () => boolean) | undefined,
+): (() => boolean) | undefined {
+  if (anchor.kind === "artifact" || anchor.kind === "canvas-point") return;
+  if (anchor.elementId === null && selection !== null)
+    return capture?.(selection.boardPath);
+}
+
 function isFrameCommentPending(
   draft: AnchoredCommentDraft | null,
   createPending: boolean,
@@ -365,12 +374,10 @@ export function AnchoredDraftPopover(props: {
     useAnchoredDraftStore
       .getState()
       .updateDraft(epicId, draft.draftId, { submitting: true });
-    const isFrameDocumentCurrent =
-      draft.selection !== null &&
-      (draft.anchor.kind === "element" || draft.anchor.kind === "text") &&
-      draft.anchor.elementId === null
-        ? props.captureFrameDocument?.(draft.selection.boardPath)
-        : undefined;
+    const isFrameDocumentCurrent = captureMarkerFrame(
+      draft,
+      props.captureFrameDocument,
+    );
     const isCurrent = () =>
       currentHostClient.current?.getActiveHostId() === hostId &&
       preparedCommentIsCurrent(epicId, draft, isFrameDocumentCurrent);
