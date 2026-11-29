@@ -61,10 +61,7 @@ import {
 } from "./canvas-selection-store";
 import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
-import {
-  CANVAS_BACKDROP_CLASS,
-  useCanvasWheelCamera,
-} from "./use-canvas-wheel-camera";
+import { useCanvasWheelCamera } from "./use-canvas-wheel-camera";
 import {
   FrameFullscreenContext,
   FrameCommentPortalContext,
@@ -398,7 +395,18 @@ export function CanvasArtifactEditor({
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
   const stageRef = useRef<HTMLDivElement>(null);
-  const zoomLayerRef = useRef<HTMLDivElement>(null);
+  const overlayLayerRef = useRef<HTMLDivElement>(null);
+  // A gesture scales the boards through React Flow's pane, not through a
+  // wrapper around React Flow: React Flow measures fingers against its own
+  // box, so that box has to stay where it is.
+  const zoomLayers = useCallback(
+    (): HTMLElement[] =>
+      [
+        stageRef.current?.querySelector<HTMLElement>(".react-flow__pane"),
+        overlayLayerRef.current,
+      ].filter((layer) => layer !== null && layer !== undefined),
+    [],
+  );
   const [size, setSize] = useState({ width: 0, height: 0 });
   const theme = useSyncExternalStore(
     subscribeResolvedTheme,
@@ -584,7 +592,7 @@ export function CanvasArtifactEditor({
   } = useCanvasWheelCamera({
     flow,
     stageRef,
-    layerRef: zoomLayerRef,
+    zoomLayers,
     // A fullscreen board owns the viewport; a move queued before it took
     // over must not land under it.
     suspended: activeFullscreen !== null,
@@ -1164,9 +1172,7 @@ export function CanvasArtifactEditor({
                 className={cn(
                   "relative min-h-0 min-w-0 flex-1",
                   cursorClassName,
-                  // The stage clips the canvas, not React Flow: a zoom-out
-                  // in progress shrinks the zoom layer inside it, and the
-                  // boards around the old view must show past its edges.
+                  // The stage clips the overlay layer as a gesture scales it.
                   // Clip, not hidden: a hidden box still scrolls when a
                   // board scrolls something of its own into view, and
                   // nothing would scroll the canvas back.
@@ -1180,20 +1186,12 @@ export function CanvasArtifactEditor({
                 onPointerLeave={pointer.clear}
               >
                 <div
-                  ref={zoomLayerRef}
                   className="relative w-full"
                   style={{
                     height: presentation.height,
                   }}
                 >
                   <ReactFlow<CanvasFlowNode>
-                    // Transparent as well: React Flow's own fill would show
-                    // as a box scaling with the layer. The backdrop below
-                    // paints the same fill and stays put.
-                    className={cn(
-                      !presentation.fullscreen &&
-                        "overflow-visible! bg-transparent!",
-                    )}
                     nodes={nodes}
                     edges={[]}
                     nodeTypes={NODE_TYPES}
@@ -1309,39 +1307,42 @@ export function CanvasArtifactEditor({
                   >
                     <Background
                       color="var(--border)"
-                      className={cn(
-                        CANVAS_BACKDROP_CLASS,
-                        presentation.backgroundClassName,
-                      )}
+                      className={presentation.backgroundClassName}
                     />
                     <CanvasShownViewport onShown={onShownViewport} />
                   </ReactFlow>
-                  {/* Everything placed in canvas coordinates sits in the
-                      zoom layer, so it scales with the boards mid-gesture. */}
-                  {canvasDrawingEnabled(
-                    readOnly,
-                    activeTool,
-                    activeFullscreen,
-                  ) ? (
-                    <CanvasDrawingLayer
-                      key={activeTool}
-                      tool={activeTool}
-                      viewport={viewport}
-                      toCanvas={toCanvas}
-                      onCreate={createNote}
-                    />
-                  ) : null}
-                  {presentation.fullscreen ? null : (
-                    <>
-                      <CanvasCursors
-                        awareness={awareness}
-                        artifactId={artifactId}
-                        page={page}
+                  {/* Everything else placed in canvas coordinates sits in
+                      the overlay layer, so it scales with the boards
+                      mid-gesture. */}
+                  <div
+                    ref={overlayLayerRef}
+                    className="pointer-events-none absolute inset-0"
+                  >
+                    {canvasDrawingEnabled(
+                      readOnly,
+                      activeTool,
+                      activeFullscreen,
+                    ) ? (
+                      <CanvasDrawingLayer
+                        key={activeTool}
+                        tool={activeTool}
                         viewport={viewport}
+                        toCanvas={toCanvas}
+                        onCreate={createNote}
                       />
-                      {commentSurfaces.pointPins}
-                    </>
-                  )}
+                    ) : null}
+                    {presentation.fullscreen ? null : (
+                      <>
+                        <CanvasCursors
+                          awareness={awareness}
+                          artifactId={artifactId}
+                          page={page}
+                          viewport={viewport}
+                        />
+                        {commentSurfaces.pointPins}
+                      </>
+                    )}
+                  </div>
                 </div>
                 {activeFullscreen === null ? (
                   <div className="pointer-events-none absolute inset-0 flex">
