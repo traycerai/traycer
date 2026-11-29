@@ -48,7 +48,10 @@ import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
 import { useCloudDraftsIngest } from "@/hooks/drafts/use-cloud-drafts-ingest";
 import {
   acquireDraftMirrorSession,
+  bindComposerDraftHost,
+  releaseDraftMirrorSession,
   cloudDraftHeadSettled,
+  draftsCloudScopeId,
   draftsDialogUsesPool,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
@@ -66,7 +69,11 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import {
+  controllableDraftStreamClient,
+  type ControllableDraftTestStream,
+  fakeDraftStreamClient,
+} from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
 /**
  * The real Drafts dialog over the real inventory, ingest hook, mirror
@@ -195,6 +202,10 @@ const pool = {
     readonly finish: PromiseWithResolvers<void>;
   } | null,
   mirror: null as DraftMirrorSession | null,
+  stream: null as ControllableDraftTestStream | null,
+  /** Own rows the pool lists from `drafts.list`. */
+  listRows: new Array<DraftDocument>(),
+  scopeId: SCOPE,
   client: null as HostClient<HostRpcRegistry> | null,
   wholeMutations: new Array<WholeDraftMutation>(),
   listed: new Array<CloudChatSummary>(),
@@ -223,7 +234,20 @@ function buildPoolClient(
     handlers: {
       "drafts.list": () => {
         pool.requests.push("drafts.list");
-        return { drafts: [], tombstones: [], snapshotSeq: 1, scopeId: SCOPE };
+        return {
+          drafts: [...pool.listRows],
+          tombstones: [],
+          snapshotSeq: 1,
+          scopeId: pool.scopeId,
+        };
+      },
+      "drafts.delete": () => {
+        pool.routes.push("pool:delete");
+        return { deleted: true };
+      },
+      "drafts.retract": () => {
+        pool.routes.push("pool:retract");
+        return { retracted: true };
       },
       "drafts.putBlob": async () => {
         pool.routes.push("pool:putBlob");
@@ -294,9 +318,14 @@ function buildPoolClient(
         pool.requests.push("epic.listCloudChats");
         return { chats: [...pool.listed] };
       },
-      "epic.resolveCloudChatHead": async () => {
+      "epic.resolveCloudChatHead": async (identity) => {
         pool.requests.push("epic.resolveCloudChatHead");
-        const chat: CloudChatSummary | undefined = pool.listed.at(0);
+        const chat = pool.listed.find(
+          ({ identity: listed }) =>
+            listed.taskId === identity.taskId &&
+            listed.ownerUserId === identity.ownerUserId &&
+            listed.chatId === identity.chatId,
+        );
         const hold =
           chat?.headSha256 === undefined || chat.headSha256 === null
             ? undefined
@@ -450,6 +479,10 @@ function buildOwnerClient(
   return spine.createRequester(OWNER_ENTRY);
 }
 
+function listedOwnRow(text: string): DraftDocument {
+  return ownerRow(text, 10);
+}
+
 function mountOwnerMirror(queryClient: QueryClient): void {
   acquireDraftMirrorSession({
     hostId: OWNER_HOST,
@@ -465,10 +498,11 @@ function mountDrafts(onClose: () => void): QueryClient {
   });
   const client = buildPoolClient(queryClient);
   pool.client = client;
+  pool.stream = controllableDraftStreamClient();
   pool.mirror = acquireDraftMirrorSession({
     hostId: POOL_HOST_ID,
     client,
-    streamClient: fakeDraftStreamClient(),
+    streamClient: pool.stream.client,
     timing: undefined,
   });
   render(
@@ -507,6 +541,9 @@ beforeEach(() => {
   pool.refuseUpsert = null;
   pool.heldUpsert = null;
   pool.mirror = null;
+  pool.stream = null;
+  pool.listRows.length = 0;
+  pool.scopeId = SCOPE;
   pool.client = null;
   pool.wholeMutations.length = 0;
   pool.refusals = 0;
@@ -1152,16 +1189,45 @@ describe("the real Drafts dialog over a pool-served directory", () => {
       useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId)
         ?.content,
     ).toEqual(edited);
-    await act(async () => {
-      recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "drafts.mutateWhole": { major: 1, minor: 0 },
-      });
-      await mirror.flush([draftId]);
+    const stream = pool.stream;
+    if (stream === null) throw new Error("pool stream was not mounted");
+    const oldHead = Promise.withResolvers<void>();
+    pool.holds.set(digest, oldHead.promise);
+    const countReads = () =>
+      pool.requests.filter((name) => name === "epic.resolveCloudChatHead")
+        .length;
+    const readsBefore = countReads();
+    recordNegotiatedHostManifest(POOL_HOST_ID, {
+      "drafts.mutateWhole": { major: 1, minor: 0 },
     });
+    const oldSave = mirror.flush([draftId]);
+    await waitFor(() => expect(countReads()).toBeGreaterThan(readsBefore));
+
+    const currentScope = "scp_DRAFTSNEWPERSONALSCOPE";
+    act(() => {
+      pool.scopeId = currentScope;
+      pool.listed = pool.listed.map((row) => ({
+        ...row,
+        identity: { ...row.identity, taskId: currentScope },
+      }));
+      stream.emit({
+        kind: "scope",
+        hasBinaryPayload: false,
+        scopeId: currentScope,
+      });
+    });
+    expect(draftsCloudScopeId(POOL_HOST_ID)).toBe(currentScope);
+    await act(async () => {
+      oldHead.resolve();
+      await oldSave;
+    });
+    expect(pool.wholeMutations).toEqual([]);
+    await act(async () => mirror.flush([draftId]));
     expect(pool.wholeMutations).toMatchObject([
       {
         kind: "save",
         draftId,
+        editScopeId: currentScope,
         head: {
           lastTouchedAt: edit.lastTouchedAt,
           portable: { content: edited },
@@ -1183,5 +1249,244 @@ describe("the real Drafts dialog over a pool-served directory", () => {
       expect(screen.queryByText("offline whole edit")).toBeNull(),
     );
     expect(pool.wholeMutations.at(-1)).toEqual({ kind: "delete", draftId });
+  });
+});
+
+describe("holds on a pool-projected draft across accounts, deletes and owners", () => {
+  /** An own row as a host lists it, at an explicit revision and stamp. */
+  function listedRow(
+    text: string,
+    revision: number,
+    publishedAt: number,
+  ): DraftDocument {
+    const row = ownerRow(text, publishedAt);
+    return {
+      ...row,
+      revision,
+      publication: { ...row.publication, publishedRevision: revision },
+    };
+  }
+
+  it("shows the replacement account no preview or Copy of the draft the pool projected for the account that signed out, while the mirror is still held", async () => {
+    await publish("a draft only the first account has", 10);
+    const queryClient = mountDrafts(noop);
+    await screen.findByText("a draft only the first account has");
+
+    // The mirror session and the cached projection survive the sign-out, and
+    // the next account's pool has nothing for it.
+    pool.listed = [];
+    await act(async () => {
+      await useSignOutConfirmStore.getState().signOut(queryClient, {
+        signOut: () => {
+          useAuthStore.getState().setSignedOut();
+          return Promise.resolve(true);
+        },
+      });
+    });
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-2", userName: "V", email: "v@example.com" },
+          { userId: "user-2", username: "user-2" },
+          [],
+        );
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText("a draft only the first account has"),
+      ).toBeNull(),
+    );
+    expect(screen.queryByRole("textbox", { name: "Draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  });
+
+  it("drops a head whose first read was held when the pool's delete frame arrived first, and shows no draft once the read is released and processed", async () => {
+    const digest = await publish("a head deleted while its read was held", 10);
+    const held = Promise.withResolvers<void>();
+    pool.holds.set(digest, held.promise);
+    mountDrafts(noop);
+    await waitFor(() =>
+      expect(pool.requests).toContain("epic.resolveCloudChatHead"),
+    );
+    const summary = pool.listed[0];
+
+    // The pool deletes the draft on its stream while the read is in flight.
+    act(() => {
+      pool.stream?.emit({
+        kind: "delete",
+        hasBinaryPayload: false,
+        storeSeq: 5,
+        draftId: DRAFT_ID,
+        revision: 1_000,
+      });
+    });
+    act(() => {
+      held.resolve();
+    });
+    await waitFor(() => expect(pool.answered.has(digest)).toBe(true));
+    await waitFor(() => expect(cloudDraftHeadSettled(summary)).toBe(true));
+
+    expect(
+      screen.queryByText("a head deleted while its read was held"),
+    ).toBeNull();
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+  });
+
+  it.each(["bootstrap list", "stream"] as const)(
+    "applies the owner's later publication at local revision 2 over a draft the pool's %s delivered at revision 900",
+    async (source) => {
+      const row = listedRow("the pool's text at revision 900", 900, 100);
+      if (source === "bootstrap list") pool.listRows.push(row);
+      const queryClient = mountDrafts(noop);
+      if (source === "stream") {
+        const stream = pool.stream;
+        if (stream === null) throw new Error("pool stream was not mounted");
+        await stream.ready;
+        act(() =>
+          stream.emit({
+            kind: "upsert",
+            hasBinaryPayload: false,
+            storeSeq: 2,
+            draftId: row.draftId,
+            revision: row.revision,
+            draft: row,
+          }),
+        );
+      }
+      await waitFor(() =>
+        expect(
+          useComposerDraftStore.getState().drafts[CHAT_ID]?.content,
+        ).toEqual(typedDoc("the pool's text at revision 900")),
+      );
+
+      owner.rows = [listedRow("the owner's later text", 2, 300)];
+      ownerDirectory.dialable = true;
+      mountOwnerMirror(queryClient);
+
+      await waitFor(() =>
+        expect(
+          useComposerDraftStore.getState().drafts[CHAT_ID]?.content,
+        ).toEqual(typedDoc("the owner's later text")),
+      );
+    },
+  );
+
+  describe("with an image upload held on a dirty pool draft", () => {
+    const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]);
+
+    function withImage(hash: string) {
+      return {
+        type: "doc" as const,
+        content: [
+          {
+            type: "paragraph" as const,
+            content: [
+              { type: "text" as const, text: "an image arrives" },
+              {
+                type: "imageAttachment" as const,
+                attrs: {
+                  id: "img-1",
+                  fileName: "shot.png",
+                  mimeType: "image/png",
+                  size: PNG.byteLength,
+                  hash,
+                },
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    async function dirtyWithHeldUpload(): Promise<{
+      readonly hash: string;
+      readonly release: PromiseWithResolvers<void>;
+    }> {
+      await publish("the pool's first text", 10);
+      mountDrafts(noop);
+      await openPoolDraft("the pool's first text");
+      const hash = await putImage(PNG);
+      const release = Promise.withResolvers<void>();
+      pool.blobHold = release.promise;
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(CHAT_ID, withImage(hash), null);
+      });
+      await waitFor(() => expect(pool.routes).toContain("pool:putBlob"));
+      return { hash, release };
+    }
+
+    it("sends the same edit from the replacement session when the session that held its image upload is released and reacquired", async () => {
+      const { hash, release } = await dirtyWithHeldUpload();
+
+      releaseDraftMirrorSession(POOL_HOST_ID);
+      const client = pool.client;
+      if (client === null) throw new Error("expected the pool client");
+      pool.stream = controllableDraftStreamClient();
+      pool.mirror = acquireDraftMirrorSession({
+        hostId: POOL_HOST_ID,
+        client,
+        streamClient: pool.stream.client,
+        timing: undefined,
+      });
+      // The prep reply stays held across the successor's bootstrap.
+      await waitFor(() => expect(pool.requests).toContain("drafts.list"));
+      expect(pool.upserts).toHaveLength(0);
+      act(() => {
+        release.resolve();
+      });
+
+      await waitFor(() => expect(pool.upserts).not.toHaveLength(0));
+      const [sent] = pool.upserts;
+      if (sent.kind !== "chat-composer")
+        throw new Error("unexpected draft kind");
+      expect(JSON.stringify(sent.portable.content)).toContain(hash);
+      expect(sent.portable.blobHashes).toContain(hash);
+    });
+
+    it("deletes the row from the list after Back while its image upload is still held", async () => {
+      await dirtyWithHeldUpload();
+
+      fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
+      fireEvent.click(
+        within(
+          await screen.findByRole("option", { name: /an image arrives/i }),
+        ).getByRole("button", { name: "Delete draft" }),
+      );
+
+      await waitFor(() => expect(pool.routes).toContain("pool:retract"));
+      await waitFor(() =>
+        expect(screen.queryByText("an image arrives")).toBeNull(),
+      );
+    });
+  });
+
+  it("routes a mounted composer's save to its bound host after a Copy-only detail was opened and closed with Back", async () => {
+    ownerDirectory.version = "1.5.4";
+    await publish("a draft the pool serves", 10);
+    const queryClient = mountDrafts(noop);
+    await openPoolDraft("a draft the pool serves");
+    fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
+
+    // A composer for the chat mounts on the owner computer, which lists the
+    // draft as its own, and the person types in it.
+    owner.rows = [listedOwnRow("a draft the pool serves")];
+    ownerDirectory.dialable = true;
+    mountOwnerMirror(queryClient);
+    bindComposerDraftHost(CHAT_ID, OWNER_HOST);
+    await waitFor(() =>
+      expect(draftsDialogUsesPool(DRAFT_ID, OWNER_HOST)).toBe(false),
+    );
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(CHAT_ID, typedDoc("typed in the mounted composer"), null);
+    });
+
+    await waitFor(() => expect(pool.routes).toContain("owner:upsert"));
+    expect(pool.routes).not.toContain("pool:upsert");
   });
 });

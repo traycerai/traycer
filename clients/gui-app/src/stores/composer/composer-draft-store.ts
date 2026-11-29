@@ -11,7 +11,10 @@ import {
   migratedLegacyComposerDraftId,
   mintDraftId,
 } from "@/lib/drafts/draft-ids";
-import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  composerDraftEditStamp,
+  notifyDraftLocalEdit,
+} from "@/lib/drafts/draft-local-edits";
 import {
   collectDraftAnnotationImageHashes,
   mergeBrowserAnnotationRecords,
@@ -23,6 +26,7 @@ import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budge
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
   pendingSandboxSendStillStored,
@@ -45,6 +49,7 @@ export interface DraftState {
   readonly selection: DraftSelection | null;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly returnedSendId?: string;
+  readonly poolDraftAccountId?: string;
   /**
    * Bumped only when the draft is replaced from outside the editor
    * (queue-edit restore, failed-send handoff, submit-clear). The composer
@@ -732,6 +737,12 @@ function parsePersistedComposerDraft(
   if (value.selection !== null && !isDraftSelection(value.selection)) {
     return undefined;
   }
+  const poolAccount =
+    typeof value.poolDraftAccountId === "string"
+      ? value.poolDraftAccountId
+      : undefined;
+  const generation =
+    poolAccount === undefined ? 1 : normalizedNonNegative(value.generation);
   return {
     content: value.content,
     selection: value.selection,
@@ -741,6 +752,7 @@ function parsePersistedComposerDraft(
     ...(typeof value.returnedSendId === "string"
       ? { returnedSendId: value.returnedSendId }
       : {}),
+    ...(poolAccount === undefined ? {} : { poolDraftAccountId: poolAccount }),
     resetEpoch: normalizedLegacyResetEpoch(value) + 1,
     revision: normalizedLegacyRevision(value),
     // Deterministic, not minted: this merged state is not persisted
@@ -761,8 +773,11 @@ function parsePersistedComposerDraft(
     hostRevision: normalizedNonNegative(value.hostRevision),
     targetEpicId: normalizedNullableId(value.targetEpicId),
     lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
-    generation: 1,
-    syncedGeneration: 0,
+    generation,
+    syncedGeneration:
+      poolAccount === undefined
+        ? 0
+        : Math.min(generation, normalizedNonNegative(value.syncedGeneration)),
     ownerHostId: normalizedNullableId(value.ownerHostId),
     origin: normalizedOrigin(value.origin),
     supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
@@ -1034,7 +1049,7 @@ function touchLocalComposerDraft(
           content: patch.content,
           selection: patch.selection,
           draftId,
-          lastTouchedAt: Math.max(Date.now(), current.lastTouchedAt + 1),
+          lastTouchedAt: composerDraftEditStamp(draftId, current.lastTouchedAt),
           generation: current.generation + 1,
           revision: patch.bumpRevision
             ? current.revision + 1
@@ -1049,9 +1064,19 @@ function touchLocalComposerDraft(
   return draftId;
 }
 
+function composerPoolDraftBelongsToCurrentAccount(draft: DraftState): boolean {
+  if (draft.poolDraftAccountId === undefined) return true;
+  const auth = useAuthStore.getState();
+  return (
+    admitsLocalPlane(auth.status) &&
+    auth.contextMetadata?.userId === draft.poolDraftAccountId
+  );
+}
+
 export function composerDraftIsDirty(draftId: string): boolean {
   const draft = findComposerDraftById(draftId);
-  if (draft === null) return false;
+  if (draft === null || !composerPoolDraftBelongsToCurrentAccount(draft))
+    return false;
   return draft.generation > draft.syncedGeneration;
 }
 
@@ -1103,7 +1128,11 @@ export function composerDraftRememberSynced(
   if (found === null) return;
   useComposerDraftStore.setState((state) => {
     const current = state.drafts[found];
-    if (current === undefined) return state;
+    if (
+      current === undefined ||
+      !composerPoolDraftBelongsToCurrentAccount(current)
+    )
+      return state;
     const clearDirty = collectedGeneration >= current.generation;
     // The lookup above matched on `draftId`, so this row is the same draft
     // line the ACK names; clamping is safe within it and only within it. A
@@ -1157,7 +1186,9 @@ export function composerDraftRememberSynced(
  * took it: an id the row no longer carries, or an id fenced by a submit, is
  * rejected without touching the row.
  */
-export function applyComposerHostDocument(document: DraftDocument): boolean {
+export function applyComposerHostDocument(
+  document: DraftDocument & { readonly poolDraftAccountId?: string },
+): boolean {
   if (document.kind !== "chat-composer") return false;
   const chatId = document.target.chatId;
   if (chatId === null) return false;
@@ -1166,7 +1197,14 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   // already in flight; the host only ever echoes ids this client minted.
   // The one echo allowed to move the row's id is a host re-mint that names
   // the id it replaces.
-  const before = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
+  const held = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
+  const before = composerPoolDraftBelongsToCurrentAccount(held)
+    ? held
+    : {
+        ...EMPTY_COMPOSER_DRAFT,
+        resetEpoch: held.resetEpoch,
+        revision: held.revision,
+      };
   if (
     before.generation <= before.syncedGeneration &&
     composerReturnStillPending(chatId) &&
@@ -1203,13 +1241,18 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
     return false;
   }
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, chatId);
+    const current = before;
     const hostRevision =
       document.revision === 0 &&
       current.draftId === document.draftId &&
       current.ownerHostId === document.ownerHostId
         ? current.hostRevision
         : document.revision;
+    const poolDraftAccountId =
+      document.poolDraftAccountId ??
+      (current.draftId === document.draftId
+        ? current.poolDraftAccountId
+        : undefined);
     if (current.generation > current.syncedGeneration) {
       return {
         drafts: {
@@ -1217,6 +1260,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
           [chatId]: {
             ...current,
             draftId: document.draftId,
+            poolDraftAccountId,
             hostRevision,
             targetEpicId: document.target.epicId ?? current.targetEpicId,
             ownerHostId: document.ownerHostId,
@@ -1234,6 +1278,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
           content: document.portable.content,
           selection: document.portable.selection,
           draftId: document.draftId,
+          poolDraftAccountId,
           hostRevision,
           targetEpicId: document.target.epicId ?? current.targetEpicId,
           lastTouchedAt: document.lastTouchedAt,
@@ -1259,6 +1304,7 @@ export function applyComposerHostDelete(
   if (chatId === null || composerReturnStillPending(chatId)) return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, chatId);
+    if (!composerPoolDraftBelongsToCurrentAccount(current)) return state;
     const keepEdit = detach && current.generation > current.syncedGeneration;
     return {
       drafts: {
@@ -1296,7 +1342,8 @@ export function collectComposerDirtyWrites(
     [];
   const drafts = useComposerDraftStore.getState().drafts;
   for (const [chatId, draft] of Object.entries(drafts)) {
-    if (draft === undefined) continue;
+    if (draft === undefined || !composerPoolDraftBelongsToCurrentAccount(draft))
+      continue;
     if (draft.generation <= draft.syncedGeneration) continue;
     if (draft.draftId === null) continue;
     // Chat tiles fork replica edits. An explicit edit in Drafts can update

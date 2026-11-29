@@ -334,7 +334,13 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
     requestSha256: "ab".repeat(32),
   });
   const sha256 = await webCryptoSha256Hex(utf8Bytes(stored));
-  expect(installAcknowledgedWholeDraft(draftId, base, sha256, null)).toBe(true);
+  expect(
+    installAcknowledgedWholeDraft(draftId, base, {
+      sha256,
+      settings: null,
+      scopeId,
+    }),
+  ).toBe(true);
   const edited: JsonContent = {
     ...base.portable.content,
     content: [
@@ -347,7 +353,14 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
   };
   useLandingDraftStore.getState().setDraftContent(draftId, edited, null);
   boundary.request.mockRejectedValueOnce(new Error("pool disconnected"));
-  expect(await flushWholeLandingDrafts(scopeId, null)).toEqual([draftId]);
+  expect(
+    await flushWholeLandingDrafts(
+      () => scopeId,
+      null,
+      () => undefined,
+      () => undefined,
+    ),
+  ).toEqual([draftId]);
   const beforeRestart = useLandingDraftStore
     .getState()
     .drafts.find(({ id }) => id === draftId);
@@ -378,7 +391,14 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
     return Promise.resolve({ kind: "saved", draftId, outcome: "written" });
   });
 
-  expect(await flushWholeLandingDrafts(scopeId, null)).toEqual([]);
+  expect(
+    await flushWholeLandingDrafts(
+      () => scopeId,
+      null,
+      () => undefined,
+      () => undefined,
+    ),
+  ).toEqual([]);
   const sent = boundary.request.mock.lastCall;
   expect(sent?.[0]).toBe("drafts.mutateWhole");
   expect(sent?.[1]).toMatchObject({
@@ -421,7 +441,11 @@ it("keeps the edited text local when an acknowledged deletion proves the whole i
   );
   if (base === null) throw new Error("whole draft was not prepared");
   expect(
-    installAcknowledgedWholeDraft(draftId, base, "dd".repeat(32), null),
+    installAcknowledgedWholeDraft(draftId, base, {
+      sha256: "dd".repeat(32),
+      settings: null,
+      scopeId: undefined,
+    }),
   ).toBe(true);
   const row = useLandingDraftStore
     .getState()
@@ -450,7 +474,12 @@ it("keeps the edited text local when an acknowledged deletion proves the whole i
   useLandingDraftStore.getState().setDraftContent(draftId, edited, null);
 
   expect(
-    await flushWholeLandingDrafts("scp_TESTDRAFTSSCOPEID000001", null),
+    await flushWholeLandingDrafts(
+      () => "scp_TESTDRAFTSSCOPEID000001",
+      null,
+      () => undefined,
+      () => undefined,
+    ),
   ).toEqual([]);
   expect(boundary.request).not.toHaveBeenCalled();
   expect(

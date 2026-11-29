@@ -28,6 +28,7 @@ import {
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
   cloudDraftHeadSettledForPool,
+  draftsCloudScopeId,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
   ingestCloudWholeDraftSummary,
@@ -131,15 +132,23 @@ export function useCloudDraftsIngest(
   }, [directory.scopeId]);
   useEffect(() => {
     if (!directory.visible || client === null || hostId === null) return;
+    if (
+      hostId === POOL_HOST_ID &&
+      directory.scopeId !== draftsCloudScopeId(hostId)
+    )
+      return;
     // Abort the old head's waiter on teardown so a newer listing cannot
     // join the transport's identical, still-pending resolve request.
     const scope = new AbortController();
     const port = createHostCloudChatReadPort(
-      {
-        request: (method, params) =>
-          client.requestWithSignal(method, params, scope.signal),
-      },
+      client,
       () => authorizesCloudCapability(useAuthStore.getState().status),
+      (identity) =>
+        client.requestWithSignal(
+          "epic.resolveCloudChatHead",
+          identity,
+          scope.signal,
+        ),
     );
     // Two teardown obligations, and both exist because a head is claimed in
     // the coordinator BEFORE the work that settles it finishes:
@@ -498,6 +507,7 @@ export function useCloudDraftsIngest(
   }, [
     client,
     directory.chats,
+    directory.scopeId,
     directory.settled,
     directory.visible,
     directoryEpoch,
