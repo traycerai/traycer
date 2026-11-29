@@ -953,6 +953,26 @@ export function createArtifactBodyLeaseBridge(options: {
     // Stranded is therefore `@1`'s normal state, not a hazard this side
     // introduces. Refusing here would mean no `@1` body ever reaches an
     // editor, which is the whole arm going dark.
+    return installAcquiredBody(
+      {
+        docKey,
+        artifactId,
+        update: answer.update,
+        docGuid: answer.docGuid,
+        seedMode: answer.seedMode,
+        hostStateVector: answer.hostStateVector,
+        awarenessFrames: answer.awarenessFrames,
+        ...(answer.replay === undefined ? {} : { replay: answer.replay }),
+      },
+      holders,
+    );
+  }
+
+  function installAcquiredBody(
+    body: Omit<Parameters<typeof installGranted>[0], "leases">,
+    holders: number,
+  ): InFlightOutcome {
+    const { docKey, artifactId } = body;
     // Bytes for a key that is ALREADY AWAITING under other holders - an earlier
     // acquire answered byteless, or `forget` sent a still-held body back to
     // wait - and this call's answer is the first to carry them. Those holders
@@ -964,16 +984,9 @@ export function createArtifactBodyLeaseBridge(options: {
     // that retry stand down (`stillAwaiting === undefined`), and their
     // `releaseAwaitingFor` closures fall through to this entry.
     const waiting = awaiting.get(docKey);
-    if (waiting !== undefined) awaiting.delete(docKey);
+    awaiting.delete(docKey);
     const installed = installGranted({
-      docKey,
-      artifactId,
-      update: answer.update,
-      docGuid: answer.docGuid,
-      seedMode: answer.seedMode,
-      hostStateVector: answer.hostStateVector,
-      awarenessFrames: answer.awarenessFrames,
-      ...(answer.replay === undefined ? {} : { replay: answer.replay }),
+      ...body,
       leases: holders + (waiting?.leases ?? 0),
     });
     if (!installed) {
@@ -1139,7 +1152,12 @@ export function createArtifactBodyLeaseBridge(options: {
       // Replay can acknowledge an already-present edit with no Yjs bytes.
       // This marker is not an update a later replay can apply.
       if (docGuid === null || update.byteLength === 0) return;
-      const edit: BodyLocalEdit = { docGuid, sequence, update, accepted: false };
+      const edit: BodyLocalEdit = {
+        docGuid,
+        sequence,
+        update,
+        accepted: false,
+      };
       let unproven = unprovenLocalEdits.get(docKey);
       if (unproven === undefined) {
         unproven = new Map();

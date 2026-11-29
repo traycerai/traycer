@@ -505,18 +505,17 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   describe("a terminal frame that ends a lane while its body is still demanded", () => {
-    it("(l) bodyMoved detaches the lane and opens exactly one replacement at once under the current epoch", () => {
+    it("(l) terminal bodyMoved keeps queued body bytes through the replacement seed", () => {
       const rig = createLanesRig("epoch-1");
       rig.lanes.ensureAttached("art-1");
       const first = requireAt(rig.artifacts.clients, 0);
       const roomEventStart = rig.roomEvents.length;
-      expect(rig.roomEvents).toEqual([
-        {
-          kind: "room-body-attachment",
-          artifactRoomId: "art-1",
-          state: "pending",
-        },
-      ]);
+      const retainedBodyBytes = new Uint8Array([4, 5, 6]);
+      expect(rig.lanes.sendUpdate("art-1", retainedBodyBytes)).toEqual({
+        kind: "queued",
+        reason: "body-not-seeded",
+      });
+      expect(first.applyUpdateCalls).toHaveLength(0);
 
       first.callbacks.onUnavailable(
         buildUnavailableFrame({
@@ -534,13 +533,32 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       expect(second.authorityEpoch).toBe("epoch-1");
       expect(second.closeCount()).toBe(0);
       expect(rig.lanes.attachedArtifactIds()).toEqual(["art-1"]);
-      // The tile reads the transient state while the scoped attachment resets
-      // and the replacement subscription waits for its seed.
-      expect(rig.roomEvents.slice(roomEventStart)).toEqual([
+      expect(second.applyUpdateCalls).toHaveLength(0);
+
+      const unavailableEvents = rig.roomEvents.slice(roomEventStart);
+      second.callbacks.onDoc(
+        buildDocFrame({
+          authorityEpoch: "epoch-1",
+          artifactId: "art-1",
+          docGuid: "guid-after-body-move",
+        }),
+        new Uint8Array([9]),
+      );
+      expect(rig.lanes.sendUpdate("art-1", retainedBodyBytes)).toEqual({
+        kind: "sent",
+      });
+      expect(second.applyUpdateCalls).toEqual([
+        { docGuid: "guid-after-body-move", update: retainedBodyBytes },
+      ]);
+
+      // The owner treats this terminal frame as retrying the named body, while
+      // the lane closes and replaces only the current stream.
+      expect(unavailableEvents).toEqual([
         {
           kind: "room-availability",
           artifactRoomId: "art-1",
           availability: "retrying",
+          retryingNamedBody: true,
         },
         {
           kind: "room-body-attachment",
