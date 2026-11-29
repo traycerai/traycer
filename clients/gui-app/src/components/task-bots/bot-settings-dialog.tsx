@@ -9,6 +9,7 @@ import { CHAT_MEMORY_MAX_BYTES } from "@traycer/protocol/host/epic/chat-memory";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useListedTask } from "@/components/task-bots/listed-task";
+import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -605,7 +606,10 @@ function FieldCaption(props: { readonly children: ReactNode }): ReactNode {
   return <p className="text-ui-xs text-muted-foreground">{props.children}</p>;
 }
 
-/** A row of the bot's mascot in each default colour; its colour pressed. */
+/**
+ * The mascot as it stands, a row of it in each default colour (its colour
+ * pressed), and "Customize" for every part and colour.
+ */
 function MascotField(props: {
   readonly chatId: string;
   readonly mascot: ChatAppearance;
@@ -619,29 +623,38 @@ function MascotField(props: {
       <span id={labelId} className="text-ui-sm font-medium text-foreground">
         Mascot
       </span>
-      <div
-        role="group"
-        aria-labelledby={labelId}
-        className="flex flex-wrap gap-2"
-      >
-        {MASCOT_DEFAULT_COLORS.map(({ name, hex }) => (
-          <Button
-            key={hex}
-            type="button"
-            variant="swatch"
-            size="icon-lg"
-            aria-label={`Mascot: ${name}`}
-            aria-pressed={color === hex}
-            disabled={props.disabled}
-            onClick={() => props.onChange({ ...props.mascot, color: hex })}
-          >
-            <BotMascot
-              chatId={props.chatId}
-              appearance={{ ...props.mascot, color: hex }}
-              size="sm"
-            />
-          </Button>
-        ))}
+      <div className="flex flex-wrap items-center gap-3">
+        <BotMascot chatId={props.chatId} appearance={props.mascot} size="lg" />
+        <div
+          role="group"
+          aria-labelledby={labelId}
+          className="flex flex-wrap gap-2"
+        >
+          {MASCOT_DEFAULT_COLORS.map(({ name, hex }) => (
+            <Button
+              key={hex}
+              type="button"
+              variant="swatch"
+              size="icon-lg"
+              aria-label={`Mascot: ${name}`}
+              aria-pressed={color === hex}
+              disabled={props.disabled}
+              onClick={() => props.onChange({ ...props.mascot, color: hex })}
+            >
+              <BotMascot
+                chatId={props.chatId}
+                appearance={{ ...props.mascot, color: hex }}
+                size="sm"
+              />
+            </Button>
+          ))}
+        </div>
+        <MascotEditor
+          chatId={props.chatId}
+          mascot={props.mascot}
+          disabled={props.disabled}
+          onChange={props.onChange}
+        />
       </div>
     </div>
   );

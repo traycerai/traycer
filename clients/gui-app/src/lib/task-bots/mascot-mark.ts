@@ -24,11 +24,11 @@ export const MASCOT_SHAPES = [
   "cat",
   "sun",
 ] as const;
-export type MascotShape = (typeof MASCOT_SHAPES)[number];
+type MascotShape = (typeof MASCOT_SHAPES)[number];
 
 /** What a mascot wears over its eyes; `none` is a choice to wear nothing. */
 export const MASCOT_EYEWEAR = ["none", "glasses", "shades", "visor"] as const;
-export type MascotEyewear = (typeof MASCOT_EYEWEAR)[number];
+type MascotEyewear = (typeof MASCOT_EYEWEAR)[number];
 
 /** What a mascot carries on its head; `none` is a choice to carry nothing. */
 export const MASCOT_ACCESSORIES = [
@@ -42,7 +42,7 @@ export const MASCOT_ACCESSORIES = [
   "horns",
   "halo",
 ] as const;
-export type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
+type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
 
 /**
  * The colours a bot that saved none is drawn in, picked by its chat id, and
