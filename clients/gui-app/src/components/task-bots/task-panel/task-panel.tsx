@@ -36,10 +36,8 @@ import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-wr
 import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
-import { LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
-import { DropLine } from "@/components/ui/drop-line";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -193,14 +191,15 @@ export function TaskPanel(props: {
                 >
                   <TabsTrigger
                     value={tab}
+                    variant="pill"
                     aria-label={TAB_LABELS[tab]}
                     data-testid={`task-panel-tab-${tab}`}
                     // Radix focuses a trigger from script on mouse down, and
                     // Chromium shows script focus as keyboard focus: every
-                    // click drew the focus ring over the underline. A click
-                    // still lands focus on the tab, so the arrow keys carry
-                    // on from it, but without the ring: the ring is the
-                    // keyboard's alone and the underline the one active mark.
+                    // click drew the focus ring over the fill. A click still
+                    // lands focus on the tab, so the arrow keys carry on from
+                    // it, but without the ring: the ring is the keyboard's
+                    // alone and the fill the one active mark.
                     onMouseDown={(event) => {
                       if (event.button !== 0 || event.ctrlKey) return;
                       event.preventDefault();
@@ -209,14 +208,6 @@ export function TaskPanel(props: {
                     }}
                   >
                     <Icon />
-                    {view === tab ? (
-                      <DropLine
-                        orientation="horizontal"
-                        glow={false}
-                        className={LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS}
-                        testId={undefined}
-                      />
-                    ) : null}
                   </TabsTrigger>
                 </TooltipWrapper>
               );
