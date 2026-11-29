@@ -1,3 +1,5 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
   useEffect,
@@ -90,26 +92,31 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
     };
   }, [editor, onDone, range]);
 
-  useLayoutEffect(() => {
-    const floating = floatingRef.current;
-    if (floating === null) return;
-    const virtualReference = {
-      getBoundingClientRect: () => coordsRectFor(editor, range.from, range.to),
-    };
-    const reposition = () => {
-      void computePosition(virtualReference, floating, {
-        placement: "bottom-start",
-        middleware: [offset(4), flip(), shift({ padding: 8 })],
-      }).then(({ x, y }) => {
-        floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-      });
-    };
-    reposition();
-    return autoUpdate(virtualReference, floating, reposition);
-    // `paneContainer` is a dependency for the same reason as in the comment
-    // draft: when the portal host settles, createPortal remounts the floating
-    // node and `autoUpdate` has to bind to the live one.
-  }, [editor, range, paneContainer]);
+  useLayoutEffect(
+    () =>
+      observeMountedEditorView(editor, (view) => {
+        const floating = floatingRef.current;
+        if (floating === null) return;
+        const virtualReference = {
+          getBoundingClientRect: () =>
+            coordsRectFor(view, range.from, range.to),
+        };
+        const reposition = () => {
+          void computePosition(virtualReference, floating, {
+            placement: "bottom-start",
+            middleware: [offset(4), flip(), shift({ padding: 8 })],
+          }).then(({ x, y }) => {
+            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+          });
+        };
+        reposition();
+        return autoUpdate(virtualReference, floating, reposition);
+        // `paneContainer` is a dependency for the same reason as in the comment
+        // draft: when the portal host settles, createPortal remounts the floating
+        // node and `autoUpdate` has to bind to the live one.
+      }),
+    [editor, range, paneContainer],
+  );
 
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -211,16 +218,17 @@ function ArtifactQuoteTargets(props: {
  * the live selection without a real DOM ref. Falls back to the editor's box if
  * the positions are not currently paintable.
  */
-function coordsRectFor(editor: Editor, from: number, to: number): DOMRect {
+function coordsRectFor(view: EditorView, from: number, to: number): DOMRect {
+  if (view.isDestroyed) return new DOMRect();
   try {
-    const start = editor.view.coordsAtPos(from);
-    const end = editor.view.coordsAtPos(to);
+    const start = view.coordsAtPos(from);
+    const end = view.coordsAtPos(to);
     const left = Math.min(start.left, end.left);
     const right = Math.max(start.right, end.right);
     const top = Math.min(start.top, end.top);
     const bottom = Math.max(start.bottom, end.bottom);
     return new DOMRect(left, top, right - left, bottom - top);
   } catch {
-    return editor.view.dom.getBoundingClientRect();
+    return view.dom.getBoundingClientRect();
   }
 }

@@ -1,3 +1,4 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   useCallback,
   useEffect,
@@ -228,23 +229,25 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     onActivateThread(threadId);
   });
 
-  // Delegate pointer events on the editor root. ProseMirror reuses the same
-  // `editor.view.dom` reference for the lifetime of the editor instance, so
-  // attaching once is safe.
-  useEffect(() => {
-    const root = editor.view.dom;
-    root.addEventListener("pointerdown", handlePointerDown);
-    root.addEventListener("pointerover", handlePointerOver);
-    root.addEventListener("pointerout", handlePointerOut);
-    root.addEventListener("click", handleClick);
-    return () => {
-      root.removeEventListener("pointerdown", handlePointerDown);
-      root.removeEventListener("pointerover", handlePointerOver);
-      root.removeEventListener("pointerout", handlePointerOut);
-      root.removeEventListener("click", handleClick);
-      cancelTimers();
-    };
-  }, [editor, cancelTimers]);
+  // Delegate pointer events to the currently mounted editor root.
+  useEffect(
+    () =>
+      observeMountedEditorView(editor, (view) => {
+        const root = view.dom;
+        root.addEventListener("pointerdown", handlePointerDown);
+        root.addEventListener("pointerover", handlePointerOver);
+        root.addEventListener("pointerout", handlePointerOut);
+        root.addEventListener("click", handleClick);
+        return () => {
+          root.removeEventListener("pointerdown", handlePointerDown);
+          root.removeEventListener("pointerover", handlePointerOver);
+          root.removeEventListener("pointerout", handlePointerOut);
+          root.removeEventListener("click", handleClick);
+          cancelTimers();
+        };
+      }),
+    [editor, cancelTimers],
+  );
 
   // Position the popover against the live anchor DOM node using Floating UI.
   useLayoutEffect(() => {

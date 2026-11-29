@@ -609,7 +609,9 @@ function FormattingControls(props: FormattingControlsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        container={editor.view.dom.parentElement}
+        container={
+          editor.isDestroyed ? undefined : editor.view.dom.parentElement
+        }
         className="min-w-44"
       >
         {groups.map((group, index) => (

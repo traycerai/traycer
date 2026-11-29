@@ -1,3 +1,4 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -1187,70 +1188,81 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     dismissAndFocusEditor();
   });
 
-  useLayoutEffect(() => {
-    const syncLinkInteractionAttributes = (): void => {
-      editor.view.dom
-        .querySelectorAll<HTMLAnchorElement>("a[data-link-href]")
-        .forEach((anchor) => {
-          const rawHref = anchor.dataset.linkHref ?? "";
-          const normalizedHref = rawHref.trim();
-          if (editable) {
-            anchor.removeAttribute("href");
-            anchor.removeAttribute("tabindex");
-            return;
-          }
-          anchor.tabIndex = 0;
-          if (normalizedHref.startsWith("#")) {
-            anchor.setAttribute("href", normalizedHref);
-          } else {
-            anchor.removeAttribute("href");
-          }
-        });
-    };
-    syncLinkInteractionAttributes();
-    if (editor.isEditable === editable) return;
-    editor.on("transaction", syncLinkInteractionAttributes);
-    return () => {
-      editor.off("transaction", syncLinkInteractionAttributes);
-    };
-  }, [editable, editor]);
+  useLayoutEffect(
+    () =>
+      observeMountedEditorView(editor, (view) => {
+        const syncLinkInteractionAttributes = (): void => {
+          view.dom
+            .querySelectorAll<HTMLAnchorElement>("a[data-link-href]")
+            .forEach((anchor) => {
+              const rawHref = anchor.dataset.linkHref ?? "";
+              const normalizedHref = rawHref.trim();
+              if (editable) {
+                anchor.removeAttribute("href");
+                anchor.removeAttribute("tabindex");
+                return;
+              }
+              anchor.tabIndex = 0;
+              if (normalizedHref.startsWith("#")) {
+                anchor.setAttribute("href", normalizedHref);
+              } else {
+                anchor.removeAttribute("href");
+              }
+            });
+        };
+        syncLinkInteractionAttributes();
+        if (editor.isEditable === editable) return;
+        editor.on("transaction", syncLinkInteractionAttributes);
+        return () => {
+          editor.off("transaction", syncLinkInteractionAttributes);
+        };
+      }),
+    [editable, editor],
+  );
 
-  useEffect(() => {
-    const root = editor.view.dom;
-    root.addEventListener("pointerover", handlePointerOver);
-    root.addEventListener("pointerout", handlePointerOut);
-    root.addEventListener("mousedown", handleMouseDown, true);
-    root.addEventListener("click", handleClick);
-    root.addEventListener("auxclick", handleAuxClick);
-    root.addEventListener("keydown", handleKeyDown, true);
-    root.addEventListener("focusin", handleFocusIn);
-    root.addEventListener("focusout", handleFocusOut);
-    root.addEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
-    editor.on("selectionUpdate", syncSelection);
-    editor.on("transaction", syncTransaction);
-    const initialSyncTimer = window.setTimeout(
-      () => syncSelection({ transaction: null }),
-      0,
-    );
-    return () => {
-      root.removeEventListener("pointerover", handlePointerOver);
-      root.removeEventListener("pointerout", handlePointerOut);
-      root.removeEventListener("mousedown", handleMouseDown, true);
-      root.removeEventListener("click", handleClick);
-      root.removeEventListener("auxclick", handleAuxClick);
-      root.removeEventListener("keydown", handleKeyDown, true);
-      root.removeEventListener("focusin", handleFocusIn);
-      root.removeEventListener("focusout", handleFocusOut);
-      root.removeEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
-      editor.off("selectionUpdate", syncSelection);
-      editor.off("transaction", syncTransaction);
-      window.clearTimeout(initialSyncTimer);
-      cancelShow();
-      cancelHide();
-      setLiveTarget(null);
-      onOpenChange(false);
-    };
-  }, [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget]);
+  useEffect(
+    () =>
+      observeMountedEditorView(editor, (view) => {
+        const root = view.dom;
+        root.addEventListener("pointerover", handlePointerOver);
+        root.addEventListener("pointerout", handlePointerOut);
+        root.addEventListener("mousedown", handleMouseDown, true);
+        root.addEventListener("click", handleClick);
+        root.addEventListener("auxclick", handleAuxClick);
+        root.addEventListener("keydown", handleKeyDown, true);
+        root.addEventListener("focusin", handleFocusIn);
+        root.addEventListener("focusout", handleFocusOut);
+        root.addEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
+        editor.on("selectionUpdate", syncSelection);
+        editor.on("transaction", syncTransaction);
+        const initialSyncTimer = window.setTimeout(
+          () => syncSelection({ transaction: null }),
+          0,
+        );
+        return () => {
+          root.removeEventListener("pointerover", handlePointerOver);
+          root.removeEventListener("pointerout", handlePointerOut);
+          root.removeEventListener("mousedown", handleMouseDown, true);
+          root.removeEventListener("click", handleClick);
+          root.removeEventListener("auxclick", handleAuxClick);
+          root.removeEventListener("keydown", handleKeyDown, true);
+          root.removeEventListener("focusin", handleFocusIn);
+          root.removeEventListener("focusout", handleFocusOut);
+          root.removeEventListener(
+            ARTIFACT_LINK_CREATE_EVENT,
+            openFromSelection,
+          );
+          editor.off("selectionUpdate", syncSelection);
+          editor.off("transaction", syncTransaction);
+          window.clearTimeout(initialSyncTimer);
+          cancelShow();
+          cancelHide();
+          setLiveTarget(null);
+          onOpenChange(false);
+        };
+      }),
+    [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget],
+  );
 
   useLayoutEffect(() => {
     const card = cardRef.current;
