@@ -199,7 +199,11 @@ export const MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS = 4096;
 /** The producing editor's coverage at the exact revision fold. */
 export const artifactSeedCoverageSchema = lazySchema(() =>
   z.strictObject({
-    docGuid: z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/u),
+    docGuid: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[\x20-\x7e]+$/u),
     snapshotBase64: z
       .base64()
       .min(4)
@@ -238,8 +242,6 @@ const artifactSubscribeDocFrameSchemaV10 = lazySchema(() =>
      * the host an update.
      */
     stateVectorBase64: z.string(),
-    /** The selected revision's producer coverage, when it can be proved. */
-    seedCoverage: artifactSeedCoverageSchema.optional().catch(undefined),
     /**
      * Present ONLY when the payload is a delta against the offer this client
      * sent - i.e. the bytes are NOT self-sufficient and MUST be merged into
@@ -499,12 +501,16 @@ export const artifactSubscribeV12 = defineStreamRpcContract({
 
 export const ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR = 3;
 
+const artifactSubscribeDocFrameSchemaV13 = lazySchema(() =>
+  artifactSubscribeDocFrameSchemaV10.extend({
+    /** The authority serves this body without accepting edits to it. */
+    readOnly: z.literal(true).optional(),
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV13 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    artifactSubscribeDocFrameSchemaV10.extend({
-      /** The authority serves this body without accepting edits to it. */
-      readOnly: z.literal(true).optional(),
-    }),
+    artifactSubscribeDocFrameSchemaV13,
     ...artifactSubscribeServerFrameSchemaV12.options.filter(
       (
         option,
@@ -524,5 +530,35 @@ export const artifactSubscribeV13 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 3 } as const,
   openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV13,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
+});
+
+export const ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR = 4;
+
+export const artifactSubscribeServerFrameSchemaV14 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeDocFrameSchemaV13.extend({
+      /** The selected revision's producer coverage, when it can be proved. */
+      seedCoverage: artifactSeedCoverageSchema.optional().catch(undefined),
+    }),
+    ...artifactSubscribeServerFrameSchemaV13.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeDocFrameSchemaV13
+      > => option !== artifactSubscribeDocFrameSchemaV13,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV14 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV14
+>;
+
+export const artifactSubscribeV14 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: { major: 1, minor: ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV14,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
 });

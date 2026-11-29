@@ -4,6 +4,7 @@ import {
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV14,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 const docSchemas = [
@@ -23,7 +24,7 @@ const docBase = {
 };
 
 const validCoverage = {
-  docGuid: "producer-guid",
+  docGuid: "producer guid",
   snapshotBase64: "AQ==",
 };
 
@@ -40,22 +41,42 @@ const unavailableCoverage = [
       snapshotBase64: "AAAA".repeat(1025),
     },
   },
+  {
+    label: "non-printable GUID",
+    value: { ...validCoverage, docGuid: "producer\tguid" },
+  },
+  {
+    label: "non-canonical Base64 padding bits",
+    value: { ...validCoverage, snapshotBase64: "AR==" },
+  },
 ] as const;
 
 describe("artifact.subscribe doc seedCoverage", () => {
-  it.each(docSchemas)("preserves a valid receipt on @%s doc frames", (_minor, schema) => {
-    const parsed = schema.parse({ ...docBase, seedCoverage: validCoverage });
+  it.each(docSchemas)(
+    "keeps a released @%s doc surface unchanged",
+    (_minor, schema) => {
+      const parsed = schema.parse({ ...docBase, seedCoverage: validCoverage });
+      expect(parsed).not.toHaveProperty("seedCoverage");
+      expect(parsed).toMatchObject(docBase);
+    },
+  );
+
+  it("preserves a valid receipt on @1.4 doc frames", () => {
+    const parsed = artifactSubscribeServerFrameSchemaV14.parse({
+      ...docBase,
+      seedCoverage: validCoverage,
+    });
     if (parsed.kind !== "doc") throw new Error("fixture drift: doc");
 
     expect(parsed.seedCoverage).toEqual(validCoverage);
     expect(parsed.docGuid).toBe(docBase.docGuid);
   });
 
-  it.each(docSchemas)("keeps @%s doc seeds when coverage is unavailable", (_minor, schema) => {
+  it("keeps @1.4 doc seeds when coverage is unavailable", () => {
     for (const { value } of unavailableCoverage) {
       const input =
         value === null ? docBase : { ...docBase, seedCoverage: value };
-      const parsed = schema.parse(input);
+      const parsed = artifactSubscribeServerFrameSchemaV14.parse(input);
       if (parsed.kind !== "doc") throw new Error("fixture drift: doc");
 
       expect(parsed.seedCoverage).toBeUndefined();
@@ -108,7 +129,7 @@ describe("artifact.subscribe doc seedCoverage", () => {
     ];
 
     for (const frame of frames) {
-      const parsed = artifactSubscribeServerFrameSchemaV13.parse({
+      const parsed = artifactSubscribeServerFrameSchemaV14.parse({
         ...frame,
         seedCoverage: validCoverage,
       });

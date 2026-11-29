@@ -3,7 +3,7 @@ import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
-  artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV14,
   type ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
@@ -56,7 +56,7 @@ const SEED_COVERAGE = {
 };
 
 function currentDocFrame(seedCoverage: unknown | null) {
-  const parsed = artifactSubscribeServerFrameSchemaV13.parse({
+  const parsed = artifactSubscribeServerFrameSchemaV14.parse({
     kind: "doc",
     authorityEpoch: AUTHORITY_EPOCH,
     artifactId: ARTIFACT_ID,
