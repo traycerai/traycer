@@ -14,6 +14,7 @@ import {
   type ArtifactCommentAction,
   type CollabUser,
 } from "@/editor-core";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import {
@@ -24,6 +25,7 @@ import {
 } from "@/hooks/comments/use-lane-comment-threads";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
@@ -498,6 +500,7 @@ function currentThreadsForHighlightRepair(
     readonly bodySyncing: boolean;
     readonly laneDroppedAt: number | null;
     readonly poll: {
+      readonly isSuccess: boolean;
       readonly isStale: boolean;
       readonly isPlaceholderData: boolean;
       readonly dataUpdatedAt: number;
@@ -508,6 +511,7 @@ function currentThreadsForHighlightRepair(
   readonly threads: ArtifactCommentThreads["threads"];
   readonly ready: boolean;
   readonly staleRead: StaleCommentRead | null;
+  readonly pollUpdatedAt?: number;
 } {
   const ready = commentsSupported && !bodySyncing;
   const waiting = { threads: null, ready, staleRead: null };
@@ -518,15 +522,21 @@ function currentThreadsForHighlightRepair(
       : waiting;
   }
   if (poll.isPlaceholderData) return waiting;
-  return poll.isStale
-    ? {
-        ...waiting,
-        staleRead: {
-          updatedAt: poll.dataUpdatedAt,
-          refetch: poll.refetch,
-        },
-      }
-    : { ...waiting, threads: resolved.threads };
+  if (poll.isStale) {
+    return {
+      ...waiting,
+      staleRead: {
+        updatedAt: poll.dataUpdatedAt,
+        refetch: poll.refetch,
+      },
+    };
+  }
+  if (!poll.isSuccess) return waiting;
+  return {
+    ...waiting,
+    threads: resolved.threads,
+    pollUpdatedAt: poll.dataUpdatedAt,
+  };
 }
 
 function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
@@ -599,11 +609,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   // Read BEFORE the query below, which now takes it: the poll has to know
   // whether the lane is still pushing to decide its cadence.
   const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
+  const commentThreadAddress = {
+    epicId,
+    artifactType: commentArtifactKind ?? ("spec" as const),
+    artifactId: node.id,
+  };
   const threadsQuery = useEpicCommentThreadsForClient({
     client: sessionHostClient,
-    epicId,
-    artifactType: commentArtifactKind ?? "spec",
-    artifactId: node.id,
+    ...commentThreadAddress,
     options: { enabled: commentsSupported, laneDroppedAt },
   });
   const clearFlashThread = useCommentThreadsStore((s) => s.clearFlashThread);
@@ -688,6 +701,17 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     commentsUnavailable,
   });
   const bodySyncing = useEpicArtifactBodySyncing(node.id);
+  const viewerUserId = useCloudChatViewerId();
+  const commentThreadReadHash = useHostQueryEntryHash({
+    client: sessionHostClient,
+    method: "epic.listCommentThreads",
+    params: commentThreadAddress,
+    cacheKeyIdentity: [viewerUserId],
+  });
+  const repairReadScope = useMemo(
+    () => ({ sessionHostClient, commentThreadReadHash }),
+    [sessionHostClient, commentThreadReadHash],
+  );
   useRepairCommentHighlights({
     editor,
     fragment,
@@ -698,6 +722,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       poll: threadsQuery,
     }),
     editable,
+    readScope: repairReadScope,
   });
   const artifactImagePaste = useArtifactImagePaste(editor, epicId, node.id);
 

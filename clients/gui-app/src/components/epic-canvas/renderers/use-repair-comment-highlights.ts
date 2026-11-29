@@ -3,7 +3,7 @@ import type { Editor } from "@tiptap/core";
 import type { MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { XmlFragment } from "yjs";
 import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
@@ -132,17 +132,28 @@ export interface StaleCommentRead {
     readonly data:
       | { readonly threads: readonly CommentThreadWire[] }
       | undefined;
+    readonly dataUpdatedAt: number;
     readonly isSuccess: boolean;
     readonly isStale: boolean;
     readonly isPlaceholderData: boolean;
   }>;
 }
 
+interface PendingCommentRead {
+  readonly updatedAt: number;
+}
+
+interface CompletedCommentRead {
+  readonly request: PendingCommentRead;
+  readonly updatedAt: number;
+}
+
 interface RepairAttempt {
+  readonly editor: Editor | null;
   readonly fragment: XmlFragment;
   readonly keys: Set<string>;
-  editor: Editor | null;
-  refreshing: boolean;
+  readonly readScope: object | undefined;
+  pendingRead: PendingCommentRead | null;
   lastRefreshed: number | null;
 }
 
@@ -172,34 +183,75 @@ function spendRepair(
   repairMissingHighlights(editor, unseen);
 }
 
-async function repairAfterCurrentRead(
-  editor: Editor,
+async function refreshForRepair(
   staleRead: StaleCommentRead,
   attempt: RepairAttempt,
-  isCurrent: () => boolean,
+  onComplete: (read: CompletedCommentRead) => void,
 ): Promise<void> {
-  attempt.refreshing = true;
+  const request = { updatedAt: staleRead.updatedAt };
+  attempt.pendingRead = request;
   try {
     const result = await staleRead.refetch({ cancelRefetch: false });
     if (
-      !isCurrent() ||
-      attempt.editor !== editor ||
-      !isBoundWritableEditor(editor, attempt.fragment) ||
-      !result.isSuccess ||
-      result.isStale ||
-      result.isPlaceholderData ||
-      result.data === undefined
+      result.isSuccess &&
+      !result.isStale &&
+      !result.isPlaceholderData &&
+      result.data !== undefined &&
+      attempt.pendingRead === request
     ) {
+      // Let the tile select the current publication again before writing.
+      // The response may have arrived after a live lane superseded it.
+      onComplete({ request, updatedAt: result.dataUpdatedAt });
       return;
     }
-    const pending = pendingQuotes(result.data.threads, attempt.keys);
-    attempt.lastRefreshed = staleRead.updatedAt;
-    if (pending.length > 0) spendRepair(editor, pending, attempt.keys);
   } catch {
     // A failed read leaves the candidates available for the next own edit.
-  } finally {
-    attempt.refreshing = false;
   }
+  if (attempt.pendingRead === request) attempt.pendingRead = null;
+}
+
+function attemptForBinding(
+  previous: RepairAttempt | null,
+  binding: Pick<RepairAttempt, "editor" | "fragment" | "readScope">,
+): RepairAttempt {
+  if (
+    previous?.fragment === binding.fragment &&
+    previous.editor === binding.editor &&
+    previous.readScope === binding.readScope
+  ) {
+    return previous;
+  }
+  if (previous !== null) previous.pendingRead = null;
+  return {
+    ...binding,
+    keys: previous?.fragment === binding.fragment ? previous.keys : new Set(),
+    pendingRead: null,
+    lastRefreshed: null,
+  };
+}
+
+function spendCompletedRead(
+  attempt: RepairAttempt,
+  editor: Editor,
+  completedRead: CompletedCommentRead | null,
+  {
+    threads,
+    pollUpdatedAt,
+  }: {
+    readonly threads: readonly CommentThreadWire[] | null;
+    readonly pollUpdatedAt: number | undefined;
+  },
+): void {
+  if (completedRead === null || attempt.pendingRead !== completedRead.request)
+    return;
+  attempt.pendingRead = null;
+  if (threads === null) return;
+  // A live lane has no poll timestamp. Otherwise the rendered poll must be
+  // at least as new as the refresh that the person's edit joined.
+  if (pollUpdatedAt !== undefined && pollUpdatedAt < completedRead.updatedAt)
+    return;
+  attempt.lastRefreshed = completedRead.request.updatedAt;
+  spendRepair(editor, pendingQuotes(threads, attempt.keys), attempt.keys);
 }
 
 export function useRepairCommentHighlights({
@@ -209,6 +261,8 @@ export function useRepairCommentHighlights({
   editable,
   ready,
   staleRead,
+  pollUpdatedAt,
+  readScope,
 }: {
   readonly editor: Editor | null;
   readonly fragment: XmlFragment;
@@ -216,51 +270,52 @@ export function useRepairCommentHighlights({
   readonly editable: boolean;
   readonly ready?: boolean;
   readonly staleRead?: StaleCommentRead | null;
+  readonly pollUpdatedAt?: number;
+  readonly readScope?: object;
 }): void {
   const currentAttempt = useRef<RepairAttempt | null>(null);
+  const [completedRead, setCompletedRead] =
+    useState<CompletedCommentRead | null>(null);
   useLayoutEffect(() => {
     return () => {
+      if (currentAttempt.current !== null) {
+        currentAttempt.current.pendingRead = null;
+      }
       currentAttempt.current = null;
     };
   }, []);
   useLayoutEffect(() => {
-    if (currentAttempt.current?.fragment !== fragment) {
-      currentAttempt.current = {
-        fragment,
-        keys: new Set(),
-        editor: null,
-        refreshing: false,
-        lastRefreshed: null,
-      };
-    }
-    const attempt = currentAttempt.current;
-    attempt.editor = null;
+    const attempt = attemptForBinding(currentAttempt.current, {
+      editor,
+      fragment,
+      readScope,
+    });
+    currentAttempt.current = attempt;
     if (
       !editable ||
       ready === false ||
       !isBoundWritableEditor(editor, fragment)
-    )
+    ) {
+      attempt.pendingRead = null;
       return;
-    attempt.editor = editor;
+    }
+    spendCompletedRead(attempt, editor, completedRead, {
+      threads,
+      pollUpdatedAt,
+    });
     const pending =
       threads === null ? [] : pendingQuotes(threads, attempt.keys);
-    if (pending.length === 0 && !staleRead) return;
+    const refresh =
+      staleRead && attempt.lastRefreshed !== staleRead.updatedAt
+        ? staleRead
+        : null;
+    if (pending.length === 0 && refresh === null) return;
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
-      if (editor.isDestroyed || !editor.isEditable) return;
+      if (!isBoundWritableEditor(editor, fragment)) return;
       if (!isOwnDocumentEdit(transaction)) return;
-      if (threads === null) {
-        if (
-          staleRead !== null &&
-          staleRead !== undefined &&
-          !attempt.refreshing &&
-          attempt.lastRefreshed !== staleRead.updatedAt
-        ) {
-          void repairAfterCurrentRead(
-            editor,
-            staleRead,
-            attempt,
-            () => currentAttempt.current === attempt,
-          );
+      if (refresh !== null) {
+        if (attempt.pendingRead === null) {
+          void refreshForRepair(refresh, attempt, setCompletedRead);
         }
         return;
       }
@@ -271,5 +326,15 @@ export function useRepairCommentHighlights({
     return () => {
       editor.off("transaction", onTransaction);
     };
-  }, [editor, fragment, threads, editable, ready, staleRead]);
+  }, [
+    editor,
+    fragment,
+    threads,
+    editable,
+    ready,
+    staleRead,
+    pollUpdatedAt,
+    readScope,
+    completedRead,
+  ]);
 }
