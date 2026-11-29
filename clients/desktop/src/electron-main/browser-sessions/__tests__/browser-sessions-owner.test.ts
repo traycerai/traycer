@@ -89,6 +89,32 @@ function desktopIdentityChallenge(
   };
 }
 
+function deferred<T>() {
+  const controls: {
+    resolve: (value: T) => void;
+    reject: (cause: unknown) => void;
+  } = {
+    resolve: () => undefined,
+    reject: () => undefined,
+  };
+  const promise = new Promise<T>((resolve, reject) => {
+    controls.resolve = resolve;
+    controls.reject = reject;
+  });
+  return {
+    promise,
+    resolve: (value: T) => controls.resolve(value),
+    reject: (cause: unknown) => controls.reject(cause),
+  };
+}
+
+const DESKTOP_IDENTITY_FIXTURE = {
+  publicKey: "fixture-public-key",
+  keystoreId: "fixture-keystore-id",
+  signature: "fixture-signature",
+  jarEligible: true,
+};
+
 function observedProfileFrame(): BrowserSessionsServerFrame {
   return {
     kind: "primaryProfileObserved",
@@ -2703,6 +2729,100 @@ describe("desktop DevTools port reports", () => {
     expect(reads).toBe(0);
     expect(session.framesOfKind("desktopIdentityAttest")).toEqual([]);
     expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("drops a successful attestation that resolves for a replaced connection", async () => {
+    const harness = createRegistryHarness();
+    const pending = deferred<typeof DESKTOP_IDENTITY_FIXTURE | null>();
+    let portReads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: async () => {
+        portReads += 1;
+        return 9333;
+      },
+    };
+    harness.jar.port.attestDesktopIdentity = () => pending.promise;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(
+      harness,
+      registry,
+      "window-attest-old",
+    );
+    session.emit(desktopIdentityChallenge("challenge-A"), null);
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("electronTabLifecycleReady")).toHaveLength(2),
+    );
+
+    pending.resolve(DESKTOP_IDENTITY_FIXTURE);
+    await pending.promise;
+    expect(session.framesOfKind("desktopIdentityAttest")).toEqual([]);
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    expect(portReads).toBe(0);
+    registry.dispose();
+  });
+
+  it("does not mark the new connection unavailable when an old attestation rejects", async () => {
+    const harness = createRegistryHarness();
+    const pending = deferred<typeof DESKTOP_IDENTITY_FIXTURE | null>();
+    let attestCalls = 0;
+    harness.jar.port.attestDesktopIdentity = () => {
+      attestCalls += 1;
+      return attestCalls === 1
+        ? pending.promise
+        : Promise.resolve(DESKTOP_IDENTITY_FIXTURE);
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(
+      harness,
+      registry,
+      "window-attest-error",
+    );
+    const releaseOld = registry.acquirePreparation(
+      "window-attest-error",
+      OPEN_REQUEST,
+      () => undefined,
+    );
+    if (releaseOld === null)
+      throw new Error("expected the first preparation to be held");
+    session.emit(desktopIdentityChallenge("challenge-A"), null);
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("electronTabLifecycleReady")).toHaveLength(2),
+    );
+    releaseOld();
+
+    let newPreparationUnavailable = 0;
+    const releaseNew = registry.acquirePreparation(
+      "window-attest-error",
+      OPEN_REQUEST,
+      () => {
+        newPreparationUnavailable += 1;
+      },
+    );
+    if (releaseNew === null)
+      throw new Error("expected the reconnected preparation to be held");
+
+    pending.reject(new Error("fixture identity signing failure"));
+    await pending.promise.catch(() => undefined);
+    session.emit(desktopIdentityChallenge("challenge-B"), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(1),
+    );
+
+    expect(session.framesOfKind("desktopIdentityAttest")[0]?.requestId).toBe(
+      "challenge-B",
+    );
+    expect(newPreparationUnavailable).toBe(0);
+    releaseNew();
     registry.dispose();
   });
 

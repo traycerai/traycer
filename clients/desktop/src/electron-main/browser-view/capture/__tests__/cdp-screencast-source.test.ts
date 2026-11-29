@@ -62,7 +62,6 @@ const metadata = {
   deviceHeight: 600.2,
   scrollOffsetX: 0,
   scrollOffsetY: 0,
-  timestamp: 1,
 };
 
 async function waitForScreencastStarts(
@@ -77,6 +76,14 @@ async function waitForScreencastStarts(
       ),
     ).toHaveLength(expectedCount);
   });
+}
+
+async function waitForMessageListener(
+  debuggerPort: FakeDebugger,
+): Promise<void> {
+  await vi.waitFor(() =>
+    expect(debuggerPort.listeners.get("message")?.size).toBe(1),
+  );
 }
 
 function setup(options: {
@@ -139,12 +146,14 @@ function setup(options: {
       drawState = state;
       drawListener?.();
     },
-    frame: (timestamp: number) => {
+    frame: (timestamp: number | undefined) => {
+      const frameMetadata =
+        timestamp === undefined ? metadata : { ...metadata, timestamp };
       debuggerPort.emit(
         "message",
         {},
         "Page.screencastFrame",
-        { sessionId: 12, data: "AQI=", metadata: { ...metadata, timestamp } },
+        { sessionId: 12, data: "AQI=", metadata: frameMetadata },
         undefined,
       );
     },
@@ -205,7 +214,21 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("restarts screencast when drawing resumes after a blocked state", async () => {
+  it("stops screencast immediately when the draw signal becomes blocked", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.draw("blocked");
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.stopScreencast",
+      ),
+    ).toHaveLength(1);
+    h.frame(1);
+    expect(h.frames).toEqual([]);
+    h.source.stop();
+  });
+
+  it("starts once on return to drawing and forwards frames regardless of timestamp", async () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);
     h.draw("blocked");
@@ -217,10 +240,68 @@ describe("CdpScreencastSource", () => {
         (command) => command.method === "Page.startScreencast",
       ),
     ).toHaveLength(2);
+    h.frame(1);
+    h.frame(undefined);
+    expect(h.frames).toHaveLength(2);
     h.source.stop();
   });
 
-  it("marks an unrelayed JavaScript dialog as blocked and resumes after it closes", async () => {
+  it("does not start screencast when capture begins while blocked", async () => {
+    const h = setup({ drawState: "blocked" });
+    await waitForMessageListener(h.debuggerPort);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(0);
+    h.draw("drawing");
+    await waitForScreencastStarts(h.debuggerPort, 1);
+    h.source.stop();
+  });
+
+  it("uses configuration received while blocked when drawing resumes", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.draw("blocked");
+    h.source.configure({
+      ...params,
+      quality: 49,
+      maxWidth: 640,
+      maxHeight: 480,
+    });
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(1);
+    h.draw("drawing");
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(
+      h.debuggerPort.commands
+        .filter((command) => command.method === "Page.startScreencast")
+        .at(-1)?.params,
+    ).toMatchObject({ quality: 49, maxWidth: 640, maxHeight: 480 });
+    h.source.stop();
+  });
+
+  it("drops frames after stopping a screencast and before its replacement starts", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.source.configure({ ...params, quality: 50 });
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.stopScreencast",
+      ),
+    ).toHaveLength(1);
+    h.frame(1);
+    expect(h.frames).toEqual([]);
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    h.frame(1);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("stops screencast while an unrelayed JavaScript dialog is open", async () => {
     const h = setup({ dialogsUnrelayed: () => true });
     await waitForScreencastStarts(h.debuggerPort, undefined);
     h.debuggerPort.emit(
@@ -230,6 +311,13 @@ describe("CdpScreencastSource", () => {
       {},
       undefined,
     );
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.stopScreencast",
+      ),
+    ).toHaveLength(1);
+    h.frame(1);
+    expect(h.frames).toEqual([]);
     h.debuggerPort.emit(
       "message",
       {},
@@ -238,45 +326,11 @@ describe("CdpScreencastSource", () => {
       undefined,
     );
     expect(h.states).toEqual(["blocked", "drawing"]);
-    h.source.stop();
-  });
-
-  it("does not forward screencast frames while the draw signal is blocked", async () => {
-    const h = setup({});
-    await waitForScreencastStarts(h.debuggerPort, undefined);
-    h.draw("blocked");
-    h.frame(2);
-    expect(h.frames).toEqual([]);
-    h.source.stop();
-  });
-
-  it("does not forward frames captured before drawing resumed", async () => {
-    vi.useFakeTimers();
-    const now = new Date("2026-11-29T00:00:00.000Z");
-    vi.setSystemTime(now);
-    const h = setup({});
-    await waitForScreencastStarts(h.debuggerPort, undefined);
-    h.draw("blocked");
-    h.draw("drawing");
-    const resumedAtSeconds = Date.now() / 1_000;
-    h.frame(resumedAtSeconds - 0.001);
-    h.frame(resumedAtSeconds + 0.001);
-    expect(h.frames).toHaveLength(1);
-    h.source.stop();
-  });
-
-  it("does not forward screencast frames behind an unrelayed dialog", async () => {
-    const h = setup({ dialogsUnrelayed: () => true });
-    await waitForScreencastStarts(h.debuggerPort, undefined);
-    h.debuggerPort.emit(
-      "message",
-      {},
-      "Page.javascriptDialogOpening",
-      {},
-      undefined,
-    );
-    h.frame(2);
-    expect(h.frames).toEqual([]);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(2);
     h.source.stop();
   });
 

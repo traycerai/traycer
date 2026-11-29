@@ -14,7 +14,8 @@ import { log } from "../../app/logger";
 const RUN_DIALOG_EVENT = "-run-dialog";
 const CANCEL_DIALOGS_EVENT = "-cancel-dialogs";
 
-type RunDialogListener = (...args: unknown[]) => void;
+/** Electron's own is `async`, so what it returns may reject. */
+type RunDialogListener = (...args: unknown[]) => unknown;
 
 /** The emitter half of a WebContents the relay drives. */
 export interface DialogEventSource {
@@ -73,7 +74,11 @@ export interface NativeDialogRelayPort {
  */
 export const DIALOG_OWNER_VERDICT_TIMEOUT_MS = 2_000;
 
-type DialogStage = "awaiting-owner" | "remote" | "desktop";
+/**
+ * `unpresented`: the desktop owns it, but no box is up - no presentation
+ * could be shown yet. It stays open and presentable.
+ */
+type DialogStage = "awaiting-owner" | "remote" | "desktop" | "unpresented";
 
 interface HeldDialog {
   readonly dialog: RelayedDialog;
@@ -194,7 +199,10 @@ export class NativeDialogRelay {
     if (held === undefined) return false;
     const electronBox = held.electronPresented;
     this.settle(held, accept, promptText ?? "", "host");
-    if (electronBox) this.closeElectronBoxes();
+    if (electronBox) {
+      this.closeElectronBoxes();
+      this.presentNextUnpresented();
+    }
     return true;
   }
 
@@ -270,23 +278,61 @@ export class NativeDialogRelay {
   /**
    * The desktop's box could not be shown. The page still waits for a person,
    * so Electron's own listener shows its box, and its answer is the desktop's.
-   * With no listener to hand it to, the dialog stays open: answering for the
-   * person would be worse than a page that waits.
+   *
+   * One at a time per guest: a remote answer closes Electron's box with
+   * `-cancel-dialogs`, which aborts every box Electron shows for the guest,
+   * so a second would be closed unanswered. A dialog that cannot be shown -
+   * the slot is taken, there is no listener, or Electron's box fails too -
+   * stays open and `unpresented`: answering for the person would be worse
+   * than a page that waits. The next desktop verdict, the end of the
+   * capture, or the slot coming free presents it again, and a remote answer
+   * still settles it.
+   *
+   * Electron cannot abort a box with no parent window on macOS, so a remote
+   * answer closes this box only when it is parented, as a guest's is.
    */
   private presentWithElectron(held: HeldDialog): void {
     if (this.held.get(held.dialog.dialogId) !== held) return;
     held.presentation = null;
+    held.stage = "unpresented";
     const builtin = this.builtin?.[0];
     if (builtin === undefined || this.source.isDestroyed()) return;
+    for (const other of this.held.values()) {
+      if (other.electronPresented) return;
+    }
+    held.stage = "desktop";
     held.electronPresented = true;
-    builtin(held.info, (accepted: unknown, userInput: unknown) => {
-      this.settle(
-        held,
-        accepted === true,
-        typeof userInput === "string" ? userInput : "",
-        "desktop",
-      );
+    const shown = builtin(
+      held.info,
+      (accepted: unknown, userInput: unknown) => {
+        this.settle(
+          held,
+          accepted === true,
+          typeof userInput === "string" ? userInput : "",
+          "desktop",
+        );
+        this.presentNextUnpresented();
+      },
+    );
+    if (!isPromiseLike(shown)) return;
+    shown.then(undefined, (error: unknown) => {
+      if (this.held.get(held.dialog.dialogId) !== held) return;
+      log.warn("[native-capture] dialog fallback presentation failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      held.electronPresented = false;
+      held.stage = "unpresented";
     });
+  }
+
+  /** Electron's slot came free: the next dialog waiting for a box gets one. */
+  private presentNextUnpresented(): void {
+    for (const held of this.held.values()) {
+      if (held.stage === "unpresented") {
+        this.presentOnDesktop(held);
+        return;
+      }
+    }
   }
 
   private settle(
@@ -306,9 +352,8 @@ export class NativeDialogRelay {
   }
 
   /**
-   * Aborts the boxes Electron's own listener shows. The page has its answer
-   * already, and a page has one dialog open at a time, so nothing held here
-   * is cancelled with it.
+   * Aborts the box Electron's own listener shows; there is at most one (see
+   * `presentWithElectron`), and the page has its answer already.
    */
   private closeElectronBoxes(): void {
     if (this.source.isDestroyed()) return;
@@ -361,4 +406,13 @@ function readMessage(info: unknown): string {
     return "";
   }
   return typeof info.messageText === "string" ? info.messageText : "";
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
 }

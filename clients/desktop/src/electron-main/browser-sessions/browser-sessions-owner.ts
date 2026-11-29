@@ -1747,10 +1747,18 @@ class BrowserSessionsStream {
    */
   private answerIdentityChallenge(requestId: string, nonce: string): void {
     const generation = this.generation;
+    // The challenge belongs to the socket it arrived on. A reconnect while
+    // signing gets a challenge of its own, and the host refuses the old answer
+    // and drops the new challenge with it, so a stale one is not sent.
+    const connectionId = this.connectionId;
+    const current = (): boolean =>
+      !this.disposed &&
+      generation === this.generation &&
+      connectionId === this.connectionId;
     void this.deps.jar
       .attestDesktopIdentity({ hostId: this.hostId, nonce })
       .then((attestation) => {
-        if (this.disposed || generation !== this.generation) return;
+        if (!current()) return;
         if (attestation === null) {
           this.notifyPreparationsUnavailable();
           log.warn(
@@ -1771,7 +1779,7 @@ class BrowserSessionsStream {
         if (this.openedLocally === true) this.reportDevToolsPort();
       })
       .catch((cause: unknown) => {
-        if (this.disposed || generation !== this.generation) return;
+        if (!current()) return;
         this.notifyPreparationsUnavailable();
         log.warn("[browser-sessions] the desktop identity attestation failed", {
           hostId: this.hostId,

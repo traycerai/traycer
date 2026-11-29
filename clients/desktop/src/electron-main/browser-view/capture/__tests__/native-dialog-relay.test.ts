@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../../app/logger", () => ({
+  log: { info: vi.fn(), warn: vi.fn() },
+}));
+import { log } from "../../../app/logger";
 import {
   DIALOG_OWNER_VERDICT_TIMEOUT_MS,
   NativeDialogRelay,
@@ -6,7 +10,7 @@ import {
   type NativeDialogRelayPort,
 } from "../native-dialog-relay";
 
-type Listener = (...args: unknown[]) => void;
+type Listener = (...args: unknown[]) => unknown;
 class DialogSource implements DialogEventSource {
   readonly events = new Map<string, Listener[]>();
   readonly emitted: string[] = [];
@@ -42,6 +46,9 @@ class DialogSource implements DialogEventSource {
 interface BuiltinDialogCall {
   readonly info: unknown;
   readonly answer: (accepted: unknown, userInput: unknown) => void;
+  readonly promise: Promise<void>;
+  readonly resolve: (value: void) => void;
+  readonly reject: (cause: unknown) => void;
 }
 
 interface DialogHarness {
@@ -59,7 +66,9 @@ interface DialogHarness {
     owner: string;
   }>;
   readonly presentations: Array<{
+    dialogId: string;
     signal: AbortSignal;
+    promise: Promise<boolean>;
     resolve: (answer: boolean) => void;
     reject: (cause: unknown) => void;
   }>;
@@ -73,10 +82,25 @@ function setup(listenerCount: number): DialogHarness {
   const builtin: Listener = (...args) => {
     const [info, answer] = args;
     if (typeof answer !== "function") return;
+    const pending: {
+      resolve: (value: void) => void;
+      reject: (cause: unknown) => void;
+    } = {
+      resolve: () => undefined,
+      reject: () => undefined,
+    };
+    const promise = new Promise<void>((resolve, reject) => {
+      pending.resolve = resolve;
+      pending.reject = reject;
+    });
     builtinCalls.push({
       info,
       answer: (accepted, userInput) => answer(accepted, userInput),
+      promise,
+      resolve: pending.resolve,
+      reject: pending.reject,
     });
+    return promise;
   };
   for (let i = 0; i < listenerCount; i += 1) source.on("-run-dialog", builtin);
   const opened: Array<{
@@ -88,7 +112,9 @@ function setup(listenerCount: number): DialogHarness {
   const closed: Array<{ dialogId: string; accepted: boolean; owner: string }> =
     [];
   const presentations: Array<{
+    dialogId: string;
     signal: AbortSignal;
+    promise: Promise<boolean>;
     resolve: (answer: boolean) => void;
     reject: (cause: unknown) => void;
   }> = [];
@@ -96,10 +122,27 @@ function setup(listenerCount: number): DialogHarness {
     opened: (dialog) => opened.push(dialog),
     closed: (dialogId, accepted, owner) =>
       closed.push({ dialogId, accepted, owner }),
-    present: (_dialog, signal) =>
-      new Promise((resolve, reject) =>
-        presentations.push({ signal, resolve, reject }),
-      ),
+    present: (dialog, signal) => {
+      const pending: {
+        resolve: (answer: boolean) => void;
+        reject: (cause: unknown) => void;
+      } = {
+        resolve: () => undefined,
+        reject: () => undefined,
+      };
+      const promise = new Promise<boolean>((resolve, reject) => {
+        pending.resolve = resolve;
+        pending.reject = reject;
+      });
+      presentations.push({
+        dialogId: dialog.dialogId,
+        signal,
+        promise,
+        resolve: pending.resolve,
+        reject: pending.reject,
+      });
+      return promise;
+    },
   };
   const relay = new NativeDialogRelay(
     source,
@@ -134,8 +177,38 @@ function emitDialog(
 
 async function failDesktopPresentation(h: DialogHarness, dialogId: string) {
   h.relay.setOwner(dialogId, "desktop");
-  h.presentations[0]?.reject(new Error("fixture presentation failure"));
+  await rejectDesktopPresentation(h, 0);
   await vi.waitFor(() => expect(h.builtinCalls).toHaveLength(1));
+}
+
+async function rejectDesktopPresentation(
+  h: DialogHarness,
+  index: number,
+): Promise<void> {
+  const presentation = h.presentations[index];
+  if (presentation === undefined)
+    throw new Error("expected desktop presentation to be pending");
+  const warningsBefore = vi.mocked(log.warn).mock.calls.length;
+  presentation.reject(new Error("fixture presentation failure"));
+  await presentation.promise.catch(() => undefined);
+  await vi.waitFor(() =>
+    expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1),
+  );
+}
+
+async function rejectBuiltinPresentation(
+  h: DialogHarness,
+  index: number,
+): Promise<void> {
+  const builtin = h.builtinCalls[index];
+  if (builtin === undefined)
+    throw new Error("expected built-in presentation to be pending");
+  const warningsBefore = vi.mocked(log.warn).mock.calls.length;
+  builtin.reject(new Error("fixture built-in presentation failure"));
+  await builtin.promise.catch(() => undefined);
+  await vi.waitFor(() =>
+    expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1),
+  );
 }
 
 afterEach(() => vi.useRealTimers());
@@ -315,6 +388,96 @@ describe("NativeDialogRelay", () => {
     expect(h.closed).toEqual([{ dialogId, accepted: false, owner: "desktop" }]);
     expect(h.relay.answer(dialogId, true, "late remote answer")).toBe(false);
     expect(h.closed).toHaveLength(1);
+    expect(h.source.emitted).not.toContain("-cancel-dialogs");
+  });
+
+  it("keeps the dialog held when Electron's fallback promise rejects", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const answers = emitDialog(h, "confirm", "Fallback can retry", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, dialogId);
+
+    await rejectBuiltinPresentation(h, 0);
+    expect(answers).toEqual([]);
+    expect(h.closed).toEqual([]);
+
+    h.relay.setOwner(dialogId, "desktop");
+    expect(h.presentations).toHaveLength(2);
+    expect(h.presentations[1]?.dialogId).toBe(dialogId);
+  });
+
+  it("waits for the built-in slot before presenting a second failed dialog", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const firstAnswers = emitDialog(h, "confirm", "First", undefined);
+    const firstDialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, firstDialogId);
+
+    const secondAnswers = emitDialog(h, "alert", "Second", undefined);
+    const secondDialogId = h.opened[1]?.dialogId ?? "";
+    h.relay.setOwner(secondDialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+
+    expect(h.builtinCalls).toHaveLength(1);
+    expect(firstAnswers).toEqual([]);
+    expect(secondAnswers).toEqual([]);
+    h.builtinCalls[0]?.answer(true, "first answered");
+
+    expect(firstAnswers).toEqual([[true, "first answered"]]);
+    expect(h.closed).toEqual([
+      { dialogId: firstDialogId, accepted: true, owner: "desktop" },
+    ]);
+    expect(h.presentations).toHaveLength(3);
+    expect(h.presentations[2]?.dialogId).toBe(secondDialogId);
+  });
+
+  it("presents the next waiting dialog after a remote answer closes Electron's box", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const firstAnswers = emitDialog(h, "confirm", "Box is visible", undefined);
+    const firstDialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, firstDialogId);
+
+    const secondAnswers = emitDialog(h, "alert", "Waiting for box", undefined);
+    const secondDialogId = h.opened[1]?.dialogId ?? "";
+    h.relay.setOwner(secondDialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+    expect(h.builtinCalls).toHaveLength(1);
+
+    expect(h.relay.answer(firstDialogId, true, "remote answer")).toBe(true);
+
+    expect(firstAnswers).toEqual([[true, "remote answer"]]);
+    expect(secondAnswers).toEqual([]);
+    expect(h.closed).toEqual([
+      { dialogId: firstDialogId, accepted: true, owner: "host" },
+    ]);
+    expect(
+      h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+    ).toHaveLength(1);
+    expect(h.presentations).toHaveLength(3);
+    expect(h.presentations[2]?.dialogId).toBe(secondDialogId);
+  });
+
+  it("lets a remote answer settle an unpresented dialog without emitting cancel", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    emitDialog(h, "confirm", "Box is visible", undefined);
+    const firstDialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, firstDialogId);
+
+    const secondAnswers = emitDialog(h, "alert", "Not in a box", undefined);
+    const secondDialogId = h.opened[1]?.dialogId ?? "";
+    h.relay.setOwner(secondDialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+    expect(h.builtinCalls).toHaveLength(1);
+
+    expect(h.relay.answer(secondDialogId, false, null)).toBe(true);
+
+    expect(secondAnswers).toEqual([[false, ""]]);
+    expect(h.closed).toEqual([
+      { dialogId: secondDialogId, accepted: false, owner: "host" },
+    ]);
     expect(h.source.emitted).not.toContain("-cancel-dialogs");
   });
 });

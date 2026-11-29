@@ -54,9 +54,12 @@ export interface CdpScreencastSourceDeps {
  * Every frame Chromium captures is asked for (no `everyNthFrame`): it skips
  * by a counter that a start resets, so subsampling can drop that one
  * guaranteed picture, and the producer enforces the host's rate anyway.
- * While blocked nothing is forwarded, and after a return to drawing only a
- * frame captured after the return is: the host reads the next frame as the
- * page drawing again, so a picture from before the block must not be it.
+ * The screencast runs only while drawing: a block stops it and a return to
+ * drawing starts it afresh, and a frame that reaches this source while it is
+ * stopped is dropped. The host reads the next frame as the page drawing
+ * again, so a picture from before the block must not be it; one encode
+ * outstanding for the whole block, still delivered after the restart, is the
+ * only way one could be.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -68,8 +71,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private unsubscribeDraw: (() => void) | null = null;
   private drawState: NativeCaptureDrawState = "drawing";
   private unrelayedDialogOpen = false;
-  /** Seconds since the epoch: frames captured earlier are from before a block. */
-  private freshFromSeconds = 0;
+  /** From sending `Page.startScreencast` until sending its stop. */
+  private screencasting = false;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
@@ -169,29 +172,49 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (next === this.drawState) return;
     this.drawState = next;
     this.sink?.drawState(next);
-    // Drawing again: the picture may have changed while nothing could be
-    // read, and an idle page would not send it on its own.
-    if (next === "drawing") {
-      this.freshFromSeconds = Date.now() / 1_000;
-      this.restartScreencast();
+    if (next === "blocked") {
+      this.stopScreencast();
+      return;
     }
+    // Drawing again: the picture may have changed while nothing could be
+    // read, and starting sends it even for an idle page.
+    this.startScreencast();
   }
 
   private restartScreencast(): void {
+    if (this.drawState === "blocked") return;
+    const stopped = this.stopScreencast();
+    void stopped.then(() => {
+      if (!this.stopped && this.drawState === "drawing") {
+        this.startScreencast();
+      }
+    });
+  }
+
+  private stopScreencast(): Promise<unknown> {
     const browserDebugger = this.attached;
-    if (browserDebugger === null || this.stopped) return;
-    void browserDebugger
+    this.screencasting = false;
+    if (browserDebugger === null || !browserDebugger.isAttached()) {
+      return Promise.resolve();
+    }
+    return browserDebugger
       .sendCommand("Page.stopScreencast", {}, undefined)
-      .catch(() => undefined)
-      .then(() => {
-        if (!this.stopped) this.startScreencast();
-      });
+      .catch(() => undefined);
   }
 
   private startScreencast(): void {
     const browserDebugger = this.attached;
     const params = this.params;
-    if (browserDebugger === null || params === null || this.stopped) return;
+    if (
+      browserDebugger === null ||
+      params === null ||
+      this.stopped ||
+      this.drawState === "blocked" ||
+      this.screencasting
+    ) {
+      return;
+    }
+    this.screencasting = true;
     void browserDebugger
       .sendCommand(
         "Page.startScreencast",
@@ -238,12 +261,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       .catch(() => undefined);
     const metadata = readMetadata(params.metadata);
     if (metadata === null) return;
-    if (
-      this.drawState === "blocked" ||
-      metadata.timestamp < this.freshFromSeconds
-    ) {
-      return;
-    }
+    if (!this.screencasting || this.drawState === "blocked") return;
     const width = Math.round(metadata.deviceWidth);
     const height = Math.round(metadata.deviceHeight);
     if (width < 1 || height < 1) return;
