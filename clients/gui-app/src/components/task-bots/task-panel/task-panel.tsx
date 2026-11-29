@@ -236,7 +236,13 @@ export function TaskPanel(props: {
             <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />
           </ScrollContent>
           <SectionContent value="changes">
-            <TaskPanelChangesTab epicId={epicId} tabId={tabId} />
+            <TaskPanelChangesTab
+              epicId={epicId}
+              tabId={tabId}
+              sessionHostId={handle.hostId}
+              bots={bots}
+              frontBotId={frontBotId}
+            />
           </SectionContent>
           <SectionContent value="open">
             <TaskPanelOpenTab epicId={epicId} tabId={tabId} />
@@ -253,6 +259,7 @@ export function TaskPanel(props: {
                 epicId={epicId}
                 tabId={tabId}
                 panelId={MORE_VIEWS[view].panelId}
+                label={null}
                 fill
               />
             </section>

@@ -5,8 +5,13 @@ import {
   useFirstTaskGuideStore,
 } from "@/stores/onboarding/first-task-guide-store";
 import {
+  useAddFolderRequested,
+  takeAddFolderRequest,
+} from "@/stores/task-bots/add-folder-request-store";
+import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -2937,6 +2942,21 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     }
     return activatedPaths.length > 0;
   };
+
+  // Add folder asked for from outside the message box (the task panel's
+  // Changes tab) runs here, once the binding is known, so the folder is bound
+  // and defaulted as one added from the box. A request the box cannot honour
+  // now is dropped rather than kept, so no picker opens later on its own.
+  const addFolderRequested = useAddFolderRequested(surface.ownerId);
+  const runRequestedAddFolder = useEffectEvent((): void => {
+    if (!takeAddFolderRequest(surface.ownerId, Date.now())) return;
+    if (surface.kind !== "chat" || bindingLocked) return;
+    void addFoldersToOwnerBinding();
+  });
+  useEffect(() => {
+    if (!addFolderRequested || !surface.bindingResolved) return;
+    runRequestedAddFolder();
+  }, [addFolderRequested, surface.bindingResolved]);
 
   // One folder intent from the unified picker maps to the existing in-Epic
   // semantics. For CHATS: Local / adopting an existing on-disk worktree apply

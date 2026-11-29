@@ -17,19 +17,28 @@ import {
   usePrPresenceStore,
 } from "@/stores/epics/pr-presence-store";
 import type { TuiAgentProjection } from "@/stores/epics/open-epic/types";
+import {
+  NoGitWorktreesActionContext,
+  type NoGitWorktreesAction,
+} from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
+import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
+import type { TaskBotSummary } from "./task-bots-model";
+import { openBotTab } from "./task-panel-open";
 import { PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { panelTimeLabel } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 /**
- * Today's sidebar panel, drawn as a section of the task panel: its title and
- * header actions over its body. `fill` sections share the height left over;
- * the others take what their content needs.
+ * Today's sidebar panel, drawn as a section of the task panel: its title (or
+ * `label`, where the panel names it differently) and header actions over its
+ * body. `fill` sections share the height left over; the others take what
+ * their content needs.
  */
 export function TaskPanelSection(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly panelId: LeftPanelId;
+  readonly label: string | null;
   readonly fill: boolean;
 }): ReactNode {
   const { epicId, tabId } = props;
@@ -44,7 +53,7 @@ export function TaskPanelSection(props: {
           data-testid={`task-panel-section-${props.panelId}`}
         >
           <PanelGroupHeading
-            label={panel.title}
+            label={props.label ?? panel.title}
             count={null}
             add={null}
             end={
@@ -77,12 +86,16 @@ export function TaskPanelSection(props: {
 export function TaskPanelChangesTab(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
 }): ReactNode {
   // Pull request presence is recorded under the canvas host.
   const canvasHostId = useCanvasHostId();
   const hasPullRequests = usePrPresenceStore(
     selectPrScopeHasItems(canvasHostId, props.epicId),
   );
+  const addFolder = useAddFolderAction(props);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -98,17 +111,52 @@ export function TaskPanelChangesTab(props: {
           epicId={props.epicId}
           tabId={props.tabId}
           panelId="pull-requests"
+          label={null}
           fill
         />
       </div>
-      <TaskPanelSection
-        epicId={props.epicId}
-        tabId={props.tabId}
-        panelId="git-diff"
-        fill
-      />
+      <NoGitWorktreesActionContext value={addFolder}>
+        <TaskPanelSection
+          epicId={props.epicId}
+          tabId={props.tabId}
+          panelId="git-diff"
+          label="Changes"
+          fill
+        />
+      </NoGitWorktreesActionContext>
     </div>
   );
+}
+
+/**
+ * The message box's Add folder, run in the chat of the bot in front (else the
+ * most recent one), which opens: the folder joins that bot's folders as one
+ * added from its box would. None when no bot of the person's can take it.
+ */
+function useAddFolderAction(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+}): NoGitWorktreesAction | null {
+  const { epicId, sessionHostId } = props;
+  const ownBots = props.bots.filter((bot) => bot.chat.ownedByViewer);
+  const bot =
+    ownBots.find((candidate) => candidate.chat.id === props.frontBotId) ??
+    ownBots.at(0) ??
+    null;
+  return useMemo(() => {
+    if (bot === null) return null;
+    return {
+      onAddFolder: () => {
+        requestAddFolder(bot.chat.id, Date.now());
+        openBotTab(epicId, bot.chat, sessionHostId);
+      },
+      // The box takes no folder while its bot runs a turn.
+      disabledReason:
+        bot.state.kind === "working" ? "Wait for the bot to finish" : null,
+    };
+  }, [bot, epicId, sessionHostId]);
 }
 
 /** What runs in the task besides its bots and threads. */
@@ -125,12 +173,14 @@ export function TaskPanelOpenTab(props: {
         epicId={props.epicId}
         tabId={props.tabId}
         panelId="terminals"
+        label={null}
         fill
       />
       <TaskPanelSection
         epicId={props.epicId}
         tabId={props.tabId}
         panelId="browsers"
+        label={null}
         fill
       />
       {localHostRunsSimulators || hasSimulatorRecords ? (
@@ -138,6 +188,7 @@ export function TaskPanelOpenTab(props: {
           epicId={props.epicId}
           tabId={props.tabId}
           panelId="simulators"
+          label={null}
           fill
         />
       ) : null}
