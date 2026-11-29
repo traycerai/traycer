@@ -226,6 +226,8 @@ interface PreloadBridge {
     onChange(handler: () => void): { dispose: () => void };
     getSnapshot(): Promise<DesktopMenuSnapshot>;
     executeItem(revision: number, itemId: string): Promise<void>;
+    reloadWindow(ignoreCache: boolean): Promise<void>;
+    setWindowReloadHandlerReady(ready: boolean): void;
     openTopLevel(
       menuId: "file" | "edit" | "view" | "window" | "help",
       anchorX: number,
@@ -834,6 +836,8 @@ describe("preload new-capability wiring", () => {
       menus: [],
     });
     await bridge.menu.executeItem(8, "file/0");
+    bridge.menu.setWindowReloadHandlerReady(true);
+    bridge.menu.setWindowReloadHandlerReady(false);
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuGetSnapshot);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.menuExecuteItem,
@@ -849,6 +853,10 @@ describe("preload new-capability wiring", () => {
     changeSubscription.dispose();
     fakeElectron.emit(RunnerHostEvent.menuChanged, undefined);
     subscription.dispose();
+    fakeElectron.emit(RunnerHostEvent.menuCommand, {
+      command: "view.forceReload",
+      windowId: "preload-window",
+    });
     fakeElectron.emit(RunnerHostEvent.menuCommand, {
       command: "app.aboutDetails",
       windowId: "preload-window",
@@ -879,6 +887,15 @@ describe("preload new-capability wiring", () => {
     expect(commands).toEqual([
       { command: "app.openLogs", windowId: "preload-window" },
     ]);
+    expect(
+      fakeElectron.syncCalls
+        .filter((call) => call.channel === RunnerHostInvoke.menuExecuteItem)
+        .map((call) => call.args),
+    ).toEqual([[true], [false]]);
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
+      kind: "reloadWindow",
+      ignoreCache: true,
+    });
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.supportSnapshotGet);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.supportRevealLog,

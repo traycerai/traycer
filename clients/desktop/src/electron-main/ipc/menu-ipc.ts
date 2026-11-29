@@ -1,3 +1,4 @@
+import { setWindowReloadGuardReady } from "../menu/window-reload-readiness";
 import {
   readApplicationMenuSnapshot,
   executeApplicationMenuItem,
@@ -16,6 +17,15 @@ import { cssPixelsToWindowDips } from "../windows/css-pixel-scale";
  * The native popup entry point remains available to existing desktop callers.
  */
 export function registerMenuIpc(bridge: RunnerIpcBridge): void {
+  // The renderer states readiness synchronously after attaching the live
+  // subscriber. Main never needs to time out a native Reload request.
+  bridge.handleSync(RunnerHostInvoke.menuExecuteItem, (event, ready) => {
+    if (typeof ready !== "boolean") {
+      throw new Error("menu reload readiness requires a boolean");
+    }
+    setWindowReloadGuardReady(event.sender, ready);
+    return null;
+  });
   bridge.handleInvoke(RunnerHostInvoke.menuGetSnapshot, (event) => {
     if (process.platform !== "win32" && process.platform !== "linux")
       return { revision: 0, menus: [] };

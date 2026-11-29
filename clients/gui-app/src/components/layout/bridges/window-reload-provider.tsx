@@ -1,7 +1,7 @@
 import { WindowReloadContext } from "./window-reload-context";
 import { protectUnsyncedBrowserUnload } from "@/lib/windows/browser-unload-protection";
 import { isMobileApp } from "@/lib/mobile-app";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useLayoutEffect } from "react";
 import { toast } from "sonner";
 import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
 import { resolveDesktopMenuBridge } from "@/lib/windows/desktop-capabilities";
@@ -18,9 +18,14 @@ export function WindowReloadProvider({
     return protectUnsyncedBrowserUnload();
   }, [runnerHost]);
   const { requestReload, reloadDialog } = useUnsyncedWindowReload();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const menu = resolveDesktopMenuBridge(runnerHost);
-    if (menu === null || typeof menu.reloadWindow !== "function") return;
+    if (
+      menu === null ||
+      typeof menu.reloadWindow !== "function" ||
+      typeof menu.setWindowReloadHandlerReady !== "function"
+    )
+      return;
     const subscription = menu.onCommand(({ command }) => {
       if (command !== "view.reload" && command !== "view.forceReload") return;
       requestReload(() => {
@@ -29,7 +34,11 @@ export function WindowReloadProvider({
         });
       });
     });
-    return () => subscription.dispose();
+    menu.setWindowReloadHandlerReady(true);
+    return () => {
+      menu.setWindowReloadHandlerReady?.(false);
+      subscription.dispose();
+    };
   }, [requestReload, runnerHost]);
 
   return (

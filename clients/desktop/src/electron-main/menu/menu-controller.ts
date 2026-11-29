@@ -1,3 +1,4 @@
+import { isWindowReloadGuardReady } from "./window-reload-readiness";
 import type { MenuCommandPayload } from "../../ipc-contracts/window-types";
 import { reloadFocusedPage } from "./reload-focused-page";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
@@ -391,7 +392,11 @@ export class MenuController {
           const record = this.options.windowRegistry
             .records()
             .find((candidate) => candidate.window === window);
-          if (record === undefined || window.webContents.isCrashed())
+          if (
+            record === undefined ||
+            window.webContents.isCrashed() ||
+            !isWindowReloadGuardReady(window.webContents)
+          )
             return false;
           window.webContents.send(RunnerHostEvent.menuCommand, {
             command,

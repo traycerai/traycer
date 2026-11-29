@@ -1,11 +1,11 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-} from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -34,6 +34,23 @@ afterEach(() => {
 });
 
 describe("WindowReloadProvider", () => {
+  it("registers only after subscribing and withdraws before unsubscribing", () => {
+    const menu = createReloadMenu();
+    const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+    const view = renderProvider(runnerHost);
+
+    expect(menu.operationOrder).toEqual(["subscribe", "ready"]);
+
+    view.unmount();
+
+    expect(menu.operationOrder).toEqual([
+      "subscribe",
+      "ready",
+      "withdrawn",
+      "unsubscribe",
+    ]);
+  });
+
   it("prompts before reloading a dirty window and keeps the work on Keep open", async () => {
     __getOpenEpicRegistryForTests().acquire("epic-reload", () =>
       buildDirtyHandle("epic-reload"),
@@ -44,12 +61,16 @@ describe("WindowReloadProvider", () => {
 
     act(() => menu.emit("view.reload"));
 
-    expect(await screen.findByText("You have unsynced changes.")).not.toBeNull();
+    expect(
+      await screen.findByText("You have unsynced changes."),
+    ).not.toBeNull();
     expect(
       screen.getByText("They'll be discarded if you reload this window now."),
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Keep open" })).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Reload anyway" })).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Reload anyway" }),
+    ).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Keep open" }));
 
@@ -69,7 +90,9 @@ describe("WindowReloadProvider", () => {
     renderProvider(runnerHost);
 
     act(() => menu.emit("view.forceReload"));
-    fireEvent.click(await screen.findByRole("button", { name: "Reload anyway" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reload anyway" }),
+    );
     expect(menu.reloadWindow).toHaveBeenCalledExactlyOnceWith(true);
 
     act(() => __getOpenEpicRegistryForTests().disposeAll());
@@ -79,5 +102,4 @@ describe("WindowReloadProvider", () => {
     expect(menu.reloadWindow).toHaveBeenCalledExactlyOnceWith(false);
     expect(screen.queryByText("You have unsynced changes.")).toBeNull();
   });
-
 });

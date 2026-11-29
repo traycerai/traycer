@@ -3,6 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { setMobileApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import {
@@ -24,7 +25,7 @@ function beforeUnloadEvent(): Event {
 }
 
 function hasBeforeUnloadListener(
-  calls: ReadonlyArray<readonly [string, unknown?][]>,
+  calls: ReadonlyArray<readonly [string, unknown?]>,
 ): boolean {
   return calls.some(([type]) => type === "beforeunload");
 }
@@ -38,8 +39,18 @@ afterEach(() => {
   cleanup();
   __getOpenEpicRegistryForTests().disposeAll();
   setMobileApp(false);
+  if (originalNavigationDescriptor === undefined) {
+    Reflect.deleteProperty(window, "navigation");
+  } else {
+    Object.defineProperty(window, "navigation", originalNavigationDescriptor);
+  }
   vi.restoreAllMocks();
 });
+
+const originalNavigationDescriptor = Object.getOwnPropertyDescriptor(
+  window,
+  "navigation",
+);
 
 describe("WindowReloadProvider browser unload protection", () => {
   it("adds the same beforeunload listener when dirty and removes it when clean", () => {
@@ -116,5 +127,37 @@ describe("WindowReloadProvider browser unload protection", () => {
       window.dispatchEvent(unload);
     });
     expect(unload.defaultPrevented).toBe(false);
+  });
+
+  it("keeps guarding unload after a dirty window's Navigation API reload is rejected", async () => {
+    __getOpenEpicRegistryForTests().acquire("epic-reload", () =>
+      buildDirtyHandle("epic-reload"),
+    );
+    renderProvider(createFakeRunnerHost({}));
+
+    let rejectCommitted!: (error: Error) => void;
+    const committed = new Promise<never>((_resolve, reject) => {
+      rejectCommitted = reject;
+    });
+    const reload = vi.fn(() => ({
+      committed,
+      finished: new Promise<never>(() => undefined),
+    }));
+    Object.defineProperty(window, "navigation", {
+      configurable: true,
+      value: { reload },
+    });
+
+    reloadRendererWindow();
+    expect(reload).toHaveBeenCalledOnce();
+
+    rejectCommitted(new Error("navigation canceled"));
+    await committed.catch(() => undefined);
+
+    const unload = beforeUnloadEvent();
+    act(() => {
+      window.dispatchEvent(unload);
+    });
+    expect(unload.defaultPrevented).toBe(true);
   });
 });

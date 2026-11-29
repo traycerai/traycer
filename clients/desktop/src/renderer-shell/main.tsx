@@ -110,7 +110,12 @@ function bootstrap(): void {
     throw new Error("#root element not found in index.html");
   }
 
-  createRoot(container).render(
+  createRoot(container, {
+    onUncaughtError: (error) => {
+      bridge.menu.setWindowReloadHandlerReady?.(false);
+      window.reportError(error);
+    },
+  }).render(
     <StrictMode>
       <TraycerApp
         runnerHost={host}

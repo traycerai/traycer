@@ -17,6 +17,7 @@ export interface MenuBridgeSurface {
     onChange(handler: () => void): Disposable;
     executeItem(revision: number, itemId: string): Promise<void>;
     reloadWindow(ignoreCache: boolean): Promise<void>;
+    setWindowReloadHandlerReady(ready: boolean): void;
 
     readonly platform: DesktopRuntimePlatform;
     onCommand(handler: Listener<MenuCommandPayload>): Disposable;
@@ -29,6 +30,23 @@ export interface MenuBridgeSurface {
 }
 
 export function buildMenuBridge(): MenuBridgeSurface {
+  let reloadHandlerReady = false;
+  const reloadWindow = async (ignoreCache: boolean): Promise<void> => {
+    await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+      kind: "reloadWindow",
+      ignoreCache,
+    });
+  };
+  // A request sent just before withdrawal can arrive just after the React
+  // consumer was removed. The preload still owns that delivery.
+  subscribe<MenuCommandPayload>(RunnerHostEvent.menuCommand, ({ command }) => {
+    if (
+      reloadHandlerReady ||
+      (command !== "view.reload" && command !== "view.forceReload")
+    )
+      return;
+    void reloadWindow(command === "view.forceReload").catch(() => undefined);
+  });
   return {
     menu: {
       platform: readDesktopRuntimePlatform(),
@@ -42,12 +60,11 @@ export function buildMenuBridge(): MenuBridgeSurface {
           revision,
           itemId,
         ) as Promise<void>,
-      reloadWindow: async (ignoreCache) => {
-        await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
-          kind: "reloadWindow",
-          ignoreCache,
-        });
+      setWindowReloadHandlerReady: (ready) => {
+        reloadHandlerReady = ready;
+        ipcRenderer.sendSync(RunnerHostInvoke.menuExecuteItem, ready);
       },
+      reloadWindow,
       onChange: (handler) =>
         subscribe<void>(RunnerHostEvent.menuChanged, handler),
       onCommand: (handler) =>

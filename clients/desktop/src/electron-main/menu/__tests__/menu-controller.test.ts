@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type {
   DesktopAuthSessionSnapshot,
@@ -13,6 +14,7 @@ import type {
 } from "../../ipc/runner-ipc-bridge";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { PerWindowState } from "../../windows/per-window-state";
+import { registerMenuIpc } from "../../ipc/menu-ipc";
 import type {
   MenuLocalHostLanes,
   MenuManagedWindow,
@@ -31,6 +33,8 @@ interface CapturedMenuItem {
 const electronState = vi.hoisted(() => {
   const getAllWindows = vi.fn();
   const getFocusedWindow = vi.fn();
+  const fromFrame = vi.fn();
+  const getAllWebContents = vi.fn();
   // A real class so `instanceof BrowserWindow` narrowing in the controller
   // works against the fake app windows below.
   class MockBrowserWindow {
@@ -45,6 +49,8 @@ const electronState = vi.hoisted(() => {
     setApplicationMenu: vi.fn(),
     getAllWindows,
     getFocusedWindow,
+    fromFrame,
+    getAllWebContents,
     MockBrowserWindow,
     lastTemplate: null as readonly CapturedMenuItem[] | null,
   };
@@ -78,6 +84,11 @@ vi.mock("electron", () => ({
   },
   shell: {
     openExternal: vi.fn(() => Promise.resolve()),
+  },
+  webContents: {
+    fromFrame: (...args: unknown[]) => electronState.fromFrame(...args),
+    getAllWebContents: (...args: unknown[]) =>
+      electronState.getAllWebContents(...args),
   },
 }));
 
@@ -432,12 +443,28 @@ class MultiWindowRegistry extends EventEmitter implements MenuWindowRegistry {
 }
 
 class FakeAppContents {
+  private readonly emitter = new EventEmitter();
   destroyed = false;
   devToolsFocused = false;
+  readonly focusedFrame: object | null = null;
   readonly toggleDevTools = vi.fn<() => void>();
+  readonly reload = vi.fn<() => void>();
+  readonly reloadIgnoringCache = vi.fn<() => void>();
+  readonly send = vi.fn<(channel: string, payload: unknown) => void>();
+
+  on(event: string, listener: (...args: unknown[]) => void): this {
+    this.emitter.on(event, listener);
+    return this;
+  }
+  emit(event: string, ...args: Array<unknown>): boolean {
+    return this.emitter.emit(event, ...args);
+  }
 
   isDestroyed(): boolean {
     return this.destroyed;
+  }
+  isCrashed(): boolean {
+    return false;
   }
   isDevToolsFocused(): boolean {
     return this.devToolsFocused;
@@ -591,8 +618,72 @@ describe("MenuController", () => {
     electronState.getAllWindows.mockReturnValue([]);
     electronState.getFocusedWindow.mockReset();
     electronState.getFocusedWindow.mockReturnValue(null);
+    electronState.fromFrame.mockReset();
+    electronState.fromFrame.mockReturnValue(undefined);
+    electronState.getAllWebContents.mockReset();
+    electronState.getAllWebContents.mockReturnValue([]);
     configState.canOpenDevTools = true;
     electronState.lastTemplate = null;
+  });
+
+  it("falls through to native reload until the renderer guard is ready and after it withdraws or disappears", () => {
+    const window = new FakeAppWindow();
+    const registry = new AppWindowRegistry(
+      [{ windowId: "window-a", window }],
+      "window-a",
+    );
+    const controller = createController({
+      registry,
+      host: new FakeHost(),
+      authSession: new DesktopAuthSession(),
+      perWindowState: new PerWindowState(null),
+      dispatchRendererCommand: () => true,
+    });
+    const syncHandlers = new Map<
+      string,
+      (event: unknown, ...args: unknown[]) => unknown
+    >();
+    registerMenuIpc({
+      handleSync: (channel, handler) => syncHandlers.set(channel, handler),
+      handleInvoke: () => undefined,
+    } as never);
+    const setReady = syncHandlers.get(RunnerHostInvoke.menuExecuteItem);
+    if (setReady === undefined) throw new Error("readiness handler missing");
+    const reportReady = (ready: boolean): void => {
+      setReady({ sender: window.webContents }, ready);
+    };
+    controller.install();
+
+    runControllerCommand(controller, "view.reload", window, null);
+    expect(window.webContents.reload).toHaveBeenCalledOnce();
+
+    reportReady(true);
+    runControllerCommand(controller, "view.forceReload", window, null);
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      RunnerHostEvent.menuCommand,
+      { command: "view.forceReload", windowId: "window-a" },
+    );
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+
+    reportReady(false);
+    runControllerCommand(controller, "view.forceReload", window, null);
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+
+    reportReady(true);
+    window.webContents.emit("did-fail-load", {}, -2, "failed", "", true);
+    runControllerCommand(controller, "view.reload", window, null);
+    expect(window.webContents.reload).toHaveBeenCalledTimes(2);
+
+    reportReady(true);
+    window.webContents.emit("did-navigate", {}, "https://traycer.test/");
+    runControllerCommand(controller, "view.reload", window, null);
+    expect(window.webContents.reload).toHaveBeenCalledTimes(3);
+
+    reportReady(true);
+    window.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    runControllerCommand(controller, "view.forceReload", window, null);
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledTimes(2);
+    controller.dispose();
   });
 
   it("rebuilds when window, auth, host, or per-window state changes", () => {

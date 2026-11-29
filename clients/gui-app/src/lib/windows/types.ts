@@ -510,6 +510,7 @@ export interface DesktopPrivateDiagnostics {
 
 export interface DesktopMenuBridge {
   reloadWindow?(ignoreCache: boolean): Promise<void>;
+  setWindowReloadHandlerReady?(ready: boolean): void;
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };

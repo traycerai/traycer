@@ -68,7 +68,9 @@ describe("<AppErrorScreen />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /refresh window/i }));
 
-    expect(await screen.findByText("You have unsynced changes.")).not.toBeNull();
+    expect(
+      await screen.findByText("You have unsynced changes."),
+    ).not.toBeNull();
     expect(
       screen.getByText("They'll be discarded if you reload this window now."),
     ).not.toBeNull();
@@ -101,7 +103,9 @@ describe("<AppErrorScreen />", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /refresh window/i }));
-    fireEvent.click(await screen.findByRole("button", { name: "Reload anyway" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Reload anyway" }),
+    );
 
     expect(onRefresh).toHaveBeenCalledOnce();
   });

@@ -606,7 +606,10 @@ describe("buildApplicationMenu", () => {
       expect(forceReload.accelerator).toBe("Shift+CmdOrCtrl+R");
 
       reload.click?.(null, senderWindow);
-      expect(command).toHaveBeenCalledExactlyOnceWith("view.reload", senderWindow);
+      expect(command).toHaveBeenCalledExactlyOnceWith(
+        "view.reload",
+        senderWindow,
+      );
 
       command.mockClear();
       forceReload.click?.(null, senderWindow);

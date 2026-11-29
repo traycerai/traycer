@@ -6,9 +6,11 @@ import { vi, type MockInstance } from "vitest";
 export interface FakeReloadMenu {
   handler: ((payload: DesktopMenuCommandPayload) => void) | null;
   readonly reloadWindow: MockInstance<(ignoreCache: boolean) => Promise<void>>;
+  readonly operationOrder: string[];
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };
+  setWindowReloadHandlerReady(ready: boolean): void;
   emit(command: DesktopMenuCommandPayload["command"]): void;
 }
 
@@ -16,13 +18,19 @@ export function createReloadMenu(): FakeReloadMenu {
   return {
     handler: null,
     reloadWindow: vi.fn(() => Promise.resolve()),
+    operationOrder: [],
     onCommand(handler) {
+      this.operationOrder.push("subscribe");
       this.handler = handler;
       return {
         dispose: () => {
+          this.operationOrder.push("unsubscribe");
           this.handler = null;
         },
       };
+    },
+    setWindowReloadHandlerReady(ready) {
+      this.operationOrder.push(ready ? "ready" : "withdrawn");
     },
     emit(command) {
       this.handler?.({ command, windowId: "window-1" });
