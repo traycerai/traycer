@@ -7887,19 +7887,13 @@ describe("Windows controller — unattended task final snapshots", () => {
   });
 
   it("does not run the launcher-refresh task when the final principal cannot be attributed", async () => {
-    const currentXml = unattendedLauncherTaskXml(label, true, "S4U");
-    const unattributedXml = currentXml.replace(
-      /<UserId>[\s\S]*?<\/UserId>/u,
-      "<UserId>unresolved-scheduler-principal</UserId>",
-    );
-    const snapshots = [currentXml, currentXml, unattributedXml];
+    const initialXml = unattendedOwnedTaskXml(label);
+    let currentXml = initialXml;
     setWindowsAccountSidResolverForTests(async () => null);
-    let queryCount = 0;
     setWindowsDefinitionDepsForTests({
       queryTaskXml: async () => ({
         kind: "xml",
-        xml:
-          snapshots[Math.min(queryCount++, snapshots.length - 1)] ?? currentXml,
+        xml: currentXml,
       }),
       predictCli: async () => cli,
       resolveCli: async () => cli,
@@ -7907,6 +7901,15 @@ describe("Windows controller — unattended task final snapshots", () => {
     const calls: RecordedCall[] = [];
     const runner: ProcessRunner = async (command, args) => {
       calls.push({ command, args });
+      if (command === "schtasks" && args[0] === "/Create") {
+        const xmlPath = args[args.indexOf("/XML") + 1];
+        if (xmlPath === undefined) throw new Error("missing /Create XML path");
+        const committedXml = readFileSync(xmlPath).toString("utf16le");
+        currentXml = committedXml.replace(
+          /<UserId>[\s\S]*?<\/UserId>/u,
+          "<UserId>unresolved-scheduler-principal</UserId>",
+        );
+      }
       return success("");
     };
     const lease = {
@@ -7934,6 +7937,12 @@ describe("Windows controller — unattended task final snapshots", () => {
       exitCode: 1,
       details: { reason: "the unattended task changed during the host update" },
     });
+    expect(didServiceRegistrationCommit(rejection)).toBe(true);
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/Create",
+      ),
+    ).toBe(true);
     expect(lease.waitForSpawn).not.toHaveBeenCalled();
     expect(lease.cancel).toHaveBeenCalledOnce();
     expect(

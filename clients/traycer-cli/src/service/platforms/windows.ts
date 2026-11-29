@@ -2222,6 +2222,7 @@ async function runTaskAndVerifyStart(
       (await recognizeWindowsTaskAction(label, start.task.xml))?.kind !==
         "current")
   ) {
+    if (unattendedStart === "launcher-refresh") withdrawServiceSpawnEdge();
     throw serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${taskName}'`,
       reason: "the unattended task changed during the host update",
