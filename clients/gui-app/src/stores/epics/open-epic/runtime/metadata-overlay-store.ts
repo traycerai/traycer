@@ -640,7 +640,10 @@ export function createMetadataOverlayStore(
     let project = false;
     for (const [requestId, association] of deleteAssociations) {
       if (association.deleteId !== commandId) continue;
-      if (confirmed) {
+      if (confirmed && association.expiryDue) {
+        settleMutation(requestId, "echo", "landed-overlay-ttl");
+        project = true;
+      } else if (confirmed) {
         deleteAssociations.set(requestId, { ...association, confirmed: true });
       } else {
         deleteAssociations.delete(requestId);
@@ -725,6 +728,21 @@ export function createMetadataOverlayStore(
     }
   }
 
+  function expireLandedMutation(requestId: string): void {
+    const association = deleteAssociations.get(requestId);
+    if (association !== undefined && !association.confirmed) {
+      landedExpiryByRequestId.get(requestId)?.cancel();
+      landedExpiryByRequestId.delete(requestId);
+      deleteAssociations.set(requestId, { ...association, expiryDue: true });
+      return;
+    }
+    settleMutation(
+      requestId,
+      association === undefined ? "superseded" : "echo",
+      "landed-overlay-ttl",
+    );
+  }
+
   /**
    * Arm (or re-arm) the bounded landed-entry expiry. See the landed arm of
    * {@link retire} for why landed entries expire at all; the CHAIN-SCOPED half
@@ -775,14 +793,7 @@ export function createMetadataOverlayStore(
           return;
         }
         for (const id of chainRequestIds) {
-          const association = deleteAssociations.get(id);
-          if (association === undefined) {
-            settleMutation(id, "superseded", "landed-overlay-ttl");
-          } else {
-            landedExpiryByRequestId.get(id)?.cancel();
-            landedExpiryByRequestId.delete(id);
-            deleteAssociations.set(id, { ...association, expiryDue: true });
-          }
+          expireLandedMutation(id);
         }
         republish();
       },

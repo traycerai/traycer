@@ -29,6 +29,7 @@ import { dispatchEpicWriteCommand } from "../runtime/epic-write-command-dispatch
 import { hostRpcRegistry } from "@/lib/host";
 import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
 import { captureDeleteConfirmation } from "../runtime/epic-write-adoption-baseline";
+import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 import { openPoolWriteAdoptionFixture } from "../test-support/pool-write-adoption-fixture";
 import {
@@ -1179,6 +1180,195 @@ function captureLandedExpiry(): {
   };
 }
 
+type CapturedExpiry = {
+  readonly fire: () => void;
+  readonly restore: () => void;
+};
+
+async function startSilentCascadeDelete(): Promise<{
+  readonly rig: Rig;
+  readonly expiry: CapturedExpiry;
+  readonly renameId: string;
+  readonly deletion: { readonly id: string; readonly answer: Sent["answer"] };
+}> {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const expiry = captureLandedExpiry();
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, true, false, true);
+    const renameId = await commit(
+      rig,
+      {
+        kind: "rename-artifact",
+        artifactId: childId,
+        title: savedTitle,
+      },
+      host,
+    );
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    expect(
+      witness.confirmedWitness?.descendants.map(({ artifact: row }) => row.id),
+    ).toContain(childId);
+    const deletion = await enqueueAndDispatch(rig, {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    return { rig, expiry, renameId, deletion };
+  } catch (error: unknown) {
+    rig.handle.dispose();
+    expiry.restore();
+    vi.useRealTimers();
+    throw error;
+  }
+}
+
+async function submitRename(
+  rig: Rig,
+  artifactId: string,
+  title: string,
+): Promise<string> {
+  const commandId = await rig.handle.store.getState().submitWriteCommand({
+    kind: "rename-artifact",
+    artifactId,
+    title,
+  });
+  if (commandId === "busy") throw new Error(`rename was busy: ${artifactId}`);
+  if (commandId === null) throw new Error(`rename was refused: ${artifactId}`);
+  await rig.handle.flush();
+  return commandId;
+}
+
+async function settleRename(
+  rig: Rig,
+  commandId: string,
+  evidence: {
+    readonly artifactId: string;
+    readonly parentId: string | null;
+    readonly title: string;
+    readonly seq: number;
+  },
+): Promise<void> {
+  const sent = rig.sends.find(({ id }) => id === commandId);
+  if (sent === undefined)
+    throw new Error(`rename was not dispatched: ${evidence.artifactId}`);
+  const outcome = rig.handle.store.getState().waitForWriteCommand(commandId);
+  sent.answer({ hostId: host });
+  await rig.handle.flush();
+  await expect(outcome).resolves.toMatchObject({
+    commandId,
+    state: "committed",
+  });
+  await rig.delta(
+    evidence.seq,
+    [
+      artifact(evidence.artifactId, evidence.parentId, 3, {
+        title: evidence.title,
+      }),
+    ],
+    [],
+  );
+}
+
+it("releases an affirmative cascade Delete hold at the landed expiry while records stay silent", async () => {
+  const { rig, expiry, renameId, deletion } = await startSilentCascadeDelete();
+  try {
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(requiredReceipt(rig, renameId).state).toBe("committed");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Applied by the host");
+    expect(readWriteFieldBusy(rig.handle, "rename", childId)).toBe(true);
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(false);
+
+    const siblingId = await submitRename(rig, otherId, "Sibling title");
+    await settleRename(rig, siblingId, {
+      artifactId: otherId,
+      parentId: null,
+      title: "Sibling title",
+      seq: 2,
+    });
+    expect(readWriteFieldBusy(rig.handle, "rename", childId)).toBe(true);
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(false);
+
+    vi.setSystemTime(Date.now() + 30_001);
+    expiry.fire();
+    await rig.handle.flush();
+    expect(requiredReceipt(rig, renameId).state).toBe("committed");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Applied by the host");
+    expect(readWriteFieldBusy(rig.handle, "rename", childId)).toBe(false);
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(false);
+
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBeNull();
+  } finally {
+    rig.handle.dispose();
+    expiry.restore();
+    vi.useRealTimers();
+  }
+});
+
+it("releases an already-due cascade hold when the affirmative Delete answer arrives", async () => {
+  const { rig, expiry, renameId, deletion } = await startSilentCascadeDelete();
+  try {
+    vi.setSystemTime(Date.now() + 30_001);
+    expiry.fire();
+    await rig.handle.flush();
+    expect(requiredReceipt(rig, renameId).state).toBe("committed");
+    expect(readWriteFieldBusy(rig.handle, "rename", childId)).toBe(true);
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(false);
+
+    const siblingId = await submitRename(rig, otherId, "Sibling title");
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(true);
+    expect(rig.sends.some(({ id }) => id === siblingId)).toBe(false);
+
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(requiredReceipt(rig, renameId).state).toBe("committed");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Applied by the host");
+    expect(readWriteFieldBusy(rig.handle, "rename", childId)).toBe(false);
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(true);
+
+    await settleRename(rig, siblingId, {
+      artifactId: otherId,
+      parentId: null,
+      title: "Sibling title",
+      seq: 2,
+    });
+    expect(requiredReceipt(rig, renameId).state).toBe("committed");
+    expect(requiredReceipt(rig, siblingId).state).toBe("committed");
+    expect(readWriteFieldBusy(rig.handle, "rename", childId)).toBe(false);
+    expect(readWriteFieldBusy(rig.handle, "rename", otherId)).toBe(false);
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBeNull();
+  } finally {
+    rig.handle.dispose();
+    expiry.restore();
+    vi.useRealTimers();
+  }
+});
+
 it("defers a landed TTL that expires before either Delete event", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const expiry = captureLandedExpiry();
@@ -1239,23 +1429,22 @@ it("releases a timed-out cascade candidate as soon as a fresh frame proves the c
       artifactId: rootId,
       ...witness,
     });
-    deletion.answer({ hostId: host, deleted: true });
-    await rig.handle.flush();
-    await expect(
-      rig.handle.store.getState().waitForWriteCommand(deletion.id),
-    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
-
     vi.setSystemTime(Date.now() + 30_001);
     expiry.fire();
     await rig.handle.flush();
     expect(receipt(rig, renameId)?.state).toBe("committed");
 
-    // One fresh records transaction proves the child moved out and removes its former parent.
+    // The records transaction proves survival before the delayed Delete answer.
     await rig.delta(
       2,
       [artifact(childId, otherId, 2, {})],
       [deleted(artifact(rootId, null, 3, {}))],
     );
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
     expect(rig.handle.store.getState().artifacts.byId[childId]?.parentId).toBe(
       otherId,
     );

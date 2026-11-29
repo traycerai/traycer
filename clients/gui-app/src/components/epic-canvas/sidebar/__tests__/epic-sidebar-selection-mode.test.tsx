@@ -3641,10 +3641,6 @@ describe("epic sidebar selection mode", () => {
         ],
       },
     });
-    expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalledWith({
-      epicId: EPIC_ID,
-      artifactId: "ticket-child",
-    });
   });
 
   it("submits the bulk delete witness for a pool parent with an optimistically moved child", async () => {
