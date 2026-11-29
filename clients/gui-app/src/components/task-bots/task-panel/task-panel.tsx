@@ -23,6 +23,7 @@ import {
   type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { EpicDurabilityRemediesMenuItem } from "@/components/epic-canvas/panels/epic-durability-remedies";
 import {
   EpicSweepMenuFlow,
   EpicSweepMenuItem,
@@ -31,6 +32,8 @@ import {
   EpicUsageMenuDialog,
   EpicUsageMenuItem,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
+import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
@@ -360,14 +363,13 @@ function TaskPanelHeader(props: {
 }
 
 /** A dialog the More menu opens, which outlives the menu closing. */
-type TaskPanelDialog = "usage" | "sweep";
+type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
  * The task's views beyond the six tabs, and the task's own upkeep: how its
  * changes are syncing, first and read rather than pressed, then Usage,
- * worktree cleanup and the music. Outstanding changes and the paused export
- * are offered where the sync status is, on the task's sidebar card. A status
- * that wants a person to look marks the button too.
+ * worktree cleanup, outstanding changes, the paused export and the music. A
+ * status that wants a person to look marks the button too.
  */
 function TaskPanelMoreMenu(props: {
   readonly epicId: string;
@@ -494,6 +496,10 @@ function TaskPanelMoreMenuBody(props: {
               />
             </>
           ) : null}
+          <EpicWriteCommandsMenuItem
+            onSelect={() => setDialog("write-commands")}
+          />
+          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
           <SoundtrackMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -515,6 +521,10 @@ function TaskPanelMoreMenuBody(props: {
           />
         </>
       ) : null}
+      <EpicWriteCommandsDialog
+        open={dialog === "write-commands"}
+        onOpenChange={closeDialog}
+      />
     </>
   );
 }

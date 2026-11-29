@@ -1,4 +1,6 @@
+import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
@@ -30,6 +32,15 @@ export function EpicDurabilityRemedies() {
   return <PausedRemedies />;
 }
 
+/**
+ * {@link EpicDurabilityRemedies} as a row of a menu, offered on the same
+ * terms. Choosing it keeps the menu open, so the row shows the export running.
+ */
+export function EpicDurabilityRemediesMenuItem() {
+  if (!useExportIsTheRemedy()) return null;
+  return <PausedRemediesMenuItem />;
+}
+
 function useExportIsTheRemedy(): boolean {
   const view = useEpicDurabilityView();
   const pauseReason = useEpicDurabilityPauseReason();
@@ -44,6 +55,24 @@ function PausedRemedies() {
       pending={exportAction.pending}
       onExport={exportAction.onExport}
     />
+  );
+}
+
+function PausedRemediesMenuItem() {
+  const exportAction = usePausedExport();
+  return (
+    <DropdownMenuItem
+      data-testid="epic-durability-export-menu-item"
+      disabled={exportAction.disabled}
+      onSelect={(event) => {
+        event.preventDefault();
+        exportAction.onExport();
+      }}
+    >
+      <Download />
+      Export artifacts
+      {exportAction.pending ? <RemedyActionSpinner /> : null}
+    </DropdownMenuItem>
   );
 }
 

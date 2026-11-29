@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { FileClock } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
@@ -60,6 +61,37 @@ function EpicWriteCommandsEntryPointBody(): ReactNode {
       </TooltipWrapper>
       <EpicWriteCommandsDialog open={open} onOpenChange={setOpen} />
     </>
+  );
+}
+
+/**
+ * {@link EpicWriteCommandsEntryPoint} as a row of a menu, present on the same
+ * terms. The dialog it opens is `EpicWriteCommandsDialog`, mounted outside the
+ * menu so it outlives the menu closing.
+ */
+export function EpicWriteCommandsMenuItem(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="write commands menu item">
+      <EpicWriteCommandsMenuItemBody onSelect={props.onSelect} />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicWriteCommandsMenuItemBody(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  const commands = useEpicWriteCommands();
+  if (commands.length === 0) return null;
+  return (
+    <DropdownMenuItem
+      data-testid="epic-write-commands-menu-item"
+      onSelect={props.onSelect}
+    >
+      <FileClock />
+      {pendingChangesLabel(commands.length)}
+    </DropdownMenuItem>
   );
 }
 
