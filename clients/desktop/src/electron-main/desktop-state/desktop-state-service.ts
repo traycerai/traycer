@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type {
-  DesktopStateAccountImportReport,
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
+  DesktopStateImportReport,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
   DesktopStateRecord,
@@ -75,19 +75,13 @@ export interface DesktopStateWrites {
   ): Promise<DesktopStateRemoveResult>;
 }
 
-/** What admitting a window to an account's records answers. */
-export interface DesktopStateAccountAdmission {
-  /** The session's email: the report's email-named values are adopted only when read under it. */
-  readonly sessionEmail: string | null;
-}
-
 /** A window's request for one account's records. */
 export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
-  readonly importReport: DesktopStateAccountImportReport;
-  /** Run in the load's turn: binds the window to the account, or answers `null` to refuse. */
-  readonly admit: () => DesktopStateAccountAdmission | null;
+  readonly importReport: DesktopStateImportReport;
+  /** Run in the load's turn: binds the window to the account, or answers `false` to refuse. */
+  readonly admit: () => boolean;
   /** Asked as the answer is built: whether the binding still holds. */
   readonly stillAdmitted: () => boolean;
 }
@@ -96,10 +90,7 @@ export interface DesktopStateAccountLoad {
 export interface DesktopStateAccountRecords {
   readonly revision: number;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
-  readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];
-  /** Keys whose old email-named bucket is retired on disk. */
-  readonly retiredLegacyKeys: readonly string[];
 }
 
 /** The file operations the service performs; tests wrap it to fail one. */
@@ -221,8 +212,6 @@ interface RecordUnit extends WriteStreak {
   scanned: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
-  /** The old email-named bucket this record's import adopted; retired with it. */
-  adoptedLegacyKey: string | null;
 }
 
 interface ImportLedger extends WriteStreak {
@@ -384,19 +373,17 @@ export class DesktopStateService {
   ): Promise<DesktopStateAccountRecords | null> {
     const arrivedAt = this.options.clock.now();
     await this.load();
-    const decided =
-      Promise.withResolvers<DesktopStateAccountAdmission | null>();
+    const decided = Promise.withResolvers<boolean>();
     const applied = this.turn(async () => {
       const admitted = request.admit();
       decided.resolve(admitted);
-      if (admitted === null) return;
-      await this.applyAccountScan(request, admitted.sessionEmail);
+      if (!admitted) return;
+      await this.applyAccountScan(request);
     });
     applied.catch((error: unknown) => {
       decided.reject(error);
     });
-    const admitted = await decided.promise;
-    if (admitted === null) return null;
+    if (!(await decided.promise)) return null;
     const remaining = (): number =>
       Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
     if (await this.settlesWithin(applied, remaining())) {
@@ -409,7 +396,7 @@ export class DesktopStateService {
     }
     // The session may have left the account while the imports were written.
     if (!request.stillAdmitted()) return null;
-    return this.accountSnapshot(request.accountId, admitted.sessionEmail);
+    return this.accountSnapshot(request.accountId);
   }
 
   setItem(
@@ -943,17 +930,13 @@ export class DesktopStateService {
     for (const unit of imported) await this.writeRecord(unit);
   }
 
+  /** `applyScan` for one account's own buckets. */
   private async applyAccountScan(
     request: DesktopStateAccountLoad,
-    sessionEmail: string | null,
   ): Promise<void> {
     const report = request.importReport;
     const units = this.accountRecords(request.accountId);
     if (report.kind !== "complete" || this.ledger.blocked) return;
-    const legacyEmail =
-      report.legacyEmail !== null && report.legacyEmail === sessionEmail
-        ? report.legacyEmail
-        : null;
     const imported: RecordUnit[] = [];
     for (const unit of units) {
       if (
@@ -965,30 +948,10 @@ export class DesktopStateService {
         continue;
       }
       unit.scanned = true;
-      const scan = Object.hasOwn(report.values, unit.route.key)
+      const raw = Object.hasOwn(report.values, unit.route.key)
         ? report.values[unit.route.key]
         : undefined;
-      if (scan === undefined) continue;
-      let value =
-        scan.own === null ? null : parseRecordText(unit.route, scan.own);
-      if (
-        value === null &&
-        legacyEmail !== null &&
-        scan.legacy !== null &&
-        this.mayAdoptLegacy(unit.route, legacyEmail, request.accountId)
-      ) {
-        value = parseRecordText(unit.route, scan.legacy);
-        if (value !== null) {
-          // Taken now, so a second account with this email cannot adopt it too.
-          const adopted = legacyAdoptionKey(
-            unit.route,
-            legacyEmail,
-            request.accountId,
-          );
-          this.retireInMemory([adopted]);
-          unit.adoptedLegacyKey = adopted;
-        }
-      }
+      const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
@@ -1051,20 +1014,6 @@ export class DesktopStateService {
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (!unit.dirty || unit.blocked) return;
     const write = unit.current;
-    const adopted = unit.adoptedLegacyKey;
-    if (
-      write.value !== null &&
-      adopted !== null &&
-      !this.ledger.retiredOnDisk.has(adopted)
-    ) {
-      // The adopted email bucket is retired on disk before its value is, so
-      // a crash between the two cannot let another account adopt it too.
-      await this.flushLedger();
-      if (!this.ledger.retiredOnDisk.has(adopted)) {
-        this.scheduleRetry(unit, () => this.writeRecord(unit));
-        return;
-      }
-    }
     let outcome: WriteOutcome;
     if (write.value === null) {
       await this.flushLedger();
@@ -1192,20 +1141,14 @@ export class DesktopStateService {
     );
   }
 
-  /**
-   * The first certain commit of a key not yet retired retires it, with the
-   * email-named bucket its import adopted.
-   */
+  /** The first certain commit of a key not yet retired retires it. */
   private async retireAfterCommit(unit: RecordUnit): Promise<void> {
-    if (!this.ledger.blocked) {
-      const keys =
-        unit.adoptedLegacyKey === null
-          ? [unit.retireKey]
-          : [unit.retireKey, unit.adoptedLegacyKey];
-      if (keys.some((key) => !this.ledger.retiredOnDisk.has(key))) {
-        this.retireInMemory(keys);
-        await this.flushLedger();
-      }
+    if (
+      !this.ledger.blocked &&
+      !this.ledger.retiredOnDisk.has(unit.retireKey)
+    ) {
+      this.retireInMemory([unit.retireKey]);
+      await this.flushLedger();
     }
     this.settleImports();
   }
@@ -1383,48 +1326,22 @@ export class DesktopStateService {
     };
   }
 
-  private accountSnapshot(
-    accountId: string,
-    sessionEmail: string | null,
-  ): DesktopStateAccountRecords {
+  private accountSnapshot(accountId: string): DesktopStateAccountRecords {
     const records: Record<string, DesktopStateRecord> = {};
-    const localStorageKeys: string[] = [];
     const retiredKeys: string[] = [];
-    const retiredLegacyKeys: string[] = [];
     for (const unit of this.accountRecords(accountId)) {
-      const key = unit.route.key;
-      if (this.undecided(unit)) {
-        localStorageKeys.push(key);
-      } else {
-        records[key] = unit.current;
-      }
+      records[unit.route.key] = unit.current;
       if (this.isRetiredOnDisk(unit.route, unit.retireKey)) {
-        retiredKeys.push(key);
-      }
-      if (
-        sessionEmail !== null &&
-        this.legacyRetiredFor(unit, sessionEmail, accountId)
-      ) {
-        retiredLegacyKeys.push(key);
+        retiredKeys.push(unit.route.key);
       }
     }
-    return {
-      revision: this.revisionCounter,
-      records,
-      localStorageKeys,
-      retiredKeys,
-      retiredLegacyKeys,
-    };
+    return { revision: this.revisionCounter, records, retiredKeys };
   }
 
   /** Nothing has decided this key yet: the window keeps it in Local Storage. */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
-    return unit.route.scope === "device" && this.undecided(unit);
-  }
-
-  /** No scan, delete, clear, file or retirement has decided this key yet. */
-  private undecided(unit: RecordUnit): boolean {
     return (
+      unit.route.scope === "device" &&
       unit.current.value === null &&
       !unit.scanned &&
       !hasFile(unit) &&
@@ -1525,48 +1442,6 @@ export class DesktopStateService {
       (route.scope === "account" &&
         this.ledger.retired.has(everyAccountRetireKey(route)))
     );
-  }
-
-  /**
-   * Whether `accountId` may adopt the old email-named bucket: no clear has
-   * retired every bucket of the key, and no other account has adopted it.
-   * The same account adopts it again when its import never reached disk.
-   */
-  private mayAdoptLegacy(
-    route: DesktopStateRoute,
-    email: string,
-    accountId: string,
-  ): boolean {
-    if (this.ledger.retired.has(everyAccountRetireKey(route))) return false;
-    const prefix = legacyAdoptionPrefix(route, email);
-    const own = legacyAdoptionKey(route, email, accountId);
-    for (const key of this.ledger.retired) {
-      if (key.startsWith(prefix) && key !== own) return false;
-    }
-    return true;
-  }
-
-  /**
-   * Whether the window may delete the email-named bucket from Local Storage:
-   * another account adopted it, or this account's adopted value is on disk.
-   */
-  private legacyRetiredFor(
-    unit: RecordUnit,
-    email: string,
-    accountId: string,
-  ): boolean {
-    const route = unit.route;
-    if (this.ledger.retiredOnDisk.has(everyAccountRetireKey(route))) {
-      return true;
-    }
-    const prefix = legacyAdoptionPrefix(route, email);
-    const own = legacyAdoptionKey(route, email, accountId);
-    for (const key of this.ledger.retiredOnDisk) {
-      if (!key.startsWith(prefix)) continue;
-      if (key !== own) return true;
-      if (this.ledger.retiredOnDisk.has(unit.retireKey)) return true;
-    }
-    return false;
   }
 
   private isRetiredOnDisk(
@@ -1670,7 +1545,6 @@ function newRecordUnit(
     failing: false,
     scanned: false,
     importPending: null,
-    adoptedLegacyKey: null,
     undiscovered: false,
   };
 }
@@ -1678,23 +1552,6 @@ function newRecordUnit(
 /** The retired-list entry a clear writes for every account's bucket of `route`. */
 function everyAccountRetireKey(route: DesktopStateRoute): string {
   return `${route.key}@*`;
-}
-
-/**
- * The retired-list entry that records which account adopted an account-scoped
- * key's old email-named bucket. Hashed like the account files, so neither the
- * email nor the account id appears in `import.json`.
- */
-function legacyAdoptionKey(
-  route: DesktopStateRoute,
-  email: string,
-  accountId: string,
-): string {
-  return `${legacyAdoptionPrefix(route, email)}${accountHash(accountId)}`;
-}
-
-function legacyAdoptionPrefix(route: DesktopStateRoute, email: string): string {
-  return `${route.key}@email-${accountHash(email)}@`;
 }
 
 function settlePending(pending: PendingImport): void {

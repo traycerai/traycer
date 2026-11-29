@@ -1,6 +1,7 @@
 import {
   accountPreferenceStorage,
-  accountPreferencesAdoptInMainProcess,
+  accountPreferencesServedByMainProcess,
+  resetAccountPreferenceStores,
 } from "@/lib/persist/preference-storage";
 import {
   adoptLegacyPersistedKey,
@@ -9,9 +10,9 @@ import {
 
 /**
  * `retargetPersistedStore` for a per-account store, which reads through
- * `accountPreferenceStorage`. On the desktop the main process adopts the old
- * email-named bucket when it loads the account's records, and the store reads
- * nothing until they are installed; the readiness gate rehydrates it then.
+ * `accountPreferenceStorage`. On the desktop the bind has already moved the
+ * old email-named bucket, and the store reads nothing until the account's
+ * records install; the readiness gate rehydrates it then.
  */
 export function retargetAccountPreferenceStore<State>(input: {
   readonly store: PersistLifecycleStore<State>;
@@ -19,12 +20,22 @@ export function retargetAccountPreferenceStore<State>(input: {
   /** As `retargetPersistedStore`'s: the email-named key, or `null` for none. */
   readonly legacyName: string | null;
 }): void {
-  if (!accountPreferencesAdoptInMainProcess()) {
+  const servedByMainProcess = accountPreferencesServedByMainProcess();
+  if (!servedByMainProcess) {
     adoptLegacyPersistedKey(input.name, input.legacyName);
   }
   input.store.persist.setOptions({ name: input.name });
   if (accountPreferenceStorage.getItem(input.name) === null) {
-    input.store.setState(input.store.getInitialState());
+    const reset = (): void => {
+      input.store.setState(input.store.getInitialState());
+    };
+    // On the desktop an empty copy may be a record still on its way: the
+    // reset is no edit, so it must not wait as one and replace that record.
+    if (servedByMainProcess) {
+      resetAccountPreferenceStores(reset);
+    } else {
+      reset();
+    }
     return;
   }
   void input.store.persist.rehydrate();

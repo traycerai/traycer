@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it } from "vitest";
 import type {
-  DesktopStateAccountImportReport,
   DesktopStateAdmission,
+  DesktopStateImportReport,
   DesktopStateLoadAccountResult,
   DesktopStateRecordValue,
   DesktopStateRemoveResult,
@@ -54,10 +54,9 @@ const WINDOW_2 = "window-2";
 const CONTENTS_1 = 11;
 const CONTENTS_2 = 22;
 
-const EMPTY_SCAN: DesktopStateAccountImportReport = {
+const EMPTY_SCAN: DesktopStateImportReport = {
   kind: "complete",
   values: {},
-  legacyEmail: null,
 };
 
 const routes: readonly DesktopStateRoute[] = [
@@ -225,11 +224,10 @@ function record(label: string): DesktopStateRecordValue {
   return { version: 1, state: { label } };
 }
 
-function importing(label: string): DesktopStateAccountImportReport {
+function importing(label: string): DesktopStateImportReport {
   return {
     kind: "complete",
-    values: { [RUN_KEY]: { own: JSON.stringify(record(label)), legacy: null } },
-    legacyEmail: null,
+    values: { [RUN_KEY]: JSON.stringify(record(label)) },
   };
 }
 
@@ -405,7 +403,7 @@ async function reopenedLabel(
     requestId: "reopen",
     accountId,
     importReport: EMPTY_SCAN,
-    admit: () => ({ sessionEmail: null }),
+    admit: () => true,
     stillAdmitted: () => true,
   });
   if (loaded === null) return null;

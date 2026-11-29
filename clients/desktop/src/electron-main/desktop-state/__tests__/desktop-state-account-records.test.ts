@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
-  DesktopStateAccountImportReport,
-  DesktopStateAccountScan,
+  DesktopStateImportReport,
   DesktopStateRecordValue,
   DesktopStateRoute,
   JsonValue,
@@ -22,21 +21,17 @@ import {
   holdFirstWrite,
   isStoreTemp,
   RecordingLogger,
-  type HeldWrite,
   type TrackedFs,
 } from "./desktop-state-test-support";
 
 const START_MS = 1_735_689_600_000;
 const OPEN_IMPORT_WAIT_MS = 2_000;
-/** The service's first retry delay after a failed write. */
-const RETRY_MS = 1_000;
 const RUN_KEY = "traycer-gui-app:composer-run-settings";
 const PINS_KEY = "traycer-gui-app:surface-host-selection";
 const RUN_FILE = "composer-run-settings";
 const PINS_FILE = "surface-host-selection";
 const ACCOUNT_A = "account-a";
 const ACCOUNT_B = "account-b";
-const SHARED_EMAIL = "shared@example.com";
 
 const routes: readonly DesktopStateRoute[] = [
   {
@@ -95,24 +90,22 @@ function record(label: string): DesktopStateRecordValue {
 }
 
 function scan(
-  values: Readonly<Record<string, DesktopStateAccountScan>>,
-  legacyEmail: string | null,
-): DesktopStateAccountImportReport {
-  return { kind: "complete", values, legacyEmail };
+  values: Readonly<Record<string, string>>,
+): DesktopStateImportReport {
+  return { kind: "complete", values };
 }
 
 async function load(
   service: DesktopStateService,
   requestId: string,
   accountId: string,
-  sessionEmail: string | null,
-  importReport: DesktopStateAccountImportReport,
+  importReport: DesktopStateImportReport,
 ): Promise<DesktopStateAccountRecords> {
   const request: DesktopStateAccountLoad = {
     requestId,
     accountId,
     importReport,
-    admit: () => ({ sessionEmail }),
+    admit: () => true,
     stillAdmitted: () => true,
   };
   const loaded = await service.loadAccount(request);
@@ -230,80 +223,30 @@ describe("account records", () => {
       service,
       "load-own",
       ACCOUNT_A,
-      null,
-      scan({ [RUN_KEY]: { own: JSON.stringify(own), legacy: null } }, null),
+      scan({ [RUN_KEY]: JSON.stringify(own) }),
     );
 
     expect(valueOf(loaded, RUN_KEY)).toEqual(own);
-    expect(loaded.localStorageKeys).toEqual([]);
+    expect(valueOf(loaded, PINS_KEY)).toBeNull();
+    expect(loaded.retiredKeys).toEqual([RUN_KEY]);
     expect(await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A))).toEqual(own);
     expect(await fileExists(accountPath(dir, PINS_FILE, ACCOUNT_A))).toBe(
       false,
     );
   });
 
-  it("adopts an email-named bucket once, and a second account with that email gets defaults", async () => {
-    const dir = requireDirectory();
-    const control = new FsControl();
-    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
-    const { clock, fs, service } = start(dir, control);
-    await service.load();
-    const legacy = record("email-bucket");
-    const report = scan(
-      { [RUN_KEY]: { own: null, legacy: JSON.stringify(legacy) } },
-      SHARED_EMAIL,
-    );
-
-    // The adoption entry is on disk before this held record write, so the
-    // second account is refused even though the record itself has not landed.
-    const firstLoad = load(
-      service,
-      "load-first",
-      ACCOUNT_A,
-      SHARED_EMAIL,
-      report,
-    );
-    const held = await hold.wait();
-    clock.advance(OPEN_IMPORT_WAIT_MS);
-    const first = await firstLoad;
-    const secondLoad = load(
-      service,
-      "load-second",
-      ACCOUNT_B,
-      SHARED_EMAIL,
-      report,
-    );
-    held.finish(Object.assign(new Error("EIO"), { code: "EIO" }));
-    const second = await secondLoad;
-
-    expect(valueOf(first, RUN_KEY)).toEqual(legacy);
-    expect(valueOf(second, RUN_KEY)).toBeNull();
-    expect(await retiredList(dir)).toEqual(
-      expect.arrayContaining([
-        `${RUN_KEY}@email-${accountHash(SHARED_EMAIL)}@${accountHash(ACCOUNT_A)}`,
-      ]),
-    );
-    expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_B))).toBe(false);
-
-    clock.advance(RETRY_MS);
-    await fs.settled();
-    expect(await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A))).toEqual(
-      legacy,
-    );
-    expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_B))).toBe(false);
-  });
-
-  it("answers localStorageKeys when the account scan failed", async () => {
+  it("a failed account scan imports nothing and answers every key unset", async () => {
     const dir = requireDirectory();
     const { service } = start(dir, new FsControl());
     await service.load();
 
-    const loaded = await load(service, "load-failed", ACCOUNT_A, SHARED_EMAIL, {
+    const loaded = await load(service, "load-failed", ACCOUNT_A, {
       kind: "failed",
     });
 
-    expect(loaded.localStorageKeys).toEqual([RUN_KEY, PINS_KEY]);
-    expect(loaded.records).toEqual({});
+    expect(valueOf(loaded, RUN_KEY)).toBeNull();
+    expect(valueOf(loaded, PINS_KEY)).toBeNull();
+    expect(loaded.retiredKeys).toEqual([]);
     expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_A))).toBe(false);
     expect(await fileExists(accountPath(dir, PINS_FILE, ACCOUNT_A))).toBe(
       false,
@@ -317,11 +260,8 @@ describe("account records", () => {
     const { clock, fs, service } = start(dir, control);
     await service.load();
     const imported = record("pending-import");
-    const report = scan(
-      { [RUN_KEY]: { own: JSON.stringify(imported), legacy: null } },
-      null,
-    );
-    const loading = load(service, "load-pending", ACCOUNT_A, null, report);
+    const report = scan({ [RUN_KEY]: JSON.stringify(imported) });
+    const loading = load(service, "load-pending", ACCOUNT_A, report);
     const held = await hold.wait();
 
     const removedPromise = service.removeItem({
@@ -338,13 +278,7 @@ describe("account records", () => {
     expect(await directoryHasText(dir, "pending-import")).toBe(false);
     await clockAdvance(clock, fs);
 
-    const again = await load(
-      service,
-      "load-after-remove",
-      ACCOUNT_A,
-      null,
-      report,
-    );
+    const again = await load(service, "load-after-remove", ACCOUNT_A, report);
     await fs.settled();
 
     expect(valueOf(again, RUN_KEY)).toBeNull();
@@ -363,15 +297,13 @@ describe("account records", () => {
       service,
       "load-after-clear-a",
       ACCOUNT_A,
-      null,
-      scan({ [RUN_KEY]: { own: JSON.stringify(own), legacy: null } }, null),
+      scan({ [RUN_KEY]: JSON.stringify(own) }),
     );
     const second = await load(
       service,
       "load-after-clear-b",
       ACCOUNT_B,
-      null,
-      scan({ [PINS_KEY]: { own: JSON.stringify(own), legacy: null } }, null),
+      scan({ [PINS_KEY]: JSON.stringify(own) }),
     );
 
     expect(valueOf(first, RUN_KEY)).toBeNull();
@@ -385,35 +317,30 @@ describe("account records", () => {
     );
   });
 
-  it("reports retiredKeys and retiredLegacyKeys only after the import commit", async () => {
+  it("reports retiredKeys only after the import commit", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
     const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
     const { clock, fs, service } = start(dir, control);
     await service.load();
     const own = record("own-retired");
-    const legacy = record("legacy-retired");
+    const pins = record("pins-retired");
     const loading = load(
       service,
       "load-before-commit",
       ACCOUNT_A,
-      SHARED_EMAIL,
-      scan(
-        {
-          [RUN_KEY]: { own: JSON.stringify(own), legacy: null },
-          [PINS_KEY]: { own: null, legacy: JSON.stringify(legacy) },
-        },
-        SHARED_EMAIL,
-      ),
+      scan({
+        [RUN_KEY]: JSON.stringify(own),
+        [PINS_KEY]: JSON.stringify(pins),
+      }),
     );
     const held = await hold.wait();
     clock.advance(OPEN_IMPORT_WAIT_MS);
     const beforeCommit = await loading;
 
     expect(valueOf(beforeCommit, RUN_KEY)).toEqual(own);
-    expect(valueOf(beforeCommit, PINS_KEY)).toEqual(legacy);
+    expect(valueOf(beforeCommit, PINS_KEY)).toEqual(pins);
     expect(beforeCommit.retiredKeys).toEqual([]);
-    expect(beforeCommit.retiredLegacyKeys).toEqual([]);
     expect(await fileExists(join(dir, "import.json"))).toBe(false);
 
     held.finish(null);
@@ -422,86 +349,19 @@ describe("account records", () => {
       service,
       "load-after-commit",
       ACCOUNT_A,
-      SHARED_EMAIL,
-      scan({}, null),
+      scan({}),
     );
 
     expect(afterCommit.retiredKeys).toEqual([RUN_KEY, PINS_KEY]);
-    expect(afterCommit.retiredLegacyKeys).toEqual([PINS_KEY]);
     const retired = await retiredList(dir);
-    expect(retired).toEqual(
-      expect.arrayContaining([
-        `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
-        `${PINS_KEY}@${accountHash(ACCOUNT_A)}`,
-        `${PINS_KEY}@email-${accountHash(SHARED_EMAIL)}@${accountHash(ACCOUNT_A)}`,
-      ]),
-    );
+    expect(retired).toEqual([
+      `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
+      `${PINS_KEY}@${accountHash(ACCOUNT_A)}`,
+    ]);
+    expect(retired.join("\n")).not.toContain("@email-");
   });
 
-  it("a crash after the adoption entry lands leaves the next account at defaults, and the same account imports once", async () => {
-    const dir = requireDirectory();
-    const control = new FsControl();
-    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
-    const { clock, service } = start(dir, control);
-    await service.load();
-    const legacy = record("email-bucket");
-    const report = scan(
-      { [RUN_KEY]: { own: null, legacy: JSON.stringify(legacy) } },
-      SHARED_EMAIL,
-    );
-    let held: HeldWrite | null = null;
-    try {
-      const loading = load(
-        service,
-        "load-adopt",
-        ACCOUNT_A,
-        SHARED_EMAIL,
-        report,
-      );
-      held = await hold.wait();
-      clock.advance(OPEN_IMPORT_WAIT_MS);
-      const adopted = await loading;
-      expect(valueOf(adopted, RUN_KEY)).toEqual(legacy);
-
-      const restarted = start(dir, new FsControl());
-      await restarted.service.load();
-      const other = await load(
-        restarted.service,
-        "load-other-account",
-        ACCOUNT_B,
-        SHARED_EMAIL,
-        report,
-      );
-      expect(valueOf(other, RUN_KEY)).toBeNull();
-      expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_B))).toBe(
-        false,
-      );
-
-      const again = await load(
-        restarted.service,
-        "load-same-account",
-        ACCOUNT_A,
-        SHARED_EMAIL,
-        report,
-      );
-      expect(valueOf(again, RUN_KEY)).toEqual(legacy);
-      expect(await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A))).toEqual(
-        legacy,
-      );
-      const otherAgain = await load(
-        restarted.service,
-        "load-other-again",
-        ACCOUNT_B,
-        SHARED_EMAIL,
-        report,
-      );
-      expect(valueOf(otherAgain, RUN_KEY)).toBeNull();
-    } finally {
-      held?.finish(Object.assign(new Error("crashed"), { code: "EIO" }));
-    }
-  });
-
-  it("returns null and imports nothing when admit answers null", async () => {
+  it("returns null and imports nothing when admit answers false", async () => {
     const dir = requireDirectory();
     const { service } = start(dir, new FsControl());
     await service.load();
@@ -510,11 +370,8 @@ describe("account records", () => {
     const loaded = await service.loadAccount({
       requestId: "load-refused",
       accountId: ACCOUNT_A,
-      importReport: scan(
-        { [RUN_KEY]: { own: JSON.stringify(own), legacy: null } },
-        null,
-      ),
-      admit: () => null,
+      importReport: scan({ [RUN_KEY]: JSON.stringify(own) }),
+      admit: () => false,
       stillAdmitted: () => true,
     });
 
@@ -526,8 +383,7 @@ describe("account records", () => {
       restarted.service,
       "reopen-refused",
       ACCOUNT_A,
-      null,
-      scan({}, null),
+      scan({}),
     );
     expect(valueOf(again, RUN_KEY)).toBeNull();
   });
@@ -541,11 +397,8 @@ describe("account records", () => {
     const loaded = await service.loadAccount({
       requestId: "load-ended",
       accountId: ACCOUNT_A,
-      importReport: scan(
-        { [RUN_KEY]: { own: JSON.stringify(own), legacy: null } },
-        null,
-      ),
-      admit: () => ({ sessionEmail: null }),
+      importReport: scan({ [RUN_KEY]: JSON.stringify(own) }),
+      admit: () => true,
       stillAdmitted: () => false,
     });
 
@@ -556,8 +409,7 @@ describe("account records", () => {
       restarted.service,
       "reopen-kept",
       ACCOUNT_A,
-      null,
-      scan({}, null),
+      scan({}),
     );
     expect(valueOf(again, RUN_KEY)).toEqual(own);
   });

@@ -1,7 +1,6 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import type {
-  DesktopStateAccountImportReport,
   DesktopStateChange,
   DesktopStateImportReport,
   DesktopStateLoadAccountResult,
@@ -49,23 +48,11 @@ const importReportSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("failed") }),
 ]);
 
-const accountScanSchema = z.strictObject({
-  own: z.string().nullable(),
-  legacy: z.string().nullable(),
-});
-const accountImportReportSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("complete"),
-    values: z.record(z.string(), accountScanSchema),
-    legacyEmail: z.string().min(1).max(MAX_ID_LENGTH).nullable(),
-  }),
-  z.strictObject({ kind: z.literal("failed") }),
-]);
 const loadAccountSchema = z.strictObject({
   requestId: requestIdSchema,
   admissionId: z.number().int().positive(),
   accountId: z.string().min(1).max(MAX_ID_LENGTH),
-  importReport: accountImportReportSchema,
+  importReport: importReportSchema,
 });
 
 const openSchema = z.strictObject({
@@ -162,8 +149,7 @@ export function registerDesktopStateIpc(
     async (event, raw): Promise<DesktopStateLoadAccountResult> => {
       const request = loadAccountSchema.parse(raw);
       const windowId = windowOf(event);
-      const importReport: DesktopStateAccountImportReport =
-        request.importReport;
+      const importReport: DesktopStateImportReport = request.importReport;
       const loaded =
         windowId === null
           ? null
@@ -174,9 +160,7 @@ export function registerDesktopStateIpc(
               // A window that closed while the load was queued is not bound again.
               admit: () =>
                 bridge.windowRegistry.getRecordById(windowId) !== null &&
-                accounts.bind(windowId, request.admissionId, request.accountId)
-                  ? { sessionEmail: accounts.currentEmail() }
-                  : null,
+                accounts.bind(windowId, request.admissionId, request.accountId),
               stillAdmitted: () =>
                 accounts.isCurrent(request.admissionId, request.accountId),
             });

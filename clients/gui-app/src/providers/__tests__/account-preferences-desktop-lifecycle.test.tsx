@@ -35,6 +35,9 @@ const RUN_KEY = "traycer-gui-app:composer-run-settings";
 const PINS_KEY = "traycer-gui-app:surface-host-selection";
 const MARKER = "account-app";
 const CLEAR_REVISION = 10;
+const SHARED_EMAIL = "shared@example.com";
+const FIRST_SAME_EMAIL_ID = "user:first-same-email";
+const SECOND_SAME_EMAIL_ID = "user:second-same-email";
 
 const FOLDER_INTENT: WorktreeFolderIntent = {
   kind: "worktree",
@@ -82,20 +85,13 @@ type LoadResult =
       readonly accountId: string;
       readonly revision: number;
       readonly records: Readonly<Record<string, PreferenceRecord>>;
-      readonly localStorageKeys: readonly string[];
       readonly retiredKeys: readonly string[];
-      readonly retiredLegacyKeys: readonly string[];
     }
   | {
       readonly kind: "stale";
       readonly requestId: string;
       readonly admission: PreferenceAdmission;
     };
-
-interface AccountScan {
-  readonly own: string | null;
-  readonly legacy: string | null;
-}
 
 interface HeldLoad {
   readonly accountId: string;
@@ -209,8 +205,8 @@ function selectionsOf(
 /**
  * In-memory main process. Replies stay pending until the test releases them;
  * admission ids, binding, retirement and pin merges follow the desktop rules.
- * A load's answer is the one computed when the request arrived, so a late
- * release still carries that account's records and the renderer must drop it.
+ * A load's answer is the one computed when the request arrived. A late release
+ * of the current admission still installs; a release for an older one does not.
  */
 class FakeMain implements DesktopPreferenceBridge {
   private admissionId = 1;
@@ -236,6 +232,8 @@ class FakeMain implements DesktopPreferenceBridge {
   readonly setItemCalls: AccountCall[] = [];
   readonly setPinsCalls: AccountCall[] = [];
   failNextSetItem = false;
+  /** The device `open` rejects, so the window never reaches the desktop backend. */
+  rejectOpen = false;
   readonly removes: Array<{
     readonly key: string;
     readonly accountId: string | null;
@@ -287,10 +285,34 @@ class FakeMain implements DesktopPreferenceBridge {
     readonly requestId: string;
     readonly importReport: PreferenceImportReport;
   }): Promise<PreferenceSnapshot> {
+    void request;
+    if (this.rejectOpen) {
+      return Promise.reject(
+        new Error("the device preferences could not be opened"),
+      );
+    }
     const deferred = defer<PreferenceSnapshot>();
     this.opens.push(deferred);
-    void request;
     return deferred.promise;
+  }
+
+  /** Drop this window's subscriptions so a later open is the only listener. */
+  closeWindow(): void {
+    this.changeHandlers.splice(0, this.changeHandlers.length);
+    this.admissionHandlers.splice(0, this.admissionHandlers.length);
+  }
+
+  /**
+   * Main's clear: every account key is retired, its file is gone, and the
+   * renderer hears `cleared`. The answer was computed before this runs.
+   */
+  clear(revision: number): void {
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      this.retired.add(`${key}@*`);
+    }
+    this.records.clear();
+    if (revision > this.revision) this.revision = revision;
+    this.emit({ kind: "cleared", requestId: "reset", revision });
   }
 
   releaseOpen(): void {
@@ -321,13 +343,7 @@ class FakeMain implements DesktopPreferenceBridge {
     readonly requestId: string;
     readonly admissionId: number;
     readonly accountId: string;
-    readonly importReport:
-      | {
-          readonly kind: "complete";
-          readonly values: Readonly<Record<string, AccountScan>>;
-          readonly legacyEmail: string | null;
-        }
-      | { readonly kind: "failed" };
+    readonly importReport: PreferenceImportReport;
   }): Promise<LoadResult> {
     const deferred = defer<LoadResult>();
     const ownByKey = ownValues(request.importReport);
@@ -582,26 +598,13 @@ class FakeMain implements DesktopPreferenceBridge {
       admissionId: request.admissionId,
       accountId: request.accountId,
     };
-    if (request.importReport.kind === "failed") {
-      return {
-        kind: "loaded",
-        requestId: request.requestId,
-        admissionId: request.admissionId,
-        accountId: request.accountId,
-        revision: this.revision,
-        records: {},
-        localStorageKeys: [...ACCOUNT_PREFERENCE_KEYS],
-        retiredKeys: [],
-        retiredLegacyKeys: [],
-      };
-    }
     const records: Record<string, PreferenceRecord> = {};
     const retiredKeys: string[] = [];
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       const record = this.recordFor(
         request.accountId,
         key,
-        ownByKey[key] ?? null,
+        request.importReport.kind === "failed" ? null : (ownByKey[key] ?? null),
       );
       records[key] = record;
       if (this.isRetired(request.accountId, key)) retiredKeys.push(key);
@@ -613,9 +616,7 @@ class FakeMain implements DesktopPreferenceBridge {
       accountId: request.accountId,
       revision: this.revision,
       records,
-      localStorageKeys: [],
       retiredKeys,
-      retiredLegacyKeys: [],
     };
   }
 
@@ -659,16 +660,13 @@ class FakeMain implements DesktopPreferenceBridge {
 }
 
 function ownValues(
-  report:
-    | {
-        readonly kind: "complete";
-        readonly values: Readonly<Record<string, AccountScan>>;
-      }
-    | { readonly kind: "failed" },
+  report: PreferenceImportReport,
 ): Readonly<Record<string, string | null>> {
   if (report.kind !== "complete") return {};
   const own: Record<string, string | null> = {};
-  for (const [key, scan] of Object.entries(report.values)) own[key] = scan.own;
+  for (const key of ACCOUNT_PREFERENCE_KEYS) {
+    own[key] = Object.hasOwn(report.values, key) ? report.values[key] : null;
+  }
   return own;
 }
 
@@ -739,42 +737,20 @@ interface CommitView {
 const commitViews: CommitView[] = [];
 let recordCommits = false;
 
-async function start(): Promise<Session> {
+async function boot(
+  main: FakeMain,
+  signedIn: { readonly userId: string; readonly email: string } | null,
+): Promise<Session> {
   const storage = await import("@/lib/persist/preference-storage");
-  const main = new FakeMain();
   const opening = storage.openDesktopPreferences(main);
-  main.releaseOpen();
-  await opening;
-  main.releaseAdmission();
-  await microtasks();
-  const [auth, composer, harness, worktree, surface, github, bridges] =
-    await Promise.all([
-      import("@/stores/auth/auth-store"),
-      import("@/stores/composer/composer-run-settings-store"),
-      import("@/stores/composer/composer-harness-memory-store"),
-      import("@/stores/worktree/worktree-intent-memory-store"),
-      import("@/stores/host/surface-host-selection-store"),
-      import("@/stores/composer/github-mention-filter-store"),
-      loadBridges(),
-    ]);
-  const stores = { auth, composer, harness, worktree, surface, github };
-  main.persistNameFor = (key) => persistName(key, stores);
-  renderAccountApp(bridges, stores);
-  return { main, storage, ...stores };
-}
-
-/**
- * The window mounts already signed in, which is the only launch the gate
- * holds closed: a sign-in after the first render is a later transition.
- */
-async function startAtLaunch(userId: string, email: string): Promise<Session> {
-  const storage = await import("@/lib/persist/preference-storage");
-  const main = new FakeMain();
-  const opening = storage.openDesktopPreferences(main);
-  main.releaseOpen();
-  await opening;
-  main.releaseAdmission();
-  await microtasks();
+  if (!main.rejectOpen) {
+    main.releaseOpen();
+    await opening;
+    main.releaseAdmission();
+    await microtasks();
+  } else {
+    await opening;
+  }
   const [auth, composer, harness, worktree, surface, github, bridges] =
     await Promise.all([
       import("@/stores/auth/auth-store"),
@@ -796,10 +772,37 @@ async function startAtLaunch(userId: string, email: string): Promise<Session> {
     github,
   };
   main.persistNameFor = (key) => persistName(key, session);
-  signIn(session, userId, email);
+  if (signedIn !== null) signIn(session, signedIn.userId, signedIn.email);
   renderAccountApp(bridges, session);
-  await flush();
+  if (signedIn !== null) await flush();
   return session;
+}
+
+async function start(): Promise<Session> {
+  return boot(new FakeMain(), null);
+}
+
+/**
+ * The window mounts already signed in, which is the only launch the gate
+ * holds closed: a sign-in after the first render is a later transition.
+ */
+async function startAtLaunch(userId: string, email: string): Promise<Session> {
+  return boot(new FakeMain(), { userId, email });
+}
+
+/**
+ * A new window on the same main process and the same Local Storage. The
+ * previous window is unmounted first, so only the new one hears admissions.
+ */
+async function reopen(
+  main: FakeMain,
+  userId: string,
+  email: string,
+): Promise<Session> {
+  cleanup();
+  main.closeWindow();
+  vi.resetModules();
+  return boot(main, { userId, email });
 }
 
 async function loadBridges(): Promise<{
@@ -1123,6 +1126,17 @@ function githubRecord(): PreferenceRecordValue {
   };
 }
 
+/** One email-named copy of each email-bucketed store, as a pre-move window left it. */
+function seedEmailCopy(email: string): void {
+  seedLocal(composerRunSettingsKey(email), runRecord("model-shared"));
+  seedLocal(
+    composerHarnessMemoryKey(email),
+    harnessRecord("model-shared-harness"),
+  );
+  window.localStorage.setItem(worktreeIntentMemoryKey(email), worktreeRecord());
+  seedLocal(githubMentionFiltersKey(email), githubRecord());
+}
+
 /** The old email-named buckets the fallback adopts, plus the pin key it reads directly. */
 function seedFallbackBuckets(): void {
   seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
@@ -1194,65 +1208,47 @@ describe("account preferences on the desktop", () => {
     commitViews.splice(0);
   });
 
-  it("drops a late loadAccount for A and keeps the app on B's defaults until B's records install", async () => {
+  it("the first account with an email takes its copy through the scan, and the second gets defaults", async () => {
+    seedEmailCopy(SHARED_EMAIL);
     const session = await start();
-    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
-    session.main.seed(BOB_ID, RUN_KEY, runRecord("model-bob"));
-    await admit(session, ALICE_ID, ALICE_EMAIL);
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(
-        HOST_ID,
-        { ...SETTINGS, model: "model-alice-shown" },
-        1,
-      );
-    expect(modelOf(session)).toBe("model-alice-shown");
-    await admit(session, BOB_ID, BOB_EMAIL);
+    await admit(session, FIRST_SAME_EMAIL_ID, SHARED_EMAIL);
 
-    expect(markerShown()).toBe(true);
-    expect(session.storage.installedAccountPreferences()).toBeNull();
-    expect(modelOf(session)).toBeNull();
-    expect(session.main.loads).toHaveLength(2);
-
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-gap" }, 1);
-    expect(callsFor(session.main.setItemCalls, BOB_ID)).toEqual([]);
-    expect(
-      session.storage.accountPreferenceStorage.getItem(
-        composerRunSettingsKey(BOB_ID),
-      ),
-    ).toBeNull();
+    const first = session.main.loads.at(0);
+    if (first === undefined) throw new Error("the first load was not issued");
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(first.ownByKey[key] ?? null).not.toBeNull();
+      expect(window.localStorage.getItem(`${key}:${SHARED_EMAIL}`)).toBeNull();
+      expect(
+        window.localStorage.getItem(`${key}:${FIRST_SAME_EMAIL_ID}`),
+      ).not.toBeNull();
+    }
 
     await act(async () => {
       session.main.releaseLoad(0);
       await microtasks();
     });
-
-    expect(markerShown()).toBe(true);
-    expect(session.storage.installedAccountPreferences()).toBeNull();
+    expect(modelOf(session)).toBe("model-shared");
     expect(
-      session.storage.accountPreferenceStorage.getItem(
-        composerRunSettingsKey(BOB_ID),
-      ),
-    ).toBeNull();
-    expect(callsFor(session.main.setItemCalls, BOB_ID)).toEqual([]);
+      session.harness.useComposerHarnessMemoryStore.getState().byHost[HOST_ID]
+        ?.lastModelByHarness.codex,
+    ).toBe("model-shared-harness");
 
+    await admit(session, SECOND_SAME_EMAIL_ID, SHARED_EMAIL);
+    const second = session.main.loads.at(1);
+    if (second === undefined) throw new Error("the second load was not issued");
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(second.ownByKey[key] ?? null).toBeNull();
+    }
     await act(async () => {
       session.main.releaseLoad(1);
       await microtasks();
     });
 
-    expect(markerShown()).toBe(true);
-    expect(session.storage.installedAccountPreferences()).toBe(BOB_ID);
-    expect(modelOf(session)).toBe("model-bob");
-    const bobRaw = session.storage.accountPreferenceStorage.getItem(
-      composerRunSettingsKey(BOB_ID),
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+    expect(callsFor(session.main.setItemCalls, SECOND_SAME_EMAIL_ID)).toEqual(
+      [],
     );
-    expect(bobRaw).toContain("model-bob");
-    expect(bobRaw).not.toContain("model-alice");
-    expect(bobRaw).not.toContain("model-gap");
-    expect(callsFor(session.main.setItemCalls, BOB_ID)).toEqual([]);
   });
 
   it("a late write reply for A does not change B's records, and the app stays on B's defaults until they install", async () => {
@@ -1628,6 +1624,12 @@ describe("account preferences on the desktop", () => {
     const session = await start();
     session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-read"));
     await admit(session, ALICE_ID, ALICE_EMAIL);
+    // The empty-copy reset is not an edit: the copy stays empty until install.
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
+    ).toBeNull();
     await releaseInstalledLoad(session);
 
     expect(markerShown()).toBe(true);
@@ -1697,7 +1699,7 @@ describe("account preferences on the desktop", () => {
     }
   });
 
-  it("serves a launch with no admission from Local Storage after 2s, then installs a later admission from main", async () => {
+  it("a launch with no admission shows memory defaults after 2s, then installs the scanned buckets", async () => {
     vi.useFakeTimers();
     seedFallbackBuckets();
     const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
@@ -1710,18 +1712,16 @@ describe("account preferences on the desktop", () => {
     await advance(1);
 
     expect(markerShown()).toBe(true);
-    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-    expectFallbackRead(session);
-
-    divergeStores(session);
-    expectStoresDiverged(session);
-    for (const name of accountRecordNames(ALICE_ID)) {
-      expect(window.localStorage.getItem(name)).not.toBeNull();
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(window.localStorage.getItem(`${key}:${ALICE_EMAIL}`)).toBeNull();
+      expect(window.localStorage.getItem(`${key}:${ALICE_ID}`)).not.toBeNull();
     }
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
     expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
 
-    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-from-main"));
     session.main.admit(ALICE_ID);
     await flush();
     await act(async () => {
@@ -1730,7 +1730,7 @@ describe("account preferences on the desktop", () => {
     });
 
     expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-    expect(modelOf(session)).toBe("model-from-main");
+    expectFallbackRead(session);
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(
@@ -1746,7 +1746,7 @@ describe("account preferences on the desktop", () => {
     ).not.toContain("model-to-main");
   });
 
-  it("serves Local Storage at once when loadAccount is stale for another account", async () => {
+  it("a stale load leaves the edits in memory and does not open the gate early", async () => {
     vi.useFakeTimers();
     seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-refused"));
     const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
@@ -1763,63 +1763,65 @@ describe("account preferences on the desktop", () => {
       await microtasks();
     });
 
-    expect(markerShown()).toBe(true);
-    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-    expect(modelOf(session)).toBe("model-refused");
+    expect(markerShown()).toBe(false);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+    expect(modelOf(session)).toBeNull();
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_EMAIL)),
     ).toBeNull();
+
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-local" }, 1);
+    expect(modelOf(session)).toBe("model-local");
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toContain("model-local");
+    ).not.toContain("model-local");
   });
 
-  it("drops a loaded answer for the admission the fallback gave up on", async () => {
+  it("a slow install replaces an edit with main's value, and a reopen shows that value", async () => {
     vi.useFakeTimers();
-    seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-local"));
     const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
-    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-main"));
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-saved"));
     session.main.admit(ALICE_ID);
     await flush();
     expect(session.main.loads).toHaveLength(1);
 
     await advance(FALLBACK_WAIT_MS);
     expect(markerShown()).toBe(true);
-    expect(modelOf(session)).toBe("model-local");
+    expect(modelOf(session)).toBeNull();
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    expect(modelOf(session)).toBe("model-typed");
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toBeNull();
 
     await act(async () => {
       session.main.releaseLoad(0);
       await microtasks();
     });
+    expect(modelOf(session)).toBe("model-saved");
 
-    expect(modelOf(session)).toBe("model-local");
-    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
-
-    session.main.admit(null);
-    session.main.admit(ALICE_ID);
-    await flush();
-    expect(session.main.loads).toHaveLength(2);
+    const again = await reopen(session.main, ALICE_ID, ALICE_EMAIL);
     await act(async () => {
-      session.main.releaseLoad(1);
+      again.main.releaseLoad(1);
       await microtasks();
     });
-
-    expect(modelOf(session)).toBe("model-main");
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(
-        HOST_ID,
-        { ...SETTINGS, model: "model-to-main" },
-        2,
-      );
-    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
-      { accountId: ALICE_ID, key: RUN_KEY },
-    ]);
+    expect(modelOf(again)).toBe("model-saved");
+    expect(callsFor(again.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toBeNull();
   });
 
   it("a real sign-out removes the account's email-named buckets, and a later launch does not adopt them", async () => {
@@ -1859,39 +1861,45 @@ describe("account preferences on the desktop", () => {
     }
   });
 
-  it("a clear drops Local Storage values for a fallback account once, and the same clear again keeps a later edit", async () => {
-    vi.useFakeTimers();
+  it("an edit made after a clear stays when that same clear is delivered again", async () => {
     const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
-    await advance(FALLBACK_WAIT_MS);
-    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-
-    divergeStores(session);
-    expectStoresDiverged(session);
-    for (const name of accountRecordNames(ALICE_ID)) {
-      expect(window.localStorage.getItem(name)).not.toBeNull();
-    }
+    window.localStorage.setItem(
+      composerRunSettingsKey(ALICE_ID),
+      JSON.stringify(runRecord("model-stored")),
+    );
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-before" }, 1);
+    expect(modelOf(session)).toBe("model-before");
 
     emitCleared(session, CLEAR_REVISION);
 
+    expect(modelOf(session)).toBeNull();
     expectStoresInitial(session);
-    for (const name of accountRecordNames(ALICE_ID)) {
-      expect(window.localStorage.getItem(name)).toBeNull();
-    }
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toContain("model-stored");
 
     session.composer.useComposerRunSettingsStore
       .getState()
       .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-kept" }, 3);
     expect(modelOf(session)).toBe("model-kept");
-    expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toContain("model-kept");
 
     emitCleared(session, CLEAR_REVISION);
 
     expect(modelOf(session)).toBe("model-kept");
     expect(
-      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
     ).toContain("model-kept");
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toContain("model-stored");
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).not.toContain("model-kept");
   });
 
   it("an old load reply after a newer admission leaves the store clear", async () => {
@@ -1913,23 +1921,32 @@ describe("account preferences on the desktop", () => {
     expect(session.storage.installedAccountPreferences()).toBeNull();
   });
 
-  it("a direct switch resets the account stores before the new identity commits", async () => {
+  it("a direct switch resets the account stores before the new identity commits, and the old account's late answer does not install", async () => {
     const session = await start();
     session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    session.main.seed(BOB_ID, RUN_KEY, runRecord("model-bob"));
     await admit(session, ALICE_ID, ALICE_EMAIL);
-    await act(async () => {
-      session.main.releaseLoad(0);
-      await microtasks();
-    });
-    expect(modelOf(session)).toBe("model-alice");
     divergeStores(session);
     expectStoresDiverged(session);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
 
     commitViews.splice(0);
     recordCommits = true;
-    await admit(session, BOB_ID, BOB_EMAIL);
+    // Read in the commit, before the switch's effects. Dropping the account
+    // here is what cancels the pending install; the effect's bind is later.
+    let aliceCopyAtCommit: string | null = "still-bound";
+    act(() => {
+      signIn(session, BOB_ID, BOB_EMAIL);
+      aliceCopyAtCommit = session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      );
+      session.main.releaseLoad(0);
+    });
+    session.main.admit(BOB_ID);
+    await flush();
     recordCommits = false;
 
+    expect(aliceCopyAtCommit).toBeNull();
     const bob = commitViews.filter((view) => view.userId === BOB_ID);
     expect(bob.length).toBeGreaterThan(0);
     for (const view of bob) {
@@ -1949,9 +1966,17 @@ describe("account preferences on the desktop", () => {
         session.github.useGithubMentionFilterStore.getInitialState(),
       );
     }
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBe("model-bob");
+    expect(session.storage.installedAccountPreferences()).toBe(BOB_ID);
   });
 
-  it("a clear before installation leaves the fallback store and every account bucket at defaults", async () => {
+  it("a clear before installation resets the stores and leaves every Local Storage bucket in place", async () => {
     vi.useFakeTimers();
     seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("model-old"));
     seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
@@ -1971,82 +1996,184 @@ describe("account preferences on the desktop", () => {
 
     expect(modelOf(session)).toBeNull();
     expectStoresInitial(session);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toBeNull();
+    ).toContain("model-old");
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_EMAIL)),
-    ).toBeNull();
+    ).toContain("model-email");
     expect(
       window.localStorage.getItem(composerRunSettingsKey(BOB_ID)),
-    ).toBeNull();
+    ).toContain("model-bob");
     expect(
-      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_EMAIL)),
-    ).toBeNull();
+      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_ID)),
+    ).toContain("model-harness");
     expect(window.localStorage.getItem(composerRunSettingsKey(null))).toContain(
       "model-anon",
     );
   });
 
-  it("an edit of the stale installed copy never reaches main, and the held load installs the old value", async () => {
+  it("main never answering leaves edits in memory and writes nothing", async () => {
     vi.useFakeTimers();
-    const session = await start();
-    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-old"));
-    await admit(session, ALICE_ID, ALICE_EMAIL);
-    await releaseInstalledLoad(session);
-    expect(modelOf(session)).toBe("model-old");
-    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-
-    // The admission moves without an auth change, so the target stays A and
-    // the installed copy is no longer one the window may write.
-    session.main.admit(null);
+    seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("model-leaked"));
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
     session.main.admit(ALICE_ID);
     await flush();
-    expect(session.main.loads).toHaveLength(2);
-    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
-    expect(modelOf(session)).toBe("model-old");
+    expect(session.main.loads).toHaveLength(1);
+    expect(session.main.loads[0]?.released).toBe(false);
+
+    await advance(FALLBACK_WAIT_MS - 1);
+    expect(markerShown()).toBe(false);
+    await advance(1);
+
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-memory" }, 1);
+    session.surface.useSurfaceHostSelectionStore
+      .getState()
+      .setSelection("surface-a", "host-memory");
+    expect(modelOf(session)).toBe("model-memory");
+    expect(
+      session.surface.useSurfaceHostSelectionStore.getState().selections[
+        "surface-a"
+      ],
+    ).toBe("host-memory");
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
     expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toContain("model-leaked");
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).not.toContain("model-memory");
+    expect(window.localStorage.getItem(surfaceHostSelectionKey(ALICE_ID))).toBe(
+      null,
+    );
+  });
 
-    divergeStores(session);
-    expect(modelOf(session)).toBe("model-held");
-    expect([
-      ...callsFor(session.main.setItemCalls, ALICE_ID),
-      ...callsFor(session.main.setPinsCalls, ALICE_ID),
-    ]).toEqual([]);
+  it("a held load released after sign-out does not come back on the next open", async () => {
+    seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("model-alice"));
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    expect(session.main.loads[0]?.released).toBe(false);
+    expect(session.main.loads[0]?.ownByKey[RUN_KEY]).toContain("model-alice");
 
+    act(() => {
+      session.main.admit(null);
+      session.auth.useAuthStore.getState().setSignedOut();
+    });
+    expect(window.localStorage.getItem(composerRunSettingsKey(ALICE_ID))).toBe(
+      null,
+    );
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBeNull();
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+
+    await admit(session, ALICE_ID, ALICE_EMAIL);
     await act(async () => {
       session.main.releaseLoad(1);
       await microtasks();
     });
-    expect(modelOf(session)).toBe("model-old");
-  });
 
-  it("keeps A's installed value at 1999ms when the new load never answers, then writes Local Storage and not main", async () => {
-    vi.useFakeTimers();
-    const session = await start();
-    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
-    await admit(session, ALICE_ID, ALICE_EMAIL);
-    await releaseInstalledLoad(session);
-    expect(modelOf(session)).toBe("model-alice");
-
-    session.main.admit(null);
-    session.main.admit(ALICE_ID);
-    await flush();
-    expect(session.main.loads).toHaveLength(2);
-    expect(session.main.loads[1]?.released).toBe(false);
-
-    await advance(FALLBACK_WAIT_MS - 1);
-    expect(modelOf(session)).toBe("model-alice");
-
-    await advance(1);
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-local" }, 1);
+    const again = await reopen(session.main, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      again.main.releaseLoad(2);
+      await microtasks();
+    });
+    expect(modelOf(again)).toBeNull();
+    expectStoresInitial(again);
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).toEqual(expect.stringContaining("model-local"));
+    ).toBeNull();
+  });
+
+  it("a clear while the load is pending shows defaults, and a reopen shows defaults", async () => {
+    vi.useFakeTimers();
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-saved"));
+    session.main.admit(ALICE_ID);
+    await flush();
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    expect(modelOf(session)).toBe("model-typed");
+
+    session.main.clear(CLEAR_REVISION);
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+
+    const again = await reopen(session.main, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      again.main.releaseLoad(1);
+      await microtasks();
+    });
+    expect(modelOf(again)).toBeNull();
+    expectStoresInitial(again);
+  });
+
+  it("a rejected device open never hydrates account stores from Local Storage", async () => {
+    vi.useFakeTimers();
+    seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("model-leaked"));
+    seedLocal(
+      surfaceHostSelectionKey(ALICE_ID),
+      pinRecord({ "surface-a": "host-leaked" }),
+    );
+    const main = new FakeMain();
+    main.rejectOpen = true;
+    const session = await boot(main, { userId: ALICE_ID, email: ALICE_EMAIL });
+
+    expect(session.storage.accountPreferencesServedByMainProcess()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+    expect(session.main.loads).toHaveLength(0);
+
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+    expect(
+      session.surface.useSurfaceHostSelectionStore.getState().selections[
+        "surface-a"
+      ],
+    ).toBeUndefined();
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-typed" }, 1);
+    session.surface.useSurfaceHostSelectionStore
+      .getState()
+      .setSelection("surface-b", "host-typed");
+    expect(modelOf(session)).toBe("model-typed");
     expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
     expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
+    const stored = window.localStorage.getItem(
+      composerRunSettingsKey(ALICE_ID),
+    );
+    expect(stored).toContain("model-leaked");
+    expect(stored).not.toContain("model-typed");
+    expect(
+      window.localStorage.getItem(surfaceHostSelectionKey(ALICE_ID)),
+    ).not.toContain("host-typed");
   });
 });

@@ -40,7 +40,6 @@ interface WindowBinding {
 export class DesktopStateAdmissions {
   private readonly session: DesktopStateAdmissionSession;
   private admission: DesktopStateAdmission;
-  private email: string | null;
   private readonly bindings = new Map<string, WindowBinding>();
   private readonly listeners = new Set<
     (admission: DesktopStateAdmission) => void
@@ -53,10 +52,8 @@ export class DesktopStateAdmissions {
     this.session = session;
     const initial = session.get();
     this.admission = { admissionId: 1, accountId: accountOf(initial) };
-    this.email = emailOf(initial);
     this.onSessionChange = (snapshot) => {
       const accountId = accountOf(snapshot);
-      this.email = emailOf(snapshot);
       if (accountId === this.admission.accountId) return;
       this.admission = {
         admissionId: this.admission.admissionId + 1,
@@ -70,11 +67,6 @@ export class DesktopStateAdmissions {
 
   current(): DesktopStateAdmission {
     return this.admission;
-  }
-
-  /** The session account's email, for adopting its old email-named buckets. */
-  currentEmail(): string | null {
-    return this.admission.accountId === null ? null : this.email;
   }
 
   /** Bind `windowId` to the current admission's account; `false` when `admissionId` is not current or names another account. */
@@ -146,9 +138,4 @@ function accountOf(snapshot: DesktopAuthSessionSnapshot): string | null {
   }
   const userId = snapshot.profile?.userId ?? null;
   return userId === null || userId.length === 0 ? null : userId;
-}
-
-function emailOf(snapshot: DesktopAuthSessionSnapshot): string | null {
-  const email = snapshot.profile?.email ?? null;
-  return email === null || email.length === 0 ? null : email;
 }

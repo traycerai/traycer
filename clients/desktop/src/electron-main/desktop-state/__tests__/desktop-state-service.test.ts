@@ -420,8 +420,8 @@ async function shownPins(
   const loaded = await service.loadAccount({
     requestId,
     accountId,
-    importReport: { kind: "complete", values: {}, legacyEmail: null },
-    admit: () => ({ sessionEmail: null }),
+    importReport: { kind: "complete", values: {} },
+    admit: () => true,
     stillAdmitted: () => true,
   });
   if (loaded === null) throw new Error("loadAccount refused an admitted load");
