@@ -13,6 +13,7 @@ import {
   RELAY_WAKE_PROBE_TIMEOUT_BACKGROUNDED_MS,
   WAKE_FORCE_RECONNECT_AFTER_BACKGROUND_MS,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import { reopenAllHostConnectionsOnWake } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -164,6 +165,9 @@ function ensureRemoteResumeSweep(runnerHost: IRunnerHost): void {
     subscribeWakeSignals(runnerHost, (reason, resume) => {
       appLogger.debug("[stream] remote session resume sweep", { reason });
       wakeHeldRemoteSessions(reason, wakeReconnectOptions(reason, resume));
+      // A stream that closed for good waits out its reopen backoff, up to
+      // five minutes. The person is looking now, so those reopens happen now.
+      reopenAllHostConnectionsOnWake(Date.now());
     });
   } catch (error) {
     // Best-effort, and deliberately not fatal to the caller's own
