@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -66,6 +67,22 @@ export function PanelIconButton(props: {
       >
         {props.children}
       </Button>
+    </TooltipWrapper>
+  );
+}
+
+/** A thread row's needs-you dot, which names itself on hover. */
+export function PanelNeedsYouDot(): ReactNode {
+  return (
+    <TooltipWrapper
+      label="Needs you"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="flex shrink-0">
+        <NeedsYouDot />
+      </span>
     </TooltipWrapper>
   );
 }

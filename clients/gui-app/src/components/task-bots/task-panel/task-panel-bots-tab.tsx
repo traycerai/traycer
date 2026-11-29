@@ -44,6 +44,7 @@ import {
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
+  PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
   botStateLine,
@@ -479,7 +480,7 @@ function TaskThreadRow(props: {
     >
       <span className="min-w-0 flex-1 truncate">{title}</span>
       {thread.working ? <WorkingDots /> : null}
-      {thread.needsYou ? <NeedsYouDot /> : null}
+      {thread.needsYou ? <PanelNeedsYouDot /> : null}
     </button>
   );
 }

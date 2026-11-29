@@ -1,8 +1,4 @@
 import { useId, type ReactNode } from "react";
-import {
-  NeedsYouDot,
-  WorkingDots,
-} from "@/components/layout/tabs/side-strip/task-list-row";
 import { Button } from "@/components/ui/button";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
@@ -19,7 +15,12 @@ import {
 } from "@/stores/courier/courier-thread-summary-store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
-import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
+import {
+  PanelEmpty,
+  PanelGroupHeading,
+  PanelNeedsYouDot,
+  PanelRow,
+} from "./task-panel-parts";
 import {
   inMyThreads,
   panelTimeLabel,
@@ -156,8 +157,7 @@ function ThreadRow(props: {
       subtitle={newest === null ? null : newestLine(newest, bot.chat.title)}
       right={
         <>
-          {thread.working ? <WorkingDots /> : null}
-          {thread.needsYou ? <NeedsYouDot /> : null}
+          {thread.needsYou ? <PanelNeedsYouDot /> : null}
           <span>{props.time}</span>
         </>
       }
