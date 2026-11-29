@@ -475,14 +475,18 @@ export function createEpicRuntimeWorkerCore(
       ports.commands.apply(command);
     },
     acceptBodyCarry(input) {
-      return (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
-        Promise.resolve(false);
+      return (
+        (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
+        Promise.resolve(false)
+      );
     },
     readBodyCarryManifest() {
-      return (serving ? ports.bodies.readCarryManifest?.() : undefined) ?? {
-        bodies: [],
-        complete: false,
-      };
+      return (
+        (serving ? ports.bodies.readCarryManifest?.() : undefined) ?? {
+          bodies: [],
+          complete: false,
+        }
+      );
     },
     async updateBody(input) {
       if (!serving) {

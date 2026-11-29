@@ -740,9 +740,13 @@ export function createArtifactRoomTier(
   function measureReplicaBytes(entry: ArtifactRoomReplicaEntry): number {
     const bodyBytes = Y.encodeStateAsUpdate(entry.doc).byteLength;
     const coveredBytes =
-      entry.coveredDoc === null ? 0 : Y.encodeStateAsUpdate(entry.coveredDoc).byteLength;
+      entry.coveredDoc === null
+        ? 0
+        : Y.encodeStateAsUpdate(entry.coveredDoc).byteLength;
     const carryBytes =
-      entry.carryBaseline === null ? 0 : Y.encodeStateAsUpdate(entry.carryBaseline).byteLength;
+      entry.carryBaseline === null
+        ? 0
+        : Y.encodeStateAsUpdate(entry.carryBaseline).byteLength;
     return bodyBytes + coveredBytes + carryBytes;
   }
 
@@ -850,7 +854,8 @@ export function createArtifactRoomTier(
       entry.coveredDoc ??= new Y.Doc();
       Y.applyUpdate(entry.coveredDoc, update);
     }
-    if (entry.carryBaseline !== null) Y.applyUpdate(entry.carryBaseline, update);
+    if (entry.carryBaseline !== null)
+      Y.applyUpdate(entry.carryBaseline, update);
     Y.applyUpdate(entry.doc, update, BIN_STREAM_ORIGIN);
   }
 
@@ -869,11 +874,17 @@ export function createArtifactRoomTier(
     }
   }
 
-  function recordCarryPlacement(entry: ArtifactRoomReplicaEntry, update: Uint8Array): void {
+  function recordCarryPlacement(
+    entry: ArtifactRoomReplicaEntry,
+    update: Uint8Array,
+  ): void {
     if (entry.coveredDoc === null) return;
     if (entry.carryBaseline === null) {
       entry.carryBaseline = new Y.Doc();
-      Y.applyUpdate(entry.carryBaseline, Y.encodeStateAsUpdate(entry.coveredDoc));
+      Y.applyUpdate(
+        entry.carryBaseline,
+        Y.encodeStateAsUpdate(entry.coveredDoc),
+      );
     }
     Y.applyUpdate(entry.carryBaseline, update);
   }
@@ -899,7 +910,8 @@ export function createArtifactRoomTier(
     const baseline = entry.carryBaseline ?? entry.coveredDoc;
     return {
       sourceDocGuid,
-      baseUpdate: baseline === null ? localUpdate : Y.encodeStateAsUpdate(baseline),
+      baseUpdate:
+        baseline === null ? localUpdate : Y.encodeStateAsUpdate(baseline),
       localUpdate,
       includedLocalSequence: entry.lastLocalSequence,
     };
@@ -1947,7 +1959,10 @@ export function createArtifactRoomTier(
         const covered = target.coveredDoc ?? target.doc;
         return Promise.resolve(
           (target.coveredDoc !== null || !hasLocalWork(target)) &&
-            Y.equalSnapshots(Y.snapshot(covered), Y.decodeSnapshot(seedSnapshot)),
+            Y.equalSnapshots(
+              Y.snapshot(covered),
+              Y.decodeSnapshot(seedSnapshot),
+            ),
         );
       }
       if (
@@ -1963,7 +1978,9 @@ export function createArtifactRoomTier(
           Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
-          reject(new Error("Could not apply the carried artifact edit", { cause }));
+          reject(
+            new Error("Could not apply the carried artifact edit", { cause }),
+          );
         }
       });
     },
@@ -2233,7 +2250,8 @@ export function createArtifactRoomTier(
         }
         if (entry.coveredDoc !== null) {
           Y.applyUpdate(entry.coveredDoc, batch);
-          if (entry.carryBaseline !== null) Y.applyUpdate(entry.carryBaseline, batch);
+          if (entry.carryBaseline !== null)
+            Y.applyUpdate(entry.carryBaseline, batch);
           noteHotGrowth(artifactRoomId, batch.byteLength);
         }
         entry.inFlightUpdate = null;

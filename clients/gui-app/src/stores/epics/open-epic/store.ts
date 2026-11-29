@@ -2172,10 +2172,7 @@ export function createOpenEpicStore(
   let nextBodyLocalSequence = 1;
   const pendingBodyDispatches = new Set<Promise<void>>();
   let bodyCarryBarrier: Promise<void> | null = null;
-  const incomingBodyCarries = new Map<
-    string,
-    OpenEpicBodyCarryPlacement[]
-  >();
+  const incomingBodyCarries = new Map<string, OpenEpicBodyCarryPlacement[]>();
 
   const bodyWriters = new Set<symbol>();
   const bodyWriterDrains = new Set<() => void>();
@@ -2210,7 +2207,11 @@ export function createOpenEpicStore(
       cutoff = nextBodyLocalSequence;
       await Promise.all(pendingBodyDispatches);
       if (canceled()) return { bodies: [], complete: false };
-      const captured = await runtime.port.call("body/read-carry", {}, NO_TRANSFER);
+      const captured = await runtime.port.call(
+        "body/read-carry",
+        {},
+        NO_TRANSFER,
+      );
       return {
         ...captured,
         complete:
@@ -2275,12 +2276,17 @@ export function createOpenEpicStore(
     (authorityAdvanced: boolean) => void
   >();
 
-  function retryCarriesOnRoomsProjection(rooms: OpenEpicState["artifactRooms"] | undefined): void {
+  function retryCarriesOnRoomsProjection(
+    rooms: OpenEpicState["artifactRooms"] | undefined,
+  ): void {
     if (rooms === undefined) return;
     for (const retry of retryBodyCarryByArtifact.values()) retry(false);
   }
 
-  function writableCarryGeneration(artifactId: string, docGuid: string): number | undefined {
+  function writableCarryGeneration(
+    artifactId: string,
+    docGuid: string,
+  ): number | undefined {
     const rooms = storeApi?.getState().artifactRooms;
     if (
       rooms?.docGuidByArtifactId?.[artifactId] !== docGuid ||
@@ -2300,8 +2306,11 @@ export function createOpenEpicStore(
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     let carries = reserved;
-    let placement: StagedBodyCarries | null =
-      stageBodyCarries(artifactId, freshDoc, carries);
+    let placement: StagedBodyCarries | null = stageBodyCarries(
+      artifactId,
+      freshDoc,
+      carries,
+    );
     let attemptedGeneration: number | null = null;
     let waitingForWritable = false;
     let sending = false;
@@ -2352,7 +2361,10 @@ export function createOpenEpicStore(
       // Until it is acknowledged, an already staged operation is retried by
       // its Yjs identity. After that, a later authority change can provide
       // the anchor for a carry that was previously unplaceable.
-      if (placement === null || (attemptedGeneration !== null && placement.update === null)) {
+      if (
+        placement === null ||
+        (attemptedGeneration !== null && placement.update === null)
+      ) {
         placement = restage();
       }
       attemptedGeneration = generation;

@@ -867,8 +867,8 @@ export function createArtifactBodyLeaseBridge(options: {
   }
 
   async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {
-    const answer = await requestBody(artifactId, null)
-      .catch((error: unknown) => {
+    const answer = await requestBody(artifactId, null).catch(
+      (error: unknown) => {
         // Edge case (b). Clear FIRST, then rethrow: every coalesced holder is
         // awaiting this promise and all of them are about to see the
         // rejection, so leaving the record in place would make the next
@@ -878,7 +878,8 @@ export function createArtifactBodyLeaseBridge(options: {
         inFlight.delete(artifactId);
         acquire?.retireDemotedBody?.();
         throw error;
-      });
+      },
+    );
     // The count, read at the moment the answer lands and consumed in the same
     // step. There is no `await` between here and the install below, so a
     // release cannot land halfway through the transfer and decrement a count
@@ -1438,123 +1439,122 @@ export function createArtifactBodyLeaseBridge(options: {
     }
     held.retrying = true;
     held.retryRequested = false;
-    void requestBody(held.artifactId, null)
-      .then(
-        (answer) => {
-          const stillAwaiting = awaiting.get(docKey);
-          // All original holders may have released and a fresh request may
-          // have claimed the same key. Only this attempt's holder may install.
-          if (stillAwaiting !== held) return;
-          stillAwaiting.retrying = false;
-          // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
-          // outcome is handled rather than only on the granted one. On the `@1`
-          // arm a doc key is the ROOM id, and the legacy root projection can
-          // reassign this artifact to a different room while its
-          // materialization is awaiting a seed - so the answer can name a room
-          // this retry did not ask about. Installing under the captured key
-          // left `getArtifactFragment` reading the new key and finding nothing,
-          // so the mounted editor stayed blank, while the worker kept the new
-          // room's demand, observer and subscription alive behind an accounting
-          // entry nothing would ever release.
+    void requestBody(held.artifactId, null).then(
+      (answer) => {
+        const stillAwaiting = awaiting.get(docKey);
+        // All original holders may have released and a fresh request may
+        // have claimed the same key. Only this attempt's holder may install.
+        if (stillAwaiting !== held) return;
+        stillAwaiting.retrying = false;
+        // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
+        // outcome is handled rather than only on the granted one. On the `@1`
+        // arm a doc key is the ROOM id, and the legacy root projection can
+        // reassign this artifact to a different room while its
+        // materialization is awaiting a seed - so the answer can name a room
+        // this retry did not ask about. Installing under the captured key
+        // left `getArtifactFragment` reading the new key and finding nothing,
+        // so the mounted editor stayed blank, while the worker kept the new
+        // room's demand, observer and subscription alive behind an accounting
+        // entry nothing would ever release.
+        //
+        // The reassignment does not wait for the new room to have bytes. A
+        // non-null `docKey` beside `update: null` is the AWAITING answer, and
+        // that answer's whole contract is that THE DEMAND IS RETAINED - under
+        // the key it just named. Handling the move only where bytes arrived
+        // left exactly the same leak on the byteless path: the entry stayed
+        // under the old key with no redirect, readiness kept targeting the
+        // old room, and the release posted `body/release` for a key the
+        // worker no longer held anything under.
+        const grantedKey = answer.docKey;
+        const moved = grantedKey !== null && grantedKey !== docKey;
+        const activeKey = moved ? grantedKey : docKey;
+        // NOT named `held`: that is this function's own parameter, captured
+        // when the retry was started, and this is the entry as it stands now
+        // - re-read after the await and possibly merged into another by the
+        // move above.
+        const activeAwaiting = moved
+          ? adoptMovedAwaiting(docKey, grantedKey, stillAwaiting)
+          : stillAwaiting;
+        if (grantedKey === null || answer.update === null) {
+          if (activeAwaiting.retryRequested) {
+            // A newer projection landed mid-flight, so this answer is already
+            // stale - which is the ordinary seed sequence, not a fault. Ask
+            // again on the state that push described, and say nothing.
+            activeAwaiting.retryRequested = false;
+            startAwaitingRetry(activeKey, activeAwaiting);
+            return;
+          }
+          // STILL byteless, with the room reading ready and nothing newer to
+          // go on. Stay awaiting - a later push tries again - but say so: this
+          // is a disagreement between the availability map and the tier, and
+          // the symptom it produces is a tile that never fills in.
           //
-          // The reassignment does not wait for the new room to have bytes. A
-          // non-null `docKey` beside `update: null` is the AWAITING answer, and
-          // that answer's whole contract is that THE DEMAND IS RETAINED - under
-          // the key it just named. Handling the move only where bytes arrived
-          // left exactly the same leak on the byteless path: the entry stayed
-          // under the old key with no redirect, readiness kept targeting the
-          // old room, and the release posted `body/release` for a key the
-          // worker no longer held anything under.
-          const grantedKey = answer.docKey;
-          const moved = grantedKey !== null && grantedKey !== docKey;
-          const activeKey = moved ? grantedKey : docKey;
-          // NOT named `held`: that is this function's own parameter, captured
-          // when the retry was started, and this is the entry as it stands now
-          // - re-read after the await and possibly merged into another by the
-          // move above.
-          const activeAwaiting = moved
-            ? adoptMovedAwaiting(docKey, grantedKey, stillAwaiting)
-            : stillAwaiting;
-          if (grantedKey === null || answer.update === null) {
-            if (activeAwaiting.retryRequested) {
-              // A newer projection landed mid-flight, so this answer is already
-              // stale - which is the ordinary seed sequence, not a fault. Ask
-              // again on the state that push described, and say nothing.
-              activeAwaiting.retryRequested = false;
-              startAwaitingRetry(activeKey, activeAwaiting);
-              return;
-            }
-            // STILL byteless, with the room reading ready and nothing newer to
-            // go on. Stay awaiting - a later push tries again - but say so: this
-            // is a disagreement between the availability map and the tier, and
-            // the symptom it produces is a tile that never fills in.
-            //
-            // Named by the ACTIVE key. A move that just happened is reported
-            // against the room the demand is actually on, and the later push
-            // that resolves it drives a retry keyed there - whose granted arm
-            // is where a room that turns out to be already resident is joined.
-            options.reportAwaitingStalled(activeKey, activeAwaiting.artifactId);
+          // Named by the ACTIVE key. A move that just happened is reported
+          // against the room the demand is actually on, and the later push
+          // that resolves it drives a retry keyed there - whose granted arm
+          // is where a room that turns out to be already resident is joined.
+          options.reportAwaitingStalled(activeKey, activeAwaiting.artifactId);
+          return;
+        }
+        awaiting.delete(activeKey);
+        if (moved) {
+          const raced = entries.get(activeKey);
+          if (raced !== undefined) {
+            // A concurrent acquire already materialized the new room. Its
+            // entry is the live one - `installGranted` would overwrite its
+            // lease count with ours - so these holders join it instead,
+            // which is exactly what the acquire path's own raced-entry
+            // branch does.
+            reviveAndHold(raced, activeAwaiting.leases);
             return;
           }
-          awaiting.delete(activeKey);
-          if (moved) {
-            const raced = entries.get(activeKey);
-            if (raced !== undefined) {
-              // A concurrent acquire already materialized the new room. Its
-              // entry is the live one - `installGranted` would overwrite its
-              // lease count with ours - so these holders join it instead,
-              // which is exactly what the acquire path's own raced-entry
-              // branch does.
-              reviveAndHold(raced, activeAwaiting.leases);
-              return;
-            }
-          }
-          // The awaiting count carries across whole. Every one of those holders
-          // is still mounted and still owes a release; restarting at one would
-          // let the first unmount demote a doc the others hold.
-          const installed = installGranted({
-            docKey: activeKey,
-            artifactId: activeAwaiting.artifactId,
-            update: answer.update,
-            docGuid: answer.docGuid,
-            seedMode: answer.seedMode,
-            hostStateVector: answer.hostStateVector,
-            awarenessFrames: answer.awarenessFrames,
-            ...(answer.replay === undefined ? {} : { replay: answer.replay }),
-            leases: activeAwaiting.leases,
-          });
-          if (!installed) {
-            awaiting.set(activeKey, activeAwaiting);
-          }
-        },
-        // The rejection arm, which this call was the only one in this module
-        // without. The other three detached bridge calls here already take the
-        // two-argument form; this one took a fulfillment-only `.then`, so a
-        // worker-handler fault or a disposed bridge left `retrying` latched
-        // TRUE forever. Every later ready/seed push then took the
-        // `held.retrying` branch and set `retryRequested` for an in-flight call
-        // that no longer existed, and the mounted artifact awaited for the life
-        // of the session — a permanently blank tile from one transient failure.
-        () => {
-          const stillAwaiting = awaiting.get(docKey);
-          if (stillAwaiting !== held) return;
-          // Unlatch FIRST, so the entry is retryable again whatever follows.
-          stillAwaiting.retrying = false;
-          if (stillAwaiting.retryRequested) {
-            // A push landed mid-flight and is owed an attempt. Honouring it here
-            // mirrors the fulfillment path, and it cannot spin: the re-drive
-            // clears `retryRequested` on the way in, so a bridge that rejects
-            // every time costs one extra call per push rather than a loop.
-            stillAwaiting.retryRequested = false;
-            startAwaitingRetry(docKey, stillAwaiting);
-            return;
-          }
-          // No push is owed, so nothing here will ask again. Report it for the
-          // same reason the byteless-answer branch above does: the symptom is a
-          // tile that never fills in, and silence is what made that unexplainable.
-          options.reportAwaitingStalled(docKey, held.artifactId);
-        },
-      );
+        }
+        // The awaiting count carries across whole. Every one of those holders
+        // is still mounted and still owes a release; restarting at one would
+        // let the first unmount demote a doc the others hold.
+        const installed = installGranted({
+          docKey: activeKey,
+          artifactId: activeAwaiting.artifactId,
+          update: answer.update,
+          docGuid: answer.docGuid,
+          seedMode: answer.seedMode,
+          hostStateVector: answer.hostStateVector,
+          awarenessFrames: answer.awarenessFrames,
+          ...(answer.replay === undefined ? {} : { replay: answer.replay }),
+          leases: activeAwaiting.leases,
+        });
+        if (!installed) {
+          awaiting.set(activeKey, activeAwaiting);
+        }
+      },
+      // The rejection arm, which this call was the only one in this module
+      // without. The other three detached bridge calls here already take the
+      // two-argument form; this one took a fulfillment-only `.then`, so a
+      // worker-handler fault or a disposed bridge left `retrying` latched
+      // TRUE forever. Every later ready/seed push then took the
+      // `held.retrying` branch and set `retryRequested` for an in-flight call
+      // that no longer existed, and the mounted artifact awaited for the life
+      // of the session — a permanently blank tile from one transient failure.
+      () => {
+        const stillAwaiting = awaiting.get(docKey);
+        if (stillAwaiting !== held) return;
+        // Unlatch FIRST, so the entry is retryable again whatever follows.
+        stillAwaiting.retrying = false;
+        if (stillAwaiting.retryRequested) {
+          // A push landed mid-flight and is owed an attempt. Honouring it here
+          // mirrors the fulfillment path, and it cannot spin: the re-drive
+          // clears `retryRequested` on the way in, so a bridge that rejects
+          // every time costs one extra call per push rather than a loop.
+          stillAwaiting.retryRequested = false;
+          startAwaitingRetry(docKey, stillAwaiting);
+          return;
+        }
+        // No push is owed, so nothing here will ask again. Report it for the
+        // same reason the byteless-answer branch above does: the symptom is a
+        // tile that never fills in, and silence is what made that unexplainable.
+        options.reportAwaitingStalled(docKey, held.artifactId);
+      },
+    );
   }
 
   /**

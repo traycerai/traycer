@@ -2016,7 +2016,8 @@ function isUint8Array(value: unknown): value is Uint8Array {
 
 function readBodyReplaySource(value: unknown): ArtifactBodyReplaySource | null {
   if (!isRecord(value)) return null;
-  const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } = value;
+  const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } =
+    value;
   if (
     typeof sourceDocGuid !== "string" ||
     !isUint8Array(baseUpdate) ||

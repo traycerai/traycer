@@ -16,10 +16,7 @@ interface BodyCarryReservation {
   readonly cancel: () => void;
 }
 
-const settledBodyCuts = new WeakMap<
-  OpenEpicStoreHandle,
-  Map<string, number>
->();
+const settledBodyCuts = new WeakMap<OpenEpicStoreHandle, Map<string, number>>();
 
 function bodyCutKey(artifactId: string, docGuid: string): string {
   return JSON.stringify([artifactId, docGuid]);
@@ -54,7 +51,10 @@ export function reserveEpicSessionBodyCarry(
   ).then((bySource) => {
     const pending = bySource.flat();
     for (const { artifactId } of pending) {
-      pendingByArtifact.set(artifactId, (pendingByArtifact.get(artifactId) ?? 0) + 1);
+      pendingByArtifact.set(
+        artifactId,
+        (pendingByArtifact.get(artifactId) ?? 0) + 1,
+      );
     }
     return pending;
   });
@@ -88,10 +88,16 @@ export function reserveEpicSessionBodyCarry(
         const settled =
           settledBodyCuts.get(source) ?? new Map<string, number>();
         settledBodyCuts.set(source, settled);
-        const pending = manifest.bodies.filter(({ artifactId, source: body }) => {
-          const previous = settled.get(bodyCutKey(artifactId, body.sourceDocGuid));
-          return previous === undefined || previous < body.includedLocalSequence;
-        });
+        const pending = manifest.bodies.filter(
+          ({ artifactId, source: body }) => {
+            const previous = settled.get(
+              bodyCutKey(artifactId, body.sourceDocGuid),
+            );
+            return (
+              previous === undefined || previous < body.includedLocalSequence
+            );
+          },
+        );
         let remaining = pending.length;
         const retireWhenCovered = () => {
           if (
@@ -120,14 +126,19 @@ export function reserveEpicSessionBodyCarry(
         }));
       }
     } catch (cause: unknown) {
-      appLogger.error("[open-epic] could not capture carried edits", { epicId }, cause);
+      appLogger.error(
+        "[open-epic] could not capture carried edits",
+        { epicId },
+        cause,
+      );
     }
     return [];
   }
 
   const start = (): void => {
     const stop = registry.subscribe(() => {
-      if (ownsSuccessor() && registry.bodyCarrySources(epicId).length > 0) return;
+      if (ownsSuccessor() && registry.bodyCarrySources(epicId).length > 0)
+        return;
       abort.abort();
       for (const release of releases.values()) release();
       releases.clear();
@@ -140,10 +151,9 @@ export function reserveEpicSessionBodyCarry(
       }
       for (const { artifactId } of pending) {
         if (releases.has(artifactId)) continue;
-        const lease = successor.store.getState().acquireResidentArtifactBodyLease(
-          artifactId,
-          "immediate",
-        );
+        const lease = successor.store
+          .getState()
+          .acquireResidentArtifactBodyLease(artifactId, "immediate");
         const release = () => {
           releases.delete(artifactId);
           lease.release();
