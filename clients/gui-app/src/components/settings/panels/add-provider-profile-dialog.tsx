@@ -195,18 +195,13 @@ export function AddProviderProfileDialog(
   props: AddProviderProfileDialogProps,
 ): ReactNode {
   return (
-    <ProviderProfileSignInDialog
-      {...props}
-      switchSourceProfileId={null}
-      onSwitchProfileChosen={null}
-    />
+    <ProviderProfileSignInDialog {...props} switchSourceProfileId={null} />
   );
 }
 
 export function SwitchAccountSignInDialog(
   props: AddProviderProfileDialogProps & {
     readonly switchSourceProfileId: string;
-    readonly onSwitchProfileChosen: (profile: ProviderProfile) => void;
   },
 ): ReactNode {
   return <ProviderProfileSignInDialog {...props} />;
@@ -223,10 +218,8 @@ function ProviderProfileSignInDialog({
   target,
   targetResult,
   switchSourceProfileId,
-  onSwitchProfileChosen,
 }: AddProviderProfileDialogProps & {
   readonly switchSourceProfileId: string | null;
-  readonly onSwitchProfileChosen: ((profile: ProviderProfile) => void) | null;
 }): ReactNode {
   const openLink = useOpenLink();
   // Every entry point gates on the target host already; this is the floor
@@ -346,7 +339,6 @@ function ProviderProfileSignInDialog({
   const complete = (profile: ProviderProfile): void => {
     onFailedAttempt(null);
     onProfileCreated(profile.profileId);
-    onSwitchProfileChosen?.(profile);
     onOpenChange(false);
   };
 

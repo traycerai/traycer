@@ -186,7 +186,10 @@ Every host RPC / AuthService / RunnerHost request goes through Query. No
 - Errors: `toastFromHostError` / `toastFromAuthError` / `toastFromRunnerError`
   in `onError` (omit only for inline-error surfaces).
 - Pending UX: `disabled={isPending}` + unchanged label + inline
-  `AgentSpinningDots`. Never swap labels ("Submitting…").
+  `AgentSpinningDots`. Never swap labels ("Submitting…"). One exception: a
+  retry whose press joins a read already in flight (Settings' offline Try
+  again, see `SETTINGS.md`) keeps the spinner, stays enabled and sets
+  `aria-busy`.
 - Never inline `["mutation", "..."]` keys — add builders under
   `src/lib/query-keys/`.
 

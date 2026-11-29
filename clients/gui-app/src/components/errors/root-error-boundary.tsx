@@ -1,3 +1,4 @@
+import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import type { AppRouter } from "@/router";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
@@ -84,7 +85,7 @@ export class RootErrorBoundary extends Component<
   };
 
   private handleRefresh = (): void => {
-    window.location.reload();
+    reloadRendererWindow();
   };
 
   override render(): ReactNode {
