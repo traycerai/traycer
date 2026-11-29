@@ -5,7 +5,7 @@ import {
   AnchoredDraftPopover,
   type AnchoredDraftTidInsertion,
 } from "@/components/comments/anchored-draft-popover";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
   useAnchoredDraftStore,
@@ -101,7 +101,7 @@ export function CanvasSelectionProvider(
   );
   const parent = useContext(CanvasFrameEventsContext);
   const [registry] = useState(() => new CanvasFrameRegistry());
-  const hostClient = useTabHostClient();
+  const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;

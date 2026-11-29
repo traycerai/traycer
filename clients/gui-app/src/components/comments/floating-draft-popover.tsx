@@ -25,6 +25,7 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import {
   useCommentThreadsStore,
+  type DraftRange,
   useDraftRange,
 } from "@/stores/comments/comment-threads-store";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -32,12 +33,37 @@ import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-th
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { CommentComposer } from "./comment-composer";
 
+const EMPTY_DRAFT_COMPOSER = { content: null, dirty: false, pending: false };
+
+function canSubmitDraft(
+  editor: Editor,
+  epicId: string,
+  draftId: string,
+): boolean {
+  const draft = useCommentThreadsStore.getState().draftByEpicId[epicId];
+  return (
+    !editor.isDestroyed &&
+    draft?.draftId === draftId &&
+    draft.composer?.pending !== true
+  );
+}
+
+function updateDraftComposer(
+  epicId: string,
+  draftId: string,
+  patch: Partial<NonNullable<DraftRange["composer"]>>,
+): void {
+  const store = useCommentThreadsStore.getState();
+  const draft = store.draftByEpicId[epicId];
+  if (draft?.draftId !== draftId) return;
+  store.updateDraft(epicId, draftId, {
+    composer: { ...(draft.composer ?? EMPTY_DRAFT_COMPOSER), ...patch },
+  });
+}
+
 export interface FloatingDraftPopoverProps {
   readonly epicId: string;
-  /** The host serving the TILE this draft was opened over - passed down by
-   *  `collab-tile-body.tsx` from `useTabHostClient()`. The thread must be
-   *  created on the host that serves the artifact being annotated, not on
-   *  whichever one the app is currently pointed at (D15). */
+  /** The published task session's client, also used by the thread list. */
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly artifactType: MarkdownArtifactKind;
   readonly artifactId: string;
@@ -84,7 +110,6 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
-  const isDirtyRef = useRef(false);
   // Render into the pane's portal host so this kept-mounted composer (its typed
   // draft survives focus changes) is hidden with the pane instead of covering a
   // focused split partner. `null` outside a pane falls back to `document.body`.
@@ -98,13 +123,13 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
 
   const dismiss = useCallback(
     (force: boolean) => {
-      if (!force && isDirtyRef.current) {
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (!force && current?.composer?.dirty === true) {
         const confirmed = window.confirm(
           "Discard this comment draft? Unsaved text will be lost.",
         );
         if (!confirmed) return;
       }
-      isDirtyRef.current = false;
       setDraft(epicId, null);
     },
     [epicId, setDraft],
@@ -208,7 +233,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
 
   const handleSubmit = useCallback(
     async (content: JsonContent) => {
-      if (ownedDraft === null) return;
+      if (
+        ownedDraft === null ||
+        !canSubmitDraft(editor, epicId, ownedDraft.draftId)
+      )
+        return;
       // Track this submitted selection until its acknowledgement, including
       // while the draft UI is dismissed. Its original offsets can be invalid
       // by then, even though the thread has already been saved successfully.
@@ -223,6 +252,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         to = transaction.mapping.map(to, -1);
       };
       editor.on("transaction", mapSubmittedRange);
+      updateDraftComposer(epicId, ownedDraft.draftId, { pending: true });
       // Anchor attachment belongs to this save's result. Per-call `mutate`
       // callbacks can be dropped when the observer switches or unmounts.
       const data = await createThread
@@ -233,16 +263,16 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           content,
           quotedText: ownedDraft.quotedText,
         })
-        .finally(() => editor.off("transaction", mapSubmittedRange));
+        .finally(() => {
+          editor.off("transaction", mapSubmittedRange);
+          updateDraftComposer(epicId, ownedDraft.draftId, { pending: false });
+        });
       // The thread is saved even if decorating the document fails. Retiring
       // this draft first prevents an attachment failure from offering a retry
       // that would create another thread.
       const currentDraft =
         useCommentThreadsStore.getState().draftByEpicId[epicId];
-      if (currentDraft?.draftId === ownedDraft.draftId) {
-        isDirtyRef.current = false;
-        setDraft(epicId, null);
-      }
+      if (currentDraft?.draftId === ownedDraft.draftId) setDraft(epicId, null);
       if (editor.isDestroyed) return;
       applyThreadAnchorMark(editor, from, to, data.threadId);
       onCreated(data.threadId);
@@ -277,15 +307,23 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         epicId={epicId}
         hostClient={hostClient}
         initialContent={null}
+        sharedDraft={{
+          ...(ownedDraft.composer ?? EMPTY_DRAFT_COMPOSER),
+          onChange: (content, empty) => {
+            updateDraftComposer(epicId, ownedDraft.draftId, {
+              content: empty ? null : content,
+              dirty: !empty,
+            });
+          },
+        }}
         placeholder="Start a thread…"
         focusOnMount
         submitLabel="Comment"
-        isPending={createThread.isPending}
+        isPending={
+          createThread.isPending || ownedDraft.composer?.pending === true
+        }
         onSubmit={handleSubmit}
-        onCancel={(isDirty) => {
-          isDirtyRef.current = isDirty;
-          dismiss(false);
-        }}
+        onCancel={() => dismiss(false)}
         leadingActions={null}
         className={undefined}
       />

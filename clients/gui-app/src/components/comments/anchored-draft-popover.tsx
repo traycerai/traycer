@@ -92,6 +92,20 @@ function useDiscardForReplacement(
 
 const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 
+function preparedCommentIsCurrent(
+  epicId: string,
+  draft: AnchoredCommentDraft,
+  readFrame: (path: string) => HTMLIFrameElement | null,
+  frame: HTMLIFrameElement | null,
+): boolean {
+  const current = useAnchoredDraftStore.getState().byEpicId[epicId];
+  return (
+    current?.draftId === draft.draftId &&
+    current.selection === draft.selection &&
+    (draft.selection === null || readFrame(draft.selection.boardPath) === frame)
+  );
+}
+
 export function AnchoredDraftPopover(props: {
   readonly epicId: string;
   readonly artifactId: string;
@@ -115,6 +129,13 @@ export function AnchoredDraftPopover(props: {
     stored?.artifactId === artifactId && stored.tileId === tileId
       ? stored
       : null;
+  const currentHostClient = useRef(hostClient);
+  useLayoutEffect(() => {
+    currentHostClient.current = hostClient;
+    return () => {
+      currentHostClient.current = null;
+    };
+  }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId);
   const [failure, setFailure] = useState<{
@@ -331,10 +352,21 @@ export function AnchoredDraftPopover(props: {
     useAnchoredDraftStore
       .getState()
       .updateDraft(epicId, draft.draftId, { submitting: true });
+    const readFrame = (path: string) =>
+      props.sendToChat?.frameFor(path) ?? null;
+    const frame =
+      draft.selection === null ? null : readFrame(draft.selection.boardPath);
     let outcomeUnknown = false;
     await prepareAnchor(draft)
       .then(async (anchor) => {
         if (anchor === null) return;
+        if (
+          currentHostClient.current?.getActiveHostId() !== hostId ||
+          !preparedCommentIsCurrent(epicId, draft, readFrame, frame)
+        ) {
+          setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
+          return;
+        }
         const result = await createThread.mutateAsync({
           epicId,
           artifactId,

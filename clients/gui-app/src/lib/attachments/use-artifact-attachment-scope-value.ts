@@ -29,13 +29,16 @@ import type {
 export function useArtifactAttachmentScopeValue(
   epicId: string,
   artifactId: string,
-  hostId: string,
+  hostId: string | null,
   client: ArtifactAttachmentReadClient | null,
-): ArtifactAttachmentScopeValue {
+): ArtifactAttachmentScopeValue | null {
   const entry = useHostDirectoryEntry(hostId);
   const hostVersion = entry?.version ?? null;
   return useMemo(
-    () => ({ epicId, artifactId, hostId, hostVersion, client }),
+    () =>
+      hostId === null
+        ? null
+        : { epicId, artifactId, hostId, hostVersion, client },
     [epicId, artifactId, hostId, hostVersion, client],
   );
 }

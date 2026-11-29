@@ -28,6 +28,17 @@ export interface CommentDraftTarget {
   readonly tabId: string;
   readonly tileId: string;
   readonly artifactId: string;
+  readonly bodyDoc: DraftRange["bodyDoc"];
+}
+
+const editorIdentities = new WeakMap<Editor, symbol>();
+
+export function commentDraftEditorIdentity(editor: Editor): symbol {
+  const existing = editorIdentities.get(editor);
+  if (existing !== undefined) return existing;
+  const identity = Symbol();
+  editorIdentities.set(editor, identity);
+  return identity;
 }
 
 export function startCommentDraft(
@@ -42,6 +53,8 @@ export function startCommentDraft(
     draftId: crypto.randomUUID(),
     tileId: target.tileId,
     artifactId: target.artifactId,
+    bodyDoc: target.bodyDoc,
+    bodyEditor: commentDraftEditorIdentity(editor),
     from,
     to,
     quotedText,

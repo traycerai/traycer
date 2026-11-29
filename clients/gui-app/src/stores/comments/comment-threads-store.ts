@@ -18,6 +18,8 @@
  * tabs keeps each one's UI state isolated. Not persisted - pure ephemeral.
  */
 import { create } from "zustand";
+import type { Doc } from "yjs";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 
 export interface FlashThread {
   readonly threadId: string;
@@ -28,6 +30,15 @@ export interface DraftRange {
   readonly draftId: string;
   readonly tileId: string;
   readonly artifactId: string;
+  /** The body document in which these offsets were captured. */
+  readonly bodyDoc: Doc;
+  readonly bodyEditor?: symbol;
+  /** Composer state survives a body/editor remount, but never this draft ID. */
+  readonly composer?: {
+    readonly content: JsonContent | null;
+    readonly dirty: boolean;
+    readonly pending: boolean;
+  };
   readonly from: number;
   readonly to: number;
   /** Snapshot of the selected text at draft-open time; used as the
@@ -48,6 +59,11 @@ export interface CommentThreadsStore {
   readonly clearFlashThread: (epicId: string, nonce: number) => void;
   readonly setDraft: (epicId: string, draft: DraftRange | null) => void;
   readonly clearDraft: (epicId: string) => void;
+  readonly updateDraft: (
+    epicId: string,
+    draftId: string,
+    patch: Partial<Pick<DraftRange, "bodyDoc" | "bodyEditor" | "composer">>,
+  ) => void;
   readonly setCurrentArtifact: (
     epicId: string,
     artifactId: string | null,
@@ -122,6 +138,18 @@ export const useCommentThreadsStore = create<CommentThreadsStore>((set) => ({
       return next === null ? {} : { draftByEpicId: next };
     });
   },
+
+  updateDraft: (epicId, draftId, patch) =>
+    set((state) => {
+      const current = state.draftByEpicId[epicId];
+      if (current?.draftId !== draftId) return state;
+      return {
+        draftByEpicId: {
+          ...state.draftByEpicId,
+          [epicId]: { ...current, ...patch },
+        },
+      };
+    }),
 
   setCurrentArtifact: (epicId, artifactId) => {
     set((state) => {
