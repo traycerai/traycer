@@ -149,7 +149,8 @@ export function AnchoredDraftPopover(props: {
   const focused = usePaneFocused();
   const insets = useSafeAreaCollisionPadding();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
-  const pending = createThread.isPending || edit.isPending;
+  const pending =
+    createThread.isPending || edit.isPending || draft?.submitting === true;
   const dismiss = useCallback((): boolean => {
     if (draft === null || pending) return false;
     if (
@@ -325,6 +326,9 @@ export function AnchoredDraftPopover(props: {
   };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
+    const current = useAnchoredDraftStore.getState().byEpicId[epicId];
+    if (current?.draftId !== draft.draftId || current.submitting === true)
+      return;
     setFailure(null);
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
