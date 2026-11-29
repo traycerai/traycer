@@ -269,8 +269,11 @@ export async function clearAllPersistedStores(args: {
   stopBotBoxDraftWrites();
 
   // 2. Preference files. Every step above that can fail comes first, so a
-  //    failed reset keeps the person's choices, as it kept them when they
-  //    lived in Local Storage.
+  //    reset that fails before this step keeps the person's choices. So does
+  //    a clear the main process refuses before accepting it (its ledger
+  //    unreadable, its folder unlistable). A clear it accepted has already
+  //    reset every window's choices; if a delete then fails it rejects, the
+  //    sweep is skipped, and the main process keeps retrying the delete.
   try {
     await clearDesktopPreferences();
   } catch (error) {

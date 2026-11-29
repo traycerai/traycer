@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -805,6 +805,8 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
 });
 
 const SETTINGS_KEY = "traycer-gui-app:settings";
+/** A routed key no store in this file writes, so a clear is what first retires it. */
+const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 /**
  * Shares the ledger prefix up to its trailing dot. Losing that dot sweeps it.
  */
@@ -877,7 +879,6 @@ class WindowPreferenceBridge implements DesktopPreferenceBridge {
     this.service = service;
     this.stop = service.onChange((change) => {
       const preferenceChange = toPreferenceChange(change);
-      if (preferenceChange === null) return;
       if (preferenceChange.kind === "cleared") {
         this.clearRevision = preferenceChange.revision;
         if (this.holdCleared) {
@@ -1224,10 +1225,63 @@ class SettingsUnlinkFs implements DesktopStateFs {
   }
 }
 
-function toPreferenceChange(
-  change: DesktopStateChange,
-): PreferenceChange | null {
-  if (change.kind === "retired") return null;
+/**
+ * Real filesystem, except one operation `clear` must refuse on.
+ * `ledger` fails `import.json` reads with EIO, so the ledger stays blocked.
+ * `folder` fails listings with EIO, so account files stay undiscovered.
+ */
+class RefusingFs implements DesktopStateFs {
+  private readonly ledgerSuffix = `${sep}import.json`;
+  private readonly failure: "ledger" | "folder";
+
+  constructor(failure: "ledger" | "folder") {
+    this.failure = failure;
+  }
+
+  mkdir(path: string): Promise<void> {
+    return nodeDesktopStateFs.mkdir(path);
+  }
+
+  readdir(path: string): Promise<readonly string[]> {
+    if (this.failure === "folder") return Promise.reject(ioError("EIO"));
+    return nodeDesktopStateFs.readdir(path);
+  }
+
+  readFile(path: string): Promise<string> {
+    if (this.failure === "ledger" && path.endsWith(this.ledgerSuffix)) {
+      return Promise.reject(ioError("EIO"));
+    }
+    return nodeDesktopStateFs.readFile(path);
+  }
+
+  writeFile(path: string, data: string): Promise<void> {
+    return nodeDesktopStateFs.writeFile(path, data);
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return nodeDesktopStateFs.rename(from, to);
+  }
+
+  syncDirectory(path: string): Promise<void> {
+    return nodeDesktopStateFs.syncDirectory(path);
+  }
+
+  unlink(path: string): Promise<void> {
+    return nodeDesktopStateFs.unlink(path);
+  }
+}
+
+/** A non-ENOENT I/O error. `readEnvelope` treats that as a blocked ledger. */
+function ioError(code: string): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(code);
+  error.code = code;
+  return error;
+}
+
+function toPreferenceChange(change: DesktopStateChange): PreferenceChange {
+  if (change.kind === "retired") {
+    return { kind: "retired", keys: change.keys };
+  }
   if (change.kind === "cleared") {
     return {
       kind: "cleared",
@@ -1370,6 +1424,22 @@ async function routedFileNames(directory: string): Promise<string[]> {
   return names.filter((name) => routedStem(name) !== null).sort();
 }
 
+/**
+ * A store file, so the window serves `key` from its record. A blocked ledger
+ * never scans, and a missing file would stay on Local Storage instead.
+ */
+async function writeChoiceFile(directory: string, key: string): Promise<void> {
+  const text = `${JSON.stringify(
+    {
+      formatVersion: 1,
+      body: { version: 0, state: { key } },
+    },
+    null,
+    2,
+  )}\n`;
+  await writeFile(join(directory, fileNameForKey(key)), text);
+}
+
 function fileNameForKey(key: string): string {
   const route = DESKTOP_STATE_ROUTES.find((item) => item.key === key);
   if (route === undefined) {
@@ -1501,6 +1571,8 @@ describe("clearAllPersistedStores — preference files", () => {
     }
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(leftover);
     expect(await routedFileNames(directory)).toEqual([]);
+    // A failed scan serves this key from Local Storage, so `retired` keeps
+    // the copy. The sweep is what reaches it, and the sweep stops here.
     const removeItem = localStorageMock.removeItem.bind(localStorageMock);
     vi.spyOn(localStorageMock, "removeItem").mockImplementation(
       (key: string) => {
@@ -1519,6 +1591,38 @@ describe("clearAllPersistedStores — preference files", () => {
     const next = await launchNext(directory);
     expect(next.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(await routedFileNames(directory)).toEqual([]);
+  });
+
+  it("removes a copy-served key from Local Storage on retired, before the sweep", async () => {
+    const { gui } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    // Appended after the seed, so the sweep would reach it after `open-epic`.
+    // The window serves the key from its copy, and `retired` removes this
+    // Local Storage value first.
+    const stale = routedChoice(NUDGE_KEY);
+    localStorageMock.setItem(NUDGE_KEY, stale);
+    const removed: string[] = [];
+    const removeItem = localStorageMock.removeItem.bind(localStorageMock);
+    vi.spyOn(localStorageMock, "removeItem").mockImplementation(
+      (key: string) => {
+        removed.push(key);
+        removeItem(key);
+      },
+    );
+
+    await gui.clearAllPersistedStores({ hostClear: null });
+
+    const nudgeIndex = removed.indexOf(NUDGE_KEY);
+    const sweepIndex = removed.indexOf("traycer-gui-app:open-epic:u1:e1");
+    expect(nudgeIndex).toBeGreaterThanOrEqual(0);
+    expect(nudgeIndex).toBeLessThan(sweepIndex);
+    expect(localStorageMock.getItem(NUDGE_KEY)).toBeNull();
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      null,
+    );
   });
 
   it("leaves every routed choice in place when tab-recovery reset fails", async () => {
@@ -1569,7 +1673,9 @@ describe("clearAllPersistedStores — preference files", () => {
     await windowA.clearAllPersistedStores({ hostClear: null });
 
     bridgeB.releaseReplies();
-    await pending;
+    // Main saved the bytes. The window answers false: the clear is newer,
+    // so those bytes are not the record it holds.
+    expect(await pending).toBe(false);
     expect(bridgeB.confirmedSaves).toHaveLength(1);
     const answer = bridgeB.confirmedSaves[0];
     // The service committed B's record before the clear. The window still
@@ -1612,6 +1718,59 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(await routedFileNames(directory)).not.toContain("settings.json");
     const next = await launchNext(directory);
     expectDefaultReads(next.preferenceStorage);
+  });
+
+  it("rejects and leaves the choice when the retirement ledger cannot be read", async () => {
+    const stored = routedChoice(SETTINGS_KEY);
+    await writeChoiceFile(directory, SETTINGS_KEY);
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      new RefusingFs("ledger"),
+      systemDesktopStateClock,
+    );
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state cannot save retired keys; not cleared");
+
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
+    expect(bridge.clearRevision).toBe(0);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects and leaves the choice when the preference folder cannot be listed", async () => {
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      new RefusingFs("folder"),
+      systemDesktopStateClock,
+    );
+    const stored = routedChoice(SETTINGS_KEY);
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state cannot list its folder; not cleared");
+
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
+    expect(bridge.clearRevision).toBe(0);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
   });
 
   it("sweeps the rate-limit read ledger and leaves a near neighbour", async () => {
