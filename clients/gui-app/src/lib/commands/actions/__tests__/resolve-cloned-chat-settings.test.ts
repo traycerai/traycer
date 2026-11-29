@@ -223,7 +223,7 @@ describe("resolveClonedChatSettings", () => {
     resetNegotiatedManifests();
   });
 
-  it("preserves an ambient selection when its carried key matches the target", async () => {
+  it("passes through Terminal selection without an account catalog", async () => {
     const ambientKey = {
       providerId: "claude-code",
       accountId: "acct-9",
@@ -233,10 +233,7 @@ describe("resolveClonedChatSettings", () => {
       ...BASE_SETTINGS,
       profileBinding: { kind: "key" as const, key: ambientKey },
     };
-    const targetClient = buildClient(
-      [profile("ambient", "ambient", "Terminal account", "acct-9")],
-      [],
-    );
+    const targetClient = buildClient(null, []);
     const result = await resolveClonedChatSettings({
       sourceSettings,
       sourceClient: null,
@@ -245,7 +242,7 @@ describe("resolveClonedChatSettings", () => {
     });
     expect(result).toEqual({
       status: "ready",
-      settings: sourceSettings,
+      settings: { ...sourceSettings, profileBinding: undefined },
       fallenBackToAmbient: false,
     });
   });
@@ -662,6 +659,10 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
     permissionMode: "auto",
     profileBinding: AMBIENT_PROFILE_BINDING,
   };
+  const autoTerminalSettings: ChatRunSettings = {
+    ...autoSourceSettings,
+    profileBinding: undefined,
+  };
 
   // The defect: an `auto` source chat cloned onto a host with no `auto`
   // harness used to carry the mode through verbatim, and the target's own
@@ -687,7 +688,10 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: { ...autoSourceSettings, permissionMode: "auto_accept_edits" },
+      settings: {
+        ...autoTerminalSettings,
+        permissionMode: "auto_accept_edits",
+      },
       fallenBackToAmbient: false,
     });
   });
@@ -727,7 +731,7 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: autoSourceSettings,
+      settings: autoTerminalSettings,
       fallenBackToAmbient: false,
     });
   });
@@ -753,7 +757,7 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: autoSourceSettings,
+      settings: autoTerminalSettings,
       fallenBackToAmbient: false,
     });
   });
@@ -782,7 +786,7 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: autoSourceSettings,
+      settings: autoTerminalSettings,
       fallenBackToAmbient: false,
     });
   });
@@ -812,7 +816,10 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: { ...autoSourceSettings, permissionMode: "auto_accept_edits" },
+      settings: {
+        ...autoTerminalSettings,
+        permissionMode: "auto_accept_edits",
+      },
       fallenBackToAmbient: false,
     });
   });
@@ -850,7 +857,10 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: { ...autoSourceSettings, permissionMode: "auto_accept_edits" },
+      settings: {
+        ...autoTerminalSettings,
+        permissionMode: "auto_accept_edits",
+      },
       fallenBackToAmbient: false,
     });
   });
@@ -880,7 +890,7 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: autoSourceSettings,
+      settings: autoTerminalSettings,
       fallenBackToAmbient: false,
     });
   });
@@ -933,7 +943,7 @@ describe("resolveClonedChatSettings clamps auto against the target catalog", () 
 
     expect(result).toEqual({
       status: "ready",
-      settings: supervisedSourceSettings,
+      settings: { ...supervisedSourceSettings, profileBinding: undefined },
       fallenBackToAmbient: false,
     });
     expect(requestedMethods).toEqual([]);
@@ -955,6 +965,10 @@ describe("resolveClonedChatSettings refuses when no rung of the demotion chain f
     ...BASE_SETTINGS,
     permissionMode: "auto",
     profileBinding: AMBIENT_PROFILE_BINDING,
+  };
+  const autoTerminalSettings: ChatRunSettings = {
+    ...autoSourceSettings,
+    profileBinding: undefined,
   };
 
   // 1a: neither `auto` nor its fallback `auto_accept_edits` fits the target
@@ -989,7 +1003,7 @@ describe("resolveClonedChatSettings refuses when no rung of the demotion chain f
   // the settings object it was HANDED rather than a freshly-spread copy -
   // the `candidate === settings.permissionMode ? settings : ...` branch this
   // pins is what makes every untouched clone reference-stable.
-  it("returns the exact settings object, unchanged, when the target row already supports auto", async () => {
+  it("drops a Terminal binding while retaining auto when the target supports it", async () => {
     targetHostKnowsAutoMode();
     const sourceClient = buildClient([], []);
     const targetClient = buildClient(
@@ -1010,11 +1024,11 @@ describe("resolveClonedChatSettings refuses when no rung of the demotion chain f
 
     expect(result).toEqual({
       status: "ready",
-      settings: autoSourceSettings,
+      settings: autoTerminalSettings,
       fallenBackToAmbient: false,
     });
     if (result.status !== "ready") throw new Error("expected ready");
-    expect(result.settings).toBe(autoSourceSettings);
+    expect(result.settings).toEqual(autoTerminalSettings);
   });
 
   // 1d: a non-`auto` source mode must never enter this clamp at all, even
@@ -1074,7 +1088,7 @@ describe("resolveClonedChatSettings refuses when no rung of the demotion chain f
 
     expect(result).toEqual({
       status: "ready",
-      settings: supervisedSourceSettings,
+      settings: { ...supervisedSourceSettings, profileBinding: undefined },
       fallenBackToAmbient: false,
     });
     expect(requestedMethods).toEqual([]);

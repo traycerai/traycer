@@ -7,6 +7,7 @@ import {
 import type { SpendScopeKey } from "@traycer/protocol/host/provider-credential-home-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   ProviderId,
@@ -86,9 +87,8 @@ function normalizedProfileId(profile: ProviderProfile): string | null {
 }
 
 /**
- * Resolve the clone's account on the target from its carried binding. Legacy
- * settings may read the source's live admitted identity; absence requires the
- * existing profile picker instead of substituting the target's ambient login.
+ * A Terminal selection carries no account binding. A named selection resolves
+ * on the target by its carried key or the source's live admitted identity.
  */
 export async function resolveClonedChatSettings(input: {
   readonly sourceSettings: ChatRunSettings;
@@ -108,11 +108,20 @@ export async function resolveClonedChatSettings(input: {
   // profile for, and continuing would put an unsupported mode into the create.
   if ("status" in clamped) return clamped;
   const sourceSettings = clamped;
+  if (
+    input.explicitTargetProfileId === null &&
+    [null, AMBIENT_PROFILE_ID_SENTINEL].includes(sourceSettings.profileId)
+  )
+    return {
+      status: "ready",
+      settings: settingsForProfile(sourceSettings, null, undefined),
+      fallenBackToAmbient: false,
+    };
   const providerId = providerCliIdForHarness(sourceSettings.harnessId);
   if (providerId === null) {
     return {
       status: "ready",
-      settings: { ...sourceSettings, profileId: null },
+      settings: settingsForProfile(sourceSettings, null, undefined),
       fallenBackToAmbient: sourceSettings.profileId !== null,
     };
   }
@@ -410,8 +419,9 @@ function settingsForProfile(
   profileId: string | null,
   profileBinding: ProfileBinding | undefined,
 ): ChatRunSettings {
+  const binding = profileId === null ? undefined : profileBinding;
   return settings.profileId === profileId &&
-    profileBindingsEqual(settings.profileBinding, profileBinding)
+    profileBindingsEqual(settings.profileBinding, binding)
     ? settings
-    : { ...settings, profileId, profileBinding };
+    : { ...settings, profileId, profileBinding: binding };
 }
