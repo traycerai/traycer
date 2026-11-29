@@ -1666,7 +1666,15 @@ function SidebarBulkDeleteController(props: {
         }
       }),
     )
-      .then((results) => {
+      .then((settled) => {
+        const results = settled.map((result) =>
+          result.status === "fulfilled" && !result.value.deleted
+            ? {
+                status: "rejected" as const,
+                reason: new Error("Deletion was refused."),
+              }
+            : result,
+        );
         // In selection order, not dispatch order: the notice lists refusal
         // advice in the order it first appears in the selection.
         const selectionPosition = (index: number): number =>
