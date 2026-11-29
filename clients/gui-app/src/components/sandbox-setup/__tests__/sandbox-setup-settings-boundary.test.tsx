@@ -1533,6 +1533,39 @@ describe("sandbox setup Settings boundary", () => {
     });
   });
 
+  it("keeps Settings and its waiting review when an erased account leaves no author or approver", async () => {
+    const approved = {
+      versionId: "55555555-5555-4555-8555-555555555555",
+      approvalNumber: 3,
+      approvedAt: "2026-11-28T00:00:00.000Z",
+      approver: null,
+      repositories: [{ owner: "org", repo: "private-project" }],
+    };
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...settings,
+        waiting: [{ ...settings.waiting[0], author: null }],
+        approved: { ...approved, script: "npm ci" },
+        history: [approved],
+      },
+    });
+    renderSettings(queryClient());
+
+    // The configured response answers both OS reads, so each OS lists the row.
+    const rows = await screen.findAllByText(/^Add org\/private-project/);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Add org/private-project",
+      "Add org/private-project",
+    ]);
+    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(
+      rows.length,
+    );
+    expect(screen.getAllByRole("button", { name: "Rebuild" })).toHaveLength(
+      rows.length,
+    );
+  });
+
   it("marks one running build per OS and selects the exact older build id", async () => {
     const runningVersionId = "33333333-3333-4333-8333-333333333333";
     const oldVersionId = "44444444-4444-4444-8444-444444444444";
