@@ -34,11 +34,22 @@ export function earlierTeardownEvidenceUnavailable(): Error {
   });
 }
 
-export class TeardownSuccessorSaveError extends HostTeardownProcessEvidenceError {
-  constructor(cause: HostTeardownProcessEvidenceError) {
+export class TeardownSuccessorEvidenceError extends HostTeardownProcessEvidenceError {
+  constructor(cause: HostTeardownProcessEvidenceError | null) {
     super(EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE, cause);
-    this.name = "TeardownSuccessorSaveError";
+    this.name = "TeardownSuccessorEvidenceError";
   }
+}
+
+function refuseUnrecordedSuccessor(
+  environment: Environment,
+  cause: HostTeardownProcessEvidenceError | null,
+): never {
+  createCliLogger(environment).warn(EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE, {
+    slot: environment,
+    errorClass: cause?.name ?? "TeardownSuccessorIdentityUnavailable",
+  });
+  throw new TeardownSuccessorEvidenceError(cause);
 }
 
 /** A refused teardown may be retried after this publisher unlinks pid.json. */
@@ -48,7 +59,9 @@ export async function rememberTeardownSuccessor(
   published: PublishedProcess,
   verify: () => Promise<void>,
 ): Promise<void> {
-  if (!isProcessStartIdentity(published.startIdentity)) return;
+  if (!isProcessStartIdentity(published.startIdentity)) {
+    refuseUnrecordedSuccessor(environment, null);
+  }
   try {
     await rememberHostTeardownProcesses(
       hostHome,
@@ -57,11 +70,7 @@ export async function rememberTeardownSuccessor(
     );
   } catch (cause) {
     if (!(cause instanceof HostTeardownProcessEvidenceError)) throw cause;
-    createCliLogger(environment).warn(EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE, {
-      slot: environment,
-      errorClass: cause.name,
-    });
-    throw new TeardownSuccessorSaveError(cause);
+    refuseUnrecordedSuccessor(environment, cause);
   }
 }
 

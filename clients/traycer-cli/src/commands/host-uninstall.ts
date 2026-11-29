@@ -49,7 +49,7 @@ import {
   incompleteTeardownEvidence,
   rememberTeardownSuccessor,
   requireRecordedTeardownExit,
-  TeardownSuccessorSaveError,
+  TeardownSuccessorEvidenceError,
 } from "../host/teardown-process-evidence";
 import {
   readServiceRegistrationOwnership,
@@ -337,7 +337,7 @@ export async function runHostUninstallWithAttempt(
       },
     );
   } catch (cause) {
-    if (cause instanceof TeardownSuccessorSaveError) {
+    if (cause instanceof TeardownSuccessorEvidenceError) {
       throw earlierTeardownEvidenceUnavailable();
     }
     if (cause instanceof HostTeardownProcessEvidenceError) {

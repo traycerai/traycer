@@ -1420,10 +1420,16 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     });
   });
 
-  it.each(["successor saved", "rename refused"] as const)(
+  it.each([
+    "successor saved",
+    "rename refused",
+    "start stamp unavailable",
+  ] as const)(
     "full Remove on a successor during registration proof (%s)",
     async (outcome) => {
-      useLinuxPlatform();
+      const unstamped = outcome === "start stamp unavailable";
+      if (unstamped) useMacPlatform();
+      else useLinuxPlatform();
       const install = await seedInstall();
       const parkBytes = await seedAttempt("waiting-for-work", install);
       const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
@@ -1432,7 +1438,10 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       setProcessVerdict(SUCCESSOR_PROCESS, "current");
       const entered = Promise.withResolvers<void>();
       const settled = Promise.withResolvers<boolean>();
-      state.linuxTeardownSettled.mockImplementationOnce(() => {
+      const teardownSettled = unstamped
+        ? state.macosTeardownSettled
+        : state.linuxTeardownSettled;
+      teardownSettled.mockImplementationOnce(() => {
         entered.resolve();
         return settled.promise;
       });
@@ -1441,7 +1450,9 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       await entered.promise;
       publishPidMetadata({
         pid: SUCCESSOR_PROCESS.pid,
-        processStartIdentity: SUCCESSOR_PROCESS.startIdentity,
+        processStartIdentity: unstamped
+          ? null
+          : SUCCESSOR_PROCESS.startIdentity,
       });
       if (outcome === "rename refused") {
         state.receiptRenameError = Object.assign(
@@ -1453,14 +1464,14 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
 
       await expect(removing).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        ...(outcome === "rename refused" && {
+        ...(outcome !== "successor saved" && {
           message:
             "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
         }),
       });
       expect(existsSync(install.executablePath)).toBe(true);
       expect(recordBytes()).toBe(parkBytes);
-      if (outcome === "rename refused") {
+      if (outcome !== "successor saved") {
         expect(teardownProcessesBytes()).toBe(receiptBytes);
         expect(
           readdirSync(hostHomeDir("production")).filter(
@@ -1481,7 +1492,9 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
               "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
             fields: {
               slot: "production",
-              errorClass: "HostTeardownProcessEvidenceError",
+              errorClass: unstamped
+                ? "TeardownSuccessorIdentityUnavailable"
+                : "HostTeardownProcessEvidenceError",
             },
             error: null,
           },

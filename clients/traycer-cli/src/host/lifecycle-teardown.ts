@@ -17,7 +17,7 @@ import type {
 } from "../service/platforms/desktop-agent-shutdown";
 import type { PublishedProcessIdentityVerdict } from "../store/process-identity";
 import type { HostPidMetadata } from "./pid-metadata";
-import { TeardownSuccessorSaveError } from "./teardown-process-evidence";
+import { TeardownSuccessorEvidenceError } from "./teardown-process-evidence";
 
 // The supervisor's own teardown of its own host (lifecycle mechanics, "The
 // teardown actuator (supervisor-owned stop)").
@@ -437,7 +437,8 @@ export function createLifecycleTeardown(
   return { committed: () => committed, attempt };
 }
 
-export const TEARDOWN_SUCCESSOR_SAVE_FAILED = "teardown-successor-save-failed";
+export const TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE =
+  "teardown-successor-evidence-unavailable";
 
 /**
  * A thrown step, as a bounded reason. The lock refusals come first because
@@ -446,8 +447,8 @@ export const TEARDOWN_SUCCESSOR_SAVE_FAILED = "teardown-successor-save-failed";
  */
 export function classifyTeardownFailure(cause: unknown): string {
   if (isServiceMutationAuthorityError(cause)) return "lock-lost";
-  if (cause instanceof TeardownSuccessorSaveError) {
-    return TEARDOWN_SUCCESSOR_SAVE_FAILED;
+  if (cause instanceof TeardownSuccessorEvidenceError) {
+    return TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE;
   }
   if (cause instanceof HostTeardownProcessEvidenceError) {
     return "teardown-process-evidence-unavailable";

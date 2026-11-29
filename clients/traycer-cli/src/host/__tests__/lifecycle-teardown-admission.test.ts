@@ -125,7 +125,7 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => ({
 import { createLifecycleTeardownPlatform } from "../update-mutation";
 import {
   createLifecycleTeardown,
-  TEARDOWN_SUCCESSOR_SAVE_FAILED,
+  TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE,
   type TeardownAttemptResult,
 } from "../lifecycle-teardown";
 import { createCliLogger } from "../../logger";
@@ -416,7 +416,7 @@ it.each([
       kind: "retry",
       reason:
         source === "receipt write failed"
-          ? TEARDOWN_SUCCESSOR_SAVE_FAILED
+          ? TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE
           : "park-fence-unconfirmed",
     });
     expect(await readUpdateAttemptRecord(home)).toEqual(first);

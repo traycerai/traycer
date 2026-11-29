@@ -29,7 +29,7 @@ import {
   type LifecycleRecordReads,
 } from "../lifecycle-observer";
 import {
-  TEARDOWN_SUCCESSOR_SAVE_FAILED,
+  TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE,
   type LifecycleTeardown,
   type TeardownAttemptResult,
 } from "../lifecycle-teardown";
@@ -1181,7 +1181,7 @@ describe("startLifecycleObserver", () => {
     });
     r.setCommitted(true);
     r.teardownResults.push(
-      { kind: "retry", reason: TEARDOWN_SUCCESSOR_SAVE_FAILED },
+      { kind: "retry", reason: TEARDOWN_SUCCESSOR_EVIDENCE_UNAVAILABLE },
       { kind: "complete" },
     );
     await runTick(r);
