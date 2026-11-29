@@ -224,6 +224,25 @@ export function summarizeTaskBots(input: {
   return summaries;
 }
 
+/**
+ * `bots` with each bot's threads cut to those someone has written in. A thread
+ * is made untitled and its first message titles it, so one with no title that
+ * did not branch from a message (`anchoredIds`) has nothing in it yet. Its
+ * agents have already counted toward its bot's state.
+ */
+export function writtenThreadsOnly(
+  bots: ReadonlyArray<TaskBotSummary>,
+  anchoredIds: ReadonlySet<string>,
+): ReadonlyArray<TaskBotSummary> {
+  return bots.map((bot) => ({
+    ...bot,
+    threads: bot.threads.filter(
+      (thread) =>
+        thread.chat.title.length > 0 || anchoredIds.has(thread.chat.id),
+    ),
+  }));
+}
+
 /** A removed bot, and the archived threads branched from it. */
 export interface ArchivedTaskBot {
   readonly chat: TaskChatRow;

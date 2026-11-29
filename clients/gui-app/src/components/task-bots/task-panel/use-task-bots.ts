@@ -20,6 +20,7 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
   threadsOf,
+  writtenThreadsOnly,
 } from "./task-bots-model";
 
 /** The open task's chats, as rows. */
@@ -49,9 +50,10 @@ export function useTaskStoppedAt(taskId: string): ReadonlyMap<string, number> {
   return useMemo(() => stoppedAtByChat(rows, taskId), [rows, taskId]);
 }
 
-/** The open task's bots, with their states and threads. */
+/** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
+  const chats = useEpicStore((state) => state.chats);
   const terminalAgents = useEpicStore((state) => state.tuiAgents);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
@@ -65,7 +67,14 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       const agent = terminalAgents.byId[id];
       links.push({ id: agent.id, parentId: agent.parentId });
     }
-    return summarizeTaskBots({
+    const anchoredIds = new Set(
+      chats.allIds.filter(
+        (id) =>
+          Object.hasOwn(chats.byId, id) &&
+          (chats.byId[id].anchorMessageId ?? "").length > 0,
+      ),
+    );
+    const summaries = summarizeTaskBots({
       chats: rows,
       terminalAgents: links,
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
@@ -73,9 +82,11 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       needsYou: needsYouByChat(needsYouItems, epicId),
       stoppedAt,
     });
+    return writtenThreadsOnly(summaries, anchoredIds);
   }, [
     activity,
     artifacts,
+    chats,
     deletedArtifacts,
     epicId,
     needsYouItems,
