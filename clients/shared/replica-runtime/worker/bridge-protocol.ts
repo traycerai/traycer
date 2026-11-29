@@ -68,6 +68,8 @@ import type {
  * a worker that connects and then quietly ignores half its traffic. The
  * handshake turns that into one loud error at startup.
  *
+ * **17** sends a pinned body cut and settles carried edits on the target.
+ *
  * **16** adds pool-replacement write custody and scopes replay traffic to
  * its body GUID. It also lets tile Reload retry a single body subscription.
  *
@@ -154,7 +156,7 @@ import type {
  * that does not move with its contract is not a check; it is a comment that
  * looks like one.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 16;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 17;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1186,6 +1188,18 @@ export interface RuntimeWorkerCallMap {
    * on the lane - but the correlation is what lets a `dropped` name which edit
    * went nowhere.
    */
+  readonly "body/accept-carry": {
+    readonly request: {
+      readonly artifactId: string;
+      readonly docGuid: string;
+      readonly update: Uint8Array | null;
+    };
+    readonly response: { readonly covered: boolean };
+  };
+  readonly "body/read-carry": {
+    readonly request: Record<string, never>;
+    readonly response: ArtifactBodyCarryManifest;
+  };
   readonly "body/update": {
     readonly request: {
       readonly docKey: string;
@@ -1214,6 +1228,14 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+}
+
+export interface ArtifactBodyCarryManifest {
+  readonly bodies: readonly {
+    readonly artifactId: string;
+    readonly source: ArtifactBodyReplaySource;
+  }[];
+  readonly complete: boolean;
 }
 
 export interface ArtifactBodyReplayCompletion {
@@ -1560,6 +1582,8 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/materialize": true,
   "body/release": true,
   "body/demote": true,
+  "body/accept-carry": true,
+  "body/read-carry": true,
   "body/update": true,
   "mutation/apply": true,
   "command/enqueue": true,
@@ -1631,6 +1655,8 @@ const CALL_BUILDERS: {
   "body/materialize": (request) => ({ kind: "body/materialize", request }),
   "body/release": (request) => ({ kind: "body/release", request }),
   "body/demote": (request) => ({ kind: "body/demote", request }),
+  "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
+  "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
@@ -1888,23 +1914,9 @@ export const CALL_RESPONSE_PARSERS: {
     };
     if (replay === undefined) return materialized;
     if (!isRecord(replay) || docGuid === null || update === null) return null;
-    const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } =
-      replay;
-    if (
-      typeof sourceDocGuid !== "string" ||
-      sourceDocGuid === docGuid ||
-      !isUint8Array(baseUpdate) ||
-      !isUint8Array(localUpdate) ||
-      typeof includedLocalSequence !== "number" ||
-      !Number.isSafeInteger(includedLocalSequence) ||
-      includedLocalSequence < 0
-    ) {
-      return null;
-    }
-    return {
-      ...materialized,
-      replay: { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence },
-    };
+    const source = readBodyReplaySource(replay);
+    if (source === null || source.sourceDocGuid === docGuid) return null;
+    return { ...materialized, replay: source };
   },
   "body/release": (value) => {
     if (!isRecord(value)) return null;
@@ -1940,6 +1952,22 @@ export const CALL_RESPONSE_PARSERS: {
       return null;
     }
     return { accepted, settledBytes, reason };
+  },
+  "body/accept-carry": (value) =>
+    isRecord(value) && typeof value.covered === "boolean"
+      ? { covered: value.covered }
+      : null,
+  "body/read-carry": (value) => {
+    if (!isRecord(value) || typeof value.complete !== "boolean") return null;
+    if (!Array.isArray(value.bodies)) return null;
+    const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
+    for (const body of value.bodies) {
+      if (!isRecord(body) || typeof body.artifactId !== "string") return null;
+      const source = readBodyReplaySource(body.source);
+      if (source === null) return null;
+      bodies.push({ artifactId: body.artifactId, source });
+    }
+    return { bodies, complete: value.complete };
   },
   "body/update": (value) => {
     if (!isRecord(value)) return null;
@@ -1981,6 +2009,22 @@ function isUint8Array(value: unknown): value is Uint8Array {
     ArrayBuffer.isView(value) &&
     Object.prototype.toString.call(value) === "[object Uint8Array]"
   );
+}
+
+function readBodyReplaySource(value: unknown): ArtifactBodyReplaySource | null {
+  if (!isRecord(value)) return null;
+  const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } = value;
+  if (
+    typeof sourceDocGuid !== "string" ||
+    !isUint8Array(baseUpdate) ||
+    !isUint8Array(localUpdate) ||
+    typeof includedLocalSequence !== "number" ||
+    !Number.isSafeInteger(includedLocalSequence) ||
+    includedLocalSequence < 0
+  ) {
+    return null;
+  }
+  return { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

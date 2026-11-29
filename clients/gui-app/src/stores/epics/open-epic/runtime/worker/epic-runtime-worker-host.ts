@@ -31,6 +31,8 @@ import {
 import {
   inertMutationResult,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
+  type ArtifactBodyCarryManifest,
+  type RuntimeWorkerCallRequest,
   type ArtifactBodyReplaySource,
   type ArtifactBodySeedMode,
   type EpicMutation,
@@ -112,6 +114,10 @@ export interface EpicRuntimeWorkerCore {
    * Answers the lane's own `SendOutcome` unchanged - `queued` is not a failure
    * and must not be retried; only `dropped` is loss.
    */
+  acceptBodyCarry?(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+  ): Promise<boolean>;
+  readBodyCarryManifest?(): ArtifactBodyCarryManifest;
   updateBody(input: {
     readonly docKey: string;
     readonly update: Uint8Array;
@@ -432,6 +438,14 @@ export function startEpicRuntimeWorkerHost(
         transfer: prepared.transfer,
       };
     },
+    "body/accept-carry": async (request) => ({
+      value: { covered: (await core?.acceptBodyCarry?.(request)) ?? false },
+      transfer: NO_TRANSFER,
+    }),
+    "body/read-carry": () => ({
+      value: core?.readBodyCarryManifest?.() ?? { bodies: [], complete: false },
+      transfer: NO_TRANSFER,
+    }),
     "body/update": async (request) => {
       if (core === null) {
         // No core: the body lane this update was destined for does not exist

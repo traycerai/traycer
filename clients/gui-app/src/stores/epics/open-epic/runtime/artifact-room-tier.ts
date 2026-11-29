@@ -1,3 +1,4 @@
+import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The artifact-body hot/cold tier: which rooms are live `Y.Doc`s, which are
  * encoded bytes, and what pins one against being demoted.
@@ -154,6 +155,7 @@ export interface ArtifactRoomReplicaEntry {
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
   readonly replayedSources: Map<string, number>;
+  readonly carryWaiters: Set<(covered: boolean) => void>;
   /**
    * Local dirty watermark for the artifactRoom replica (base64 state vector at
    * the time of the most recent local edit). `null` when there is no
@@ -450,6 +452,13 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     sourceDocGuid: string | null,
   ): ArtifactBodyReplaySource | null;
+  cancelCarryWaiters(): void;
+  readCarryManifest(): ArtifactBodyCarryManifest;
+  acceptExternalCarry(
+    artifactRoomId: string,
+    docGuid: string,
+    update: Uint8Array | null,
+  ): Promise<boolean>;
   settleReplay(
     artifactRoomId: string,
     settlement: ArtifactBodyReplaySettlement,
@@ -823,6 +832,43 @@ export function createArtifactRoomTier(
     entry.coveredDoc = null;
   }
 
+  function settleCarryWaiters(
+    entry: ArtifactRoomReplicaEntry,
+    covered: boolean,
+  ): void {
+    for (const resolve of entry.carryWaiters) resolve(covered);
+    entry.carryWaiters.clear();
+  }
+
+  function writableReplayTarget(
+    artifactRoomId: string,
+    docGuid: string,
+  ): ArtifactRoomReplicaEntry | undefined {
+    if (
+      docGuidByRoom.get(artifactRoomId) !== docGuid ||
+      !isWritablePermissionRole(session.permissionRole())
+    ) {
+      return undefined;
+    }
+    return replicas.get(artifactRoomId);
+  }
+
+  function encodeReplaySource(
+    entry: ArtifactRoomReplicaEntry,
+    sourceDocGuid: string,
+  ): ArtifactBodyReplaySource {
+    const localUpdate = Y.encodeStateAsUpdate(entry.doc);
+    return {
+      sourceDocGuid,
+      baseUpdate:
+        entry.coveredDoc === null
+          ? localUpdate
+          : Y.encodeStateAsUpdate(entry.coveredDoc),
+      localUpdate,
+      includedLocalSequence: entry.lastLocalSequence,
+    };
+  }
+
   function sendRoomUpdate(
     entry: ArtifactRoomReplicaEntry,
     artifactRoomId: string,
@@ -1172,6 +1218,7 @@ export function createArtifactRoomTier(
       coveredDoc: null,
       lastLocalSequence: 0,
       replayedSources: new Map(),
+      carryWaiters: new Set(),
       dirtyWatermarkStateVectorBase64: null,
       latestHostStateVectorBase64: null,
       hotBytesSinceSettle: 0,
@@ -1186,6 +1233,7 @@ export function createArtifactRoomTier(
   ): void {
     const entry = replicas.get(artifactRoomId);
     if (entry === undefined) return;
+    settleCarryWaiters(entry, false);
     entry.doc.off("update", entry.docUpdateHandler);
     entry.doc.off("beforeTransaction", entry.beforeTransaction);
     entry.awareness.off("update", entry.awarenessUpdateHandler);
@@ -1745,29 +1793,54 @@ export function createArtifactRoomTier(
       if (guid === undefined) return null;
       const entry = byGuid.get(guid);
       if (entry === undefined) return null;
-      const localUpdate = Y.encodeStateAsUpdate(entry.doc);
-      return {
-        sourceDocGuid: guid,
-        baseUpdate:
-          entry.coveredDoc === null
-            ? localUpdate
-            : Y.encodeStateAsUpdate(entry.coveredDoc),
-        localUpdate,
-        includedLocalSequence: entry.lastLocalSequence,
-      };
+      return encodeReplaySource(entry, guid);
+    },
+
+    cancelCarryWaiters() {
+      for (const entry of replicas.values()) settleCarryWaiters(entry, false);
+    },
+
+    readCarryManifest() {
+      const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
+      // A same-handle replay may still own a detached body. In that case
+      // the live replica alone cannot establish a complete source cutoff.
+      let complete = replacedBodies.size === 0;
+      for (const [artifactId, entry] of replicas) {
+        if (!hasLocalWork(entry)) continue;
+        const guid = docGuidByRoom.get(artifactId);
+        if (guid === undefined || entry.coveredDoc === null) {
+          complete = false;
+          continue;
+        }
+        bodies.push({ artifactId, source: encodeReplaySource(entry, guid) });
+      }
+      return { bodies, complete };
+    },
+
+    acceptExternalCarry(artifactRoomId, docGuid, update) {
+      const target = writableReplayTarget(artifactRoomId, docGuid);
+      if (target === undefined) return Promise.resolve(false);
+      if (update === null) return Promise.resolve(true);
+      return new Promise((resolve, reject) => {
+        target.carryWaiters.add(resolve);
+        try {
+          Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+        } catch (cause: unknown) {
+          target.carryWaiters.delete(resolve);
+          reject(cause);
+        }
+      });
     },
 
     settleReplay(artifactRoomId, settlement) {
       const { sourceDocGuid, targetDocGuid, throughLocalSequence, update } =
         settlement;
-      const target = replicas.get(artifactRoomId);
+      const target = writableReplayTarget(artifactRoomId, targetDocGuid);
       const source = replacedBodies.get(artifactRoomId)?.get(sourceDocGuid);
       if (
         target === undefined ||
-        docGuidByRoom.get(artifactRoomId) !== targetDocGuid ||
         source === undefined ||
-        source.lastLocalSequence > throughLocalSequence ||
-        !isWritablePermissionRole(session.permissionRole())
+        source.lastLocalSequence > throughLocalSequence
       ) {
         return false;
       }
@@ -2033,6 +2106,7 @@ export function createArtifactRoomTier(
           retireReplaySource(artifactRoomId, sourceDocGuid, through);
         }
         entry.replayedSources.clear();
+        settleCarryWaiters(entry, true);
       }
       flushPending(artifactRoomId);
       onDivergenceChanged();
@@ -2225,6 +2299,7 @@ export function createArtifactRoomTier(
      */
     clearAllPending(): void {
       for (const [artifactRoomId, entry] of replicas) {
+        settleCarryWaiters(entry, false);
         clearPendingRoomUpdates(entry);
         entry.pendingReconcileUpdate = null;
         entry.inFlightUpdate = null;

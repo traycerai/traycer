@@ -31,6 +31,8 @@
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import {
   inertMutationResult,
+  type ArtifactBodyCarryManifest,
+  type RuntimeWorkerCallRequest,
   type ArtifactBodyReplayCompletion,
   type EpicMutation,
   type EpicMutationResult,
@@ -115,6 +117,10 @@ export interface EpicRuntimeCorePorts {
   };
   /** The cold-byte tier: encoded bodies in, encoded bodies out. */
   readonly bodies: {
+    acceptCarry?(
+      input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    ): Promise<boolean>;
+    readCarryManifest?(): ArtifactBodyCarryManifest;
     materialize(
       artifactId: string,
       sourceDocGuid: string | null,
@@ -467,6 +473,16 @@ export function createEpicRuntimeWorkerCore(
       // command's own effect is a projection nobody is listening for.
       if (!serving) return;
       ports.commands.apply(command);
+    },
+    acceptBodyCarry(input) {
+      return (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
+        Promise.resolve(false);
+    },
+    readBodyCarryManifest() {
+      return (serving ? ports.bodies.readCarryManifest?.() : undefined) ?? {
+        bodies: [],
+        complete: false,
+      };
     },
     async updateBody(input) {
       if (!serving) {

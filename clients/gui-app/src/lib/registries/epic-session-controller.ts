@@ -109,6 +109,7 @@
  * throws. This module imports the registry; the registry never imports it.
  */
 import { appLogger } from "@/lib/logger";
+import { reserveEpicSessionBodyCarry } from "./epic-session-body-carry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -2270,17 +2271,26 @@ function createEpicSessionController(): EpicSessionController {
       outgoing: MountedSessionState | null,
       editsTransferredToReplacement: boolean,
     ): boolean {
+      const carry = reserveEpicSessionBodyCarry(
+        registry,
+        outgoing?.handle ?? null,
+        nextHandle,
+      );
       if (outgoing === null) {
         const acquired = registry.acquireMounted(epicId, () => nextHandle);
         entry.demandHeld = true;
+        if (acquired === nextHandle) carry?.start();
         return acquired === nextHandle;
       }
-      return registry.replaceMounted(epicId, outgoing.handle, nextHandle, {
+      const installed = registry.replaceMounted(epicId, outgoing.handle, nextHandle, {
         hostStamp: getEpicSessionHandleHostId(outgoing.handle),
         ownerIdentityKey: outgoing.ownerIdentityKey,
         editsTransferredToReplacement,
+        ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
         ...(poolRecovery ? { poolRecovery: true } : {}),
       });
+      if (installed) carry?.start();
+      return installed;
     }
 
     const unsubscribe = nextHandle.store.subscribe(commitReplacement);

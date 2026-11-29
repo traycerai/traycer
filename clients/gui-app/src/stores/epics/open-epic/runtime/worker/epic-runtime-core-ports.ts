@@ -36,6 +36,7 @@ import type {
 } from "../../pending-chat-creations";
 import type {
   RuntimeWorkerCallRequest,
+  ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
@@ -66,6 +67,10 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  acceptBodyCarry?(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+  ): Promise<boolean>;
+  readBodyCarryManifest?(): ArtifactBodyCarryManifest;
   readBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -472,6 +477,10 @@ export function buildEpicRuntimeCorePorts(
           : Promise.resolve(null),
     },
     bodies: {
+      acceptCarry: (input) =>
+        source.acceptBodyCarry?.(input) ?? Promise.resolve(false),
+      readCarryManifest: () =>
+        source.readBodyCarryManifest?.() ?? { bodies: [], complete: false },
       materialize: (artifactId, sourceDocGuid) => {
         // LEASE FIRST. Everything below reads state that only exists because
         // of it - see `acquireBodyLease`.

@@ -71,6 +71,11 @@ export interface ArtifactBodyReplayPreparation {
 
 export interface MainThreadBodyDocSinks {
   /** Stage the replay against the fresh seed, then dispatch it after the swap. */
+  readonly prepareCarry?: (
+    docKey: string,
+    docGuid: string,
+    doc: Y.Doc,
+  ) => (() => void) | undefined;
   readonly prepareReplay: (input: ArtifactBodyReplayPreparation) => () => void;
   readonly onResidencyChange: (docKey: string | null) => void;
   /**
@@ -159,6 +164,7 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    */
   awareness(docKey: string): Awareness | null;
   docGuid(docKey: string): string | null;
+  isResidentDoc(docKey: string, doc: Y.Doc): boolean;
   /**
    * A body update from the worker: `body/doc-in`.
    *
@@ -260,6 +266,7 @@ export function createMainThreadBodyDocStore(
       // the old editor and its local document intact.
       const doc = new Y.Doc();
       let commitReplay: (() => void) | undefined;
+      let commitCarry: (() => void) | undefined;
       try {
         Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
         if (input.replay !== undefined && input.docGuid !== null) {
@@ -271,6 +278,9 @@ export function createMainThreadBodyDocStore(
             tail: input.replay.tail,
             throughLocalSequence: input.replay.throughLocalSequence,
           });
+        }
+        if (input.docGuid !== null) {
+          commitCarry = sinks.prepareCarry?.(input.docKey, input.docGuid, doc);
         }
       } catch (cause: unknown) {
         doc.destroy();
@@ -287,6 +297,7 @@ export function createMainThreadBodyDocStore(
       tracked.hostStateVector = input.hostStateVector;
       bodies.set(input.docKey, tracked);
       commitReplay?.();
+      commitCarry?.();
       sinks.onResidencyChange(input.docKey);
     },
 
@@ -338,6 +349,8 @@ export function createMainThreadBodyDocStore(
     awareness(docKey): Awareness | null {
       return bodies.get(docKey)?.awareness ?? null;
     },
+
+    isResidentDoc: (docKey, doc) => bodies.get(docKey)?.doc === doc,
 
     docGuid(docKey): string | null {
       return bodies.get(docKey)?.docGuid ?? null;

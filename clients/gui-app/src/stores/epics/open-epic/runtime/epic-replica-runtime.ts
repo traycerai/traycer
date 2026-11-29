@@ -1,3 +1,4 @@
+import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -502,6 +503,12 @@ export interface EpicReplicaRuntime {
   sendArtifactBodyUpdate(
     input: RuntimeWorkerCallRequest<"body/update">,
   ): SendOutcome;
+  acceptArtifactBodyCarry(
+    artifactId: string,
+    docGuid: string,
+    update: Uint8Array | null,
+  ): Promise<boolean>;
+  readArtifactBodyCarryManifest(): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -2033,6 +2040,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
+    tier.cancelCarryWaiters();
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
     delivery.batch(() => {
@@ -2314,6 +2322,32 @@ export function createEpicReplicaRuntime(
       tier.settleColdState(docKey, update, expectedDocGuid),
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
+    },
+    acceptArtifactBodyCarry: (artifactId, docGuid, update) => {
+      const rooms = roomsSink.read().artifactRooms;
+      if (
+        disposed ||
+        transportDetached ||
+        installedArm !== "lanes" ||
+        rooms.docGuidByArtifactId?.[artifactId] !== docGuid ||
+        rooms.reconnectingByArtifactId?.[artifactId] === true ||
+        rooms.readOnlyByArtifactId?.[artifactId] === true
+      ) {
+        return Promise.resolve(false);
+      }
+      return tier.acceptExternalCarry(artifactId, docGuid, update);
+    },
+    readArtifactBodyCarryManifest: () => {
+      const manifest = tier.readCarryManifest();
+      const root = recordsSink.read();
+      return {
+        bodies: manifest.bodies,
+        complete:
+          manifest.complete &&
+          root.dirtyWatermarkStateVectorBase64 === null &&
+          root.unsyncedQueueSize === 0 &&
+          root.writeCommands.length === 0,
+      };
     },
     readArtifactBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
       tier.statedDocGuid(docKey) !== targetDocGuid

@@ -416,6 +416,7 @@ function worthAskingAgain(error: unknown): boolean {
 export function createArtifactBodyLeaseBridge(options: {
   readonly bridge: RuntimeWorkerPort;
   readonly docs: MainThreadBodyDocs;
+  readonly beforeMaterialize?: () => Promise<void> | null;
   readonly budget: HotBodyBudget;
   /**
    * Where the linger's timer comes from. INJECTED rather than `setTimeout`, so
@@ -838,13 +839,19 @@ export function createArtifactBodyLeaseBridge(options: {
    *     coalesced holder's promise rejects and the NEXT acquire starts a fresh
    *     call rather than awaiting a promise that will never resolve again.
    */
-  async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {
-    const answer = await options.bridge
-      .call(
+  function requestBody(artifactId: string, sourceDocGuid: string | null) {
+    const request = () =>
+      options.bridge.call(
         "body/materialize",
-        { artifactId, sourceDocGuid: null },
+        { artifactId, sourceDocGuid },
         NO_TRANSFER,
-      )
+      );
+    const barrier = options.beforeMaterialize?.();
+    return barrier == null ? request() : barrier.then(request);
+  }
+
+  async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {
+    const answer = await requestBody(artifactId, null)
       .catch((error: unknown) => {
         // Edge case (b). Clear FIRST, then rethrow: every coalesced holder is
         // awaiting this promise and all of them are about to see the
@@ -1051,12 +1058,7 @@ export function createArtifactBodyLeaseBridge(options: {
       }
     }
 
-    void options.bridge
-      .call(
-        "body/materialize",
-        { artifactId, sourceDocGuid: refresh.sourceDocGuid },
-        NO_TRANSFER,
-      )
+    void requestBody(artifactId, refresh.sourceDocGuid)
       .then((answer) => {
         if (refreshing.get(artifactId) !== refresh) return;
         if (
@@ -1363,12 +1365,7 @@ export function createArtifactBodyLeaseBridge(options: {
     }
     held.retrying = true;
     held.retryRequested = false;
-    void options.bridge
-      .call(
-        "body/materialize",
-        { artifactId: held.artifactId, sourceDocGuid: null },
-        NO_TRANSFER,
-      )
+    void requestBody(held.artifactId, null)
       .then(
         (answer) => {
           const stillAwaiting = awaiting.get(docKey);

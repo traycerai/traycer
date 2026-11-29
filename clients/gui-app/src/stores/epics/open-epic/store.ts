@@ -32,7 +32,7 @@ import { markRenameInFlight } from "./rename-in-flight";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { persist, createJSONStorage } from "zustand/middleware";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -118,7 +118,9 @@ import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
   inertMutationResult,
+  type ArtifactBodyCarryManifest,
   type ArtifactBodyReplayCompletion,
+  type ArtifactBodyReplaySource,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
 import {
@@ -1223,6 +1225,17 @@ export type PoolReplacementWriteSettlements = ReadonlyMap<
   Promise<CommandRecord<EpicWriteCommandIntent>>
 >;
 
+export interface OpenEpicBodyCarryPin {
+  readonly manifest: Promise<ArtifactBodyCarryManifest>;
+  readonly isCurrent: () => boolean;
+}
+
+export interface OpenEpicBodyCarryPlacement {
+  readonly artifactId: string;
+  readonly source: ArtifactBodyReplaySource;
+  readonly covered: () => void;
+}
+
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
   readonly userId: string | null;
@@ -1268,6 +1281,10 @@ export interface OpenEpicStoreHandle {
    * nothing else may.
    */
   readonly body: EpicRuntimeBodyReturnTarget;
+  readonly pinBodyCarry?: () => OpenEpicBodyCarryPin;
+  readonly reserveBodyCarry?: (
+    incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
+  ) => void;
   readonly store: UseBoundStore<StoreApi<OpenEpicState>>;
   readonly dispose: () => void;
   /**
@@ -1632,6 +1649,8 @@ export function createOpenEpicStore(
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
+    bodyCarryBarrier = null;
+    incomingBodyCarries.clear();
     writeReservations.clear();
     pendingReplacementAdoptions.clear();
     if (disposed) projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
@@ -2142,6 +2161,96 @@ export function createOpenEpicStore(
   };
 
   let nextBodyLocalSequence = 1;
+  let bodyCarryBarrier: Promise<void> | null = null;
+  const incomingBodyCarries = new Map<
+    string,
+    OpenEpicBodyCarryPlacement[]
+  >();
+
+  function pinBodyCarry(): OpenEpicBodyCarryPin {
+    const cutoff = nextBodyLocalSequence;
+    return {
+      isCurrent: () => !isDisposed() && cutoff === nextBodyLocalSequence,
+      manifest: runtime.port.call("body/read-carry", {}, NO_TRANSFER).then(
+        (manifest) => ({
+          ...manifest,
+          complete:
+            manifest.complete &&
+            refusedBodyUpdateDocKeys.size === 0 &&
+            pendingBodyUpdateCallCountByGeneration.size === 0,
+        }),
+      ),
+    };
+  }
+
+  function reserveBodyCarry(
+    incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
+  ): void {
+    const barrier = incoming.then((placements) => {
+      if (bodyCarryBarrier !== barrier || sessionEndedReason !== null) return;
+      for (const placement of placements) {
+        const held = incomingBodyCarries.get(placement.artifactId);
+        if (held === undefined) {
+          incomingBodyCarries.set(placement.artifactId, [placement]);
+        } else {
+          held.push(placement);
+        }
+      }
+      bodyCarryBarrier = null;
+    });
+    bodyCarryBarrier = barrier;
+  }
+
+  function prepareBodyCarry(
+    artifactId: string,
+    docGuid: string,
+    freshDoc: Y.Doc,
+  ): (() => void) | undefined {
+    const carries = incomingBodyCarries.get(artifactId);
+    if (carries === undefined) return undefined;
+    const updates: Uint8Array[] = [];
+    for (const carry of carries) {
+      const placed = stageArtifactBodyReplay(
+        artifactId,
+        freshDoc,
+        carry.source,
+        [],
+      );
+      if (placed.kind === "unplaced") {
+        throw new Error("Could not place the previous artifact body's edits");
+      }
+      if (placed.update !== null) updates.push(placed.update);
+    }
+    const update = updates.length === 0 ? null : Y.mergeUpdates(updates);
+    return () => {
+      void callOrNullOnTeardown(() =>
+        runtime.port.call(
+          "body/accept-carry",
+          { artifactId, docGuid, update },
+          NO_TRANSFER,
+        ),
+      )
+        .then((answer) => {
+          if (
+            answer?.covered !== true ||
+            !bodyDocs.isResidentDoc(artifactId, freshDoc) ||
+            incomingBodyCarries.get(artifactId) !== carries ||
+            sessionEndedReason !== null
+          ) {
+            return;
+          }
+          incomingBodyCarries.delete(artifactId);
+          for (const carry of carries) carry.covered();
+        })
+        .catch((cause: unknown) => {
+          appLogger.error(
+            "[open-epic] carried artifact edits remain pending",
+            { artifactId },
+            cause,
+          );
+        });
+    };
+  }
 
   function dispatchBodyUpdate(
     docKey: string,
@@ -2222,6 +2331,7 @@ export function createOpenEpicStore(
   }
 
   const bodyDocs = createMainThreadBodyDocStore({
+    prepareCarry: prepareBodyCarry,
     prepareReplay: ({
       docKey,
       freshDoc,
@@ -2273,6 +2383,7 @@ export function createOpenEpicStore(
   });
 
   const bodyLeases = createArtifactBodyLeaseBridge({
+    beforeMaterialize: () => bodyCarryBarrier,
     bridge: runtime.port,
     docs: bodyDocs,
     budget: createHotBodyBudgetAdapter(options.accounting),
@@ -2382,6 +2493,8 @@ export function createOpenEpicStore(
           },
 
           discardUnsyncedEdits: () => {
+            bodyCarryBarrier = null;
+            incomingBodyCarries.clear();
             runtime.command({ kind: "discard-unsynced-edits", payload: {} });
           },
           requestFreshSnapshot: () => {
@@ -3264,6 +3377,8 @@ export function createOpenEpicStore(
     epicId,
     userId,
     hostId,
+    pinBodyCarry,
+    reserveBodyCarry,
     body: {
       applyDocUpdate: (docKey, update, docGuid) => {
         applyBodyReturnTraffic(docKey, docGuid, () => {
