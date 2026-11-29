@@ -70,7 +70,7 @@ import {
   copyRowUnderDelta,
   entriesContribution,
   hostEntryInMergedSet,
-  hostPlaneReading,
+  hostPlaneReadingOf,
   mergedCopyDeltaContribution,
   useNotificationHostPlane,
   type NotificationContribution,
@@ -953,9 +953,11 @@ export function useNotificationCenterHostState(): NotificationCenterHostState {
   const feedMode = useNotificationFeedMode();
   const localSummary = useHostNotificationsStore(selectHostNotificationSummary);
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
   const awaitingCopyDelta = useHostNotificationsStore(
-    (state) =>
-      hostPlaneReading(state.copyReport, state.copyDelta) === "awaiting",
+    (state) => hostPlaneReadingOf(state, currentCopyVersion) === "awaiting",
   );
   // In cloud mode the host plane can still add rows the cloud copy cannot
   // hold yet, so a null in either lane - or a host plane whose delta for the

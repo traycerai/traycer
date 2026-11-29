@@ -19,6 +19,11 @@ import {
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
 
+const NO_SURFACE_INDICATORS: SurfaceNotificationIndicators = {
+  ...EMPTY_INDICATOR_STATE_RESPONSE,
+  byOriginHostId: {},
+};
+
 /**
  * Per-entity indicator flags for one surface, from whichever feeds are
  * authoritative - mirroring how the notification center itself is mode-aware.
@@ -143,7 +148,11 @@ function useNotificationIndicatorsBase(
   // second hook is what makes the two unable to disagree.
   const readHostId = hostIndicators.hostId;
   const servingHostId = useNotificationsServingHostId();
-  const { rows: cloudRows, hostAnswersForkOnly } = useCloudIndicatorRows();
+  const {
+    rows: cloudRows,
+    deltaRows,
+    hostAnswersForkOnly,
+  } = useCloudIndicatorRows();
   const cloudFresh = useCloudNotificationsStore(
     (state) => state.hasSnapshot && state.connectionState === "connected",
   );
@@ -159,6 +168,30 @@ function useNotificationIndicatorsBase(
       byOriginHostId: projection.byOriginHostId,
     };
   }, [isMixed, args.enabled, cloudRows, args.epicIds, args.chatIds]);
+  // The notification host's delta rows alone: what it attests now, while the
+  // copy beside them is stale (`cloudFresh` is false through the outage).
+  const deltaIndicators = useMemo<SurfaceNotificationIndicators>(() => {
+    if (!isMixed || !args.enabled || readHostId !== servingHostId) {
+      return NO_SURFACE_INDICATORS;
+    }
+    const projection = selectCloudNotificationIndicatorProjection(
+      deltaRows,
+      args.epicIds,
+      args.chatIds,
+    );
+    return {
+      ...projection.aggregate,
+      byOriginHostId: projection.byOriginHostId,
+    };
+  }, [
+    isMixed,
+    args.enabled,
+    readHostId,
+    servingHostId,
+    deltaRows,
+    args.epicIds,
+    args.chatIds,
+  ]);
   const hostForkOnly =
     isMixed &&
     answerGivesForkOnly({
@@ -200,6 +233,7 @@ function useNotificationIndicatorsBase(
       host: hostIndicators.data,
       hostId: readHostId,
       hostForkOnly,
+      hostDelta: deltaIndicators,
     }),
     fresh,
     positiveFresh,
@@ -243,14 +277,17 @@ function attestedPositivePartitions({
   host,
   hostId,
   hostForkOnly,
+  hostDelta,
 }: {
   cloudFresh: boolean;
   cloud: SurfaceNotificationIndicators;
   hostFresh: boolean;
   host: SurfaceNotificationIndicators;
   hostId: string | null;
-  /** The answer attests `pendingFork` alone (`cloudFeedLiveElsewhere`). */
+  /** The answer attests `pendingFork` alone (`answerGivesForkOnly`). */
   hostForkOnly: boolean;
+  /** The answering host's copy-delta rows, attested with its answer. */
+  hostDelta: SurfaceNotificationIndicators;
 }): {
   cloudPositiveIndicators: SurfaceNotificationIndicators;
   hostPositiveIndicators: SurfaceNotificationIndicators;
@@ -264,23 +301,24 @@ function attestedPositivePartitions({
       host,
       hostId,
       hostForkOnly,
+      hostDelta,
     ),
   };
 }
 
+// eslint-disable-next-line max-params -- each is one attested input of the host's partition.
 function hostPositivePartition(
   hostFresh: boolean,
   host: SurfaceNotificationIndicators,
   hostId: string | null,
   forkOnly: boolean,
+  hostDelta: SurfaceNotificationIndicators,
 ): SurfaceNotificationIndicators {
   if (!hostFresh) return EMPTY_INDICATOR_STATE_RESPONSE;
   if (forkOnly) {
-    return mergeHostPendingForkIntoCloudIndicators(
-      { ...EMPTY_INDICATOR_STATE_RESPONSE, byOriginHostId: {} },
-      host,
-      hostId,
-    );
+    // A fork-only answer attests `pendingFork`, and the host's copy-delta
+    // rows beside it (empty unless it serves this client a delta).
+    return mergeHostPendingForkIntoCloudIndicators(hostDelta, host, hostId);
   }
   return scopeIndicatorsToOrigin(host, hostId);
 }

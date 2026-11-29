@@ -136,13 +136,42 @@ function cloudFeedHostId(servingHostId: string): string {
 }
 
 /**
+ * Whether the selected feed mode paints the cloud copy (cloud mode). The
+ * lanes report a copy version only then: a local-mode list never shows the
+ * copy, and a delta against it would replace that list's whole-origin rows.
+ */
+let cloudCopyShown = false;
+const cloudCopyShownListeners = new Set<() => void>();
+
+function setCloudCopyShown(shown: boolean): void {
+  if (cloudCopyShown === shown) return;
+  cloudCopyShown = shown;
+  for (const listener of [...cloudCopyShownListeners]) listener();
+}
+
+function shownCloudCopyVersion(): number | null {
+  return cloudCopyShown
+    ? useCloudNotificationsStore.getState().copyVersion
+    : null;
+}
+
+function subscribeCloudLane(listener: () => void): () => void {
+  const unsubscribeStore = useCloudNotificationsStore.subscribe(listener);
+  cloudCopyShownListeners.add(listener);
+  return () => {
+    unsubscribeStore();
+    cloudCopyShownListeners.delete(listener);
+  };
+}
+
+/**
  * The cloud lane as the serving host's local feed hears of it. A build with a
  * server pool reads that lane from the pool, so it reports whether it
  * delivers: once the pool feed's snapshot has landed and while it stays
  * connected. Without a pool the host serves the lane itself and observes it,
- * so `serving` is `null`, the host's own answer. Either way the copy's feed
- * version goes with it. Read when the stream opens: the tier plan settles
- * before any surface renders.
+ * so `serving` is `null`, the host's own answer. Either way the shown copy's
+ * feed version goes with it (`shownCloudCopyVersion`). Read when the stream
+ * opens: the tier plan settles before any surface renders.
  */
 function notificationCloudLane(): HostNotificationsCloudLane {
   return readProcessHostRpcTierPlan().pool === null
@@ -152,14 +181,14 @@ function notificationCloudLane(): HostNotificationsCloudLane {
 
 const POOL_CLOUD_LANE: HostNotificationsCloudLane = {
   serving: () => selectCloudLaneServing(useCloudNotificationsStore.getState()),
-  copyVersion: () => useCloudNotificationsStore.getState().copyVersion,
-  subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
+  copyVersion: shownCloudCopyVersion,
+  subscribe: subscribeCloudLane,
 };
 
 const HOST_OBSERVED_CLOUD_LANE: HostNotificationsCloudLane = {
   serving: () => null,
-  copyVersion: () => useCloudNotificationsStore.getState().copyVersion,
-  subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
+  copyVersion: shownCloudCopyVersion,
+  subscribe: subscribeCloudLane,
 };
 
 export interface NotificationsSessionProviderProps {
@@ -403,6 +432,10 @@ function NotificationsSessionBody(
   // Already HELD across a client rebuild's `unknown` beat by the shell, so it
   // is the same value the mode context publishes to every other consumer.
   const notificationFeedMode = props.notificationFeedMode;
+  useEffect(() => {
+    setCloudCopyShown(notificationFeedMode === "cloud");
+    return () => setCloudCopyShown(false);
+  }, [notificationFeedMode]);
   // Unary acknowledgements share the stream's serving-host binding (the local
   // host where one exists, the bound host on a shell without one). The
   // app-wide effective host can still be unresolved when this stream opens.

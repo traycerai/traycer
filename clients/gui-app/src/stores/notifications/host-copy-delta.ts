@@ -206,28 +206,55 @@ export function copyHoldsEntry(rows: CloudCopyRows, entryId: string): boolean {
  * How a cloud-mode surface reads the notification host's rows beside the
  * copy:
  *
- * - `released`: no copy version reported (an older host, a lane that
- *   serves, no copy): the host's projection as released, less the rows whose
- *   id the copy holds;
- * - `awaiting`: a copy version was reported and no delta for it has arrived:
- *   the host's rows are the previous frame's (for example the complete
- *   snapshot a stream opens with), so none is listed or counted;
- * - `delta`: the host's rows are exactly the delta's for the reported
- *   version.
+ * - `delta`: the host's rows are exactly a delta computed against the copy
+ *   shown now - its version is both the one last reported and the copy's
+ *   current one;
+ * - `awaiting`: anything else that could be stale - a delta for another
+ *   version (the copy moved on, or the lane came back and the report was
+ *   withdrawn), or, after a report, a projection that still holds rows (the
+ *   complete snapshot a stream opens with): none is listed or counted;
+ * - `released`: nothing reported (an older host, no copy shown), or a
+ *   reported stream whose host holds no rows - the empty partition a serving
+ *   lane gets, exact either way: the host's projection as released, less the
+ *   rows whose id the copy holds.
  */
 export type HostPlaneReading = "released" | "awaiting" | "delta";
 
-export function hostPlaneReading(
-  copyReport: number | null,
-  copyDelta: HostNotificationsCopyDelta | null,
-): HostPlaneReading {
-  if (copyDelta !== null && copyDelta.copyVersion === copyReport) {
-    return "delta";
+export function hostPlaneReading(input: {
+  /** The version the feed stream last reported (`copyReport`). */
+  readonly copyReport: number | null;
+  readonly copyDelta: HostNotificationsCopyDelta | null;
+  /** The shown copy's version now (`CloudNotificationsState.copyVersion`). */
+  readonly currentCopyVersion: number | null;
+  readonly hostRowsEmpty: boolean;
+}): HostPlaneReading {
+  const { copyReport, copyDelta } = input;
+  if (copyDelta !== null) {
+    return copyReport !== null &&
+      copyDelta.copyVersion === copyReport &&
+      copyReport === input.currentCopyVersion
+      ? "delta"
+      : "awaiting";
   }
-  if (copyReport !== null) return "awaiting";
-  // The lane came back (or the report was withdrawn) before the host's
-  // snapshot replaced the delta: the delta's rows are still exact.
-  return copyDelta === null ? "released" : "delta";
+  if (copyReport === null || input.hostRowsEmpty) return "released";
+  return "awaiting";
+}
+
+/** {@link hostPlaneReading} over the two stores' state. */
+export function hostPlaneReadingOf(
+  host: {
+    readonly copyReport: number | null;
+    readonly copyDelta: HostNotificationsCopyDelta | null;
+    readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
+  },
+  currentCopyVersion: number | null,
+): HostPlaneReading {
+  return hostPlaneReading({
+    copyReport: host.copyReport,
+    copyDelta: host.copyDelta,
+    currentCopyVersion,
+    hostRowsEmpty: Object.keys(host.byId).length === 0,
+  });
 }
 
 /**
@@ -265,29 +292,42 @@ export interface NotificationHostPlane {
 
 export function useNotificationHostPlane(): NotificationHostPlane {
   const cloudRows = useCloudNotificationsStore((state) => state.rows);
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
   const hostById = useHostNotificationsStore((state) => state.byId);
   const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
   const copyReport = useHostNotificationsStore((state) => state.copyReport);
   return useMemo(
     () => ({
-      reading: hostPlaneReading(copyReport, copyDelta),
+      reading: hostPlaneReadingOf(
+        { copyReport, copyDelta, byId: hostById },
+        currentCopyVersion,
+      ),
       copyRows: copyRowsUnderDelta(cloudRows, copyDelta),
       copyDelta,
       hostById,
     }),
-    [cloudRows, hostById, copyDelta, copyReport],
+    [cloudRows, hostById, copyDelta, copyReport, currentCopyVersion],
   );
 }
+
+const NO_ROWS: Readonly<Partial<Record<string, CloudIndicatorRow>>> = {};
 
 /**
  * The rows the chat and task dots read in cloud mode: the copy as the list
  * shows it, plus, under a delta, every delta row, filed under the host that
- * served it. `hostAnswersForkOnly` holds while the notification host's
- * stream reported a copy version or applies a delta: its `indicatorState`
- * answer then gives `pendingFork` alone, and the rows here are the rest.
+ * served it. `hostAnswersForkOnly` holds while the host plane is not
+ * `released`: the notification host's `indicatorState` answer then gives
+ * `pendingFork` alone, and the rows here are the rest.
+ *
+ * `deltaRows` are the delta rows alone: facts the notification host attests
+ * now, while the copy beside them is stale, so they can attest a surface
+ * without the copy being taken as fresh.
  */
 export function useCloudIndicatorRows(): {
   readonly rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
+  readonly deltaRows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
   readonly hostAnswersForkOnly: boolean;
 } {
   const plane = useNotificationHostPlane();
@@ -295,21 +335,23 @@ export function useCloudIndicatorRows(): {
   return useMemo(() => {
     const hostAnswersForkOnly = plane.reading !== "released";
     if (plane.reading !== "delta" || servingHostId === null) {
-      return { rows: plane.copyRows, hostAnswersForkOnly };
+      return { rows: plane.copyRows, deltaRows: NO_ROWS, hostAnswersForkOnly };
     }
-    const rows: Partial<Record<string, CloudIndicatorRow>> = {
-      ...plane.copyRows,
-    };
+    const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};
     for (const entry of Object.values(plane.hostById)) {
       if (isDroppedNotification(entry, null)) continue;
       // Host ids are local wire ids, a different space from the copy's
       // entry ids, so they are keyed apart.
-      rows[`host:${entry.id}`] = {
+      deltaRows[`host:${entry.id}`] = {
         entryId: entry.id,
         originHostId: servingHostId,
         entry,
       };
     }
-    return { rows, hostAnswersForkOnly };
+    return {
+      rows: { ...plane.copyRows, ...deltaRows },
+      deltaRows,
+      hostAnswersForkOnly,
+    };
   }, [plane, servingHostId]);
 }
