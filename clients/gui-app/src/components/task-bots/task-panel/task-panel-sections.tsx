@@ -32,7 +32,7 @@ import { usePanelNodeReveal } from "./use-panel-node-reveal";
  * Today's sidebar panel, drawn as a section of the task panel: its title (or
  * `label`, where the panel names it differently) and header actions over its
  * body. `fill` sections share the height left over; the others take what
- * their content needs.
+ * their content needs, so an empty one is its heading and a line.
  */
 export function TaskPanelSection(props: {
   readonly epicId: string;
@@ -159,7 +159,11 @@ function useAddFolderAction(props: {
   }, [bot, epicId, sessionHostId]);
 }
 
-/** What runs in the task besides its bots and threads. */
+/**
+ * What runs in the task besides its bots and threads, one section after
+ * another at their own heights: the tab scrolls as a whole, so a long list
+ * never squeezes the sections below it.
+ */
 export function TaskPanelOpenTab(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -167,21 +171,24 @@ export function TaskPanelOpenTab(props: {
   const { localHostRunsSimulators, hasSimulatorRecords } =
     useSimulatorPanelAvailability();
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="task-panel-open">
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      data-testid="task-panel-open"
+    >
       <TaskTerminalAgents tabId={props.tabId} />
       <TaskPanelSection
         epicId={props.epicId}
         tabId={props.tabId}
         panelId="terminals"
         label={null}
-        fill
+        fill={false}
       />
       <TaskPanelSection
         epicId={props.epicId}
         tabId={props.tabId}
         panelId="browsers"
         label={null}
-        fill
+        fill={false}
       />
       {localHostRunsSimulators || hasSimulatorRecords ? (
         <TaskPanelSection
@@ -189,7 +196,7 @@ export function TaskPanelOpenTab(props: {
           tabId={props.tabId}
           panelId="simulators"
           label={null}
-          fill
+          fill={false}
         />
       ) : null}
     </div>
