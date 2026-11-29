@@ -7,13 +7,21 @@ const sequenceSchema = z.int().positive();
 const pathSegment = /^[A-Za-z0-9_-]{1,128}$/u;
 const codedResponseSchema = z.object({ code: z.string() });
 /**
- * How long a setup-build call waits. A call the server can still complete
- * after the app gave up must not be bounded shorter than the server bounds
- * it: traycer-server forwards Rebuild and "Use this" to its write service
- * with the 60 s standard forward tier, and the log route's 15 s storage read
- * starts after its permission and database reads. One bound covers all four.
+ * How long Rebuild, "Use this" and a log read wait. A call the server can
+ * still complete after the app gave up must not be bounded shorter than the
+ * server bounds it: traycer-server forwards Rebuild and "Use this" to its
+ * write service with the 60 s standard forward tier, and the log route's 15 s
+ * storage read starts after its permission and database reads.
  */
 const SETUP_BUILD_CALL_TIMEOUT_MS = 60_000;
+/**
+ * How long the builds list waits. No bound in the app can match the server's
+ * for this read: its 30 s request budget is enforced by nothing in front of
+ * it, and the bound a client meets is Cloud Run's 3,600 s request timeout. A
+ * late answer to this read changes nothing, since the next poll reads again,
+ * so it gives up sooner and a hung poll reports its failure sooner.
+ */
+const SETUP_BUILD_LIST_TIMEOUT_MS = 30_000;
 export const sandboxSetupApprovalSchema = z.object({
   os: z.enum(["linux", "windows"]),
   turnOnCount: sequenceSchema,
@@ -131,6 +139,7 @@ export function createSandboxSetupBuildCalls(
     body: unknown,
     schema: z.ZodType<T>,
     before: string | null,
+    timeoutMs: number,
   ): Promise<SandboxSetupServerResult<T>> {
     if (
       ![environmentId, ...segments].every((segment) =>
@@ -139,7 +148,7 @@ export function createSandboxSetupBuildCalls(
     ) {
       return { kind: "unavailable" };
     }
-    const abort = composeRequestAbort(null, SETUP_BUILD_CALL_TIMEOUT_MS);
+    const abort = composeRequestAbort(null, timeoutMs);
     try {
       const proxyToken = await untilAborted(readProxyToken(), abort.signal);
       const headers: Record<string, string> = {
@@ -192,7 +201,15 @@ export function createSandboxSetupBuildCalls(
 
   return {
     listSandboxSetupBuilds: (bearer, environmentId) =>
-      request(bearer, environmentId, ["builds"], null, buildListSchema, null),
+      request(
+        bearer,
+        environmentId,
+        ["builds"],
+        null,
+        buildListSchema,
+        null,
+        SETUP_BUILD_LIST_TIMEOUT_MS,
+      ),
     readSandboxSetupBuildLog: (bearer, environmentId, buildId, before) =>
       request(
         bearer,
@@ -201,6 +218,7 @@ export function createSandboxSetupBuildCalls(
         null,
         sandboxSetupBuildLogPageSchema,
         before,
+        SETUP_BUILD_CALL_TIMEOUT_MS,
       ),
     rebuildSandboxSetup: (bearer, environmentId, approval) =>
       request(
@@ -210,6 +228,7 @@ export function createSandboxSetupBuildCalls(
         approval,
         z.object({ buildId: idSchema }),
         null,
+        SETUP_BUILD_CALL_TIMEOUT_MS,
       ),
     useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
       request(
@@ -219,6 +238,7 @@ export function createSandboxSetupBuildCalls(
         { turnOnCount },
         sandboxSetupApprovalSchema.extend({ versionId: idSchema }),
         null,
+        SETUP_BUILD_CALL_TIMEOUT_MS,
       ),
   };
 }

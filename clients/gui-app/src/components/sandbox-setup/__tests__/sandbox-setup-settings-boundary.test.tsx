@@ -27,9 +27,10 @@ import {
   type RefetchQueryFilters,
 } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  SandboxSetupBuild,
-  SandboxSetupBuildLogPage,
+import {
+  createSandboxSetupBuildCalls,
+  type SandboxSetupBuild,
+  type SandboxSetupBuildLogPage,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import {
@@ -55,7 +56,9 @@ const state = vi.hoisted(() => ({
   >(),
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
-  buildsReply: "ok" as "ok" | "unavailable" | "route-missing",
+  // "hung": the real list call over a transport that never answers, so the
+  // call's own bound decides when the read fails.
+  buildsReply: "ok" as "ok" | "unavailable" | "route-missing" | "hung",
   writeReply: "ok" as "ok" | "route-missing",
   rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
@@ -293,6 +296,12 @@ function makeAuth(cloud: EnvironmentCloud) {
     environmentCloud: () => cloud,
     listSandboxSetupBuilds: (environmentId: string) => {
       state.buildListCalls.push(environmentId);
+      if (state.buildsReply === "hung")
+        return createSandboxSetupBuildCalls(
+          "https://server.example.invalid",
+          () => Promise.resolve(null),
+          () => new Promise(() => undefined),
+        ).listSandboxSetupBuilds("bearer", environmentId);
       if (state.buildsReply !== "ok")
         return Promise.resolve({ kind: state.buildsReply });
       return Promise.resolve({
@@ -2405,6 +2414,29 @@ describe("sandbox setup Settings through failed checks", () => {
     await settle();
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("shows the error beside the kept section about a minute into a hung builds poll", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    const section = screen
+      .getByRole("heading", { name: "Setup" })
+      .closest("section");
+
+    state.buildsReply = "hung";
+    // The poll that hangs starts here; it waits out its 30 s bound twice
+    // (the first try and its single retry, a second apart).
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(62_000));
+
+    expect(screen.getByText("Could not load setup.").closest("section")).toBe(
+      section,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Setup" }).closest("section"),
+    ).toBe(section);
     client.clear();
   });
 

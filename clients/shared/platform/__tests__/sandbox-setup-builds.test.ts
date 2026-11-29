@@ -74,8 +74,12 @@ describe("setup build calls wait as long as the server may still answer", () => 
       api.useSandboxSetupBuild("bearer", environmentId, "build-1", 1),
   };
 
+  // The list is a read whose late answer changes nothing, so it has its own
+  // shorter bound; the other three wait as long as the server may still answer.
+  const bounds = { list: 30_000, log: 60_000, rebuild: 60_000, use: 60_000 };
+
   it.each(["list", "log", "rebuild", "use"] as const)(
-    "takes a %s answer that arrives after 59 s",
+    "takes a %s answer that arrives a second before its bound",
     async (call) => {
       vi.useFakeTimers();
       let answer: (value: EnvironmentTransportAnswer) => void = () => undefined;
@@ -86,21 +90,24 @@ describe("setup build calls wait as long as the server may still answer", () => 
           }),
       );
       const result = send[call](api);
-      await vi.advanceTimersByTimeAsync(59_000);
+      await vi.advanceTimersByTimeAsync(bounds[call] - 1_000);
       answer({ status: 200, text: JSON.stringify(answers[call]) });
 
       await expect(result).resolves.toMatchObject({ kind: "ok" });
     },
   );
 
-  it("gives up once the server's own bound has passed", async () => {
-    vi.useFakeTimers();
-    const api = calls(() => new Promise(() => undefined));
-    const result = api.listSandboxSetupBuilds("bearer", environmentId);
-    await vi.advanceTimersByTimeAsync(60_000);
+  it.each(["list", "log", "rebuild", "use"] as const)(
+    "gives up on a %s call once its bound has passed",
+    async (call) => {
+      vi.useFakeTimers();
+      const api = calls(() => new Promise(() => undefined));
+      const result = send[call](api);
+      await vi.advanceTimersByTimeAsync(bounds[call]);
 
-    await expect(result).resolves.toEqual({ kind: "no-response" });
-  });
+      await expect(result).resolves.toEqual({ kind: "no-response" });
+    },
+  );
 });
 
 describe("setup build answers with values a later server adds", () => {
