@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -13,10 +14,11 @@ import {
   REPORT_OTHER_HOST_VERSION_MAX_CHARS,
 } from "@traycer-clients/shared/support/image-attachment-guards";
 import { isAdministrableRoute } from "@/components/settings/host-scope/host-scope-model";
-import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
+import { useDirectoryDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { HostRpcRegistry } from "@/lib/host";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { runnerQueryKeys, supportBridgeQueryScopeId } from "@/lib/query-keys";
@@ -275,8 +277,14 @@ export function useSupportOtherHostLogs(args: {
   /** Whether the report is set to include these tails. */
   readonly included: boolean;
 }): SupportOtherHostLogs {
-  const binding = useHostBinding();
-  const discoveryConcluded = useHostDiscoveryConcluded();
+  // The report dialog renders above `HostRuntimeProvider`, so that it
+  // survives a crash of everything below it; the binding's context does not
+  // reach it. Read from the provider's own snapshot, once: a draft reads the
+  // computers that were there when it was opened.
+  const [binding] = useState(() => getHostBindingSnapshot());
+  const discoveryConcluded = useDirectoryDiscoveryConcluded(
+    binding === null ? null : binding.directory,
+  );
   const { prepared } = args;
   const holdOver = useDeadlineReached(
     prepared === undefined

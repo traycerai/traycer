@@ -52,7 +52,6 @@ import type { RoutingSettledNotice } from "@/components/chat/fallback/routing-se
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 import { installAuthValidationFetch } from "../../../../../../__tests__/test-browser-apis";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import {
   MockHostMessenger,
   type MockHandlerMap,
@@ -67,12 +66,8 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { AuthService } from "@/lib/auth/auth-service";
-import { HostDirectoryService } from "@/lib/host/host-directory-service";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { HostRuntimeContext } from "@/lib/host";
-import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { HostRuntimeProvider, type MessengerFactory } from "@/lib/host";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import {
   REPORT_OTHER_HOST_LOG_READ_TIMEOUT_MS,
   REPORT_OTHER_HOST_LOGS_HOLD_MS,
@@ -3009,7 +3004,32 @@ type OtherComputerTailHandler = NonNullable<
   MockHandlerMap<HostRpcRegistry>["diagnostics.logs.tail"]
 >;
 
-const reachableComputers: Array<() => void> = [];
+const disposeComputerFixtures: Array<() => void> = [];
+
+type ComputerRunnerHost = MockRunnerHost & {
+  support: DesktopSupportBridge;
+};
+
+const COMPUTER_STARTUP_TIMEOUT_MS = 5_000;
+
+function createComputerRunnerHost(
+  harness: SupportBridgeHarness,
+): ComputerRunnerHost {
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.invalid/sign-in",
+    authnBaseUrl: "http://localhost:5005",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: false,
+    traycerCli: undefined,
+  });
+  const bridged = createRunnerHost(harness);
+  return Object.assign(runnerHost, {
+    support: bridged.support,
+    openExternalLink: (url: string) => bridged.openExternalLink(url),
+  });
+}
 
 function hostTail(lines: readonly string[]): OtherComputerTailHandler {
   return () => ({
@@ -3021,16 +3041,45 @@ function hostTail(lines: readonly string[]): OtherComputerTailHandler {
   });
 }
 
-function renderReportIssueDialogWithComputer(
-  runnerHost: IRunnerHost,
-  binding: HostRuntimeBinding<HostRpcRegistry>,
-): void {
+interface MountedComputerDialog {
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
+}
+
+async function mountComputerDialog(args: {
+  readonly runnerHost: ComputerRunnerHost;
+  readonly tail: OtherComputerTailHandler;
+  readonly remoteFetcher: RemoteHostFetcher;
+}): Promise<MountedComputerDialog> {
+  const restoreFetch = installAuthValidationFetch();
+  disposeComputerFixtures.push(restoreFetch);
+  await args.runnerHost.tokenStore.signIn(
+    { token: "user-token", refreshToken: "user-token-refresh" },
+    { id: "user-1", email: "test@example.com", name: "Test User" },
+  );
+  let requestSerial = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestSerial += 1;
+      return `other-computer-${requestSerial}`;
+    },
+    handlers: { "diagnostics.logs.tail": args.tail },
+  });
+  const messengerFactory: MessengerFactory<HostRpcRegistry> = () => messenger;
   const rootRoute = createRootRoute({
     component: () => (
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <HostRuntimeContext.Provider value={binding}>
-          <ReportIssueDialogHost />
-        </HostRuntimeContext.Provider>
+      <RunnerHostProvider runnerHost={args.runnerHost}>
+        <ReportIssueDialogHost />
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={messengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={args.remoteFetcher}
+          fallback={null}
+        >
+          {null}
+        </HostRuntimeProvider>
       </RunnerHostProvider>
     ),
   });
@@ -3054,128 +3103,58 @@ function renderReportIssueDialogWithComputer(
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  await waitFor(
+    () => {
+      expect(getHostBindingSnapshot()).not.toBeNull();
+    },
+    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
+  );
+  return { messenger };
 }
 
-interface MountedComputers {
-  readonly binding: HostRuntimeBinding<HostRpcRegistry>;
-  readonly messenger: MockHostMessenger<HostRpcRegistry>;
+async function waitUntilDiscoveryConcluded(): Promise<void> {
+  await waitFor(
+    () => {
+      const binding = getHostBindingSnapshot();
+      if (binding === null || !binding.directory.hasConcludedDiscovery()) {
+        throw new Error("host directory has not concluded discovery");
+      }
+    },
+    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
+  );
 }
 
-async function mountComputers(args: {
-  readonly tail: OtherComputerTailHandler;
-  readonly remoteFetcher: RemoteHostFetcher;
-  readonly startDirectory: (directory: HostDirectoryService) => Promise<void>;
-}): Promise<MountedComputers> {
-  const restoreFetch = installAuthValidationFetch();
-  let disposeRuntime = (): void => undefined;
-  let disposeDirectory = (): void => undefined;
-  let disposeAuth = (): void => undefined;
-  const dispose = (): void => {
-    disposeRuntime();
-    disposeDirectory();
-    disposeAuth();
-    restoreFetch();
-  };
-  reachableComputers.push(dispose);
-  try {
-    const runnerHost = new MockRunnerHost({
-      signInUrl: "https://auth.traycer.invalid/sign-in",
-      authnBaseUrl: "http://localhost:5005",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: false,
-      traycerCli: undefined,
-    });
-    const auth = new AuthService({ runnerHost });
-    disposeAuth = () => {
-      auth.dispose();
-    };
-    await runnerHost.tokenStore.signIn(
-      { token: "user-token", refreshToken: "user-token-refresh" },
-      { id: "user-1", email: "test@example.com", name: "Test User" },
-    );
-    await auth.start();
-    const directory = new HostDirectoryService({
-      runnerHost,
-      remoteFetcher: args.remoteFetcher,
-      onRegistryPollTick: null,
-      authContextId: () => "user-1",
-      credentialGeneration: () => 0,
-      localHostIdSeeder: () => Promise.resolve(null),
-    });
-    disposeDirectory = () => {
-      directory.dispose();
-    };
-    await args.startDirectory(directory);
-    let requestSerial = 0;
-    const messenger = new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => {
-        requestSerial += 1;
-        return `other-computer-${requestSerial}`;
-      },
-      handlers: { "diagnostics.logs.tail": args.tail },
-    });
-    const runtime = new HostRuntime<HostRpcRegistry>({
-      runnerHost,
-      onHostTokenRenewal: () => undefined,
-      registry: hostRpcRegistry,
-      messenger,
-      singleAttemptMessenger: null,
-      requestContextProvider: auth.getRequestContextProvider(),
-      directory,
-      invalidator: createHostQueryInvalidator(
-        new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-      ),
-      schedulingPolicy: hostRpcSchedulingPolicy,
-      connectionRegistry: null,
-      authorityRegistry: null,
-      requestCoordinator: null,
-      selectedHostId: () => null,
-    });
-    disposeRuntime = () => {
-      runtime.dispose();
-    };
-    runtime.start();
-    return {
-      binding: {
-        runtime,
-        hostClient: runtime.hostClient,
-        directory,
-        auth,
-        hostId: null,
-      },
-      messenger,
-    };
-  } catch (error) {
-    const pending = reachableComputers.indexOf(dispose);
-    if (pending >= 0) reachableComputers.splice(pending, 1);
-    dispose();
-    throw error;
-  }
-}
-
-async function mountReachableComputers(
+async function renderReachableComputers(
+  runnerHost: ComputerRunnerHost,
   hostIds: readonly string[],
   tail: OtherComputerTailHandler,
-): Promise<MountedComputers> {
-  return mountComputers({
+): Promise<MountedComputerDialog> {
+  const mounted = await mountComputerDialog({
+    runnerHost,
     tail,
     remoteFetcher: () =>
       Promise.resolve({
         kind: "hosts",
         entries: hostIds.map((hostId) => remoteEntry(hostId, null)),
       }),
-    startDirectory: (directory) => directory.start(),
   });
+  await waitUntilDiscoveryConcluded();
+  return mounted;
 }
 
-interface HeldRegistryMount extends MountedComputers {
+async function renderReachableComputer(
+  runnerHost: ComputerRunnerHost,
+  tail: OtherComputerTailHandler,
+): Promise<MountedComputerDialog> {
+  return renderReachableComputers(runnerHost, [OTHER_COMPUTER_HOST_ID], tail);
+}
+
+interface HeldRegistryMount extends MountedComputerDialog {
   readonly release: (entries: readonly RemoteHostDirectoryEntry[]) => void;
 }
 
-async function mountHeldRegistry(
+async function renderHeldRegistry(
+  runnerHost: ComputerRunnerHost,
   tail: OtherComputerTailHandler,
 ): Promise<HeldRegistryMount> {
   let resolveOutcome: (outcome: RemoteHostFetchOutcome) => void = () =>
@@ -3184,19 +3163,27 @@ async function mountHeldRegistry(
     resolveOutcome = resolve;
   });
   let fetches = 0;
-  const mounted = await mountComputers({
+  const mounted = await mountComputerDialog({
+    runnerHost,
     tail,
     remoteFetcher: () => {
       fetches += 1;
       return pending;
     },
-    startDirectory: async (directory) => {
-      await directory.startSeeded();
-      if (fetches === 0 || directory.hasConcludedDiscovery()) {
+  });
+  await waitFor(
+    () => {
+      const binding = getHostBindingSnapshot();
+      if (
+        binding === null ||
+        fetches === 0 ||
+        binding.directory.hasConcludedDiscovery()
+      ) {
         throw new Error("registry fetch was not held");
       }
     },
-  });
+    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
+  );
   return {
     ...mounted,
     release: (entries) => {
@@ -3205,11 +3192,13 @@ async function mountHeldRegistry(
   };
 }
 
-async function mountReachableComputer(
+async function renderConcludedFetcher(
+  runnerHost: ComputerRunnerHost,
   tail: OtherComputerTailHandler,
-): Promise<HostRuntimeBinding<HostRpcRegistry>> {
-  const mounted = await mountReachableComputers([OTHER_COMPUTER_HOST_ID], tail);
-  return mounted.binding;
+  remoteFetcher: RemoteHostFetcher,
+): Promise<void> {
+  await mountComputerDialog({ runnerHost, tail, remoteFetcher });
+  await waitUntilDiscoveryConcluded();
 }
 
 async function openOtherComputerLogs(): Promise<void> {
@@ -3263,13 +3252,10 @@ describe("Report issue dialog — other computers' log tails", () => {
     resetStores();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    for (const dispose of reachableComputers.splice(0)) dispose();
+    for (const dispose of disposeComputerFixtures.splice(0)) dispose();
   });
 
   it("lists the computer by name and shows the lines freezeOtherHostLogs returned", async () => {
-    const binding = await mountReachableComputer(
-      hostTail(["raw line from the computer"]),
-    );
     const harness = manualBugHarness();
     harness.answerFreezeOtherHostLogs = (input) =>
       Promise.resolve({
@@ -3278,8 +3264,11 @@ describe("Report issue dialog — other computers' log tails", () => {
           lines: log.lines === null ? null : ["frozen scrubbed line"],
         })),
       });
+    await renderReachableComputer(
+      createComputerRunnerHost(harness),
+      hostTail(["raw line from the computer"]),
+    );
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await openOtherComputerLogs();
 
@@ -3289,14 +3278,11 @@ describe("Report issue dialog — other computers' log tails", () => {
   });
 
   it("says a computer could not be read when its log tail rejects", async () => {
-    const binding = await mountReachableComputer(() =>
-      Promise.reject(new Error("tail unavailable")),
+    await renderReachableComputer(
+      createComputerRunnerHost(manualBugHarness()),
+      () => Promise.reject(new Error("tail unavailable")),
     );
     openManualReport();
-    renderReportIssueDialogWithComputer(
-      createRunnerHost(manualBugHarness()),
-      binding,
-    );
 
     await openOtherComputerLogs();
 
@@ -3309,9 +3295,6 @@ describe("Report issue dialog — other computers' log tails", () => {
     const freezeHeld = new Promise<void>((resolve) => {
       releaseFreeze = resolve;
     });
-    const binding = await mountReachableComputer(
-      hostTail(["raw line from the computer"]),
-    );
     const harness = manualBugHarness();
     harness.answerFreezeOtherHostLogs = (input) =>
       freezeHeld.then(() => ({
@@ -3320,8 +3303,11 @@ describe("Report issue dialog — other computers' log tails", () => {
           lines: log.lines,
         })),
       }));
+    await renderReachableComputer(
+      createComputerRunnerHost(harness),
+      hostTail(["raw line from the computer"]),
+    );
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await screen.findByRole("switch", { name: OTHER_COMPUTER_LOG_SWITCH });
     await waitFor(() => {
@@ -3353,7 +3339,9 @@ describe("Report issue dialog — other computers' log tails", () => {
       readonly params: Parameters<OtherComputerTailHandler>[0];
     }> = [];
     let messenger: MockHostMessenger<HostRpcRegistry> | null = null;
-    const mounted = await mountReachableComputers(
+    const harness = manualBugHarness();
+    const mounted = await renderReachableComputers(
+      createComputerRunnerHost(harness),
       [stalledHostId, answeredHostId],
       (params) => {
         const hostId = messenger?.calls.at(-1)?.authority.endpoint.hostId;
@@ -3368,13 +3356,8 @@ describe("Report issue dialog — other computers' log tails", () => {
       },
     );
     messenger = mounted.messenger;
-    const harness = manualBugHarness();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     openManualReport();
-    renderReportIssueDialogWithComputer(
-      createRunnerHost(harness),
-      mounted.binding,
-    );
 
     await screen.findByRole("switch", { name: OTHER_COMPUTER_LOG_SWITCH });
     await waitFor(() => {
@@ -3416,14 +3399,13 @@ describe("Report issue dialog — other computers' log tails", () => {
 
   it("enables Send while a computer is still unanswered once the switch is off", async () => {
     let asked = false;
-    const binding = await mountReachableComputer(() => {
+    const harness = manualBugHarness();
+    await renderReachableComputer(createComputerRunnerHost(harness), () => {
       asked = true;
       return new Promise<never>(() => undefined);
     });
-    const harness = manualBugHarness();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     const logSwitch = await screen.findByRole("switch", {
       name: OTHER_COMPUTER_LOG_SWITCH,
@@ -3448,10 +3430,12 @@ describe("Report issue dialog — other computers' log tails", () => {
       { length: REPORT_OTHER_HOST_LOG_TAIL_LINES + 100 },
       (_, index) => `line-${index}`,
     );
-    const binding = await mountReachableComputer(hostTail(lines));
     const harness = manualBugHarness();
+    await renderReachableComputer(
+      createComputerRunnerHost(harness),
+      hostTail(lines),
+    );
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await waitFor(() => {
       expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
@@ -3482,12 +3466,12 @@ describe("Report issue dialog — other computers' log tails", () => {
   });
 
   it("sends includeOtherHostLogs false when the switch is turned off", async () => {
-    const binding = await mountReachableComputer(
+    const harness = manualBugHarness();
+    await renderReachableComputer(
+      createComputerRunnerHost(harness),
       hostTail(["raw line from the computer"]),
     );
-    const harness = manualBugHarness();
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     const logSwitch = await screen.findByRole("switch", {
       name: OTHER_COMPUTER_LOG_SWITCH,
@@ -3505,14 +3489,11 @@ describe("Report issue dialog — other computers' log tails", () => {
   });
 
   it("turns the other-computers switch off when the report type leaves bug", async () => {
-    const binding = await mountReachableComputer(
+    await renderReachableComputer(
+      createComputerRunnerHost(manualBugHarness()),
       hostTail(["raw line from the computer"]),
     );
     openManualReport();
-    renderReportIssueDialogWithComputer(
-      createRunnerHost(manualBugHarness()),
-      binding,
-    );
 
     expect(
       (
@@ -3524,9 +3505,6 @@ describe("Report issue dialog — other computers' log tails", () => {
   });
 
   it("leaves the fallback actions enabled when local evidence cannot be frozen", async () => {
-    const binding = await mountReachableComputer(
-      hostTail(["raw line from the computer"]),
-    );
     const harness = createSupportBridgeHarness({
       snapshot: undefined,
       submitReport: () => {
@@ -3537,10 +3515,9 @@ describe("Report issue dialog — other computers' log tails", () => {
       frozenDesktopLines: undefined,
       frozenHostLines: undefined,
     });
-    const runnerHost = createRunnerHost(harness);
+    const runnerHost = createComputerRunnerHost(harness);
     const support = runnerHost.support;
-    openManualReport();
-    renderReportIssueDialogWithComputer(
+    await renderReachableComputer(
       Object.assign(runnerHost, {
         support: {
           ...support,
@@ -3548,8 +3525,9 @@ describe("Report issue dialog — other computers' log tails", () => {
             Promise.reject(new Error("could not freeze evidence")),
         },
       }),
-      binding,
+      hostTail(["raw line from the computer"]),
     );
+    openManualReport();
 
     expect(
       await screen.findByText(
@@ -3565,10 +3543,6 @@ describe("Report issue dialog — other computers' log tails", () => {
 
   it("disables Save diagnostic bundle while a computer has not answered, and leaves Open a GitHub issue enabled", async () => {
     let asked = false;
-    const binding = await mountReachableComputer(() => {
-      asked = true;
-      return new Promise<never>(() => undefined);
-    });
     const harness = createSupportBridgeHarness({
       snapshot: { ...baseSnapshot, privateDeliveryAvailable: false },
       submitReport: () => {
@@ -3579,9 +3553,12 @@ describe("Report issue dialog — other computers' log tails", () => {
       frozenDesktopLines: undefined,
       frozenHostLines: undefined,
     });
+    await renderReachableComputer(createComputerRunnerHost(harness), () => {
+      asked = true;
+      return new Promise<never>(() => undefined);
+    });
     vi.useFakeTimers({ shouldAdvanceTime: true });
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await waitFor(() => {
       expect(asked).toBe(true);
@@ -3592,10 +3569,6 @@ describe("Report issue dialog — other computers' log tails", () => {
 
   it("keeps Save diagnostic bundle disabled on the opened screen until an unanswered computer is frozen", async () => {
     let asked = false;
-    const binding = await mountReachableComputer(() => {
-      asked = true;
-      return new Promise<never>(() => undefined);
-    });
     const harness = createSupportBridgeHarness({
       snapshot: { ...baseSnapshot, privateDeliveryAvailable: false },
       submitReport: () => {
@@ -3606,9 +3579,12 @@ describe("Report issue dialog — other computers' log tails", () => {
       frozenDesktopLines: undefined,
       frozenHostLines: undefined,
     });
+    await renderReachableComputer(createComputerRunnerHost(harness), () => {
+      asked = true;
+      return new Promise<never>(() => undefined);
+    });
     vi.useFakeTimers({ shouldAdvanceTime: true });
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await waitFor(() => {
       expect(asked).toBe(true);
@@ -3650,7 +3626,6 @@ describe("Report issue dialog — other computers' log tails", () => {
 
   it("saves a bundle without other-computer tails when their row was never on screen", async () => {
     const tailLine = "line from the computer listed after the draft opened";
-    const held = await mountHeldRegistry(hostTail([tailLine]));
     const harness = createSupportBridgeHarness({
       snapshot: { ...baseSnapshot, privateDeliveryAvailable: false },
       submitReport: () => {
@@ -3661,11 +3636,11 @@ describe("Report issue dialog — other computers' log tails", () => {
       frozenDesktopLines: undefined,
       frozenHostLines: undefined,
     });
-    openManualReport();
-    renderReportIssueDialogWithComputer(
-      createRunnerHost(harness),
-      held.binding,
+    const held = await renderHeldRegistry(
+      createComputerRunnerHost(harness),
+      hostTail([tailLine]),
     );
+    openManualReport();
 
     expect(
       await screen.findByText(
@@ -3714,13 +3689,12 @@ describe("Report issue dialog — other computers' log tails", () => {
 
   it("holds Send while the registry has not answered, then freezes the computer and sends its tail", async () => {
     const tailLine = "line from the listed computer";
-    const held = await mountHeldRegistry(hostTail([tailLine]));
     const harness = manualBugHarness();
-    openManualReport();
-    renderReportIssueDialogWithComputer(
-      createRunnerHost(harness),
-      held.binding,
+    const held = await renderHeldRegistry(
+      createComputerRunnerHost(harness),
+      hostTail([tailLine]),
     );
+    openManualReport();
 
     await waitUntilReportPrepared();
     expect(
@@ -3758,14 +3732,13 @@ describe("Report issue dialog — other computers' log tails", () => {
   });
 
   it("sends without other-computer tails once the hold runs out with the registry still unanswered", async () => {
-    const held = await mountHeldRegistry(hostTail(["never listed"]));
     const harness = manualBugHarness();
+    await renderHeldRegistry(
+      createComputerRunnerHost(harness),
+      hostTail(["never listed"]),
+    );
     vi.useFakeTimers({ shouldAdvanceTime: true });
     openManualReport();
-    renderReportIssueDialogWithComputer(
-      createRunnerHost(harness),
-      held.binding,
-    );
 
     await waitUntilReportPrepared();
     expect(sendReportButton().hasAttribute("disabled")).toBe(true);
@@ -3788,15 +3761,15 @@ describe("Report issue dialog — other computers' log tails", () => {
   });
 
   it("sends without other-computer tails once the hold runs out while the freeze has not settled", async () => {
-    const binding = await mountReachableComputer(
-      hostTail(["raw line from the computer"]),
-    );
     const harness = manualBugHarness();
     harness.answerFreezeOtherHostLogs = () =>
       new Promise<never>(() => undefined);
+    await renderReachableComputer(
+      createComputerRunnerHost(harness),
+      hostTail(["raw line from the computer"]),
+    );
     vi.useFakeTimers({ shouldAdvanceTime: true });
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await waitFor(() => {
       expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
@@ -3821,10 +3794,6 @@ describe("Report issue dialog — other computers' log tails", () => {
 
   it("keeps Send disabled when the local freeze lands after the hold would have run out", async () => {
     let asked = false;
-    const binding = await mountReachableComputer(() => {
-      asked = true;
-      return new Promise<never>(() => undefined);
-    });
     const harness = manualBugHarness();
     let releaseFreeze = (): void => undefined;
     const freezeHeld = new Promise<DesktopSupportFreezeEvidenceResult>(
@@ -3838,11 +3807,9 @@ describe("Report issue dialog — other computers' log tails", () => {
       },
     );
     let freezeAsked = false;
-    const runnerHost = createRunnerHost(harness);
+    const runnerHost = createComputerRunnerHost(harness);
     const support = runnerHost.support;
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    openManualReport();
-    renderReportIssueDialogWithComputer(
+    await renderReachableComputer(
       Object.assign(runnerHost, {
         support: {
           ...support,
@@ -3852,8 +3819,13 @@ describe("Report issue dialog — other computers' log tails", () => {
           },
         },
       }),
-      binding,
+      () => {
+        asked = true;
+        return new Promise<never>(() => undefined);
+      },
     );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    openManualReport();
 
     await waitFor(() => {
       expect(freezeAsked).toBe(true);
@@ -3889,14 +3861,13 @@ describe("Report issue dialog — other computers' log tails", () => {
       ...remoteEntry(OTHER_COMPUTER_HOST_ID, null),
       version: "v".repeat(REPORT_OTHER_HOST_VERSION_MAX_CHARS + 1),
     };
-    const { binding } = await mountComputers({
-      tail: hostTail(["a\nb"]),
-      remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [entry] }),
-      startDirectory: (directory) => directory.start(),
-    });
     const harness = manualBugHarness();
+    await renderConcludedFetcher(
+      createComputerRunnerHost(harness),
+      hostTail(["a\nb"]),
+      () => Promise.resolve({ kind: "hosts", entries: [entry] }),
+    );
     openManualReport();
-    renderReportIssueDialogWithComputer(createRunnerHost(harness), binding);
 
     await waitFor(() => {
       expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
