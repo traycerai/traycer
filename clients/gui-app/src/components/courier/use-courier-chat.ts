@@ -65,6 +65,20 @@ export function useIsCourierThread(chatId: string): boolean {
 }
 
 /**
+ * What a narrow message box says in a bot's chat or a thread, naming where
+ * the message goes; `null` for any other chat, or with no task open.
+ */
+export function useCourierNarrowPlaceholder(chatId: string): string | null {
+  return useMaybeEpicStore((s) => {
+    const role = taskChatRoleOf(s, chatId);
+    if (role === "thread") return "Reply in this thread…";
+    if (role !== "bot") return null;
+    const title = s.chats.byId[chatId].title;
+    return title.length === 0 ? "Message this bot…" : `Message ${title}…`;
+  }, null);
+}
+
+/**
  * Whether this chat draws as a conversation: a bot's chat this device does
  * not keep in Detailed view.
  */
