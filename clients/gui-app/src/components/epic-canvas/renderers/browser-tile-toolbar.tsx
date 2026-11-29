@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -114,6 +114,8 @@ export function BrowserTileToolbarCompact(props: {
   readonly loading: boolean;
   /** A read-only tier says so here: a finger cannot reach a tooltip (H12). */
   readonly readOnly: boolean;
+  /** "Open on this phone", where the page and the device allow it. */
+  readonly openOnPhone: ReactNode;
 }) {
   const url = props.controller.url;
   return (
@@ -133,6 +135,7 @@ export function BrowserTileToolbarCompact(props: {
         </div>
       )}
       <BrowserResponsiveToggle controller={props.controller} />
+      {props.openOnPhone}
       {props.readOnly ? (
         <Badge variant="outline" className="shrink-0">
           View only

@@ -147,6 +147,7 @@ import type {
   TrayEpic,
   TrayIndicatorState,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
   createInProcessSelectionAuthority,
   InMemoryAuthorityIdentitySource,
@@ -405,6 +406,12 @@ export interface MobileRunnerHostOptions {
    */
   readonly appBadge: { readonly plugin: AppBadgePluginSlice | null } | null;
   /**
+   * Opens a host's loopback page in the phone's own web view
+   * (`host-page-view.ts`), or `null` where there is no native shell (the dev
+   * web entry, tests).
+   */
+  readonly hostPageView: HostPageViewBridge | null;
+  /**
    * The OS list of delivered notifications (see `delivered-notifications.ts`),
    * or `null` where there is none (the dev web entry, tests).
    */
@@ -474,6 +481,7 @@ export class MobileRunnerHost implements IRunnerHost {
   // No local host, so no lifecycle policy to configure.
   readonly hostLifecycle = null;
   readonly browserView = null;
+  readonly hostPageView: HostPageViewBridge | null;
   readonly sandboxArtifacts = Capacitor.isNativePlatform()
     ? new MobileSandboxArtifacts(
         SandboxArtifacts,
@@ -567,6 +575,14 @@ export class MobileRunnerHost implements IRunnerHost {
       now: Date.now,
     });
     const tokenStore = this.tokenStore;
+    this.hostPageView = options.hostPageView;
+    const hostPageView = this.hostPageView;
+    if (hostPageView !== null) {
+      // A page opened through the signed-in session closes with it.
+      tokenStore.subscribe((change) => {
+        if (!change.present) void hostPageView.close();
+      });
+    }
     forgetHostTokensOnSignOut(
       {
         current: async () => (await tokenStore.get())?.user.id ?? null,

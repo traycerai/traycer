@@ -1024,6 +1024,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly trackpadScrollPhase: DesktopTrackpadScrollPhaseBridge | null;
   readonly browserView: BrowserViewBridge;
   readonly sandboxArtifacts: SandboxArtifactBridge;
+  readonly hostPageView = null;
   readonly hostManagement: IHostManagement | null;
   readonly hostTray: IHostTray | null;
   // Present in every launch mode: in `none` it is the only way back.

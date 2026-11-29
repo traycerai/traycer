@@ -10,6 +10,7 @@ import {
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserStartPage } from "./browser-start-page";
+import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import type { BrowserTileNode } from "./browser-tile-placement";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
@@ -288,6 +289,14 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
           controller={controller}
           loading={navState.loading}
           readOnly={readOnly}
+          openOnPhone={
+            <OpenOnThisPhoneButton
+              scope={props.scope}
+              hostId={node.hostId}
+              url={chrome.controller.url}
+              streamClient={client}
+            />
+          }
         />
       ) : (
         <ScreencastPeekChromeBar
