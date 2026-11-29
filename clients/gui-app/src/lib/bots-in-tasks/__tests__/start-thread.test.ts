@@ -1,141 +1,635 @@
+import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
-import {
-  getOpenEpicRegistry,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicNodeRef } from "@/stores/epics/canvas/types";
-import { TEST_HOST_ID } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { createTaskBot } from "../start-thread";
+import { act, cleanup, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  CreateChatRequestV16,
+  SetChatArchivedRequest,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 
-const hostRequest = vi.hoisted(() => vi.fn());
-
-// The one external boundary: the host the bot is created on.
-vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
-  resolveNamedHostClient: () => ({ request: hostRequest }),
+vi.mock("sonner", () => ({
+  toast: {
+    error: vi.fn(),
+    success: vi.fn(),
+    message: vi.fn(),
+    warning: vi.fn(),
+    dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
+  },
 }));
 
-// `createTaskBot` holds a task's in-flight create until the chat is projected
-// into the task's rows, which a task with no host stream never sees; one task
-// per test keeps that hold from reaching the next test.
-const OPEN_TASK_ID = "task-left-open";
-const CLOSED_TASK_ID = "task-closed-early";
-const NEW_BOT_ID = "chat-new-bot";
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly location: { readonly pathname: string };
+    }) => unknown;
+  }) => options.select({ location: { pathname: "/epics" } }),
+}));
 
-const BOT_A: EpicNodeRef = {
-  id: "chat-bot-a",
-  instanceId: "inst-bot-a",
-  type: "chat",
-  name: "Bot A",
-  hostId: TEST_HOST_ID,
-};
+vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
+  useWorktreeDeleteStreamTransportFactory: () => () => null,
+}));
 
-const noopStreamClientFactory: EpicStreamClientFactory = () => ({
-  applyUpdate: () => undefined,
-  awareness: () => undefined,
-  applyArtifactRoomUpdate: () => undefined,
-  artifactRoomAwareness: () => undefined,
-  retryMigration: () => undefined,
-  close: () => undefined,
-});
+const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
+  () => ({ value: null }),
+);
 
-/** The host answers the folder lookup at once and holds `epic.createChat` until released. */
-function holdCreateChat() {
-  const answer = Promise.withResolvers<{ chatId: string }>();
-  const asked: string[] = [];
-  hostRequest.mockImplementation(async (method: string) => {
-    asked.push(method);
-    if (method === "worktree.listBindingsForEpic") return { rows: [] };
-    if (method === "epic.createChat") return answer.promise;
-    throw new Error(`unexpected host request ${method}`);
-  });
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () =>
+    spineRef.value === null
+      ? null
+      : { hostClient: spineRef.value, hostId: null },
+  useHostRuntimeClient: () => spineRef.value,
+  getHostBindingSnapshot: () =>
+    spineRef.value === null
+      ? null
+      : { hostClient: spineRef.value, hostId: null },
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () =>
+    spineRef.value === null
+      ? null
+      : { hostClient: spineRef.value, hostId: null },
+  useHostRuntimeClient: () => spineRef.value,
+}));
+
+const TASK_ID = "task-start-thread";
+const BOT_ID = "bot-start-thread";
+const OWNER_ID = "viewer-start-thread";
+const SCOPE_KEY = "start-thread-test";
+const SETTLE_MS = 1_000;
+
+function chatRow(
+  chatId: string,
+  overrides: Partial<ChatRecordSummaryV17>,
+  hostId: string,
+): ChatRecordSummaryV17 {
   return {
-    asked,
-    answerWithNewBot: () => answer.resolve({ chatId: NEW_BOT_ID }),
+    chatId,
+    ownerUserId: OWNER_ID,
+    originHostId: hostId,
+    title: "",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    creatorOrigin: "person",
+    ...overrides,
   };
 }
 
-/** The task's session, live and empty: no chats, terminal agents or artifacts. */
-function liveEmptyTask(taskId: string): void {
-  const handle = openStoreForTest({
-    epicId: taskId,
-    userId: null,
-    factories: {
-      streamClientFactory: noopStreamClientFactory,
-      laneSelection: null,
+interface ChatSessionFixture {
+  readonly loadEmpty: () => void;
+}
+
+interface App {
+  readonly tabId: string;
+  /** Every `epic.createChat` the host was sent, in order. */
+  readonly createChatRequests: CreateChatRequestV16[];
+  /** Every `epic.setChatArchived` the host was sent, in order. */
+  readonly archiveRequests: SetChatArchivedRequest[];
+  /** Resolves every held `epic.createChat`, each with the chat id it asked for. */
+  readonly answerCreates: () => void;
+  readonly createTaskBot: () => void;
+  readonly startFreshThread: () => void;
+  readonly recordBotGreeting: (chatId: string) => void;
+  readonly putRows: (
+    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV17>,
+  ) => void;
+  readonly markChatListAnswered: () => void;
+  /** Opens the chat's tab in the task's canvas, as a restored tab opens. */
+  readonly openChatTab: (chatId: string) => void;
+  /** The chat's session as its tab acquires it: present, not yet loaded. */
+  readonly acquireSession: (chatId: string) => ChatSessionFixture;
+  readonly chatTabIds: () => string[];
+  /** Opens a chat in the task's bots pane, as a restored bot opens. */
+  readonly openBotsPaneTab: (chatId: string) => void;
+  /** The person closes the task's tab. */
+  readonly closeTask: () => void;
+  /** The person opens the task again, as a click on its row does. */
+  readonly reopenTask: () => void;
+  /** The person closes the chat's tab in the task's canvas. */
+  readonly closeChatTab: (chatId: string) => void;
+  readonly isTaskOpen: () => boolean;
+  readonly isTaskActive: () => boolean;
+  /** The chat shown in front in the bots pane, or null when none is. */
+  readonly botsPaneFrontChatId: () => string | null;
+  readonly mountWatcher: () => void;
+  readonly dispose: () => void;
+}
+
+/**
+ * A fresh module graph of the app with one task open on one host. Booting
+ * again is a reload: module state is gone, localStorage is not.
+ */
+async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
+  vi.resetModules();
+  const [
+    { HostClient: HostClientClass },
+    { MockHostMessenger },
+    { mockLocalHostEntry },
+    { createRequestContextFixture },
+    { hostRpcRegistry },
+    manifests,
+    startThread,
+    { closeTaskTile },
+    { useEpicCanvasStore },
+    { collectPanes, findPaneByRole },
+    epicRegistry,
+    chatRegistry,
+    { newEmptyEpicSession },
+    { useAuthStore },
+    { createChatSessionStore },
+    { IMMEDIATE_STREAM_FLUSH_COORDINATOR },
+    { CHAT_STORE_TEST_ENVIRONMENT },
+    { recordChatGreeting },
+    { createHostQueryInvalidator },
+    { ClosedChatTabsWatcher },
+    snapshotLoading,
+  ] = await Promise.all([
+    import("@traycer-clients/shared/host-client/host-client"),
+    import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
+    import("@traycer-clients/shared/host-client/mock/mock-host-directory"),
+    import("@traycer-clients/shared/test-fixtures/request-context"),
+    import("@traycer/protocol/host/index"),
+    import("@traycer-clients/shared/host-transport/negotiated-manifest-registry"),
+    import("@/lib/bots-in-tasks/start-thread"),
+    import("@/lib/bots-in-tasks/open-task-pane"),
+    import("@/stores/epics/canvas/store"),
+    import("@/stores/epics/canvas/tile-tree"),
+    import("@/lib/registries/epic-session-registry"),
+    import("@/lib/registries/chat-session-registry"),
+    import("@/stores/epics/open-epic/test-support/empty-epic-session"),
+    import("@/stores/auth/auth-store"),
+    import("@/stores/chats/chat-session-store"),
+    import("@/stores/chats/stream-flush-coordinator"),
+    import("@/stores/chats/test-support/chat-store-test-environment"),
+    import("@/stores/task-bots/chat-greeting-store"),
+    import("@/lib/host/query-invalidator"),
+    import("@/components/task-bots/closed-chat-tabs"),
+    import("@/components/epic-canvas/snapshots/snapshot-loading-context-value"),
+  ]);
+
+  // The task's session is stamped with the harness's own host id.
+  const hostId = "test-host";
+  const hostEntry = { ...mockLocalHostEntry, hostId };
+  const createChatRequests: CreateChatRequestV16[] = [];
+  const archiveRequests: SetChatArchivedRequest[] = [];
+  const heldCreates: Array<() => void> = [];
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `start-thread-${String(createChatRequests.length)}`,
+    handlers: {
+      "worktree.listBindingsForEpic": () => ({
+        rows: [],
+        folderlessCwd: null,
+      }),
+      "epic.createChat": (request: CreateChatRequestV16) => {
+        createChatRequests.push(request);
+        if (createChat === "never") return new Promise(() => undefined);
+        if (createChat === "held") {
+          return new Promise<{ chatId: string }>((resolve) => {
+            heldCreates.push(() => resolve({ chatId: request.chatId }));
+          });
+        }
+        return { chatId: request.chatId };
+      },
+      "epic.setChatArchived": (request: SetChatArchivedRequest) => {
+        archiveRequests.push(request);
+        return { updated: true, outcome: "applied" as const };
+      },
+      "epic.listChatRecords": () => ({
+        kind: "snapshot" as const,
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      }),
     },
-    writeCommand: null,
   });
-  handleHostIds.set(handle, TEST_HOST_ID);
-  getOpenEpicRegistry().acquireMounted(taskId, () => handle);
-}
-
-/** The task's tab, open and active, with bot A in its bots pane. */
-function openTaskWithBotA(taskId: string): string {
-  liveEmptyTask(taskId);
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.openEpicTab(taskId, "Task");
-  store.openBotsPaneTileInTab(tabId, BOT_A);
-  return tabId;
-}
-
-function canvasOf(tabId: string) {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-  if (canvas === undefined) throw new Error(`expected a canvas for ${tabId}`);
-  return canvas;
-}
-
-function newBotTile(tabId: string): EpicNodeRef | undefined {
-  return Object.values(canvasOf(tabId).tilesByInstanceId).find(
-    (ref): ref is EpicNodeRef => ref?.type === "chat" && ref.id === NEW_BOT_ID,
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const spine = new HostClientClass<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => (id === hostId ? hostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "start-thread-token",
+    }),
   );
+  spineRef.value = spine;
+  manifests.recordNegotiatedHostManifest(hostId, {
+    "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+    "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
+  });
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: OWNER_ID, userName: OWNER_ID, email: `${OWNER_ID}@test.dev` },
+      { userId: OWNER_ID, username: OWNER_ID },
+      [],
+    );
+
+  const epic = newEmptyEpicSession(TASK_ID, hostId);
+  const canvas = useEpicCanvasStore.getState();
+  const tabId =
+    canvas.resolveTabIdForEpic(TASK_ID) ?? canvas.openEpicTab(TASK_ID, "Task");
+  const sessionClient = spine.createRequester(hostEntry);
+
+  return {
+    tabId,
+    createChatRequests,
+    archiveRequests,
+    answerCreates: () => {
+      for (const answer of heldCreates.splice(0)) answer();
+    },
+    createTaskBot: () => {
+      startThread.createTaskBot(TASK_ID);
+    },
+    startFreshThread: () => {
+      startThread.startFreshThread(TASK_ID, BOT_ID);
+    },
+    recordBotGreeting: (chatId) => {
+      recordChatGreeting({
+        chatId,
+        taskId: TASK_ID,
+        script: "bot",
+        at: Date.now(),
+        opensInTabId: null,
+      });
+    },
+    putRows: (rows) => {
+      const state = epic.store.getState();
+      state.applyChatRecords(
+        rows.map((row) => row(hostId)),
+        state.peekChatIngestSeq(),
+      );
+    },
+    markChatListAnswered: () => {
+      epic.store.getState().markChatRecordListAuthoritative();
+    },
+    openChatTab: (chatId) => {
+      useEpicCanvasStore.getState().openTileInTab(tabId, {
+        id: chatId,
+        instanceId: `inst-${chatId}`,
+        type: "chat",
+        name: "Chat",
+        hostId,
+      });
+    },
+    acquireSession: (chatId) => {
+      const captured: { value: ChatStreamCallbacks | null } = { value: null };
+      chatRegistry
+        .getChatSessionRegistry()
+        .acquire(
+          { epicId: TASK_ID, chatId, hostId, scopeKey: SCOPE_KEY },
+          (epicId, sessionChatId) =>
+            createChatSessionStore({
+              environment: CHAT_STORE_TEST_ENVIRONMENT,
+              hostId,
+              epicId,
+              chatId: sessionChatId,
+              userId: OWNER_ID,
+              onAuthError: null,
+              onProviderAuthError: null,
+              wakeTransport: null,
+              streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+              streamClientFactory: (_epicId, _chatId, callbacks) => {
+                captured.value = callbacks;
+                return {
+                  sendAction: () => undefined,
+                  sameTurnSteeringProtocolSupported: () => true,
+                  draftBlobBridgeSupported: () => true,
+                  requestTranscriptRange: () => undefined,
+                  requestResnapshot: () => undefined,
+                  close: () => undefined,
+                };
+              },
+            }),
+        );
+      return {
+        loadEmpty: () => {
+          const callbacks = captured.value;
+          if (callbacks === null) throw new Error("stream never opened");
+          const chat: Chat = {
+            id: chatId,
+            parentId: null,
+            userId: OWNER_ID,
+            hostId,
+            title: "",
+            createdAt: 1,
+            updatedAt: 1,
+            isTitleEditedByUser: false,
+            settings: null,
+            activeSessionChain: null,
+            claudePendingWakes: [],
+            messages: [],
+            events: [],
+            archivedAt: null,
+            pinnedUserProviderHandle: null,
+            lastDeliveredRolesDigest: null,
+          };
+          callbacks.onConnectionStatus("open", null, null, null);
+          callbacks.onSnapshot({
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            epicId: TASK_ID,
+            chatId,
+            snapshot: {
+              chat,
+              access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+              queue: { status: "idle", items: [] },
+              runStatus: "idle",
+              sendWouldQueue: false,
+              activeTurn: null,
+              pendingApprovals: [],
+              pendingInterviews: [],
+              worktreeBinding: null,
+              missingWorktreePaths: [],
+              pendingFileEditApprovals: [],
+              accumulatedFileChanges: [],
+              managedCommands: [],
+              heldUpdates: [],
+              portForwards: [],
+            },
+          });
+        },
+      };
+    },
+    chatTabIds: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined) return [];
+      return collectPanes(tabCanvas.root)
+        .flatMap((pane) => pane.tabInstanceIds)
+        .flatMap((instanceId) => {
+          const ref = tabCanvas.tilesByInstanceId[instanceId];
+          return ref !== undefined && ref.type === "chat" ? [ref.id] : [];
+        });
+    },
+    openBotsPaneTab: (chatId) => {
+      useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
+        id: chatId,
+        instanceId: `inst-${chatId}`,
+        type: "chat",
+        name: "Bot",
+        hostId,
+      });
+    },
+    closeTask: () => {
+      useEpicCanvasStore.getState().closeTab(tabId);
+    },
+    reopenTask: () => {
+      useEpicCanvasStore.getState().resolveTargetTabForEpic(TASK_ID, undefined);
+    },
+    closeChatTab: (chatId) => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined) throw new Error("the task has no canvas");
+      const instanceId = Object.entries(tabCanvas.tilesByInstanceId).find(
+        ([, ref]) => ref?.type === "chat" && ref.id === chatId,
+      )?.[0];
+      if (instanceId === undefined) throw new Error(`no tab for ${chatId}`);
+      act(() => {
+        closeTaskTile(TASK_ID, tabId, instanceId);
+      });
+    },
+    isTaskOpen: () =>
+      useEpicCanvasStore.getState().openTabOrder.includes(tabId),
+    isTaskActive: () => useEpicCanvasStore.getState().activeTabId === tabId,
+    botsPaneFrontChatId: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined) return null;
+      const frontInstanceId = findPaneByRole(
+        tabCanvas.root,
+        "bots",
+      )?.activeTabId;
+      if (frontInstanceId === undefined || frontInstanceId === null)
+        return null;
+      const ref = tabCanvas.tilesByInstanceId[frontInstanceId];
+      return ref !== undefined && ref.type === "chat" ? ref.id : null;
+    },
+    mountWatcher: () => {
+      const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(
+            epicRegistry.EpicSessionContext.Provider,
+            { value: epic },
+            createElement(
+              epicRegistry.EpicSessionHostClientContext.Provider,
+              { value: sessionClient },
+              createElement(
+                snapshotLoading.SnapshotLoadingContext.Provider,
+                { value: { snapshotLoaded: true, snapshotFetchError: null } },
+                props.children,
+              ),
+            ),
+          ),
+        );
+      render(createElement(ClosedChatTabsWatcher, { epicId: TASK_ID, tabId }), {
+        wrapper,
+      });
+    },
+    dispose: () => {
+      chatRegistry.getChatSessionRegistry().disposeAll();
+      epicRegistry.__getOpenEpicRegistryForTests().disposeAll();
+      manifests.resetNegotiatedManifests();
+      spineRef.value = null;
+    },
+  };
+}
+
+const booted: App[] = [];
+
+async function boot(createChat: "answer" | "never" | "held"): Promise<App> {
+  const app = await bootApp(createChat);
+  booted.push(app);
+  return app;
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+  });
 }
 
 beforeEach(() => {
-  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  vi.useFakeTimers();
 });
 
 afterEach(() => {
-  getOpenEpicRegistry().disposeAll();
-  hostRequest.mockReset();
+  cleanup();
+  for (const app of booted.splice(0)) app.dispose();
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+describe("the thread plus", () => {
+  it("two quick clicks on the thread plus make one thread", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startFreshThread();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    const threadId = app.createChatRequests[0].chatId;
+    expect(app.chatTabIds()).toEqual([threadId]);
+    const session = app.acquireSession(threadId);
+
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
+    session.loadEmpty();
+    await settle();
+    expect(app.chatTabIds()).toEqual([threadId]);
+  });
+});
+
+describe("Add a bot", () => {
+  it("after a reload, Add a bot while the restored unused bot is loading makes no second bot", async () => {
+    const app = await boot("answer");
+    app.recordBotGreeting(BOT_ID);
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.openChatTab(BOT_ID);
+    const session = app.acquireSession(BOT_ID);
+    expect(app.chatTabIds()).toEqual([BOT_ID]);
+
+    app.createTaskBot();
+    await settle();
+
+    expect(app.createChatRequests).toEqual([]);
+    session.loadEmpty();
+    await settle();
+    expect(app.chatTabIds()).toEqual([BOT_ID]);
+  });
+
+  it("a reload while Add a bot is out leaves no blank bot without a tab", async () => {
+    const before = await boot("never");
+    before.createTaskBot();
+    await settle();
+    expect(before.createChatRequests).toHaveLength(1);
+    const chatId = before.createChatRequests[0].chatId;
+
+    const after = await boot("never");
+    expect(after.tabId).toBe(before.tabId);
+    after.putRows([(hostId) => chatRow(chatId, {}, hostId)]);
+    after.markChatListAnswered();
+    after.mountWatcher();
+    await settle();
+
+    expect(after.chatTabIds()).toEqual([chatId]);
+  });
+
+  it("a bot asked for before a reload opens in its closed task's bots pane without reopening the task", async () => {
+    const before = await boot("never");
+    before.createTaskBot();
+    await settle();
+    const chatId = before.createChatRequests[0].chatId;
+    before.closeTask();
+
+    const after = await boot("never");
+    expect(after.tabId).toBe(before.tabId);
+    expect(after.isTaskOpen()).toBe(false);
+    after.putRows([(hostId) => chatRow(chatId, {}, hostId)]);
+    after.markChatListAnswered();
+    after.mountWatcher();
+    await settle();
+
+    expect(after.isTaskOpen()).toBe(false);
+    expect(after.isTaskActive()).toBe(false);
+    expect(after.botsPaneFrontChatId()).toBe(chatId);
+  });
 });
 
 describe("createTaskBot (Add a bot)", () => {
   it("keeps the new bot in the bots pane, as its active tab, with the task left open", async () => {
-    const tabId = openTaskWithBotA(OPEN_TASK_ID);
-    const host = holdCreateChat();
+    const app = await boot("held");
+    app.openBotsPaneTab("chat-bot-a");
 
-    createTaskBot(OPEN_TASK_ID);
-    await vi.waitFor(() => expect(host.asked).toContain("epic.createChat"));
-    host.answerWithNewBot();
-    await vi.waitFor(() => expect(newBotTile(tabId)).toBeDefined());
+    app.createTaskBot();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    const newBotId = app.createChatRequests[0].chatId;
+    app.answerCreates();
+    await settle();
 
-    const state = useEpicCanvasStore.getState();
-    const botsPane = findPaneByRole(canvasOf(tabId).root, "bots");
-    expect(botsPane?.activeTabId).toBe(newBotTile(tabId)?.instanceId);
-    expect(state.openTabOrder).toContain(tabId);
-    expect(state.activeTabId).toBe(tabId);
+    expect(app.botsPaneFrontChatId()).toBe(newBotId);
+    expect(app.isTaskOpen()).toBe(true);
+    expect(app.isTaskActive()).toBe(true);
   });
 
   it("keeps the task closed when the person closed it before the host answered, and keeps the new bot in it", async () => {
-    const tabId = openTaskWithBotA(CLOSED_TASK_ID);
-    const host = holdCreateChat();
+    const app = await boot("held");
+    app.openBotsPaneTab("chat-bot-a");
 
-    createTaskBot(CLOSED_TASK_ID);
-    await vi.waitFor(() => expect(host.asked).toContain("epic.createChat"));
-    useEpicCanvasStore.getState().closeTab(tabId);
-    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
-    host.answerWithNewBot();
-    await vi.waitFor(() => expect(newBotTile(tabId)).toBeDefined());
+    app.createTaskBot();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    const newBotId = app.createChatRequests[0].chatId;
+    app.closeTask();
+    expect(app.isTaskOpen()).toBe(false);
+    app.answerCreates();
+    await settle();
 
-    const state = useEpicCanvasStore.getState();
-    expect(state.openTabOrder).not.toContain(tabId);
-    expect(state.activeTabId).not.toBe(tabId);
-    const botsPane = findPaneByRole(canvasOf(tabId).root, "bots");
-    expect(botsPane?.activeTabId).toBe(newBotTile(tabId)?.instanceId);
+    expect(app.isTaskOpen()).toBe(false);
+    expect(app.isTaskActive()).toBe(false);
+    expect(app.botsPaneFrontChatId()).toBe(newBotId);
+  });
+
+  it("a new bot left waiting in a closed task is reused when the task is reopened, and archived when its tab is closed unused", async () => {
+    const app = await boot("held");
+    app.openBotsPaneTab("chat-bot-a");
+    app.createTaskBot();
+    await settle();
+    const newBotId = app.createChatRequests[0].chatId;
+    app.closeTask();
+    app.answerCreates();
+    await settle();
+
+    app.reopenTask();
+    expect(app.isTaskOpen()).toBe(true);
+    app.putRows([(hostId) => chatRow(newBotId, {}, hostId)]);
+    app.mountWatcher();
+    const session = app.acquireSession(newBotId);
+    session.loadEmpty();
+    await settle();
+
+    app.createTaskBot();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    expect(app.botsPaneFrontChatId()).toBe(newBotId);
+
+    app.closeChatTab(newBotId);
+    await settle();
+
+    expect(app.archiveRequests).toHaveLength(1);
+    expect(app.archiveRequests[0].chatId).toBe(newBotId);
+    expect(app.archiveRequests[0].archived).toBe(true);
   });
 });
