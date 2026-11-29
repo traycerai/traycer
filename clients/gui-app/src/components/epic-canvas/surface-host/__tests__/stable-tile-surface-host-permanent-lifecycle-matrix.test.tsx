@@ -28,6 +28,7 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -124,7 +125,10 @@ vi.mock("@dnd-kit/core", async (importOriginal) => ({
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: () => null,
 }));
 
@@ -228,7 +232,10 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => null,
   useStreamMethodSchemaVersion: () => null,
@@ -639,6 +646,10 @@ beforeEach(() => {
   installLegendListViewportMetrics();
   installLegendListTestClock();
   window.localStorage.clear();
+  // A task's top-level chat is a bot, drawn as a conversation unless this
+  // device shows it in Detailed view. The matrix covers the full transcript,
+  // whose rows its geometry and saved positions describe.
+  for (const chat of ALL_CHATS) setCourierDetailedView(chat.id, true);
   useAuthStore.setState({
     status: "signed-in",
     profile: {
