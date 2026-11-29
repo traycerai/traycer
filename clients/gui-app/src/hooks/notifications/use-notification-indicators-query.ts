@@ -163,9 +163,9 @@ function useNotificationIndicatorsBase(
     if (!isMixed || !args.enabled) return EMPTY_INDICATOR_STATE_RESPONSE;
     return projectIndicators(cloudRows, args.epicIds, args.chatIds);
   }, [isMixed, args.enabled, cloudRows, args.epicIds, args.chatIds]);
-  // The answering host's copy-delta rows alone, which its fresh answer
-  // attests while the copy beside them is stale (`cloudFresh` is false
-  // through the outage).
+  // The answering host's copy-delta rows alone, which its stream attests
+  // while the copy beside them is stale (`cloudFresh` is false through the
+  // outage), with or without a fresh answer.
   const readHostServesDelta = servesDeltaTo(forkOnlyHostIds, readHostId);
   const deltaIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (
@@ -285,7 +285,8 @@ function attestedPositivePartitions({
   hostId: string | null;
   /** The answer attests `pendingFork` alone (`answerGivesForkOnly`). */
   hostForkOnly: boolean;
-  /** The answering host's copy-delta rows, attested with its answer. */
+  /** The answering host's copy-delta rows, which its stream attests on its
+   * own (empty unless it serves this client a delta). */
   hostDelta: SurfaceNotificationIndicators;
 }): {
   cloudPositiveIndicators: SurfaceNotificationIndicators;
@@ -313,10 +314,10 @@ function hostPositivePartition(
   forkOnly: boolean,
   hostDelta: SurfaceNotificationIndicators,
 ): SurfaceNotificationIndicators {
-  if (!hostFresh) return EMPTY_INDICATOR_STATE_RESPONSE;
+  // The delta rows stand without the answer: only `pendingFork` waits on it.
+  if (!hostFresh) return hostDelta;
   if (forkOnly) {
-    // A fork-only answer attests `pendingFork`, and the host's copy-delta
-    // rows beside it (empty unless it serves this client a delta).
+    // A fork-only answer attests `pendingFork` beside the delta rows.
     return mergeHostPendingForkIntoCloudIndicators(hostDelta, host, hostId);
   }
   return scopeIndicatorsToOrigin(host, hostId);

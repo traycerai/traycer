@@ -15,11 +15,13 @@ import {
   hostNotificationsSubscribeClientFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV19,
   type HostNotificationCloudEntryV28,
+  type HostNotificationsCloudLanePresenceV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsSubscribeClientFrameV15,
   type HostNotificationsSubscribeClientFrameV19,
+  type HostNotificationsSubscribeOpenRequestV19,
   type HostNotificationsSubscribeServerFrameV19,
   type HostNotificationsSummary,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -160,8 +162,9 @@ const NO_COPY_REPORT: HostCopyReport = {
 export interface HostOriginSlice extends HostCopyReport {
   readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
   readonly copyDelta: HostNotificationsCopyDelta | null;
-  /** Bumped by every delta: a local write taken against an older delta's
-   * rows does not land on this one. */
+  /** Taken from the store-wide `originEpoch` by every delta, so it never
+   * repeats, not even across a drop and a reopen: a local write taken
+   * against an older delta's rows does not land on this one. */
   readonly epoch: number;
 }
 
@@ -223,6 +226,19 @@ interface HostNotificationsState {
   readonly deltaReader: boolean;
   /** Every other origin's copy delta, by host id (`HostOriginSlice`). */
   readonly otherOrigins: Readonly<Record<string, HostOriginSlice>>;
+  /** The last slice epoch handed out. Only ever increases. */
+  readonly originEpoch: number;
+  /**
+   * Every other origin that has served this client a copy delta since the
+   * lane stopped serving (its stream reported a copy version). A slice drops
+   * when its stream closes; the origin stays here, so its dots keep reading
+   * the copy rather than an older whole-origin answer of that host
+   * (`useCloudIndicatorRows`), until `forgetDeltaOrigins`.
+   */
+  readonly deltaOriginIds: Readonly<Record<string, true>>;
+  /** {@link deltaOriginIds} for the notification host: its stream reported
+   * a copy version. Part of its replica, so a host switch forgets it. */
+  readonly hostDeltaServed: boolean;
 
   applySnapshot: (snapshot: {
     readonly attention: {
@@ -316,6 +332,16 @@ interface HostNotificationsState {
   ) => void;
   /** Its stream closed: the origin falls back to the copy. */
   dropOrigin: (hostId: string) => void;
+  /**
+   * The notification host's stream closed or went: a delta it held no
+   * longer stands, so its rows go with it and the origin reads the copy. A
+   * replica that never took a report or a delta (an older host's snapshot)
+   * stays as it is.
+   */
+  dropHostCopyDelta: () => void;
+  /** The lane serves again, the copy went, or the account changed: no origin
+   * still stands in for the copy. */
+  forgetDeltaOrigins: () => void;
   reset: () => void;
 }
 
@@ -434,6 +460,7 @@ function initialState(): Pick<
   | "copyDelta"
   | "copyReport"
   | "deltaReader"
+  | "hostDeltaServed"
 > {
   return {
     byId: {},
@@ -451,6 +478,7 @@ function initialState(): Pick<
     copyDelta: null,
     copyReport: null,
     deltaReader: false,
+    hostDeltaServed: false,
   };
 }
 
@@ -488,6 +516,8 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
     // and every other origin's slice belongs to its own stream, which drops
     // it when it closes.
     otherOrigins: {},
+    originEpoch: 0,
+    deltaOriginIds: {},
 
     applySnapshot: (snapshot) => {
       set((state) => ({
@@ -677,11 +707,12 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
 
     applyOriginCopyDelta: (hostId, frame) => {
       set((state) => ({
+        originEpoch: state.originEpoch + 1,
         otherOrigins: withOriginSlice(state.otherOrigins, hostId, (slice) => ({
           ...slice,
           byId: mergeById({}, frame.rows),
           copyDelta: copyDeltaOfWire(frame),
-          epoch: slice.epoch + 1,
+          epoch: state.originEpoch + 1,
         })),
       }));
     },
@@ -694,6 +725,11 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
             ? slice
             : { ...slice, ...report },
         ),
+        deltaOriginIds:
+          report.copyReport === null ||
+          Object.hasOwn(state.deltaOriginIds, hostId)
+            ? state.deltaOriginIds
+            : { ...state.deltaOriginIds, [hostId]: true },
       }));
     },
 
@@ -727,6 +763,39 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
         delete otherOrigins[hostId];
         return { otherOrigins };
       });
+    },
+
+    // As a snapshot does, both tokens advance: no page response or local
+    // write taken against the delta's rows lands on the empty replica.
+    dropHostCopyDelta: () => {
+      set((state) =>
+        state.copyDelta === null && state.copyReport === null
+          ? state
+          : {
+              byId: {},
+              summary: null,
+              attentionCursor: null,
+              recentCursor: null,
+              unreadRecentCursor: null,
+              unreadRecentHasLoadedOnce: false,
+              attentionStatus: "idle",
+              recentStatus: "idle",
+              unreadRecentStatus: "idle",
+              copyDelta: null,
+              copyReport: null,
+              deltaReader: false,
+              snapshotEpoch: state.snapshotEpoch + 1,
+              liveLifecycleRevision: state.liveLifecycleRevision + 1,
+            },
+      );
+    },
+
+    forgetDeltaOrigins: () => {
+      set((state) =>
+        !state.hostDeltaServed && Object.keys(state.deltaOriginIds).length === 0
+          ? state
+          : { hostDeltaServed: false, deltaOriginIds: {} },
+      );
     },
 
     // `snapshotEpoch`/`liveLifecycleRevision` are ADVANCED here, never
@@ -885,13 +954,15 @@ export function openHostNotificationsStream(
       store.setOriginReport(origin, report);
       return;
     }
+    const served = store.hostDeltaServed || report.copyReport !== null;
     if (
       store.copyReport === report.copyReport &&
-      store.deltaReader === report.deltaReader
+      store.deltaReader === report.deltaReader &&
+      store.hostDeltaServed === served
     ) {
       return;
     }
-    useHostNotificationsStore.setState(report);
+    useHostNotificationsStore.setState({ ...report, hostDeltaServed: served });
   };
   // The frame to report on a stream negotiated at `negotiated`, recording
   // what it reports; `null` sends nothing.
@@ -919,9 +990,9 @@ export function openHostNotificationsStream(
       setReport(NO_COPY_REPORT);
       return null;
     }
-    const serving = lane.serving();
-    if (copyDeltaMinor) return copyDeltaPresenceFrame(serving, lane);
+    if (copyDeltaMinor) return copyDeltaPresenceFrame(lane);
     setReport(NO_COPY_REPORT);
+    const serving = lane.serving();
     // Below `@1.9` a lane this host observes itself has nothing to report.
     if (serving === null) return null;
     const parsed = hostNotificationsSubscribeClientFrameSchemaV15.safeParse({
@@ -933,30 +1004,46 @@ export function openHostNotificationsStream(
   };
   // The `@1.9` report: `serving` with the shown copy's version.
   const copyDeltaPresenceFrame = (
-    serving: boolean | null,
     lane: HostNotificationsCloudLane,
   ): HostNotificationsSubscribeClientFrameV19 | null => {
-    const copyVersion = lane.copyVersion();
-    // `serving: false` without a version would count against every device
-    // that host serves (`CloudLanePresence.servesUser`) and buy no delta;
-    // the stream closes once no copy is shown.
-    if (origin !== null && copyVersion === null) return null;
+    const presence = lanePresenceV19(lane);
+    if (presence === null) return null;
     const parsed = hostNotificationsSubscribeClientFrameSchemaV19.safeParse({
       kind: "cloudLanePresence",
       hasBinaryPayload: false,
-      serving,
-      copyVersion,
+      ...presence,
     });
     if (!parsed.success) {
       setReport(NO_COPY_REPORT);
       return null;
     }
     setReport({
-      copyReport: serving === true ? null : copyVersion,
-      deltaReader: serving === false && copyVersion !== null,
+      copyReport: presence.serving === true ? null : presence.copyVersion,
+      deltaReader: presence.serving === false && presence.copyVersion !== null,
     });
     return parsed.data;
   };
+  // What this stream reports at `@1.9`, read and nothing more: the frame
+  // above and the open request below both carry it.
+  const lanePresenceV19 = (
+    lane: HostNotificationsCloudLane,
+  ): HostNotificationsCloudLanePresenceV19 | null => {
+    const copyVersion = lane.copyVersion();
+    // `serving: false` without a version would count against every device
+    // that host serves (`CloudLanePresence.servesUser`) and buy no delta;
+    // the stream closes once no copy is shown.
+    if (origin !== null && copyVersion === null) return null;
+    return { serving: origin !== null ? false : lane.serving(), copyVersion };
+  };
+  // Read again before every subscribe, a reconnect's included, so the host
+  // places the stream in its lane answer by the report as it stands
+  // (`cloudLanePresence`, `@1.9`; an older host's contract strips it).
+  const openRequest = (): HostNotificationsSubscribeOpenRequestV19 => ({
+    initialAttentionLimit: HOST_NOTIFICATIONS_INITIAL_ATTENTION_LIMIT,
+    initialRecentLimit: HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT,
+    cloudLanePresence:
+      options.cloudLane === null ? null : lanePresenceV19(options.cloudLane),
+  });
   const emitCloudLanePresence = (force: boolean): void => {
     const lane = options.cloudLane;
     const session = currentSession;
@@ -988,15 +1075,29 @@ export function openHostNotificationsStream(
     currentSession?.requestReconnect();
   };
 
+  // Another origin's stream is pinned to `@1.9`: a host below it refuses the
+  // subscribe before it is sent (`INCOMPATIBLE`, never reopened), so it never
+  // holds a stream that reports nothing. Pinning also dials a transport no
+  // other surface has started, whose version is unknown until it does.
+  function subscribeFeed(): IStreamSession | null {
+    if (origin === null) {
+      return wsStreamClient.subscribeWithParamsProvider(
+        "host.notifications.feed.subscribe",
+        openRequest,
+      );
+    }
+    if (wsStreamClient.subscribeAtVersion === undefined) return null;
+    return wsStreamClient.subscribeAtVersion(
+      "host.notifications.feed.subscribe",
+      { major: 1, minor: HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR },
+      openRequest(),
+    );
+  }
+
   function openSession(): void {
     if (disposed) return;
-    const session = wsStreamClient.subscribe(
-      "host.notifications.feed.subscribe",
-      {
-        initialAttentionLimit: HOST_NOTIFICATIONS_INITIAL_ATTENTION_LIMIT,
-        initialRecentLimit: HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT,
-      },
-    );
+    const session = subscribeFeed();
+    if (session === null) return;
     currentSession = session;
     session.onServerFrame((envelope, binaryPayload) => {
       // A superseded session (replaced by a reopen) must not touch the
@@ -1112,6 +1213,9 @@ export function openHostNotificationsStream(
         streamOpen = false;
       }
       if (status === "closed") {
+        // As another origin's slice does: a closed stream's delta no longer
+        // stands, until a reopened stream sends one.
+        useHostNotificationsStore.getState().dropHostCopyDelta();
         reopenScheduler.scheduleAfterClose(reason);
       }
       handleHostNotificationsCloseReason(reason, onAuthError);
@@ -1168,6 +1272,8 @@ export function openHostNotificationsStream(
     currentSession = null;
     if (origin !== null) {
       useHostNotificationsStore.getState().dropOrigin(origin);
+    } else {
+      useHostNotificationsStore.getState().dropHostCopyDelta();
     }
   };
 }
@@ -1250,5 +1356,10 @@ export function useHostNotificationById(
 // (see `reset()`'s own comment), but test isolation between cases wants a
 // true zero-state so fixtures can assert on small absolute token values.
 export function __resetHostNotificationsStoreForTests(): void {
-  useHostNotificationsStore.setState({ ...initialState(), otherOrigins: {} });
+  useHostNotificationsStore.setState({
+    ...initialState(),
+    otherOrigins: {},
+    originEpoch: 0,
+    deltaOriginIds: {},
+  });
 }

@@ -20,6 +20,7 @@ import {
 } from "@/stores/notifications/cloud-notifications-store";
 import {
   openHostNotificationsStream,
+  useHostNotificationsStore,
   type HostNotificationsCloudLane,
 } from "@/stores/notifications/host-notifications-store";
 
@@ -32,10 +33,14 @@ import {
  * `host-copy-delta.ts`.
  *
  * A stream opens only to a host the directory answers for, that is
- * reachable, whose lease is not dead and that offers `@1.9`; it closes, and
- * its slice goes, when the lane serves again, the copy is withdrawn, or the
- * host stops qualifying. An origin without a stream reads the copy, as
- * released, with "status unavailable" wherever that host's answer was.
+ * reachable and whose lease is not dead. It subscribes pinned to `@1.9`, which
+ * dials a transport no other surface has started: a host below it refuses
+ * before anything is sent, and keeps its released behaviour. A stream closes,
+ * and its slice goes, when the lane serves again, the copy is withdrawn, or
+ * the host stops qualifying. An origin without a stream reads the copy, with
+ * "status unavailable" wherever that host's answer was; one that served a
+ * delta during this outage reads it on its dots too (`deltaOriginIds`), until
+ * the outage ends here.
  *
  * Mounted in cloud mode only, and keyed by the account by its caller: a
  * stream belongs to the account it opened as.
@@ -48,7 +53,17 @@ export function OtherOriginCopyDeltaStreams(props: {
     (state) => state.copyVersion !== null,
   );
   const { entries } = useHostDirectoryReading();
-  if (laneServing || !copyShown || entries === undefined) return null;
+  const outage = !laneServing && copyShown;
+  // The outage ends with the lane serving or the copy gone, and with this
+  // mount (cloud mode left, or another account).
+  useEffect(() => {
+    if (!outage) useHostNotificationsStore.getState().forgetDeltaOrigins();
+  }, [outage]);
+  useEffect(
+    () => () => useHostNotificationsStore.getState().forgetDeltaOrigins(),
+    [],
+  );
+  if (!outage || entries === undefined) return null;
   return entries
     .filter(
       (entry) =>
@@ -96,7 +111,9 @@ function OtherOriginCopyDeltaStream(props: {
     binding.transportKey === ownerIdentity
       ? binding.client
       : null;
-  const offersCopyDelta = servesCopyDelta(
+  // Unknown until a transport to the host has started: the pinned
+  // subscribe below starts it, and refuses a host below `@1.9`.
+  const mayOfferCopyDelta = mayServeCopyDelta(
     useStreamMethodSchemaVersionFor(
       client,
       "host.notifications.feed.subscribe",
@@ -104,7 +121,7 @@ function OtherOriginCopyDeltaStream(props: {
   );
   const authService = useAuthService();
   useEffect(() => {
-    if (client === null || !offersCopyDelta) return undefined;
+    if (client === null || !mayOfferCopyDelta) return undefined;
     const connection = acquireHostConnection(hostId);
     const dispose = openHostNotificationsStream(
       connection.reconnect,
@@ -128,16 +145,17 @@ function OtherOriginCopyDeltaStream(props: {
       dispose();
       connection.release();
     };
-  }, [client, offersCopyDelta, hostId, authService]);
+  }, [client, mayOfferCopyDelta, hostId, authService]);
   return null;
 }
 
-/** The negotiated `feed.subscribe` carries the copy delta (`@1.9`). Below
- * it the host keeps its released behaviour for this client. */
-function servesCopyDelta(version: SchemaVersion | null): boolean {
+/** `feed.subscribe` is not known to fall below `@1.9`, the minor that
+ * carries the copy delta: below it the host keeps its released behaviour for
+ * this client, and is not subscribed again. */
+function mayServeCopyDelta(version: SchemaVersion | null): boolean {
   return (
-    version !== null &&
-    version.major === 1 &&
-    version.minor >= HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR
+    version === null ||
+    (version.major === 1 &&
+      version.minor >= HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR)
   );
 }

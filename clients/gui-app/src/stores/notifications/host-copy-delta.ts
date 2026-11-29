@@ -465,8 +465,12 @@ function otherOriginIndicatorKey(hostId: string, localId: string): string {
  *
  * `forkOnlyHostIds` names every host whose plane is not `released` - the
  * notification host while its reading is `awaiting` or `delta`, and every
- * other origin with a slice that reported. That host's own `indicatorState`
- * answer then gives `pendingFork` alone, and the rows here are the rest.
+ * other origin with a slice that reported - and every host that has served
+ * this client a delta since the lane stopped serving, whose slice has since
+ * gone (`deltaOriginIds`, `hostDeltaServed`): the copy, not an older
+ * whole-origin answer of that host, then stands for its origin, on the dots
+ * as on the bell and the list. That host's own `indicatorState` answer then
+ * gives `pendingFork` alone, and the rows here are the rest.
  *
  * `deltaRows` are the delta rows alone: facts each host attests now, while
  * the copy beside them is stale, so they can attest a surface without the
@@ -479,10 +483,19 @@ export function useCloudIndicatorRows(): {
 } {
   const plane = useNotificationHostPlane();
   const servingHostId = useNotificationsServingHostId();
+  const hostDeltaServed = useHostNotificationsStore(
+    (state) => state.hostDeltaServed,
+  );
+  const deltaOriginIds = useHostNotificationsStore(
+    (state) => state.deltaOriginIds,
+  );
   return useMemo(() => {
-    const forkOnlyHostIds = new Set<string>();
+    const forkOnlyHostIds = new Set<string>(Object.keys(deltaOriginIds));
     const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};
-    if (servingHostId !== null && plane.reading !== "released") {
+    if (
+      servingHostId !== null &&
+      (plane.reading !== "released" || hostDeltaServed)
+    ) {
       forkOnlyHostIds.add(servingHostId);
     }
     if (plane.reading === "delta" && servingHostId !== null) {
@@ -523,5 +536,5 @@ export function useCloudIndicatorRows(): {
       deltaRows,
       forkOnlyHostIds,
     };
-  }, [plane, servingHostId]);
+  }, [plane, servingHostId, hostDeltaServed, deltaOriginIds]);
 }

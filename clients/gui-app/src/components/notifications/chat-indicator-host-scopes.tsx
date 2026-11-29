@@ -300,8 +300,9 @@ function ChatIndicatorHostLayer(props: {
       forkOnly,
     ],
   );
-  // This host's own delta rows, which its fresh answer attests beside
-  // `pendingFork` while its delta stands in for its whole origin.
+  // This host's own delta rows: facts its stream attests now, whatever this
+  // layer's `indicatorState` answer is doing, while its delta stands in for
+  // its whole origin.
   const ownDelta = useMemo(
     () =>
       servesDelta
@@ -390,8 +391,9 @@ function originIndicators(
   return { ...bucket, byOriginHostId: { [hostId]: bucket } };
 }
 
-/** The attested positives with this layer's fresh answer, and the delta rows
- * it attests, added. */
+/** The attested positives with this host's delta rows added, which its
+ * stream attests on its own, and this layer's answer too while it is fresh
+ * (`pendingFork` alone while the delta stands in for the origin). */
 function layerAttested(input: {
   readonly hostFresh: boolean;
   readonly inherited: SurfaceNotificationIndicators;
@@ -400,11 +402,13 @@ function layerAttested(input: {
   readonly hostId: string;
   readonly forkOnly: boolean;
 }): SurfaceNotificationIndicators {
-  if (!input.hostFresh) return input.inherited;
-  return attestedWithHostAnswer(
+  const withDelta =
     input.delta === null
       ? input.inherited
-      : withIndicators(input.inherited, input.delta),
+      : withIndicators(input.inherited, input.delta);
+  if (!input.hostFresh) return withDelta;
+  return attestedWithHostAnswer(
+    withDelta,
     input.hostAnswer,
     input.hostId,
     input.forkOnly,

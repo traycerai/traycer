@@ -1,4 +1,5 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -263,6 +264,27 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
     this.session = session;
     this.sessions.push(session);
     return session;
+  }
+
+  // Overridden, not inherited: the real one would dial through the
+  // `webSocketFactory` guard above. Read as the host would at `@1.9`.
+  override subscribeWithParamsProvider<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    method: Method,
+    paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return this.subscribe(method, paramsProvider(null));
+  }
+
+  override subscribeAtVersion<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    method: Method,
+    _schemaVersion: SchemaVersion,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return this.subscribe(method, params);
   }
 }
 
@@ -1002,6 +1024,8 @@ describe("host notifications store", () => {
     expect(client.lastSubscribeParams).toEqual({
       initialAttentionLimit: 50,
       initialRecentLimit: 50,
+      // No lane to report: the host decides by its own relay.
+      cloudLanePresence: null,
     });
     expect(client.sessions[0]?.closed).toBe(false);
     expect(client.sessions[0]?.requestReconnectCount).toBe(0);

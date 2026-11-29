@@ -1,4 +1,5 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -604,6 +605,17 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
     params: ParamsOf<HostStreamRpcRegistry, Method>,
   ): IStreamSession {
     return this.record(method, params, schemaVersion);
+  }
+
+  /** Overridden for the same reason; the params are read once, as at
+   * `@1.9`. */
+  override subscribeWithParamsProvider<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    method: Method,
+    paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return this.record(method, paramsProvider(null), null);
   }
 
   private record<Method extends keyof HostStreamRpcRegistry & string>(
@@ -2232,6 +2244,12 @@ describe("<NotificationsSessionProvider />", () => {
       maxBackoffMs: 1_000,
     });
     const subscribeSpy = vi.spyOn(streamClient, "subscribe");
+    // The notification host's feed reads its open request at every
+    // subscribe, so it opens through the params provider.
+    const providerSubscribeSpy = vi.spyOn(
+      streamClient,
+      "subscribeWithParamsProvider",
+    );
     hostState.id = mockLocalHostEntry.hostId;
     streamState.client = streamClient;
     streamState.useClientSupport = true;
@@ -2265,8 +2283,10 @@ describe("<NotificationsSessionProvider />", () => {
       expect(subscribeSpy.mock.calls.map(([method]) => method)).toEqual([
         "agent.activity.subscribe",
         "notifications.subscribe",
-        "host.notifications.feed.subscribe",
       ]);
+      expect(providerSubscribeSpy.mock.calls.map(([method]) => method)).toEqual(
+        ["host.notifications.feed.subscribe"],
+      );
     });
     expect(
       useHostNotificationsStore.getState().byId["retained-local-row"],
