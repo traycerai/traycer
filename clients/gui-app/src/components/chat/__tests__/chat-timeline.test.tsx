@@ -1492,6 +1492,25 @@ describe("ChatTimeline setup transcript rows", () => {
     ],
   };
   const laterMessage = makeMessageAt(2, "user", 20);
+  // A second worktree row, newer than the first: the cards follow it.
+  const newerWorktreeMessage: ChatMessageModel = {
+    ...makeMessageAt(3, "system", 30),
+    segments: [{ ...worktreeMessage.segments[0], id: "setup-card-3" }],
+  };
+  /** The list item that holds `element`: LegendList's absolute container. */
+  const virtualItem = (element: HTMLElement): HTMLElement => {
+    let node: HTMLElement | null = element;
+    while (node !== null) {
+      const parent: HTMLElement | null = node.parentElement;
+      if (
+        node.style.position === "absolute" &&
+        parent?.style.position === "relative"
+      )
+        return node;
+      node = parent;
+    }
+    throw new Error("not inside a list item");
+  };
   const hydrated = (
     message: ChatMessageModel,
     ordinal: number,
@@ -1544,6 +1563,15 @@ describe("ChatTimeline setup transcript rows", () => {
       </div>
     </SandboxSetupTranscriptContext>
   );
+  const rowOf = (messageId: string): HTMLElement => {
+    const row = document.querySelector<HTMLElement>(
+      `[data-message-id="${messageId}"]`,
+    );
+    if (row === null) throw new Error(`no row ${messageId}`);
+    return row;
+  };
+  const precedes = (a: HTMLElement, b: HTMLElement): boolean =>
+    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
   beforeEach(() => {
     installLegendListViewportMetrics();
@@ -1565,7 +1593,12 @@ describe("ChatTimeline setup transcript rows", () => {
     );
     await settleLegendList();
 
-    expect(screen.getAllByText("Tools updated")).toHaveLength(1);
+    const switches = screen.getAllByText("Tools updated");
+    expect(switches).toHaveLength(1);
+    const message = screen.getByText("User message 2");
+    // In the later row's own list item, ahead of its message: not the footer.
+    expect(virtualItem(switches[0])).toBe(virtualItem(message));
+    expect(precedes(switches[0], message)).toBe(true);
   });
 
   it("paints no tools-updated row on a placeholder", async () => {
@@ -1601,6 +1634,69 @@ describe("ChatTimeline setup transcript rows", () => {
     await settleLegendList();
 
     expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
+  });
+
+  it("keeps the setup cards with a newer worktree row that becomes a placeholder while an older one stays hydrated", async () => {
+    const older = hydrated(worktreeMessage, 0);
+    const later = hydrated(laterMessage, 1);
+    const { rerender } = render(
+      timeline([older, later, hydrated(newerWorktreeMessage, 2)], transcript),
+    );
+    await settleLegendList();
+    const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
+    expect(cards).toHaveLength(1);
+    expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
+
+    // The newer row's placeholder reserves the height it had with the cards:
+    // painting them after the older row too would hold them twice.
+    act(() => {
+      rerender(
+        timeline(
+          [older, later, placeholder(newerWorktreeMessage, 2)],
+          transcript,
+        ),
+      );
+    });
+    await settleLegendList();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
+
+    // Hydrated again, the newer row paints them once more, and only there.
+    act(() => {
+      rerender(
+        timeline([older, later, hydrated(newerWorktreeMessage, 2)], transcript),
+      );
+    });
+    await settleLegendList();
+    const repainted = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
+    expect(repainted).toHaveLength(1);
+    expect(virtualItem(repainted[0])).toBe(virtualItem(rowOf("message-3")));
+  });
+
+  it("hands the setup cards to the older worktree row once the newer row's placeholder is gone", async () => {
+    const older = hydrated(worktreeMessage, 0);
+    const later = hydrated(laterMessage, 1);
+    const { rerender } = render(
+      timeline([older, later, hydrated(newerWorktreeMessage, 2)], transcript),
+    );
+    await settleLegendList();
+    act(() => {
+      rerender(
+        timeline(
+          [older, later, placeholder(newerWorktreeMessage, 2)],
+          transcript,
+        ),
+      );
+    });
+    await settleLegendList();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
+
+    act(() => {
+      rerender(timeline([older, later], transcript));
+    });
+    await settleLegendList();
+    const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
+    expect(cards).toHaveLength(1);
+    expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-1")));
   });
 
   it("paints setup cards that arrive after their worktree row has painted, and repaints them when they change", async () => {
