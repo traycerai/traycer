@@ -37,6 +37,10 @@ import {
 import { recordReturnedSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { installReturnedComposerDraft } from "@/stores/composer/composer-draft-store";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import {
+  mintPendingIngestHolderId,
+  releasePendingIngestImageHashes,
+} from "@/lib/composer/pending-ingest-image-roots";
 import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -851,12 +855,10 @@ function newReturnIntent(
     destination?.target.kind === "existing" &&
     (options.receipt === undefined || options.receipt?.kind === "cancelled");
   const wholeDraft =
-    (options.stopPlacement === true
-      ? wholeSource
-      : browserReturnGoesToDrafts() ||
-        (!keepsLiveSandbox &&
-          (wholeSource || !contentHasLocalDraftReference(send.content)))) &&
-    wholeDraftSaveClient() !== null;
+    wholeSource ||
+    (options.stopPlacement !== true &&
+      (browserReturnGoesToDrafts() ||
+        (!keepsLiveSandbox && !contentHasLocalDraftReference(send.content))));
   return {
     saveInDrafts,
     receipt:
@@ -956,8 +958,11 @@ function applyPendingReturn(
     if (restored.kind === "storage-failed") return { kind: "none" };
     if (restored.kind !== "occupied") return restored;
   }
-  if (intent.wholeDraft === true)
-    return restoreWholeSandboxMessage(send, intent);
+  if (intent.save !== undefined || intent.wholeDraft === true) {
+    return wholeDraftSaveClient() === null
+      ? { kind: "none" }
+      : restoreWholeSandboxMessage(send, intent);
+  }
   if (
     !usePendingSandboxSendStore
       .getState()
@@ -1028,19 +1033,24 @@ async function sealWholeSandboxMessage(
     !wholeDraftWasDeleted(requestedSource, send.userId)
       ? requestedSource
       : recoveryId;
-  const head = await prepareUnsentWholeDraft(
-    send,
-    draftImageByteTargetForHost(boundMessageHostId(send)),
-    intent.requestedAt ?? send.createdAt,
-    stillCurrent,
-  );
-  if (head === null || !stillCurrent()) return null;
-  const save = { draftId, head };
-  return usePendingSandboxSendStore
-    .getState()
-    .beginReturn(send.id, { ...intent, save }, undefined)
-    ? save
-    : null;
+  const holderId = mintPendingIngestHolderId("whole sandbox return");
+  try {
+    const head = await prepareUnsentWholeDraft(
+      send,
+      draftImageByteTargetForHost(boundMessageHostId(send)),
+      intent.requestedAt ?? send.createdAt,
+      { stillCurrent, holderId },
+    );
+    if (head === null || !stillCurrent()) return null;
+    const save = { draftId, head };
+    return usePendingSandboxSendStore
+      .getState()
+      .beginReturn(send.id, { ...intent, save }, undefined)
+      ? save
+      : null;
+  } finally {
+    releasePendingIngestImageHashes(holderId);
+  }
 }
 
 async function restoreWholeSandboxMessage(

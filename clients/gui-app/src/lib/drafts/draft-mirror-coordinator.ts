@@ -1302,7 +1302,10 @@ export function acquireDraftMirrorSession(
         const listed = await args.client.request("drafts.list", {});
         setCloudScopeId(args.hostId, listed.scopeId ?? null);
         if (args.hostId === wholeDraftDeleteSessionHost())
-          void flushAcceptedWholeDraftDeletes(undefined);
+          void flushAcceptedWholeDraftDeletes(
+            undefined,
+            args.hostId === POOL_HOST_ID ? (listed.scopeId ?? null) : undefined,
+          );
         return listed;
       },
       upsert: (draft) => args.client.request("drafts.upsert", { draft }),

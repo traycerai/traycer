@@ -223,6 +223,9 @@ describe("an accepted send's whole source draft", () => {
         ([method]) => method === "epic.resolveCloudChatHead",
       ),
     ).toHaveLength(2);
+    expect(
+      pool.request.mock.calls.filter(([method]) => method === "drafts.list"),
+    ).toHaveLength(2);
   });
 
   it("keeps a different cloud head visible and suppresses the exact accepted head after the edit", async () => {
@@ -231,7 +234,7 @@ describe("an accepted send's whole source draft", () => {
     expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
       true,
     );
-    await flushAcceptedWholeDraftDeletes(SOURCE_ID);
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID, undefined);
 
     expect(deleteRequests()).toEqual([]);
     expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(false);
@@ -248,8 +251,13 @@ describe("an accepted send's whole source draft", () => {
     const witness = sourceWitness();
     useLandingDraftStore.getState().setDraftComposerMode(SOURCE_ID, "terminal");
     expect(retireSentWholeDraft(SOURCE_ID, witness, USER, ACTION)).toBe(true);
-    await flushAcceptedWholeDraftDeletes(SOURCE_ID);
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID, undefined);
     expect(wholeLandingDraft(SOURCE_ID)?.composerMode).toBe("terminal");
     expect(deleteRequests()).toEqual([]);
+    expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toEqual([]);
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID, "drafts-scope");
+    expect(deleteRequests()).toEqual([]);
+    expect(await installSource(FIRST_HEAD)).toBe(false);
   });
 });

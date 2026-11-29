@@ -333,7 +333,7 @@ describe("canvas annotations without a native window identity", () => {
     expect(annotationIds()).toEqual(["browser-ann"]);
   });
 
-  it("does not acknowledge a desktop return when its Canvas write is refused", async () => {
+  it("repairs only a refused desktop Canvas write when the return is retried", async () => {
     runAsWindow("returning-window");
     const sidecar = composerCanvasAnnotationsKey("returning-window");
     const realSetItem = Storage.prototype.setItem.bind(window.localStorage);
@@ -358,6 +358,9 @@ describe("canvas annotations without a native window identity", () => {
       refused.mockRestore();
     }
     await relaunchAs("returning-window");
+    useComposerDraftStore.getState().setSnapshot(CHAT_ID, EDITED, null);
+    const sharedBeforeRetry = window.localStorage.getItem(STORAGE_KEY);
+    const revision = useComposerDraftStore.getState().drafts[CHAT_ID]?.revision;
     expect(
       installReturnedComposerDraft(
         CHAT_ID,
@@ -365,8 +368,14 @@ describe("canvas annotations without a native window identity", () => {
         { id: "send-1", records: [CANVAS] },
         () => true,
       ),
-    ).toEqual({ kind: "storage-failed" });
-    expect(annotationIds()).toEqual([]);
+    ).toEqual({ kind: "applied", revision });
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(sharedBeforeRetry);
+    expect(annotationIds()).toEqual(["canvas-ann"]);
+    await relaunchAs("returning-window");
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
+      EDITED,
+    );
+    expect(annotationIds()).toEqual(["canvas-ann"]);
   });
 
   it("an ordinary web tab keeps its card in session storage only, so a new tab does not see it", async () => {

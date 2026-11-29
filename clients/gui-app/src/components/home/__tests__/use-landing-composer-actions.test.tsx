@@ -38,7 +38,11 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { admitWholeDraftProjection } from "@/lib/drafts/landing-draft-retirement";
+import {
+  admitWholeDraftProjection,
+  recordWholeDraftAcceptance,
+  submittedWholeDraftWitness,
+} from "@/lib/drafts/landing-draft-retirement";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -1270,6 +1274,73 @@ describe("useLandingComposerActions", () => {
       ).toBe(false);
     });
     expect(admitWholeDraftProjection(source, "user-landing")).toBe(false);
+    queryClient.clear();
+  });
+
+  it("does not dispatch a whole draft accepted in another window while image preparation waits", async () => {
+    setSingleWorkspace();
+    const sourceId = "whole-accepted-during-preparation";
+    const editor = editorHandleForHashImage(HELLO_HASH, "held whole draft");
+    useLandingDraftStore.getState().installLandingDraft({
+      id: sourceId,
+      wholeDraftAnnotations: [],
+      content: editor.getJSON(),
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    });
+    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
+    const imageGate = deferred<Uint8Array | undefined>();
+    imageStoreMocks.getImageBytes.mockReturnValue(imageGate.promise);
+    const settled = deferred<void>();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: sourceId,
+        editor,
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: () => settled.resolve(undefined),
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(HELLO_HASH),
+    );
+    const source = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === sourceId);
+    if (source === undefined) throw new Error("expected the submitted draft");
+    // The keyed receipt is visible here before this window's projection changes.
+    expect(
+      recordWholeDraftAcceptance({
+        draftId: sourceId,
+        actionId: "accepted-in-another-window",
+        userId: "user-landing",
+        witness: submittedWholeDraftWitness(source),
+      }),
+    ).toBe(true);
+    await act(async () => {
+      imageGate.resolve(HELLO_BYTES);
+      await settled.promise;
+    });
+    expect(
+      landingMocks.request.mock.calls.map(([method]) => method),
+    ).not.toContain("epic.create");
     queryClient.clear();
   });
 

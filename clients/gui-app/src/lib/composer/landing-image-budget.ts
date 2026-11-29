@@ -32,6 +32,7 @@
  * crash or a read against a partially-initialized store.
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
 
 import {
   collectAnnotationImageHashes,
@@ -40,7 +41,10 @@ import {
 import { draftComposerHeadSchemaV11 } from "@traycer/protocol/persistence/draft/schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import { readDurablePendingSends } from "@/lib/sandboxes/pending-stage-storage";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import {
+  collectImageAtoms,
+  hashOnlyImageHashes,
+} from "@/lib/composer/image-atoms";
 import { PREPARED_IMAGE_MAX_BYTES } from "@/lib/composer/composer-image-preparation-session";
 import {
   hasLandingImageBytes,
@@ -354,10 +358,10 @@ export function landingReclaimImageRootHashes(): Set<string> {
       if (send.returnRequested === undefined) continue;
       const intent = storedRootRecord(send.returnRequested);
       if (intent.save === undefined) {
-        // A preparing whole return can have written image bytes before sealing
-        // the hashes that name them. Reclaim can wait until they are knowable.
-        if (intent.wholeDraft === true && intent.boxWriteStarted !== true)
-          throw new Error("Whole return image roots aren't sealed yet");
+        if (send.content === undefined) continue;
+        if (!isJsonContent(send.content, 0))
+          throw new Error("Unreadable pending Send content");
+        for (const hash of hashOnlyImageHashes(send.content)) roots.add(hash);
         continue;
       }
       const save = storedRootRecord(intent.save);
