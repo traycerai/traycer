@@ -11,6 +11,7 @@ import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip"
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
@@ -24,8 +25,6 @@ import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
-import { useTabsStore } from "@/stores/tabs/store";
 
 /**
  * The tab in front, named in the phone's header in place of the task's name,
@@ -56,10 +55,7 @@ export function MobileFrontTabInHeader(props: {
       unregisterFrontTab(tabId);
     };
   }, [registerFrontTab, tabId, unregisterFrontTab]);
-  const presented = useTabsStore((state) => {
-    const focused = selectHostFocusedRef(state);
-    return focused !== null && focused.kind === "epic" && focused.id === tabId;
-  });
+  const presented = useTabPresented(tabId);
   const titleSlot = useMobileHeaderStore((state) => state.frontTabSlot);
   const actionsSlot = useMobileHeaderStore((state) => state.taskActionsSlot);
   if (!presented) return null;
