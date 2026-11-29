@@ -11,7 +11,6 @@ import {
 import type {
   ArtifactBodyResidentLease,
   OpenEpicBodyCarryPlacement,
-  OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
 import {
@@ -25,6 +24,17 @@ import * as Y from "yjs";
 const EPIC_ID = "epic-shared-carry-lease";
 const USER_ID = "user-shared-carry-lease";
 const ARTIFACT_ID = "spec-shared-carry-lease";
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolvePromise!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: (value) => resolvePromise(value) };
+}
 
 beforeEach(() => {
   __setAgentActivityPlaneAnsweringForTests();
@@ -147,14 +157,14 @@ describe("reserveEpicSessionBodyCarry", () => {
       retainedUnsyncedEdits: { liveIsDirty: true },
     });
 
-    let placementsPromise:
-      | Promise<readonly OpenEpicBodyCarryPlacement[]>
-      | null = null;
+    const placementsDeferred = deferred<
+      readonly OpenEpicBodyCarryPlacement[]
+    >();
     const successorBase = createHandle("host-b", undefined);
     const successor: OpenedStoreForTest = {
       ...successorBase,
       reserveBodyCarry: (incoming) => {
-        placementsPromise = incoming;
+        void incoming.then(placementsDeferred.resolve);
       },
     };
     let leaseReleaseCount = 0;
@@ -190,10 +200,7 @@ describe("reserveEpicSessionBodyCarry", () => {
       }),
     ).toBe(true);
     reservation.start();
-    if (placementsPromise === null) {
-      throw new Error("expected the successor to reserve incoming carries");
-    }
-    const placements = await placementsPromise;
+    const placements = await placementsDeferred.promise;
     await leaseAcquired;
     expect(placements).toHaveLength(2);
     expect(placements.map(({ artifactId }) => artifactId)).toEqual([
