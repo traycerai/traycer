@@ -94,7 +94,9 @@ export interface CdpScreencastSourceDeps {
  *   floor shows the step: the frame is not sent (its pixels may be from
  *   either side of the step), the floor moves to now and the screencast
  *   restarts. A frame stamped well ahead of the clock can only be from
- *   before a step back, and is never sent.
+ *   before a step back, and is never sent. A smaller step back drops the
+ *   frames under the floor without a restart, so one restart is scheduled
+ *   for when the clock passes the floor, unless a frame goes out first.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -112,6 +114,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private floorSeconds: number | null = null;
   /** After a return or a zoom change, until a stamped frame goes out. */
   private recovery: NodeJS.Timeout | null = null;
+  /**
+   * A frame was dropped under the floor while the clock itself read behind
+   * the floor (a step back within the tolerance): a restart once the clock
+   * passes the floor, since an idle page may not paint again by itself.
+   */
+  private catchUp: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
@@ -180,6 +188,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.stopped) return;
     this.stopped = true;
     this.endRecovery();
+    this.cancelCatchUp();
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
     const browserDebugger = this.attached;
@@ -216,6 +225,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (next === "blocked") {
       this.raiseFloor(Date.now() / 1_000);
       this.endRecovery();
+      this.cancelCatchUp();
       this.stopScreencast();
       return;
     }
@@ -248,6 +258,22 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private endRecovery(): void {
     if (this.recovery !== null) clearTimeout(this.recovery);
     this.recovery = null;
+  }
+
+  private scheduleCatchUp(behindSeconds: number): void {
+    if (this.catchUp !== null) return;
+    this.catchUp = setTimeout(
+      () => {
+        this.catchUp = null;
+        this.restartScreencast();
+      },
+      Math.ceil(behindSeconds * 1_000) + 1,
+    );
+  }
+
+  private cancelCatchUp(): void {
+    if (this.catchUp !== null) clearTimeout(this.catchUp);
+    this.catchUp = null;
   }
 
   private restartScreencast(): void {
@@ -345,6 +371,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
       if (stamp > nowSeconds + CLOCK_STEP_TOLERANCE_SECONDS) return;
       if (this.floorSeconds !== null && stamp < this.floorSeconds) {
         if (nowSeconds >= this.floorSeconds - CLOCK_STEP_TOLERANCE_SECONDS) {
+          if (nowSeconds < this.floorSeconds) {
+            this.scheduleCatchUp(this.floorSeconds - nowSeconds);
+          }
           return;
         }
         // The wall clock went back past the floor: order from now, and take
@@ -367,6 +396,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (stamp !== null) {
       this.raiseFloor(stamp);
       this.endRecovery();
+      this.cancelCatchUp();
     }
     const width = Math.round(metadata.deviceWidth / scale);
     const height = Math.round(metadata.deviceHeight / scale);

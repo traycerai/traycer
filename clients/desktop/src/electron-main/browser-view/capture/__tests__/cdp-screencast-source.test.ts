@@ -338,6 +338,104 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("catches up after an under-floor frame once the system clock reaches the floor", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    vi.setSystemTime(new Date(99_750));
+    const commandCountBeforeCatchUp = h.debuggerPort.commands.length;
+
+    h.frame(99.8);
+    expect(h.frames).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeCatchUp)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeCatchUp)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+
+    h.frame(100.001);
+    expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("cancels catch-up when a frame at the floor arrives first", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    vi.setSystemTime(new Date(99_750));
+    h.frame(99.8);
+    await vi.advanceTimersByTimeAsync(100);
+
+    h.frame(100);
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(h.frames).toHaveLength(2);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.stopScreencast",
+      ),
+    ).toEqual([]);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("coalesces catch-up scheduling for repeated under-floor frames", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    vi.setSystemTime(new Date(99_750));
+    const commandCountBeforeCatchUp = h.debuggerPort.commands.length;
+
+    h.frame(99.8);
+    h.frame(99.7);
+    await vi.advanceTimersByTimeAsync(252);
+    await h.debuggerPort.waitForStarts(2);
+
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeCatchUp)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.source.stop();
+  });
+
   it("drops future stamps and then accepts a normal frame", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(100_000));
