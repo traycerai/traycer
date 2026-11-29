@@ -146,6 +146,10 @@ export function tickedEnvironmentIds(
   return new Set(ticked.length > 0 ? ticked : ids);
 }
 
+/**
+ * What the switcher says: "All", the one environment's name, or how many,
+ * since several names do not fit and its dots already say which.
+ */
 export function environmentSwitchLabel(
   environments: readonly TaskListEnvironmentOption[],
   ticked: ReadonlySet<string>,
@@ -155,7 +159,7 @@ export function environmentSwitchLabel(
   );
   if (picked.length === environments.length) return "All";
   if (picked.length === 1) return picked[0]?.label ?? "All";
-  return picked.map((environment) => environment.label).join(", ");
+  return `${String(picked.length)} environments`;
 }
 
 /**
