@@ -2,9 +2,11 @@ import Foundation
 import Network
 
 /// The in-app proxy one opened host page talks through (`HostPageViewPlugin.swift`).
-/// It listens on a random loopback port and admits only the web view that holds
-/// its credentials: every request must carry them in Proxy-Authorization, and a
-/// connection without them gets a 407 and is closed. It forwards only loopback
+/// It listens on a random 127.0.0.1 port and admits only the web view that holds
+/// its credentials, which must arrive in Proxy-Authorization. A connection
+/// without them gets a 407; a CONNECT may then try again on the same
+/// connection, as WebKit does, up to `maxChallenges` times, and any other
+/// request is closed. It forwards only loopback
 /// authorities (any port); anything else is refused. Each admitted connection
 /// becomes one `Connection`, whose bytes the JS side carries to the host over a
 /// tunnel stream. The Android twin is `HostPageProxy.java`.
@@ -13,11 +15,11 @@ final class HostPageProxy {
     /// Slices handed to the bridge and not yet acknowledged, per connection.
     static let bridgeWindow = 8
     static let maxHeadBytes = 64 * 1024
-    /// A connection must have sent its whole first head by then, however slowly.
+    /// A connection must be admitted by then, however slowly it sends, 407s included.
     static let headDeadline: DispatchTimeInterval = .seconds(15)
-    /// Connections still sending their first head, before credentials are checked.
+    /// Connections not yet admitted: still sending a head, or answering a 407.
     static let maxAdmitting = 16
-    /// 407s one connection may get before it is closed.
+    /// 407s a CONNECT may get and stay open; the next failure closes it.
     static let maxChallenges = 2
 
     struct Target: Equatable {
