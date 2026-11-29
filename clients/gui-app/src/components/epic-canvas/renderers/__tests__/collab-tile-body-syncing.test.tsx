@@ -22,9 +22,10 @@ import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { CollabTileBody } from "../collab-tile-body";
 
-const { editorLife, fakeEditor } = vi.hoisted(() => ({
+const { editorLife, fakeEditor, queryHash } = vi.hoisted(() => ({
   editorLife: { mounts: 0, unmounts: 0 },
   fakeEditor: { isEmpty: false, id: "fake-editor" },
+  queryHash: "body-syncing-query",
 }));
 
 const ARTIFACT_ID = "artifact-1";
@@ -87,6 +88,14 @@ vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
     dataUpdatedAt: 0,
   }),
 }));
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostQueryEntryHash: () => queryHash,
+  };
+});
 vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   resolveArtifactCommentThreads: () => ({ threads: null }),
   useEpicLaneCommentThreads: () => null,

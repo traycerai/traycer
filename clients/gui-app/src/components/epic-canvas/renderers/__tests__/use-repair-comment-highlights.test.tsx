@@ -51,6 +51,7 @@ interface BodyStoreState {
 
 interface BodyThreadQueryReadResult {
   readonly data: { readonly threads: readonly CommentThreadWire[] } | undefined;
+  readonly dataUpdatedAt: number;
   readonly isSuccess: boolean;
   readonly isStale: boolean;
   readonly isPlaceholderData: boolean;
@@ -59,6 +60,7 @@ interface BodyThreadQueryReadResult {
 interface BodyThreadQueryState {
   readonly data: BodyThreadQueryReadResult["data"];
   readonly dataUpdatedAt: number;
+  readonly isSuccess: boolean;
   readonly isStale: boolean;
   readonly isPlaceholderData: boolean;
   readonly refetch: StaleCommentRead["refetch"];
@@ -92,20 +94,32 @@ const bodyFixture = vi.hoisted(() => ({
   editor: null as import("@tiptap/core").Editor | null,
   residentStore: null as OpenEpicStoreHandle | null,
   laneDroppedAt: null as number | null,
+  queryHash: "comment-query-default",
   query: {
     data: undefined as BodyThreadQueryState["data"],
     dataUpdatedAt: 0,
+    isSuccess: false,
     isStale: true,
     isPlaceholderData: true,
     refetch: () =>
       Promise.resolve({
         data: undefined,
+        dataUpdatedAt: 0,
         isSuccess: false,
         isStale: true,
         isPlaceholderData: true,
       }),
   } as BodyThreadQueryState,
 }));
+
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostQueryEntryHash: () => bodyFixture.queryHash,
+  };
+});
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -280,6 +294,41 @@ interface CollaborationDocument {
 
 function makeDocument(paragraphs: readonly string[]): CollaborationDocument {
   return makeDocumentWithFragment(paragraphs, "default");
+}
+
+function makeDocumentWithCodeBlock(
+  paragraphText: string,
+  codeText: string,
+): CollaborationDocument {
+  const doc = new Y.Doc();
+  const awareness = new Awareness(doc);
+  const fragment = doc.getXmlFragment("default");
+  const seeder = new Editor({
+    extensions: buildArtifactExtensions({
+      doc,
+      fragment,
+      awareness,
+      user: USER,
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  seeder.commands.setContent({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: paragraphText }],
+      },
+      {
+        type: "codeBlock",
+        content: [{ type: "text", text: codeText }],
+      },
+    ],
+  });
+  seeder.destroy();
+  return { doc, awareness };
 }
 
 function makeDocumentWithFragment(
@@ -560,6 +609,18 @@ function StoredThreadCard({ item }: { readonly item: CommentThreadWire }) {
   );
 }
 
+function renderRepairTile(tileId: string) {
+  return render(
+    <CollabTileBody
+      node={NODE}
+      viewTabId={tileId}
+      tileId={tileId}
+      isActive
+      testId={tileId}
+    />,
+  );
+}
+
 function markedRanges(
   editor: Editor,
   threadId: string,
@@ -598,11 +659,13 @@ afterEach(() => {
   bodyFixture.query = {
     data: undefined,
     dataUpdatedAt: 0,
+    isSuccess: false,
     isStale: true,
     isPlaceholderData: true,
     refetch: () =>
       Promise.resolve({
         data: undefined,
+        dataUpdatedAt: 0,
         isSuccess: false,
         isStale: true,
         isPlaceholderData: true,
@@ -923,6 +986,7 @@ describe("repairing saved comment highlights", () => {
       bodyFixture.query = {
         data: undefined,
         dataUpdatedAt: 0,
+        isSuccess: false,
         isStale: true,
         isPlaceholderData: true,
         refetch: deferredReads.refetch,
@@ -942,6 +1006,7 @@ describe("repairing saved comment highlights", () => {
       bodyFixture.query = {
         data: { threads: [] },
         dataUpdatedAt: 2,
+        isSuccess: true,
         isStale: true,
         isPlaceholderData: false,
         refetch: deferredReads.refetch,
@@ -971,6 +1036,7 @@ describe("repairing saved comment highlights", () => {
       await act(async () => {
         failRead.resolve({
           data: undefined,
+          dataUpdatedAt: 2,
           isSuccess: false,
           isStale: true,
           isPlaceholderData: false,
@@ -987,9 +1053,27 @@ describe("repairing saved comment highlights", () => {
       expect(screen.getByText("Anchor missing")).toBeTruthy();
 
       const successfulRead = deferredReads.pending[1];
+      bodyFixture.query = {
+        data: { threads: [item] },
+        dataUpdatedAt: 3,
+        isSuccess: true,
+        isStale: false,
+        isPlaceholderData: false,
+        refetch: deferredReads.refetch,
+      };
+      body.rerender(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-stale-poll-repair"
+          tileId="tile-stale-poll-repair"
+          isActive
+          testId="collab-stale-poll-repair"
+        />,
+      );
       await act(async () => {
         successfulRead.resolve({
           data: { threads: [item] },
+          dataUpdatedAt: 3,
           isSuccess: true,
           isStale: false,
           isPlaceholderData: false,
@@ -1001,6 +1085,233 @@ describe("repairing saved comment highlights", () => {
       );
       expect(markedRanges(editor, item.threadId)).toHaveLength(1);
       expect(deferredReads.refetch).toHaveBeenCalledTimes(2);
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("does not write when a fresh idle query publication adds a thread", () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([QUOTE]);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = null;
+    bodyFixture.laneDroppedAt = 1;
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    let unmountBody: (() => void) | undefined;
+    const updates: Uint8Array[] = [];
+    const recordUpdate = (update: Uint8Array) => updates.push(update);
+
+    try {
+      const body = renderRepairTile("tile-idle-query-publication");
+      unmountBody = body.unmount;
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      collaboration.doc.on("update", recordUpdate);
+
+      bodyFixture.query = {
+        data: { threads: [item] },
+        dataUpdatedAt: 2,
+        isSuccess: true,
+        isStale: false,
+        isPlaceholderData: false,
+        refetch: bodyFixture.query.refetch,
+      };
+      body.rerender(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="tile-idle-query-publication"
+          tileId="tile-idle-query-publication"
+          isActive
+          testId="tile-idle-query-publication"
+        />,
+      );
+
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      expect(markedRanges(editor, item.threadId)).toHaveLength(0);
+      expect(updates).toHaveLength(0);
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      collaboration.doc.off("update", recordUpdate);
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("uses the recovered lane list after a stale unresolved poll completes", async () => {
+    const staleItem = thread(QUOTE, false, "thread-stale");
+    const liveItem = thread("a newly live comment quote", false, "thread-live");
+    const collaboration = makeDocument([
+      `${QUOTE} and a newly live comment quote`,
+    ]);
+    const deferredReads = createDeferredCommentRefetch();
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = null;
+    bodyFixture.laneDroppedAt = 1;
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    bodyFixture.query = {
+      data: { threads: [staleItem] },
+      dataUpdatedAt: 2,
+      isSuccess: true,
+      isStale: true,
+      isPlaceholderData: false,
+      refetch: deferredReads.refetch,
+    };
+    const staleCard = render(<StoredThreadCard item={staleItem} />);
+    const liveCard = render(<StoredThreadCard item={liveItem} />);
+    let unmountBody: (() => void) | undefined;
+
+    try {
+      const body = renderRepairTile("tile-recovered-lane-authority");
+      unmountBody = body.unmount;
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      expect(screen.getAllByText("Anchor missing")).toHaveLength(2);
+
+      act(() => appendUserText(editor, " edit"));
+      expect(deferredReads.refetch).toHaveBeenCalledOnce();
+
+      bodyFixture.laneDroppedAt = null;
+      bodyFixture.threads = [{ ...staleItem, resolved: true }, liveItem];
+      bodyFixture.query = {
+        data: { threads: [staleItem] },
+        dataUpdatedAt: 3,
+        isSuccess: true,
+        isStale: false,
+        isPlaceholderData: false,
+        refetch: deferredReads.refetch,
+      };
+      body.rerender(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="tile-recovered-lane-authority"
+          tileId="tile-recovered-lane-authority"
+          isActive
+          testId="tile-recovered-lane-authority"
+        />,
+      );
+      expect(screen.getAllByText("Anchor missing")).toHaveLength(2);
+
+      const pendingRead = deferredReads.pending[0];
+      await act(async () => {
+        pendingRead.resolve({
+          data: { threads: [staleItem] },
+          dataUpdatedAt: 3,
+          isSuccess: true,
+          isStale: false,
+          isPlaceholderData: false,
+        });
+        await pendingRead.promise;
+      });
+
+      await waitFor(() =>
+        expect(markedRanges(editor, liveItem.threadId)).toHaveLength(1),
+      );
+      expect(markedRanges(editor, staleItem.threadId)).toHaveLength(0);
+      expect(screen.getAllByText("Anchor missing")).toHaveLength(1);
+    } finally {
+      unmountBody?.();
+      staleCard.unmount();
+      liveCard.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("uses a newer current poll instead of the held stale response", async () => {
+    const staleItem = thread(QUOTE, false, "thread-stale");
+    const collaboration = makeDocument([QUOTE]);
+    const deferredReads = createDeferredCommentRefetch();
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = null;
+    bodyFixture.laneDroppedAt = 1;
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    bodyFixture.query = {
+      data: { threads: [staleItem] },
+      dataUpdatedAt: 2,
+      isSuccess: true,
+      isStale: true,
+      isPlaceholderData: false,
+      refetch: deferredReads.refetch,
+    };
+    const card = render(<StoredThreadCard item={staleItem} />);
+    let unmountBody: (() => void) | undefined;
+
+    try {
+      const body = renderRepairTile("tile-newer-poll-authority");
+      unmountBody = body.unmount;
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => appendUserText(editor, " edit"));
+      expect(deferredReads.refetch).toHaveBeenCalledOnce();
+
+      const updatedItem = { ...staleItem, resolved: true };
+      bodyFixture.query = {
+        data: { threads: [updatedItem] },
+        dataUpdatedAt: 3,
+        isSuccess: true,
+        isStale: false,
+        isPlaceholderData: false,
+        refetch: deferredReads.refetch,
+      };
+      body.rerender(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="tile-newer-poll-authority"
+          tileId="tile-newer-poll-authority"
+          isActive
+          testId="tile-newer-poll-authority"
+        />,
+      );
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      const pendingRead = deferredReads.pending[0];
+      await act(async () => {
+        pendingRead.resolve({
+          data: { threads: [staleItem] },
+          dataUpdatedAt: 3,
+          isSuccess: true,
+          isStale: false,
+          isPlaceholderData: false,
+        });
+        await pendingRead.promise;
+      });
+
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      expect(markedRanges(editor, staleItem.threadId)).toHaveLength(0);
     } finally {
       unmountBody?.();
       card.unmount();
@@ -1516,6 +1827,44 @@ describe("repairing saved comment highlights", () => {
       right.awareness.destroy();
       left.doc.destroy();
       right.doc.destroy();
+    }
+  });
+
+  it("keeps a repeated quote missing when one occurrence is in a code block", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocumentWithCodeBlock(QUOTE, QUOTE);
+    const mounted = mountEditor(collaboration, true, [item], true);
+
+    try {
+      await waitFor(() => expect(mounted.result.current).not.toBeNull());
+      const editor = mounted.result.current;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, "!"));
+      expect(markedRanges(editor, item.threadId)).toHaveLength(0);
+    } finally {
+      mounted.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+    }
+  });
+
+  it("leaves a quote missing when it appears only in a code block", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocumentWithCodeBlock("ordinary prose", QUOTE);
+    const mounted = mountEditor(collaboration, true, [item], true);
+
+    try {
+      await waitFor(() => expect(mounted.result.current).not.toBeNull());
+      const editor = mounted.result.current;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, "!"));
+      expect(markedRanges(editor, item.threadId)).toHaveLength(0);
+    } finally {
+      mounted.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
     }
   });
 });
