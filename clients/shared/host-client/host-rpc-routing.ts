@@ -567,6 +567,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.deleteCommentThread": "target-host",
   "epic.deleteTuiAgent": "target-host",
   "epic.deletedArtifacts.list": "target-host",
+  "epic.deletedArtifacts.read": "target-host",
   "epic.deletedArtifacts.revive": "target-host",
   "epic.editArtboard": "target-host",
   "epic.editComment": "target-host",
@@ -586,6 +587,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.listCloudChats": "target-host",
   "epic.listCollaborators": "target-host",
   "epic.listCommentThreads": "target-host",
+  "epic.listFileArtifactVersions": "target-host",
   "epic.listHtmlArtifactVersions": "target-host",
   "epic.listTaskHosts": "target-host",
   // History: the server pool's pages. What only a host knows - its
