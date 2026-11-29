@@ -1257,10 +1257,7 @@ interface StagedBodyCarries {
 
 interface PendingBodyCarries {
   readonly placements: OpenEpicBodyCarryPlacement[];
-  readonly committed?: {
-    readonly docGuid: string;
-    readonly placement: StagedBodyCarries & { readonly update: Uint8Array };
-  };
+  readonly byDocGuid: Map<string, StagedBodyCarries>;
 }
 
 export interface OpenEpicBodyCarryPlacement {
@@ -2390,6 +2387,7 @@ export function createOpenEpicStore(
         if (held === undefined) {
           incomingBodyCarries.set(placement.artifactId, {
             placements: [placement],
+            byDocGuid: new Map(),
           });
         } else {
           held.placements.push(placement);
@@ -2491,14 +2489,7 @@ export function createOpenEpicStore(
       }
       incomingBodyCarries.set(artifactId, {
         placements: [...captures],
-        ...(staged.update === null
-          ? {}
-          : {
-              committed: {
-                docGuid: at.docGuid,
-                placement: { ...staged, update: staged.update },
-              },
-            }),
+        byDocGuid: new Map(),
       });
       const start = prepareBodyCarry(artifactId, at.docGuid, resident, staged);
       start?.();
@@ -2546,19 +2537,19 @@ export function createOpenEpicStore(
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     let pending = reserved;
-    const committed = reserved.committed;
     const resumed =
-      staged === undefined && committed?.docGuid === docGuid
-        ? committed.placement
-        : undefined;
-    // A same-GUID reset may install a new renderer while the original
-    // commit is still in flight. Bind and retry the exact admitted update
-    // so the next ACK covers both attempts as the same operation.
-    if (resumed !== undefined) Y.applyUpdate(freshDoc, resumed.update);
-    let placement: StagedBodyCarries | null =
+      staged === undefined ? reserved.byDocGuid.get(docGuid) : undefined;
+    // The worker can restore pending bytes on a same-GUID reset. Bind to
+    // the same operations on every target GUID so its ACK settles the carry
+    // even if an earlier renderer or worker call is still in flight.
+    if (resumed !== undefined && resumed.update !== null) {
+      Y.applyUpdate(freshDoc, resumed.update);
+    }
+    const firstPlacement =
       staged ??
       resumed ??
       stageBodyCarries(artifactId, freshDoc, pending.placements);
+    let placement: StagedBodyCarries | null = firstPlacement;
     let attemptedGeneration: number | null = null;
     let commitAdmission = staged !== undefined;
     let waitingForWritable = false;
@@ -2571,6 +2562,10 @@ export function createOpenEpicStore(
         bodyDocs.isResidentDoc(artifactId, freshDoc) &&
         incomingBodyCarries.get(artifactId) === pending
       );
+    }
+
+    function rememberPlacement(staged: StagedBodyCarries): void {
+      if (staged.update !== null) pending.byDocGuid.set(docGuid, staged);
     }
 
     function restage(): StagedBodyCarries {
@@ -2619,6 +2614,7 @@ export function createOpenEpicStore(
         (attemptedGeneration !== null && placement.update === null)
       ) {
         placement = restage();
+        rememberPlacement(placement);
       }
       attemptedGeneration = generation;
       const submitted = placement;
@@ -2654,7 +2650,10 @@ export function createOpenEpicStore(
             retryBodyCarryByArtifact.delete(artifactId);
             incomingBodyCarries.delete(artifactId);
           } else {
-            pending = { placements: submitted.unplacedCarries };
+            pending = {
+              placements: submitted.unplacedCarries,
+              byDocGuid: new Map(),
+            };
             placement = null;
             incomingBodyCarries.set(artifactId, pending);
           }
@@ -2678,6 +2677,7 @@ export function createOpenEpicStore(
     }
 
     return () => {
+      rememberPlacement(firstPlacement);
       retryBodyCarryByArtifact.set(artifactId, retry);
       retry(false);
     };
