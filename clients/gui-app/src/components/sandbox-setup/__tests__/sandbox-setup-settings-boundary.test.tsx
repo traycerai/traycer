@@ -2605,6 +2605,127 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  /**
+   * Runs the fake clock a second at a time, for at most 15 s, until `done`
+   * holds, whatever retry a read takes on the way.
+   */
+  async function runClockUntil(done: () => boolean): Promise<void> {
+    for (let second = 0; second < 15 && !done(); second += 1)
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+  }
+
+  /** Fails the version read from now on, until the failure shows in `place`. */
+  async function failVersionPollsUntilShown(place: HTMLElement): Promise<void> {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await runClockUntil(
+      () => within(place).queryByText("Could not load setup.") !== null,
+    );
+    expect(within(place).getByText("Could not load setup.")).toBeTruthy();
+  }
+
+  async function openReview(): Promise<HTMLElement> {
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
+    await settle();
+    return screen.getByRole("dialog");
+  }
+
+  it("keeps a review's refused pill and card, with the error beside them, when a later version poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    state.accountResponses.set("approve", {
+      status: 409,
+      body: { statusCode: 409, error: "Conflict", code: "setup_waiting" },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const dialog = await openReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(within(dialog).getByText("Waiting for an editor")).toBeTruthy();
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    const discard = within(dialog).getByRole("button", { name: "Discard" });
+
+    await failVersionPollsUntilShown(dialog);
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByText("Waiting for an editor")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBe(save);
+    expect(within(dialog).getByRole("button", { name: "Discard" })).toBe(
+      discard,
+    );
+    expect(
+      within(dialog).getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getAllByText("Could not load setup.")).toHaveLength(
+      1,
+    );
+    client.clear();
+  });
+
+  it("keeps a stamped card's refused pill and card, with the error beside them, when a later version poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("ready"),
+    });
+    state.accountResponses.set("approve", {
+      status: 409,
+      body: { statusCode: 409, error: "Conflict", code: "setup_out_of_date" },
+    });
+    const client = appClientOnFakeTime();
+    const view = renderAssistantTool(client, stampedProposeTool);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+
+    await failVersionPollsUntilShown(view.container);
+
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+    client.clear();
+  });
+
+  it("closes the review when its approval answers after a failed version poll", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const approval = {
+      environmentId,
+      os: "linux",
+      versionId,
+      turnOnCount: 4,
+      approvalNumber: 4,
+    };
+    state.actionReplies = [{ status: 200, body: approval, held: true }];
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const dialog = await openReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(state.heldActionResolvers).toHaveLength(1);
+
+    await failVersionPollsUntilShown(dialog);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+
+    const releaseApproval = state.heldActionResolvers[0];
+    releaseApproval({ status: 200, text: JSON.stringify(approval) });
+    // The approval settles only once the reads it invalidates have answered
+    // or failed.
+    await runClockUntil(() => screen.queryByRole("dialog") === null);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    client.clear();
+  });
+
   it("backs a failed first Settings read off at 5, 10, 20, 40 then 60 s, and shows Setup on the read after the service recovers, with no focus", async () => {
     state.accountResponses.set("settings", {
       status: 500,
