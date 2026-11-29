@@ -259,9 +259,12 @@ function SetupAttempts(): ReactNode {
     errorMessage: "Couldn't run the setup script again.",
     invalidateMethods: ["environment.setup.attempts", "environment.status"],
   });
-  const attempts = [...(query.data?.attempts ?? [])].sort(
-    (a, b) => b.startedAt - a.startedAt,
-  );
+  // Only this script's runs: a sandbox setup run belongs to its own surfaces,
+  // and a host that has one no longer runs this script, so nothing is left
+  // here to retry.
+  const attempts = (query.data?.attempts ?? [])
+    .filter((attempt) => attempt.sandboxSetup === undefined)
+    .sort((a, b) => b.startedAt - a.startedAt);
   const running = attempts.some((attempt) => attempt.result === null);
   return (
     <section className="flex flex-col gap-2" data-testid="setup-attempts">
