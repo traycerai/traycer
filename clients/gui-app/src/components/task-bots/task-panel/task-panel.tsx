@@ -53,6 +53,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
+import { useListedTask } from "@/components/task-bots/listed-task";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
@@ -277,7 +278,7 @@ export function TaskPanel(props: {
             </section>
           )}
         </Tabs>
-        <TaskPanelFooter tabId={tabId} view={view} />
+        <TaskPanelFooter epicId={epicId} tabId={tabId} view={view} />
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
@@ -586,11 +587,13 @@ function SectionContent(props: {
 }
 
 function TaskPanelFooter(props: {
+  readonly epicId: string;
   readonly tabId: string;
   readonly view: TaskPanelView;
 }): ReactNode {
   const threadFilter = useTaskThreadFilter(props.tabId);
-  const text = footerText(props.view, threadFilter === "mine");
+  const factory = useListedTask(props.epicId)?.kind === "factory";
+  const text = footerText(props.view, threadFilter === "mine", factory);
   if (text === null) return null;
   // A list with no rows says what it holds under its own heading
   // (`PanelEmpty`), so the footer steps aside while one shows.
@@ -601,12 +604,16 @@ function TaskPanelFooter(props: {
   );
 }
 
-function footerText(view: TaskPanelView, myThreads: boolean): string | null {
+function footerText(
+  view: TaskPanelView,
+  myThreads: boolean,
+  factory: boolean,
+): string | null {
   switch (view) {
     case "artifacts":
       return "What the bots made in this task. Click one to open it beside the chat.";
     case "skills":
-      return "What every bot in this task knows how to do. Click one to read or change it.";
+      return `What every bot in this ${factory ? "factory" : "task"} knows how to do. Click one to read or change it.`;
     case "threads":
       return myThreads
         ? "Threads you follow."
