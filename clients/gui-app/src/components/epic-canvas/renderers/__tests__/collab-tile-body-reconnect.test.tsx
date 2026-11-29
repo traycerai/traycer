@@ -90,7 +90,10 @@ import {
 } from "@traycer/protocol/host/index";
 import type { Editor } from "@tiptap/react";
 import { NodeSelection, type Transaction } from "@tiptap/pm/state";
-import type { CreateCommentThreadRequest } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateCommentThreadRequest,
+  CreateCommentThreadResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ArtifactStreamClientFactory,
   EpicStateStreamClientFactory,
@@ -132,6 +135,7 @@ import {
 import {
   composerEditorAt,
   composerEditors,
+  createDeferred,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
@@ -385,6 +389,10 @@ interface BodyRig {
   bodyAdapterOpenCount(artifactId: string): number;
   bodyAdapterCloseCount(artifactId: string): number;
   replayOutboundWrites(artifactId: string, startIndex: number): string;
+  readBodyAfterOutboundWrites(
+    artifactId: string,
+    startIndex: number,
+  ): ReplayedBody;
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(permissionRole: "editor" | "viewer" | "owner"): Promise<void>;
   holdTransport(): Promise<void>;
@@ -407,6 +415,16 @@ interface BodyRig {
     docGuid: string,
     update: Uint8Array,
   ): Promise<void>;
+}
+
+interface ReplayedBody {
+  readonly text: string;
+  readonly anchors: ReadonlyArray<{
+    readonly threadId: string;
+    readonly text: string;
+    readonly from: number;
+    readonly to: number;
+  }>;
 }
 
 interface PreparedHandover {
@@ -602,6 +620,20 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
     });
   }
 
+  function replayBodyAfterOutboundWrites(
+    artifactId: string,
+    startIndex: number,
+  ): Y.Doc {
+    const seed = hostSeeds.get(artifactId);
+    if (seed === undefined) throw new Error("the body must have a host seed");
+    const replay = new Y.Doc();
+    Y.applyUpdate(replay, seed.update);
+    for (const write of outboundWrites.slice(startIndex)) {
+      if (write.artifactId === artifactId) Y.applyUpdate(replay, write.update);
+    }
+    return replay;
+  }
+
   return {
     handle,
     outboundWrites,
@@ -612,19 +644,59 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
       return bodyAdapterCloseCounts.get(artifactId) ?? 0;
     },
     replayOutboundWrites(artifactId, startIndex): string {
-      const seed = hostSeeds.get(artifactId);
-      if (seed === undefined) throw new Error("the body must have a host seed");
-      const replay = new Y.Doc();
-      Y.applyUpdate(replay, seed.update);
-      for (const write of outboundWrites.slice(startIndex)) {
-        if (write.artifactId === artifactId)
-          Y.applyUpdate(replay, write.update);
+      const replay = replayBodyAfterOutboundWrites(artifactId, startIndex);
+      try {
+        return replay
+          .getXmlFragment(artifactBodyFragmentName(artifactId))
+          .toJSON();
+      } finally {
+        replay.destroy();
       }
-      const bodyJson = replay
-        .getXmlFragment(artifactBodyFragmentName(artifactId))
-        .toJSON();
-      replay.destroy();
-      return bodyJson;
+    },
+    readBodyAfterOutboundWrites(artifactId, startIndex): ReplayedBody {
+      const replay = replayBodyAfterOutboundWrites(artifactId, startIndex);
+      const awareness = new Awareness(replay);
+      let projectedEditor: TiptapEditor | null = null;
+      try {
+        const fragment = replay.getXmlFragment(
+          artifactBodyFragmentName(artifactId),
+        );
+        projectedEditor = new TiptapEditor({
+          extensions: buildArtifactExtensions({
+            doc: replay,
+            fragment,
+            awareness,
+            user: deriveCollabUser({
+              userName: "Tester",
+              email: "tester@example.invalid",
+            }),
+            onCommentShortcut: null,
+            placeholderText: "Write here",
+            titlePlaceholderText: "Untitled",
+          }),
+        });
+        const anchors: Array<ReplayedBody["anchors"][number]> = [];
+        projectedEditor.state.doc.descendants((node, from) => {
+          if (!node.isText) return;
+          for (const mark of node.marks) {
+            if (mark.type.name !== "threadAnchor") continue;
+            const threadId: unknown = mark.attrs.threadId;
+            if (typeof threadId === "string") {
+              anchors.push({
+                threadId,
+                text: node.text ?? "",
+                from,
+                to: from + node.nodeSize,
+              });
+            }
+          }
+        });
+        return { text: projectedEditor.state.doc.textContent, anchors };
+      } finally {
+        projectedEditor?.destroy();
+        awareness.destroy();
+        replay.destroy();
+      }
     },
     async announceEpoch(permissionRole): Promise<void> {
       await act(async () => {
@@ -772,6 +844,7 @@ function makeImageBodySeed(docGuid: string, src: string): HostBodySeed {
 function handoverClient(
   hostId: string,
   onCreate: ((request: CreateCommentThreadRequest) => void) | undefined,
+  reply: Promise<CreateCommentThreadResponse> | undefined,
 ): HostClient<HostRpcRegistry> {
   const entry = { ...mockLocalHostEntry, hostId };
   const spine = new HostClient<HostRpcRegistry>({
@@ -784,7 +857,7 @@ function handoverClient(
       handlers: {
         "epic.createCommentThread": (request) => {
           onCreate?.(request);
-          return { threadId: "thread-handover" };
+          return reply ?? { threadId: "thread-handover" };
         },
       },
     }),
@@ -1090,6 +1163,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   async function prepareLiveDraft(
     from: string,
     to: string,
+    reply: Promise<CreateCommentThreadResponse> | undefined,
   ): Promise<PreparedHandover> {
     const quote = "quoted words";
     const originalText = `The quoted words remain visible here! ${"x".repeat(302)}`;
@@ -1100,9 +1174,13 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     );
     const queryClient = createAppQueryClient();
     const submitted: CreateCommentThreadRequest[] = [];
-    const receivingClient = handoverClient(to, (request) => {
-      submitted.push(request);
-    });
+    const receivingClient = handoverClient(
+      to,
+      (request) => {
+        submitted.push(request);
+      },
+      reply,
+    );
     fixture.mountDraftPopover = true;
     await outgoing.announceEpoch("editor");
     const outgoingView = render(
@@ -1110,7 +1188,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         {tileElement(
           outgoing.handle,
           COMMENT_NODE_A,
-          handoverClient(from, undefined),
+          handoverClient(from, undefined, undefined),
         )}
       </QueryClientProvider>,
     );
@@ -1210,9 +1288,13 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
     const queryClient = createAppQueryClient();
     const submitted: CreateCommentThreadRequest[] = [];
-    const client = handoverClient("pool", (request) => {
-      submitted.push(request);
-    });
+    const client = handoverClient(
+      "pool",
+      (request) => {
+        submitted.push(request);
+      },
+      undefined,
+    );
     fixture.mountDraftPopover = true;
     await rig.announceEpoch("editor");
     const view = render(
@@ -1289,7 +1371,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   ])(
     "restores a same-size live draft from $from on $to and submits the saved quote",
     async ({ from, to }) => {
-      const args = await prepareLiveDraft(from, to);
+      const args = await prepareLiveDraft(from, to, undefined);
       const currentText = args.originalText.replace("here!", "there");
       const { view } = await mountReceivingTile(
         args,
@@ -1345,8 +1427,72 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     },
   );
 
+  it("replays the mapped quote anchor to the host after a held create reply", async () => {
+    const answer = createDeferred<CreateCommentThreadResponse>();
+    const args = await prepareLiveDraft("computer", "pool", answer.promise);
+    const currentText = args.originalText.replace("here!", "there");
+    const { rig, view } = await mountReceivingTile(
+      args,
+      makeBodySeed("handover-seed", currentText),
+    );
+    const editor = latestBodyEditor();
+    if (editor === undefined)
+      throw new Error("the receiving body editor must be mounted");
+    const writesBeforeSubmit = rig.outboundWrites.length;
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(args.submitted).toHaveLength(1));
+    expect(args.submitted[0]?.quotedText).toBe(args.quote);
+
+    const insertedPrefix = "Well, ";
+    act(() => {
+      editor.commands.insertContentAt(1, insertedPrefix);
+    });
+    const mappedFrom = args.rangeStart + insertedPrefix.length;
+    const mappedTo = args.rangeEnd + insertedPrefix.length;
+    await settleLeaseAttach(rig.handle);
+    expect(editor.state.doc.textBetween(mappedFrom, mappedTo)).toBe(args.quote);
+    expect(
+      editor.state.doc.rangeHasMark(
+        mappedFrom,
+        mappedTo,
+        editor.schema.marks.threadAnchor,
+      ),
+    ).toBe(false);
+
+    answer.resolve({ threadId: "thread-held-remap" });
+    await waitFor(() => {
+      expect(
+        editor.state.doc.rangeHasMark(
+          mappedFrom,
+          mappedTo,
+          editor.schema.marks.threadAnchor,
+        ),
+      ).toBe(true);
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+      ).toBeNull();
+    });
+    await settleLeaseAttach(rig.handle);
+
+    expect(
+      rig.readBodyAfterOutboundWrites(NODE_A.id, writesBeforeSubmit),
+    ).toEqual({
+      text: `${insertedPrefix}${currentText}`,
+      anchors: [
+        {
+          threadId: "thread-held-remap",
+          text: args.quote,
+          from: mappedFrom,
+          to: mappedTo,
+        },
+      ],
+    });
+    view.unmount();
+  });
+
   it("keeps a hidden draft across an older shorter seed and restores it when a Yjs projection contains the quote", async () => {
-    const args = await prepareLiveDraft("computer", "pool");
+    const args = await prepareLiveDraft("computer", "pool", undefined);
     const staleText = args.originalText.replace("quoted ", "");
     const staleSeed = makeBodySeed("handover-seed", staleText);
     const { rig, view } = await mountReceivingTile(args, staleSeed);
@@ -1402,7 +1548,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("keeps an unmatched replacement hidden until an own body edit retires the draft", async () => {
-    const args = await prepareLiveDraft("pool", "computer");
+    const args = await prepareLiveDraft("pool", "computer", undefined);
     const staleText = args.originalText.replace("quoted ", "");
     const { view } = await mountReceivingTile(
       args,
@@ -1434,7 +1580,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("retires a hidden draft when the receiving body is terminally unavailable", async () => {
-    const args = await prepareLiveDraft("pool", "computer");
+    const args = await prepareLiveDraft("pool", "computer", undefined);
     const staleText = args.originalText.replace("quoted ", "");
     const { rig, view } = await mountReceivingTile(
       args,
@@ -1458,7 +1604,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("retires a hidden draft on sign-out after its tile unmounts while the epic stays open", async () => {
-    const args = await prepareLiveDraft("pool", "computer");
+    const args = await prepareLiveDraft("pool", "computer", undefined);
     const staleText = args.originalText.replace("quoted ", "");
     const { rig, view } = await mountReceivingTile(
       args,
@@ -1637,7 +1783,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       "images/original.png",
     );
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, hostSeed]]));
-    const client = handoverClient("pool-textless", undefined);
+    const client = handoverClient("pool-textless", undefined, undefined);
     await rig.announceEpoch("editor");
     const view = render(
       <QueryClientProvider client={createAppQueryClient()}>
