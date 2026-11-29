@@ -73,10 +73,9 @@ export function describeUpdateOperation(input: {
   readonly automaticActivation?: boolean;
 }): UpdateOperationCopy {
   const { view, hostName } = input;
-  const sessionCount = view.blockingSessionCount;
   const primary =
     input.automaticActivation && view.kind === "waiting-to-activate"
-      ? waitingForWorkSentence(sessionCount === 0 ? null : sessionCount, false)
+      ? waitingForWorkSentence(view.blockingSessionCount, false)
       : primarySentence(view, input.cliFloorBlocked);
   return {
     primary,
@@ -333,8 +332,8 @@ export function describeLastSeenUpdateClause(
 /**
  * Names the BLOCKER rather than the phase, because this is the one active state
  * a person can act on — and the count is what makes the Force affordance beside
- * it legible. A `null` count keeps the sentence deliberately unquantified
- * rather than saying "0".
+ * it legible. A zero or unknown session count still allows other work to
+ * hold the update.
  */
 function waitingForWorkSentence(
   blockingSessionCount: number | null,
@@ -374,7 +373,7 @@ function waitingForWorkSentence(
   // where one is enabled, or the next Update now - which this sentence has
   // no evidence of. The same copy serves the attempt's own park and the
   // record-derived legacy one.
-  if (blockingSessionCount === null) {
+  if (blockingSessionCount === null || blockingSessionCount === 0) {
     return "Update waits for work to finish";
   }
   return `Update waits for ${describeSessions(blockingSessionCount)} to finish`;

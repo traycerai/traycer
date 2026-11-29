@@ -1846,9 +1846,10 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
  * be green under its own ablation.
  */
 describe("HostOverviewPanel — the bound control takes the page's gates (ticket 08)", () => {
-  /** The parked `waiting-to-activate` frame these three pins all render. */
+  /** The parked `waiting-to-activate` frame used by these gate and copy pins. */
   function parkedActivationFixture(
     overrides: Record<string, unknown>,
+    busySessionCount: number,
   ): OverviewHostFixture {
     return buildOverviewHostFixture({
       hostId: "host-a",
@@ -1859,14 +1860,14 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
           hostVersion: "1.5.0",
           protocolVersion: { major: 1, minor: 3 },
           busy: false,
-          busySessionCount: 2,
+          busySessionCount,
           updateProgress: null,
           busyBreakdown: null,
           updateOperation: attempt({
             phase: "waiting-to-activate",
             execution: "parked",
             targetVersion: "1.6.0",
-            busySessionCount: 2,
+            busySessionCount,
           }),
           updateTransaction: {
             recordSchemaVersion: 2 as const,
@@ -1891,7 +1892,7 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
     // drop `|| anyPending` from `openBoundOffer` in `host-overview-panel.tsx`
     // and the second assertion below stays green with a button on screen
     // whose confirm the stale-open rule closes in the commit it opens.
-    const fixture = parkedActivationFixture({});
+    const fixture = parkedActivationFixture({}, 2);
     record("host-a", METHODS_WITH_BOUND);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
@@ -1939,7 +1940,7 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
     // `host.update.activate`: withdrawing the bound method itself would take
     // the control away through `deriveAttemptControl`'s own `canActivate`
     // gate (pin (k) covers that route) and prove nothing about the region.
-    const fixture = parkedActivationFixture({});
+    const fixture = parkedActivationFixture({}, 2);
     record("host-a", METHODS_WITH_BOUND);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
@@ -1978,7 +1979,7 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
     // `host.restart` — so this dialog is an update's. Falsification: pass
     // `purpose="restart"` at the bound dialog in `host-overview-panel.tsx`
     // and the assertion below reddens.
-    const fixture = parkedActivationFixture({});
+    const fixture = parkedActivationFixture({}, 2);
     record("host-a", METHODS_WITH_BOUND);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
@@ -1993,6 +1994,23 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
     // two legacy confirmations state: this park is typically an idle host
     // waiting to be restarted.
     expect(dialog.textContent).toContain("Restart to finish the update");
+  });
+
+  it("a zero-count bound activation confirmation says the restart finishes the update without claiming it ends sessions", async () => {
+    const fixture = parkedActivationFixture({}, 0);
+    record("host-a", METHODS_WITH_BOUND);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderPanel();
+
+    fireEvent.click(
+      await screen.findByTestId("host-overview-operation-restart"),
+    );
+    const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
+    expect(dialog.textContent).toContain(
+      "Restarting the host now finishes the update.",
+    );
+    expect(dialog.textContent).not.toContain("ends 0 sessions");
   });
 });
 

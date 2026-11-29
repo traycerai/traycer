@@ -2669,9 +2669,10 @@ function boundDispatchMessage(
     // A `waiting-to-activate` park has its bytes placed already: the only
     // thing between the host and the new version is the restart, so the
     // sentence names that and nothing about downloading. A host that reported
-    // no live work still gets the confirmation — this ends its sessions
-    // whether or not it managed to count them.
-    return offer.blockingSessionCount === null
+    // no counted sessions still gets the confirmation, including when other
+    // work is blocking the restart.
+    return offer.blockingSessionCount === null ||
+      offer.blockingSessionCount === 0
       ? `${target} is installed on ${hostName} and waiting. Restarting the host now finishes the update. Defer to restart later.`
       : `${target} is installed on ${hostName} and waiting. Restarting now ends ${describeBlockingWork(offer.blockingSessionCount)} and finishes the update. Defer to restart later.`;
   }
@@ -2728,7 +2729,9 @@ function forceUpdateMessage(
  * number nobody measured.
  */
 function describeBlockingWork(blockingSessionCount: number | null): string {
-  if (blockingSessionCount === null) return "the work in progress";
+  if (blockingSessionCount === null || blockingSessionCount === 0) {
+    return "the work in progress";
+  }
   if (blockingSessionCount === 1) return "1 session";
   return `${String(blockingSessionCount)} sessions`;
 }

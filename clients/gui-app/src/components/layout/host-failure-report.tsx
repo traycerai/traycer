@@ -128,12 +128,8 @@ function describeCompatHealth(
   // turns was up and working, whatever else this report says (traycer#860).
   const hostStatus = compatibility.hostStatus;
   if (hostStatus === null || !hostStatus.busy) return verdict;
-  // An older host reports `busy` without a count. It used to arrive as a
-  // fabricated `0`, which read as "busy 0 sessions"; it now arrives as `null`,
-  // which would interpolate as the word "null" in a diagnostic someone pastes
-  // into an issue. Say only what the host said. A typed breakdown names
-  // kinds; a null one keeps the count copy, including the load-bearing
-  // "busy 0 sessions" vs "busy" split.
+  // A shell or one-off can block an update before the host has any counted
+  // work to name. The diagnostic can still report the host's busy verdict.
   const copy = describeHostBusy({
     breakdown: hostStatus.busyBreakdown,
     busySessionCount: hostStatus.busySessionCount,
@@ -143,7 +139,7 @@ function describeCompatHealth(
     return `${verdict}, busy ${copy.label}`;
   }
   const count = hostStatus.busySessionCount;
-  if (count === null) return `${verdict}, busy`;
+  if (count === null || count === 0) return `${verdict}, busy`;
   return `${verdict}, busy ${count} ${count === 1 ? "session" : "sessions"}`;
 }
 
