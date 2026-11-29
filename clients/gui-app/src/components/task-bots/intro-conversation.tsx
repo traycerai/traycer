@@ -1,4 +1,4 @@
-import { use, useMemo, type ReactNode } from "react";
+import { use, useMemo, useRef, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
 import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
@@ -13,10 +13,7 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  useChatGreeting,
-  type ChatGreetingScript,
-} from "@/stores/task-bots/chat-greeting-store";
+import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
 import {
@@ -26,56 +23,15 @@ import {
   useSomethingElseChosen,
 } from "./intro-choices";
 import type { IntroDraft } from "./intro-drafts";
-import type { NewBotGreeting } from "./new-bot-conversation";
-
-/** What the bot says first, and the question it asks with its choices. */
-interface IntroScript {
-  /** The greeting after "Hey <name>,". */
-  readonly greeting: string;
-  readonly question: string;
-  readonly choices: readonly string[];
-}
-
-const NEW_TASK_SCRIPT: IntroScript = {
-  greeting:
-    "I'm new here and ready to take some work off your plate, so let's figure out where I can help most.",
-  question: "What do you want done?",
-  choices: [
-    "Fix a bug",
-    "Build a feature",
-    "Review a pull request",
-    "Explain this codebase",
-  ],
-};
-
-const NEW_FACTORY_SCRIPT: IntroScript = {
-  greeting:
-    "a factory keeps doing one job for you and your team, without anyone starting it each time. Let's set up what this one does.",
-  question: "What should this factory keep doing?",
-  choices: [
-    "Review every pull request",
-    "Ship the weekly release",
-    "Sort new bug reports",
-    "Keep dependencies up to date",
-  ],
-};
-
-const NEW_BOT_SCRIPT: IntroScript = {
-  greeting:
-    "I'm a new bot in this task. I can use its files, terminals and artifacts, but I haven't read its other chats.",
-  question: "What should I take on?",
-  choices: [
-    "Review the latest changes",
-    "Write the docs for this task",
-    "Add tests for this task",
-  ],
-};
-
-const INTRO_SCRIPTS: Readonly<Record<ChatGreetingScript, IntroScript>> = {
-  task: NEW_TASK_SCRIPT,
-  factory: NEW_FACTORY_SCRIPT,
-  bot: NEW_BOT_SCRIPT,
-};
+import {
+  INTRO_SCRIPTS,
+  NEW_BOT_SCRIPT,
+  NEW_FACTORY_SCRIPT,
+  NEW_TASK_SCRIPT,
+  type IntroChoice,
+  type IntroScript,
+} from "./intro-scripts";
+import { useNameNewBot, type NewBotGreeting } from "./new-bot-conversation";
 
 const SOMETHING_ELSE = "Something else";
 
@@ -106,6 +62,9 @@ export function IntroDraftHero(props: {
         composerKey={props.intro.draftId}
         at={props.intro.openedAt}
         script={factory ? NEW_FACTORY_SCRIPT : NEW_TASK_SCRIPT}
+        choose={(choice) => {
+          chooseIntroChoice(props.intro.draftId, choice.label);
+        }}
       />
     </div>
   );
@@ -119,6 +78,19 @@ export function NewBotIntro(props: {
   readonly greeting: NewBotGreeting;
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
+  const { composerKey } = props.greeting;
+  const nameBot = useNameNewBot(composerKey);
+  const naming = useRef(false);
+  // The bot is named after the choice before the choice is sent, so the host
+  // never titles it from the message.
+  const choose = (choice: IntroChoice): void => {
+    if (naming.current) return;
+    naming.current = true;
+    void nameBot(choice).finally(() => {
+      naming.current = false;
+      chooseIntroChoice(composerKey, choice.label);
+    });
+  };
   return (
     <div
       data-testid="new-bot-intro"
@@ -129,9 +101,10 @@ export function NewBotIntro(props: {
         style={{ maxWidth: readingWidth.maxWidth }}
       >
         <IntroThread
-          composerKey={props.greeting.composerKey}
+          composerKey={composerKey}
           at={props.greeting.at}
           script={NEW_BOT_SCRIPT}
+          choose={choose}
         />
       </div>
     </div>
@@ -201,6 +174,7 @@ function IntroThread(props: {
   readonly composerKey: string;
   readonly at: number;
   readonly script: IntroScript;
+  readonly choose: (choice: IntroChoice) => void;
 }): ReactNode {
   return (
     <div className="flex w-full flex-col items-start gap-3">
@@ -209,6 +183,7 @@ function IntroThread(props: {
         composerKey={props.composerKey}
         question={props.script.question}
         choices={props.script.choices}
+        choose={props.choose}
       />
     </div>
   );
@@ -262,7 +237,9 @@ function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
 function IntroChoices(props: {
   readonly composerKey: string;
   readonly question: string;
-  readonly choices: readonly string[];
+  readonly choices: readonly IntroChoice[];
+  /** Sends `choice` as the first message. */
+  readonly choose: (choice: IntroChoice) => void;
 }): ReactNode {
   const { composerKey } = props;
   const somethingElse = useSomethingElseChosen(composerKey);
@@ -280,17 +257,19 @@ function IntroChoices(props: {
       </h3>
       {props.choices.map((choice, index) => (
         <Button
-          key={choice}
+          key={choice.label}
           type="button"
           variant="ghost"
           size="option-row"
           className="w-full"
           onClick={() => {
-            chooseIntroChoice(composerKey, choice);
+            props.choose(choice);
           }}
         >
           <OptionKey index={index} />
-          <span className="whitespace-normal text-foreground">{choice}</span>
+          <span className="whitespace-normal text-foreground">
+            {choice.label}
+          </span>
         </Button>
       ))}
       <Button

@@ -25,6 +25,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { landFactory, whenSandboxFirstChat } from "./factory-landing";
+import { introChoiceSent } from "./intro-scripts";
 import { listedFactoryBadgeColor } from "./new-conversation-actions";
 
 export type IntroDraftKind = "task" | "factory";
@@ -285,6 +286,27 @@ export function useIntroDraftOwner(
   return team === undefined
     ? composerOwner
     : { teamId: team.teamId, slug: team.slug };
+}
+
+/** The names a task and its first bot are created with; `""` for untitled. */
+export interface IntroDraftNames {
+  readonly task: string;
+  readonly bot: string;
+}
+
+/**
+ * The names marked draft `draftId`'s task and its first bot are created with
+ * when it is sent with one of its greeting's choices, `text`. Untitled for any
+ * other draft or message: those are named by the generated titles, which a
+ * name given at create leaves alone.
+ */
+export function introDraftNames(
+  draftId: string | null,
+  text: string,
+): IntroDraftNames {
+  const intro = introDraftIn(useIntroDraftStore.getState().byDraftId, draftId);
+  const choice = intro === null ? null : introChoiceSent(intro.kind, text);
+  return { task: choice?.task ?? "", bot: choice?.bot ?? "" };
 }
 
 /**
