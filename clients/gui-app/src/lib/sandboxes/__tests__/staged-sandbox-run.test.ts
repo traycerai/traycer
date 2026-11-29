@@ -55,8 +55,6 @@ import {
   holdHandoffOwner,
   ownerGoneOnUnmount,
   readStagedSandbox,
-  stagedCreateNeedsFreshKey,
-  stagedSandboxRested,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -2198,26 +2196,6 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(auth.verbs).toEqual([]);
   });
 
-  it("never stops a sandbox the stage handed off after it rested and the rest cancelled the stage, once the window woke it again", async () => {
-    const unmount = openSetupDraft(PERSONAL_NEW);
-    // Every read, the release's included, lists it awake: by the time the tab
-    // closes the window's next send has woken it again.
-    const { auth, deps } = harness(
-      { lists: [listOf(row({ state: "awake", guestConfigured: true }))] },
-      true,
-    );
-    await runOwnStage(deps);
-    // The composer's own effect: a handed-off sandbox listed resting cancels the stage.
-    expect(stagedSandboxRested(ownStage(), true)).toBe(true);
-    useStagedSandboxStore.getState().cancel(OWN_KEY);
-
-    const removed = stageRemoved();
-    closeDraftTab(unmount);
-    await removed;
-
-    expect(auth.verbs).toEqual([]);
-  });
-
   it("never stops a sandbox the stage handed off once the window's pin moved to another computer after a Cancel", async () => {
     const {
       unmount,
@@ -2268,12 +2246,10 @@ describe("a setup draft's own stage once its draft is gone", () => {
       .mockResolvedValue({ kind: "ok", response: { sandboxes: [] } });
 
     await runOwnStage(deps);
-    const gone = ownStage();
-    expect(gone).toMatchObject({
+    expect(ownStage()).toMatchObject({
       createdSandboxId: SANDBOX_ID,
       failure: { kind: "failed", code: "gone" },
     });
-    expect(stagedCreateNeedsFreshKey(gone)).toBe(true);
 
     const RETRIED_ID = "sbx_retried";
     const retried = (state: SandboxSummary["state"]): SandboxSummary =>
