@@ -68,6 +68,8 @@ import {
 import { registerLandingDraftRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import { draftRuntimeRegistry } from "./draft-runtime-registry";
+import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   parseReturnedSandbox,
   returnedSandboxToJson,
@@ -857,11 +859,6 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           // The fork is the same draft to the person: a host its opener
           // named stays named.
           namedHostId: source.namedHostId,
-          // A task started from the fork still links to the task that
-          // offered setup.
-          ...(source.sandboxSetupOrigin === undefined
-            ? {}
-            : { sandboxSetupOrigin: source.sandboxSetupOrigin }),
         };
         set((state) => ({
           drafts: [...uniqueLandingDrafts(state.drafts), next],
@@ -2261,18 +2258,6 @@ function keptNamedHostId(existing: LandingDraftTab | undefined): string | null {
 }
 
 /**
- * A host document never carries the setup offer's origin: it lives only in
- * this session's row, which keeps it.
- */
-function keptSandboxSetupOrigin(
-  existing: LandingDraftTab | undefined,
-): Pick<LandingDraftTab, "sandboxSetupOrigin"> {
-  return existing?.sandboxSetupOrigin === undefined
-    ? {}
-    : { sandboxSetupOrigin: existing.sandboxSetupOrigin };
-}
-
-/**
  * A host document's frozen settings carry no Ultracode request; the row's own
  * same-draft Claude request survives the echo.
  */
@@ -2355,7 +2340,6 @@ export function applyLandingHostDocument(
     returnedSandbox: keptReturnedSandbox(existing),
     accountFollowsDefault: keptAccountFollowsDefault(existing, document),
     namedHostId: keptNamedHostId(existing),
-    ...keptSandboxSetupOrigin(existing),
   };
   useLandingDraftStore.setState((state) => {
     const without = state.drafts.filter((draft) => draft.id !== next.id);
@@ -2399,6 +2383,23 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .map((draft) => ({ draft }));
 }
 
+/**
+ * Setup state keyed by the draft's own id: a fix file reproduced from a
+ * source descriptor local to this client, the offer's origin, or a sandbox
+ * staged under the draft's own key. A draft holding any of it stays on this
+ * device, so it never becomes foreign and no fork, re-mint or rebuild from a
+ * host document can drop that state. None of it outlives its session except
+ * the fix file, and a draft whose stage clears with no origin left adopts as
+ * an ordinary one.
+ */
+function landingDraftHoldsSetupState(draft: LandingDraftTab): boolean {
+  return (
+    draft.sandboxSetupFixFile !== undefined ||
+    draft.sandboxSetupOrigin !== undefined ||
+    readStagedSandbox(landingDraftOwnSurfaceKey(draft.id)) !== null
+  );
+}
+
 export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> {
   return useLandingDraftStore.getState().drafts.filter(
     (draft) =>
@@ -2406,8 +2407,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
-      // Fix files are reproduced from a source descriptor local to this client.
-      draft.sandboxSetupFixFile === undefined &&
+      !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration,
   );
 }

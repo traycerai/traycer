@@ -62,6 +62,7 @@ import {
   MAX_LOCAL_ADOPTED_LANDING_MIRRORS,
   useLandingDraftStore,
   emptyLandingDraftWorkspaceSnapshot,
+  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import {
   recordClosedHeaderTab,
@@ -69,6 +70,8 @@ import {
 } from "@/lib/tab-recovery/history";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { tabSourceRefs } from "@/stores/tabs/source-refs";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   flattenLayoutRefs,
@@ -191,6 +194,7 @@ describe("landing draft host-mirror bookkeeping", () => {
 
   afterEach(() => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useStagedSandboxStore.setState({ bySurface: {} });
     useTabRecoveryHistory.setState({ entries: [], ready: true });
     resetLandingDraftRetirementsForTests();
     resetDraftMirrorCoordinatorForTests();
@@ -331,6 +335,130 @@ describe("landing draft host-mirror bookkeeping", () => {
       useLandingDraftStore.getState().drafts.find((d) => d.id === id)
         ?.namedHostId,
     ).toBe("host-a");
+  });
+
+  describe("a draft holding setup state keyed by its own id", () => {
+    const STAGE_TARGET = {
+      kind: "new" as const,
+      configuration: { kind: "personal" as const },
+      shape: {
+        os: "linux" as const,
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: "us-east",
+        idleMinutes: 30,
+        destroyAfterRestingMinutes: null,
+      },
+      name: "",
+      wakeString: null,
+    };
+
+    /** A typed draft: dirty, so only the setup state decides its adoption. */
+    function typedDraft(
+      setup: Pick<
+        LandingDraftTab,
+        "sandboxSetupFixFile" | "sandboxSetupOrigin"
+      >,
+    ): string {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === id ? { ...draft, ...setup } : draft,
+        ),
+      }));
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, { from: 1, to: 1 });
+      return id;
+    }
+
+    function stageOwnSandbox(id: string): void {
+      useStagedSandboxStore
+        .getState()
+        .stage(landingDraftOwnSurfaceKey(id), STAGE_TARGET);
+    }
+
+    it("is never offered to the mirror while it holds a fix file, an origin or an own-key stage", () => {
+      const ordinary = typedDraft({});
+      typedDraft({
+        sandboxSetupFixFile: {
+          environmentId: "env-1",
+          versionId: "version-1",
+          buildId: "build-1",
+          nodeId: "node-1",
+        },
+      });
+      typedDraft({
+        sandboxSetupOrigin: {
+          hostId: "origin-host",
+          epicId: "origin-task",
+          environmentId: "env-1",
+          repository: { owner: "acme", repo: "api" },
+        },
+      });
+      stageOwnSandbox(typedDraft({}));
+      const cleared = typedDraft({});
+      stageOwnSandbox(cleared);
+      useStagedSandboxStore
+        .getState()
+        .clear(landingDraftOwnSurfaceKey(cleared));
+
+      expect(collectUnadoptedLandingDrafts().map((draft) => draft.id)).toEqual([
+        ordinary,
+        cleared,
+      ]);
+    });
+
+    it("adopts on the next sync once its own stage clears with no origin left", async () => {
+      const hostId = "host-setup-expiry";
+      const upserts: string[] = [];
+      bindLandingAdoptionHost(hostId);
+      const session = acquireDraftMirrorSession({
+        hostId,
+        client: withDraftTestRequestMethods({
+          request: (method: string, params: unknown) => {
+            if (method === "drafts.list") {
+              return Promise.resolve({
+                drafts: [],
+                tombstones: [],
+                snapshotSeq: 0,
+                scopeId: null,
+              });
+            }
+            if (method === "drafts.upsert") {
+              const write = (params as { readonly draft: DraftWrite }).draft;
+              upserts.push(write.draftId);
+              return Promise.resolve({
+                draft: {
+                  ...frozenLandingHostDocument(write.draftId, 1, null),
+                  ownerHostId: hostId,
+                  adoption: { state: "adopted", hostId },
+                },
+              });
+            }
+            return Promise.reject(new Error(`unexpected ${method}`));
+          },
+        }) as never,
+        streamClient: fakeDraftStreamClient(),
+        timing: { debounceMs: 0, maxWaitMs: 0 },
+      });
+      const id = typedDraft({});
+      stageOwnSandbox(id);
+
+      await adoptUnadoptedLandingDraftsForHost(hostId, null);
+      await session.flush([id]);
+      expect(upserts).toEqual([]);
+
+      useStagedSandboxStore.getState().clear(landingDraftOwnSurfaceKey(id));
+      await adoptUnadoptedLandingDraftsForHost(hostId, null);
+      await session.flush([id]);
+      expect(
+        useLandingDraftStore.getState().drafts.find((draft) => draft.id === id)
+          ?.adoption,
+      ).toEqual({ state: "adopted", hostId });
+      expect(upserts).toEqual([id]);
+    });
   });
 
   it("adopted drafts upsert to that host; dropLocalMirror does not host-delete", () => {

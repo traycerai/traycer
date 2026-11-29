@@ -128,7 +128,6 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
-  useStagedSandboxRunner,
   useStagedSandboxSend,
   useOpenLandingStagedTerminal,
   type StagedResubmit,
@@ -347,10 +346,9 @@ export function LandingComposer(props: LandingComposerProps) {
       .drafts.find((entry) => entry.id === draftId);
     return row !== undefined && landingRowIsForeign(row);
   }, [draftId]);
-  const stagedRunner = useStagedSandboxRunner();
   const forkDraft = useCallback((): void => {
-    if (draftId !== null) forkLandingDraftInPlace(draftId, stagedRunner);
-  }, [draftId, stagedRunner]);
+    if (draftId !== null) forkLandingDraftInPlace(draftId);
+  }, [draftId]);
   const authority = useDraftAuthorityControl({
     isForeign: isForeignDraft,
     fork: forkDraft,
