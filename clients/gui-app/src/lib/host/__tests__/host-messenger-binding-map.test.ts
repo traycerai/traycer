@@ -18,6 +18,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
+import { getWindowLineageId } from "../window-lineage";
 import { buildRuntimeHostMessenger } from "../host-messenger";
 
 const mocks = vi.hoisted(() => ({
@@ -254,6 +255,22 @@ afterEach(() => {
 });
 
 describe("RuntimeHostMessenger binding map", () => {
+  it("passes the page lineage to both pool and computer mux transport compositions", async () => {
+    const h = harness();
+    const windowLineageId = getWindowLineageId();
+
+    await h.request(poolEntry);
+    await h.request(h.physicalHost());
+
+    expect(mocks.createPoolHostTransport).toHaveBeenCalledTimes(1);
+    expect(mocks.createPoolHostTransport.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({ windowLineageId }),
+    );
+    expect(h.opened).toHaveLength(1);
+    expect(h.opened[0]?.windowLineageId).toBe(windowLineageId);
+    h.dispose();
+  });
+
   it("holds a sandbox session and a pool session and alternating requests close neither", async () => {
     const h = harness();
     for (let round = 0; round < 3; round += 1) {

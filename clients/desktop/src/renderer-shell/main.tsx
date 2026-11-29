@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import {
   TraycerApp,
   hostRpcRegistry,
+  initializeWindowLineage,
   installTitleBarOverlayThemeSync,
 } from "@traycer-clients/gui-app";
 import * as Sentry from "@sentry/electron/renderer";
@@ -35,6 +36,7 @@ function bootstrap(): void {
       "window.runnerHost is not installed - preload failed to execute",
     );
   }
+  initializeWindowLineage(true);
 
   if (bridge.sentryRendererDsn.length > 0) {
     const isProd = config.environment === "production";
