@@ -735,6 +735,133 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
   });
 });
 
+describe("refused old-GUID body updates across a refresh", () => {
+  const opened: OpenedStoreForTest[] = [];
+
+  afterEach(() => {
+    cleanup();
+    editorObserved.mockClear();
+    for (const handle of opened.splice(0)) handle.dispose();
+  });
+
+  it("keeps a refused earlier edit when a later sequence is accepted across a changed seed", async () => {
+    const rig = createGuidReplacementRig();
+    opened.push(rig.handle);
+    await rig.announceEpoch();
+    render(tileElement(rig.handle));
+    await act(async () => {
+      await rig.handle.flush();
+      await rig.handle.flush();
+    });
+
+    await rig.seed(makeAuthority("base"), "guid-1");
+    await waitFor(() => expect(currentEditor().getText()).toBe("base"));
+    const editor = currentEditor();
+    const originalCall = rig.handle.workerPort.call.bind(rig.handle.workerPort);
+    let refuseFirstOldGuidUpdate = true;
+    let captureLaterAcceptedUpdate = false;
+    type AcceptedCall = {
+      readonly sequence: number;
+      readonly kind: RuntimeWorkerCallResponse<"body/update">["outcome"]["kind"];
+    };
+    let markRefused: (sequence: number) => void = () => undefined;
+    let markAccepted: (result: AcceptedCall) => void = () => undefined;
+    const refused = new Promise<number>((resolve) => {
+      markRefused = resolve;
+    });
+    const accepted = new Promise<AcceptedCall>((resolve) => {
+      markAccepted = resolve;
+    });
+
+    rig.handle.workerPort.call = async <K extends RuntimeWorkerCallKind>(
+      kind: K,
+      request: RuntimeWorkerCallRequest<K>,
+      transfer: readonly ArrayBuffer[],
+    ): Promise<RuntimeWorkerCallResponse<K>> => {
+      if (kind === "body/update") {
+        const bodyRequest = request as RuntimeWorkerCallRequest<"body/update">;
+        if (bodyRequest.docGuid === "guid-1" && refuseFirstOldGuidUpdate) {
+          refuseFirstOldGuidUpdate = false;
+          markRefused(bodyRequest.localSequence);
+          const answer: RuntimeWorkerCallResponse<"body/update"> = {
+            outcome: { kind: "dropped", reason: "fixture refusal" },
+          };
+          return answer;
+        }
+        const answer = await originalCall(kind, request, transfer);
+        if (bodyRequest.docGuid === "guid-1" && captureLaterAcceptedUpdate) {
+          markAccepted({
+            sequence: bodyRequest.localSequence,
+            kind: (answer as RuntimeWorkerCallResponse<"body/update">).outcome
+              .kind,
+          });
+        }
+        return answer;
+      }
+      return originalCall(kind, request, transfer);
+    };
+
+    try {
+      await act(async () => {
+        editor.commands.setTextSelection(editor.state.doc.content.size);
+        editor.commands.insertContent(" refused");
+        await rig.handle.flush();
+        await rig.handle.flush();
+      });
+      const refusedSequence = await refused;
+      await rig.settle();
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+
+      captureLaterAcceptedUpdate = true;
+      await act(async () => {
+        editor.commands.setTextSelection(editor.state.doc.content.size);
+        editor.commands.insertContent(" accepted");
+        await rig.handle.flush();
+        await rig.handle.flush();
+      });
+      const acceptedCall = await accepted;
+      await rig.settle();
+      expect(acceptedCall.sequence).toBeGreaterThan(refusedSequence);
+      expect(acceptedCall.kind).not.toBe("dropped");
+      expect(editor.getText()).toBe("base refused accepted");
+    } finally {
+      rig.handle.workerPort.call = originalCall;
+    }
+
+    await rig.disconnect();
+    await rig.recoverRecords();
+    await rig.recoverBodyTransport();
+    const replacementAuthority = makeAuthority("server base");
+    const writeCountBeforeSeed = rig.writes().length;
+    await rig.seed(replacementAuthority, "guid-2");
+
+    await waitFor(() =>
+      expect(currentEditor().getText()).toBe("server base refused accepted"),
+    );
+    expect(currentEditor()).not.toBe(editor);
+    const replayedWrites = rig.writes().slice(writeCountBeforeSeed);
+    expect(replayedWrites).toHaveLength(1);
+    expect(replayedWrites[0]?.docGuid).toBe("guid-2");
+    const beforeAck = JSON.stringify(
+      replacementAuthority
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+        .toJSON(),
+    );
+    expect(beforeAck).not.toContain("refused");
+    expect(beforeAck).not.toContain("accepted");
+
+    await rig.applyAndAcknowledgeLatest(replacementAuthority);
+    const afterAck = JSON.stringify(
+      replacementAuthority
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+        .toJSON(),
+    );
+    expect(afterAck.match(/refused/g)).toHaveLength(1);
+    expect(afterAck.match(/accepted/g)).toHaveLength(1);
+    expect(currentEditor().getText()).toBe("server base refused accepted");
+  });
+});
+
 describe("body-only reconnect with a mounted editor", () => {
   const opened: OpenedStoreForTest[] = [];
 
