@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import {
@@ -12,13 +13,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 
-/**
- * The task's panel on a phone: the desktop's "In this task" panel, as it is,
- * in a drawer from the right over the task. It opens wherever the desktop
- * opens the panel (`showTaskPanel`), and closes on its own close, a tap beside
- * it, and once something it opened takes the screen.
- */
-export function MobileTaskPanelDrawer(props: {
+interface MobileTaskPanelDrawerProps {
   readonly epicId: string;
   readonly tabId: string;
   /**
@@ -26,7 +21,26 @@ export function MobileTaskPanelDrawer(props: {
    * changes.
    */
   readonly frontInstanceId: string | null;
-}): ReactNode {
+}
+
+/**
+ * The task's panel on a phone: the desktop's "In this task" panel, as it is,
+ * in a drawer from the right over the task. It opens wherever the desktop
+ * opens the panel (`showTaskPanel`), and closes on its own close, a tap beside
+ * it, once something it opened takes the screen, and once another task does.
+ */
+export function MobileTaskPanelDrawer(
+  props: MobileTaskPanelDrawerProps,
+): ReactNode {
+  // The sheet portals out of the task's box, so a task kept mounted behind
+  // another would otherwise draw its panel over that one.
+  const presented = useTabPresented(props.tabId);
+  return presented ? <PresentedTaskPanelDrawer {...props} /> : null;
+}
+
+function PresentedTaskPanelDrawer(
+  props: MobileTaskPanelDrawerProps,
+): ReactNode {
   const { epicId, tabId } = props;
   const open = useMobileTaskPanelStore((state) => state.openTabId === tabId);
   const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
