@@ -223,25 +223,30 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       parentId: agent.parentId,
     }));
   }, [terminalRecords.data]);
-  // A query that cannot run (no viewer yet, no computer to ask) has nothing
-  // on the way, so it reads as unavailable rather than loading.
+  // The viewer is unknown only while the app starts, so the card waits for
+  // it. A query that cannot run for want of a computer to ask has nothing on
+  // the way, so it reads as unavailable rather than loading.
+  const viewerKnown = viewerId.length > 0;
   const data = records.data;
   const fetching = records.fetchStatus === "fetching";
   const terminalsArriving =
     terminalRecords.data === undefined &&
     terminalRecords.fetchStatus === "fetching";
+  const unavailable =
+    viewerKnown &&
+    (client === null ||
+      records.isError ||
+      (data === undefined ? !fetching : data.kind !== "snapshot"));
   return (
     <TaskCardView
       task={props.task}
       chats={rows}
       terminalAgents={links}
       artifactIds={null}
-      loading={(data === undefined && fetching) || terminalsArriving}
-      unavailable={
-        client === null ||
-        records.isError ||
-        (data === undefined ? !fetching : data.kind !== "snapshot")
+      loading={
+        !viewerKnown || (data === undefined && fetching) || terminalsArriving
       }
+      unavailable={unavailable}
       sessionHostId={hostId ?? ""}
     />
   );
