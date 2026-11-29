@@ -62,6 +62,7 @@ export const wholeDraftMutationSchema = lazySchema(() =>
       kind: z.literal("save"),
       draftId: z.uuid(),
       head: draftComposerHeadSchemaV11,
+      editScopeId: z.string().min(1).optional(),
     }),
     z.strictObject({ kind: z.literal("delete"), draftId: z.uuid() }),
   ]),

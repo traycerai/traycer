@@ -276,7 +276,7 @@ export function isAcceptedWholeDraftWitness(
 export function admitWholeDraftProjection(
   draft: LandingDraftTab,
   userId: string,
-): boolean {
+): "admitted" | "suppressed" | "unreadable" {
   try {
     let admitted = true;
     for (const proof of readAcceptedWholeDraftHandoffs(draft.id, userId)) {
@@ -305,9 +305,9 @@ export function admitWholeDraftProjection(
         settleWholeDraftAcceptance(receipt, "settled");
       }
     }
-    return admitted;
+    return admitted ? "admitted" : "suppressed";
   } catch {
-    return false;
+    return "unreadable";
   }
 }
 

@@ -1750,7 +1750,8 @@ describe("DraftMirrorSession", () => {
             }),
           })),
         ),
-      rememberSynced: landingDraftRememberSynced,
+      rememberSynced: (draftId, revision, generation, { ownerHostId }) =>
+        landingDraftRememberSynced(draftId, revision, generation, ownerHostId),
       prepareWrite: (_hostId, write) => Promise.resolve(write),
       dropAbsentFromList: () => undefined,
       adoptUnadoptedLandingDrafts: (hostId, wanted) =>

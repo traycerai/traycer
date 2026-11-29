@@ -84,6 +84,7 @@ export interface DraftInventoryInput {
   readonly filter: DraftInventoryFilter;
   readonly landing: ReadonlyArray<LandingDraftTab>;
   readonly composer: Partial<Record<string, DraftState>>;
+  readonly composerAccountId?: string | null;
   readonly newChat: Readonly<
     Record<string, NewConversationModalDraftPatch | undefined>
   >;
@@ -182,6 +183,7 @@ function chatRows(
       chatId,
       draft,
       input.openChatIds.has(chatId),
+      input.composerAccountId ?? null,
     );
     if (row === null || isEmptyLandingDraftContent(row.content)) continue;
     if (
@@ -198,8 +200,14 @@ export function chatDraftInventoryRow(
   chatId: string,
   draft: DraftState,
   open: boolean,
+  account: string | null,
 ): Extract<DraftInventoryRow, { kind: "chat" }> | null {
   const { draftId, targetEpicId, ownerHostId } = draft;
+  if (
+    draft.poolDraftAccountId !== undefined &&
+    draft.poolDraftAccountId !== account
+  )
+    return null;
   if (draftId === null || targetEpicId === null || ownerHostId === null)
     return null;
   const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;

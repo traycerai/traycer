@@ -39,12 +39,16 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 export function createHostCloudChatReadPort(
   client: Pick<HostRequester<HostRpcRegistry>, "request">,
   mayReadCloud: () => boolean,
+  requestHead: CloudChatReadPort["resolveHead"] | undefined,
 ): CloudChatReadPort {
   const refuse = cloudChatReadRefusedWithoutVerdict;
+  const resolveHead: CloudChatReadPort["resolveHead"] =
+    requestHead ??
+    ((identity) => client.request("epic.resolveCloudChatHead", identity));
   return {
     resolveHead: (identity) =>
       mayReadCloud()
-        ? client.request("epic.resolveCloudChatHead", identity)
+        ? resolveHead(identity)
         : Promise.reject(refuse("epic.resolveCloudChatHead")),
     readPart: (request) =>
       mayReadCloud()

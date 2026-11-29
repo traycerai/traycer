@@ -351,6 +351,22 @@ function addStoredSendRoots(roots: Set<string>, value: unknown): void {
   for (const hash of hashOnlyImageHashes(send.content)) roots.add(hash);
 }
 
+function addStoredPoolComposerRoots(
+  roots: Set<string>,
+  accounts: unknown,
+): void {
+  if (accounts === undefined) return;
+  for (const rows of Object.values(storedRootRecord(accounts))) {
+    for (const row of Object.values(storedRootRecord(rows))) {
+      const record = storedRootRecord(row);
+      addStoredCardRoots(roots, record.browserAnnotations);
+      if (!isJsonContent(record.content, 0))
+        throw new Error("Unreadable pool composer draft content");
+      for (const hash of hashOnlyImageHashes(record.content)) roots.add(hash);
+    }
+  }
+}
+
 /** These roots can be committed by a renderer this window has not observed. */
 export function landingReclaimImageRootHashes(): Set<string> {
   const roots = landingLiveImageRootHashes();
@@ -368,7 +384,10 @@ export function landingReclaimImageRootHashes(): Set<string> {
       const raw = localStorage.getItem(persistKey(key));
       if (raw === null) continue;
       const snapshot = storedRootRecord(JSON.parse(raw));
-      const rowsValue = storedRootRecord(snapshot.state)[field];
+      const state = storedRootRecord(snapshot.state);
+      if (key === STORE_KEYS.composerDraft)
+        addStoredPoolComposerRoots(roots, state.poolDraftsByAccount);
+      const rowsValue = state[field];
       if (field === "wholeDraftEdits" && rowsValue === undefined) continue;
       const rows =
         key === STORE_KEYS.landingDraft && Array.isArray(rowsValue)

@@ -77,6 +77,8 @@ const inventoryMock = vi.hoisted(() => ({
   servingPeerHostId: null as string | null,
 }));
 vi.mock("@/hooks/drafts/use-draft-inventory", () => ({
+  readCurrentDraftInventoryRow: (row: DraftInventoryRow) =>
+    inventoryMock.rows.find((live) => live.id === row.id),
   useDraftInventory: (scope: unknown, filter: unknown) => {
     inventoryMock.calls.push({ scope, filter });
     return inventoryMock.rows;

@@ -396,8 +396,10 @@ export function useCloudChatRead(
         // The verdict is re-read by the port before every head and part
         // request: `enabled` below stops the next read, not the fan-out of
         // part reads already running when a session is demoted.
-        port: createHostCloudChatReadPort(client, () =>
-          authorizesCloudCapability(useAuthStore.getState().status),
+        port: createHostCloudChatReadPort(
+          client,
+          () => authorizesCloudCapability(useAuthStore.getState().status),
+          undefined,
         ),
         // Resolved per read, not captured at module load: sign-out DROPS the
         // store (an already-opened `Cache` handle survives its own deletion, and
