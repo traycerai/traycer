@@ -12,6 +12,11 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  holdChatSession,
+  pendingApproval,
+} from "@/stores/chats/test-support/held-chat-session";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -77,6 +82,29 @@ const RECOVERY = stoppedEntry({
   automaticRecovery: true,
 });
 
+function approvalEntry(approvalId: string): HostNotificationEntryV23 {
+  return {
+    id: approvalId,
+    updatedAt: 10,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: approvalId,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    payload: {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      chatTitle: "Builder",
+      taskTitle: "Task",
+      approvalId,
+    },
+  };
+}
+
 function seedFeed(entries: ReadonlyArray<HostNotificationEntryV23>): void {
   act(() => {
     useHostNotificationsStore.getState().applySnapshot({
@@ -129,6 +157,7 @@ function renderBots(): { readonly panelLine: () => string } {
 
 afterEach(() => {
   cleanup();
+  disposeAllChatSessions();
   coolAllEpics();
   __resetHostNotificationsStoreForTests();
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
@@ -143,5 +172,33 @@ describe("the panel's bot line", () => {
 
     seedFeed([FAILURE, RECOVERY]);
     expect(panelLine()).not.toMatch(/^Stopped/);
+  });
+
+  it("a bot whose live session holds a pending approval reads Needs you with no notification", () => {
+    const { panelLine } = renderBots();
+
+    holdChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      connectionStatus: "open",
+      pendingApprovals: [pendingApproval("approval-1")],
+    });
+
+    expect(panelLine()).toMatch(/^Needs you/);
+  });
+
+  it("a bot whose approval was answered elsewhere stops reading Needs you once its live session holds none", () => {
+    const { panelLine } = renderBots();
+    seedFeed([approvalEntry("approval-1")]);
+    expect(panelLine()).toMatch(/^Needs you/);
+
+    holdChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+
+    expect(panelLine()).not.toMatch(/^Needs you/);
   });
 });

@@ -7,7 +7,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { useTurnOutcomeRows } from "@/stores/notifications/merged-notifications";
-import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
@@ -58,7 +58,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
-  const needsYouItems = useNeedsYouItems();
+  const needsYouPrompts = useNeedsYouPrompts();
   const stoppedAt = useTaskStoppedAt(epicId);
   const bots = useMemo(() => {
     const links: TaskAgentLink[] = [];
@@ -79,7 +79,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       terminalAgents: links,
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       activity,
-      needsYou: needsYouByChat(needsYouItems, epicId),
+      needsYou: needsYouByChat(needsYouPrompts, epicId),
       stoppedAt,
     });
     return writtenThreadsOnly(summaries, anchoredIds);
@@ -89,7 +89,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
     chats,
     deletedArtifacts,
     epicId,
-    needsYouItems,
+    needsYouPrompts,
     rows,
     stoppedAt,
     terminalAgents,
