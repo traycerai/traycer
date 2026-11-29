@@ -34,6 +34,7 @@ const serverFrames = [
     kind: "startNativeCapture",
     ...address,
     captureGeneration: 1,
+    captureToken: "capture-token-fixture",
     format: "jpeg",
     quality: 80,
     maxFramesPerSecond: 30,
@@ -168,6 +169,14 @@ describe("browser.sessions@2.3 contract", () => {
         browserSessionsClientFrameSchema.safeParse({ ...frame, extra: true })
           .success,
       ).toBe(false);
+    for (const captureToken of ["short", "x".repeat(257)]) {
+      expect(
+        browserSessionsServerFrameSchema.safeParse({
+          ...serverFrames[0],
+          captureToken,
+        }).success,
+      ).toBe(false);
+    }
     expect(
       browserSessionsServerFrameSchema.safeParse({
         ...serverFrames[0],
