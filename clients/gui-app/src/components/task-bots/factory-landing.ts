@@ -1,10 +1,21 @@
+import { useEffect } from "react";
 import { toast } from "sonner";
+import { z } from "zod";
+import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { factoryBadgeColorSchema } from "@traycer/protocol/host/epic/task-kind";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { invalidateTaskListsAfterKindChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { isSilentHostError } from "@/lib/host-error-toast";
+import {
+  basePersistOptions,
+  installCrossWindowRehydrate,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
 import { queryClient } from "@/lib/query-client";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
@@ -21,26 +32,60 @@ const CLOUD_HOME_WAIT_MS = 180_000;
 const CLOUD_HOME_RETRY_FIRST_MS = 1_000;
 const CLOUD_HOME_RETRY_MAX_MS = 15_000;
 
-type FactoryContact =
-  | { readonly kind: "known"; readonly chatId: string }
+/**
+ * How long a landing a reload interrupted is still finished when its task
+ * next opens. An older one is dropped: its task stays a task.
+ */
+const LANDING_RESUME_MS = 24 * 60 * 60_000;
+
+const factoryContactSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("known"), chatId: z.string() }),
   /** Its first agent is still being started on a sandbox. */
-  | { readonly kind: "awaiting" }
-  | { readonly kind: "none" };
+  z.object({ kind: z.literal("awaiting") }),
+  z.object({ kind: z.literal("none") }),
+]);
+
+type FactoryContact = z.infer<typeof factoryContactSchema>;
 
 /**
  * A new factory's kind, colour and contact, still to be written on the task
  * it was created as. Kept by task id until every part is written, so Try
  * again writes what is still missing on that same task and never creates or
- * sends anything again.
+ * sends anything again; kept on this device, so a reload finishes it.
  */
-interface FactoryLanding {
-  readonly hostId: string;
-  readonly epicId: string;
-  readonly badgeColor: TaskListBadgeColor | null;
-  readonly contact: FactoryContact;
-  /** The contact the last written kind carried; `undefined` before any. */
-  readonly writtenContactChatId: string | null | undefined;
+const factoryLandingSchema = z.object({
+  hostId: z.string(),
+  epicId: z.string(),
+  badgeColor: factoryBadgeColorSchema.nullable(),
+  contact: factoryContactSchema,
+  /** What the last written kind carried; `null` before any was written. */
+  written: z.object({ contactChatId: z.string().nullable() }).nullable(),
+  landedAt: z.number(),
+});
+
+type FactoryLanding = z.infer<typeof factoryLandingSchema>;
+
+interface FactoryLandingState {
+  readonly byEpicId: Readonly<Record<string, FactoryLanding>>;
 }
+
+const FACTORY_LANDINGS_PERSIST_KEY = persistKey(STORE_KEYS.factoryLandings);
+
+const useFactoryLandingStore = create<FactoryLandingState>()(
+  persist(() => ({ byEpicId: {} }), {
+    ...basePersistOptions(FACTORY_LANDINGS_PERSIST_KEY),
+    storage: createJSONStorage(() => localStorage),
+    merge: (persisted, current) => ({
+      ...current,
+      byEpicId: readPersistedLandings(persisted),
+    }),
+  }),
+);
+
+installCrossWindowRehydrate(
+  useFactoryLandingStore,
+  FACTORY_LANDINGS_PERSIST_KEY,
+);
 
 export interface FactoryLandingInput {
   readonly hostId: string;
@@ -54,12 +99,14 @@ export interface FactoryLandingInput {
   readonly contactChatId: string | null;
 }
 
-const landings = new Map<string, FactoryLanding>();
 const writing = new Set<string>();
+/** The landings this window has written or resumed, which a task's opening leaves alone. */
+const driven = new Set<string>();
 
 /** Make the task `input.epicId` was created as a factory. */
 export function landFactory(input: FactoryLandingInput): void {
-  landings.set(input.epicId, {
+  driven.add(input.epicId);
+  setLanding({
     hostId: input.hostId,
     epicId: input.epicId,
     badgeColor: input.badgeColor,
@@ -67,23 +114,45 @@ export function landFactory(input: FactoryLandingInput): void {
       input.contactChatId === null
         ? { kind: "awaiting" }
         : { kind: "known", chatId: input.contactChatId },
-    writtenContactChatId: undefined,
+    written: null,
+    landedAt: Date.now(),
   });
-  if (input.contactChatId === null) {
-    whenSandboxFirstChat(input.epicId, (chatId) => {
-      settleContact(
-        input.epicId,
-        chatId === null ? { kind: "none" } : { kind: "known", chatId },
-      );
-    });
-  }
+  if (input.contactChatId === null) watchContact(input.epicId);
   void writeFactoryLanding(input.epicId);
 }
 
+/**
+ * While task `epicId` is open: finish the landing a reload interrupted, once
+ * per window.
+ */
+export function useResumedFactoryLanding(epicId: string): void {
+  useEffect(() => {
+    if (driven.has(epicId)) return;
+    const landing = readLanding(epicId);
+    if (landing === null) return;
+    driven.add(epicId);
+    if (Date.now() - landing.landedAt > LANDING_RESUME_MS) {
+      deleteLanding(epicId);
+      return;
+    }
+    if (landing.contact.kind === "awaiting") watchContact(epicId);
+    void writeFactoryLanding(epicId);
+  }, [epicId]);
+}
+
+function watchContact(epicId: string): void {
+  whenSandboxFirstChat(epicId, (chatId) => {
+    settleContact(
+      epicId,
+      chatId === null ? { kind: "none" } : { kind: "known", chatId },
+    );
+  });
+}
+
 function settleContact(epicId: string, contact: FactoryContact): void {
-  const landing = landings.get(epicId);
-  if (landing === undefined || landing.contact.kind !== "awaiting") return;
-  landings.set(epicId, { ...landing, contact });
+  const landing = readLanding(epicId);
+  if (landing === null || landing.contact.kind !== "awaiting") return;
+  setLanding({ ...landing, contact });
   void writeFactoryLanding(epicId);
 }
 
@@ -97,21 +166,24 @@ async function writeFactoryLanding(epicId: string): Promise<void> {
   writing.add(epicId);
   try {
     for (;;) {
-      const landing = landings.get(epicId);
-      if (landing === undefined) return;
+      const landing = readLanding(epicId);
+      if (landing === null) return;
       const contactChatId =
         landing.contact.kind === "known" ? landing.contact.chatId : null;
-      if (landing.writtenContactChatId === contactChatId) {
-        if (landing.contact.kind !== "awaiting") landings.delete(epicId);
+      if (
+        landing.written !== null &&
+        landing.written.contactChatId === contactChatId
+      ) {
+        if (landing.contact.kind !== "awaiting") deleteLanding(epicId);
         return;
       }
       const outcome = await writeFactoryKind(landing, contactChatId);
       if (outcome === "failed") offerFactoryRetry(epicId);
       if (outcome !== "written") return;
       toast.dismiss(retryToastId(epicId));
-      const current = landings.get(epicId);
-      if (current === undefined) return;
-      landings.set(epicId, { ...current, writtenContactChatId: contactChatId });
+      const current = readLanding(epicId);
+      if (current === null) return;
+      setLanding({ ...current, written: { contactChatId } });
     }
   } finally {
     writing.delete(epicId);
@@ -200,6 +272,42 @@ function readSandboxFirstChat(epicId: string): FactoryContact {
   if (send === undefined) return { kind: "none" };
   if (send.delivery === null) return { kind: "awaiting" };
   return { kind: "known", chatId: send.delivery.chatId };
+}
+
+function readLanding(epicId: string): FactoryLanding | null {
+  const byEpicId = useFactoryLandingStore.getState().byEpicId;
+  return Object.hasOwn(byEpicId, epicId) ? byEpicId[epicId] : null;
+}
+
+function setLanding(landing: FactoryLanding): void {
+  useFactoryLandingStore.setState((state) => ({
+    byEpicId: { ...state.byEpicId, [landing.epicId]: landing },
+  }));
+}
+
+function deleteLanding(epicId: string): void {
+  useFactoryLandingStore.setState((state) => ({
+    byEpicId: Object.fromEntries(
+      Object.entries(state.byEpicId).filter(([id]) => id !== epicId),
+    ),
+  }));
+}
+
+function readPersistedLandings(
+  persisted: unknown,
+): Readonly<Record<string, FactoryLanding>> {
+  if (typeof persisted !== "object" || persisted === null) return {};
+  const byEpicId: unknown = Reflect.get(persisted, "byEpicId");
+  if (typeof byEpicId !== "object" || byEpicId === null) return {};
+  const pairs: ReadonlyArray<[string, unknown]> = Object.entries(byEpicId);
+  const landings: Record<string, FactoryLanding> = {};
+  for (const [epicId, value] of pairs) {
+    const parsed = factoryLandingSchema.safeParse(value);
+    if (parsed.success && parsed.data.epicId === epicId) {
+      landings[epicId] = parsed.data;
+    }
+  }
+  return landings;
 }
 
 function delay(ms: number): Promise<void> {
