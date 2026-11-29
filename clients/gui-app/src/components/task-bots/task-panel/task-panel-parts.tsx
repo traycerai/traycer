@@ -1,12 +1,15 @@
 import type { ReactNode } from "react";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 
 /**
  * A section's uppercase label and its count, with the section's add button
- * right after the count and any other controls at the far end.
+ * right after the count and any other controls at the far end. A zero is
+ * not a count while the task's records have not answered.
  */
 export function PanelGroupHeading(props: {
   readonly label: string;
@@ -14,12 +17,14 @@ export function PanelGroupHeading(props: {
   readonly add: ReactNode;
   readonly end: ReactNode;
 }): ReactNode {
+  const loaded = useEpicSnapshotLoaded();
+  const count = props.count === 0 && !loaded ? null : props.count;
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
       <span className="truncate">{props.label}</span>
-      {props.count === null ? null : (
+      {count === null ? null : (
         <span className="tracking-normal normal-case tabular-nums">
-          {String(props.count)}
+          {String(count)}
         </span>
       )}
       {props.add === null ? null : (
@@ -121,14 +126,17 @@ export function PanelRow(props: {
 
 /**
  * What a list says, directly under its heading, while it has no rows: what
- * the list holds, and the action that adds to it when there is one. It marks
- * itself so the panel's footer, which explains a list that has rows, steps
- * aside while it shows.
+ * the list holds, and the action that adds to it when there is one. Until the
+ * task's records answer, it cannot say the list is empty, so it draws rows on
+ * their way instead. Either way it marks itself so the panel's footer, which
+ * explains a list that has rows, steps aside while it shows.
  */
 export function PanelEmpty(props: {
   readonly text: string;
   readonly action: ReactNode;
 }): ReactNode {
+  const loaded = useEpicSnapshotLoaded();
+  if (!loaded) return <PanelLoadingRows />;
   return (
     <div
       className="flex flex-col items-start gap-2 px-2 py-3"
@@ -136,6 +144,29 @@ export function PanelEmpty(props: {
     >
       <p className="text-ui-xs text-muted-foreground">{props.text}</p>
       {props.action}
+    </div>
+  );
+}
+
+const LOADING_ROWS = ["first", "second", "third"] as const;
+
+function PanelLoadingRows(): ReactNode {
+  return (
+    <div
+      aria-busy="true"
+      className="flex flex-col gap-1 px-2 py-1.5"
+      data-panel-empty=""
+    >
+      <span className="sr-only">Loading</span>
+      {LOADING_ROWS.map((row) => (
+        <div key={row} className="flex items-center gap-2.5 py-1.5">
+          <Skeleton className="size-5 shrink-0 rounded-md" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <Skeleton className="h-3 w-2/3 rounded" />
+            <Skeleton className="h-2.5 w-1/3 rounded" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
