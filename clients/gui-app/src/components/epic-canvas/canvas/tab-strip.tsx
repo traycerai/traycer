@@ -19,6 +19,7 @@ import {
   FilePlus,
   GitPullRequest,
   Lock,
+  MessagesSquare,
   MoreHorizontal,
   Smartphone,
   SplitSquareHorizontal,
@@ -612,12 +613,12 @@ function TabItemIcon(props: {
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
   if (props.taskPane && props.tab.type === "chat") {
-    return <TaskChatTabMascot chatId={props.tab.id} />;
+    return <TaskChatTabIcon chatId={props.tab.id} />;
   }
   // A bot's or thread's published copy is still that chat: it carries its
   // read-only mark in the body, not in place of the bot's face.
   if (props.taskPane && isPublishedChatTileRef(props.tab)) {
-    return <TaskChatTabMascot chatId={props.tab.chatId} />;
+    return <TaskChatTabIcon chatId={props.tab.chatId} />;
   }
   return (
     <TabIcon
@@ -627,6 +628,20 @@ function TabItemIcon(props: {
       browserPresentation={props.browserPresentation}
     />
   );
+}
+
+/** A bot's tab draws its mascot; a thread's, the thread mark. */
+function TaskChatTabIcon(props: { readonly chatId: string }): ReactNode {
+  const owningBotChatId = useOwningBotChatId(props.chatId);
+  if (owningBotChatId !== null && owningBotChatId !== props.chatId) {
+    return (
+      <MessagesSquare
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+    );
+  }
+  return <TaskChatTabMascot chatId={props.chatId} />;
 }
 
 function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
@@ -1178,6 +1193,7 @@ function TabItemBody(
               isPreview={isPreview}
               leaderBadge={leaderBadge}
               pinClose={taskPane ? isActive : false}
+              taskPane={taskPane}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -1218,6 +1234,11 @@ interface TabItemLabelSlotProps {
   readonly leaderBadge: CanvasLeaderBadge | null;
   /** The active task-pane tab keeps its close button visible. */
   readonly pinClose: boolean;
+  /**
+   * A task pane's tabs keep room for the close button beside the title, so
+   * the button never cuts the title, and take a longer title before cutting.
+   */
+  readonly taskPane: boolean;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1234,6 +1255,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     isPreview,
     leaderBadge,
     pinClose,
+    taskPane,
     onClose,
     tabInstanceId,
     tabIndex,
@@ -1254,7 +1276,12 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     <>
       {/* The title keeps the tab width stable; hints share its overlay.
           On release, restore the title and close control together without an exit fade. */}
-      <span className="relative min-w-[7ch] max-w-40">
+      <span
+        className={cn(
+          "relative min-w-[7ch]",
+          taskPane ? "max-w-60 pr-5" : "max-w-40",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger asChild>
             <span
