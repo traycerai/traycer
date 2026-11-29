@@ -30,7 +30,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
  * panel is inline and stays put, which the second case holds it to.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,

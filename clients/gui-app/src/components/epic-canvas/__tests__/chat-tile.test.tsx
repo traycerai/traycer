@@ -524,7 +524,10 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   // No stream client means nothing has been negotiated yet, which is what
   // `null` says - the tile's Shells menu reads this and stays quiet.

@@ -26,7 +26,10 @@ import type {
  * here. Under a routing pause the pill says ONE thing in every state.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,

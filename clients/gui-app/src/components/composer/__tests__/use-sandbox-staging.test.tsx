@@ -159,7 +159,10 @@ vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaultsLookup: () => (key: string) => mocks.defaults[key] ?? null,
 }));
 // The open task's chats name the agent that created an agent sandbox.

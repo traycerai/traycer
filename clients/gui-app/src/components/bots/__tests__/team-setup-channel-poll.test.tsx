@@ -47,7 +47,10 @@ vi.mock("@/components/bots/bot-channel-sidebar", () => ({
 }));
 // Nor is Enable cloud's read of the team's sandbox defaults, which goes
 // through the app's host runtime.
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaults: () => new Map(),
 }));
 

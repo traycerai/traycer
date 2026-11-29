@@ -89,7 +89,10 @@ vi.mock(
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: null }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useConfigurationSandboxDefaults: () => ({ read: () => null }),
 }));
 vi.mock("@/stores/settings/settings-environment-pick-store", () => ({
@@ -101,13 +104,6 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/lib/relative-time", () => ({
   useSampledNow: () => 1_791_100_000_000,
-}));
-vi.mock("@/stores/auth/auth-store", () => ({
-  useAuthStore: Object.assign(
-    (selector: (state: { contextMetadata: null }) => unknown) =>
-      selector({ contextMetadata: null }),
-    { subscribe: () => () => undefined },
-  ),
 }));
 vi.mock("@/hooks/bots/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, isError: false }),

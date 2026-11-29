@@ -12,6 +12,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   sandboxSetupEpicId,
   sandboxSetupEnvironmentId,
   sandboxSetupRepository,
@@ -38,7 +42,10 @@ interface TestHostClient {
   getRequestContext(): object;
   getRequestContextUserId(): string;
   createRequester(target: TestHostEntry): {
-    readonly request: (method: string, params: unknown) => Promise<unknown>;
+    readonly requestWithSignalRequiringHostMethodVersion: (
+      method: string,
+      params: unknown,
+    ) => Promise<unknown>;
   };
 }
 
@@ -191,12 +198,17 @@ function configureOriginHost(): void {
     getRequestContextUserId: () => "viewer-1",
     createRequester: (target: TestHostEntry) => {
       state.requestedHostIds.push(target.hostId);
-      return { request: state.recordRequest };
+      return {
+        requestWithSignalRequiringHostMethodVersion: state.recordRequest,
+      };
     },
   };
 }
 
 beforeEach(() => {
+  recordNegotiatedHostManifest(ORIGIN.hostId, {
+    "sandboxSetup.recordTaskStarted": { major: 1, minor: 0 },
+  });
   state.environments = [
     {
       environmentId: ORIGIN.environmentId,
@@ -217,6 +229,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useAuthStore.getState().setSignedOut();
 });
@@ -227,10 +240,10 @@ describe("useRecordSandboxSetupTask", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    const { result } = renderHook(() => useRecordSandboxSetupTask(), {
+    const { result } = renderHook(() => useRecordSandboxSetupTask(DRAFT_ID), {
       wrapper: queryWrapper(queryClient),
     });
-    const onCreated = result.current(DRAFT_ID, STAGE);
+    const onCreated = result.current(STAGE);
 
     expect(onCreated).toBeTypeOf("function");
     if (onCreated === undefined)
@@ -247,10 +260,31 @@ describe("useRecordSandboxSetupTask", () => {
           repository: ORIGIN.repository,
           setupEpicId: sandboxSetupSetupEpicId,
         },
+        undefined,
+        {
+          method: "sandboxSetup.recordTaskStarted",
+          version: { major: 1, minor: 0 },
+        },
       );
     });
     expect(state.originSignIn).toHaveBeenCalledOnce();
     expect(state.requestedHostIds).toEqual([ORIGIN.hostId]);
+    queryClient.clear();
+  });
+
+  it("does not record a link when only another host advertises the method", () => {
+    recordNegotiatedHostManifest(ORIGIN.hostId, {});
+    recordNegotiatedHostManifest("setup-host", {
+      "sandboxSetup.recordTaskStarted": { major: 1, minor: 0 },
+    });
+    installOriginDraft();
+    const queryClient = new QueryClient();
+    const { result } = renderHook(() => useRecordSandboxSetupTask(DRAFT_ID), {
+      wrapper: queryWrapper(queryClient),
+    });
+
+    expect(result.current(STAGE)).toBeUndefined();
+    expect(state.recordRequest).not.toHaveBeenCalled();
     queryClient.clear();
   });
 
@@ -273,11 +307,11 @@ describe("useRecordSandboxSetupTask", () => {
         ownerId: "viewer-1",
       },
     ];
-    const { result } = renderHook(() => useRecordSandboxSetupTask(), {
+    const { result } = renderHook(() => useRecordSandboxSetupTask(DRAFT_ID), {
       wrapper: queryWrapper(queryClient),
     });
 
-    expect(result.current(DRAFT_ID, mismatchedStage)).toBeUndefined();
+    expect(result.current(mismatchedStage)).toBeUndefined();
     expect(state.originSignIn).not.toHaveBeenCalled();
     expect(state.requestedHostIds).toEqual([]);
     queryClient.clear();

@@ -7,6 +7,7 @@ import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query
 import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useOptionalHostClient } from "@/lib/host/runtime";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
@@ -14,12 +15,22 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
-export function useRecordSandboxSetupTask() {
+const recordMethod = "sandboxSetup.recordTaskStarted";
+
+export function useRecordSandboxSetupTask(draftId: string | null) {
   const binding = useHostBinding();
   const client = useOptionalHostClient();
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const environments = useEnvironmentListQuery(false).data?.environments;
+  const origin = useLandingDraftStore(
+    (state) =>
+      state.drafts.find(({ id }) => id === draftId)?.sandboxSetupOrigin,
+  );
+  const originSupportsRecord = useHostSupportsMethod(
+    origin?.hostId ?? null,
+    recordMethod,
+  );
   const { mutate: recordTaskStarted } = useHostMutation<
     HostRpcRegistry,
     "sandboxSetup.recordTaskStarted",
@@ -30,7 +41,11 @@ export function useRecordSandboxSetupTask() {
     }
   >({
     client: ({ originClient }) => originClient,
-    method: "sandboxSetup.recordTaskStarted",
+    method: recordMethod,
+    requiredHostMethodVersion: () => ({
+      method: recordMethod,
+      version: { major: 1, minor: 0 },
+    }),
     mapVariables: ({ request }) => request,
     options: {
       mutationKey: sandboxSetupQueryKeys.recordTaskStarted(),
@@ -38,18 +53,15 @@ export function useRecordSandboxSetupTask() {
     },
   });
   return useCallback(
-    (draftId: string | null, stage: StagedSandbox | null) => {
+    (stage: StagedSandbox | null) => {
       if (
         binding === null ||
         client === null ||
-        draftId === null ||
+        origin === undefined ||
+        !originSupportsRecord ||
         stage === null
       )
         return undefined;
-      const origin = useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === draftId)?.sandboxSetupOrigin;
-      if (origin === undefined) return undefined;
       const { target } = stage;
       const matches =
         target.kind === "existing"
@@ -89,6 +101,15 @@ export function useRecordSandboxSetupTask() {
         });
       };
     },
-    [binding, client, environments, queryClient, recordTaskStarted, userId],
+    [
+      binding,
+      client,
+      environments,
+      origin,
+      originSupportsRecord,
+      queryClient,
+      recordTaskStarted,
+      userId,
+    ],
   );
 }

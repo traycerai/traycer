@@ -863,10 +863,10 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       throw new Error("expected the restored draft to be staged");
     const queryClient = newQueryClient();
     const { result: recordResult } = renderHook(
-      () => useRecordSandboxSetupTask(),
+      () => useRecordSandboxSetupTask(draftId),
       { wrapper: queryClientWrapper(queryClient) },
     );
-    const onCreated = recordResult.current(draftId, staged);
+    const onCreated = recordResult.current(staged);
     expect(onCreated).toBeUndefined();
 
     const created = deferred<unknown>();
