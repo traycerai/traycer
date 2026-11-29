@@ -75,6 +75,7 @@ import { processReconnectEngine } from "@traycer-clients/shared/host-client/host
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
+import { getWindowLineageId } from "@/lib/host/window-lineage";
 import { appLogger } from "@/lib/logger";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
@@ -360,6 +361,7 @@ export function buildHostStreamClient(params: {
       webSocketFactory: browserStreamWebSocketFactory,
       requestId: uuidv4,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId(),
       proactiveWakeEligible: params.proactiveWakeEligible,
     });
     if (poolTransport === null) return null;
@@ -414,6 +416,7 @@ export function buildHostStreamClient(params: {
       requestId: uuidv4,
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId(),
       proactiveWakeEligible: params.proactiveWakeEligible,
     });
     if (remoteTransport === null) return null;

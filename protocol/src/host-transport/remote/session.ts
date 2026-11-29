@@ -522,6 +522,8 @@ interface SessionCommonOptions<
    * cache on it.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** Page lineage stays fixed across every OPEN sent by this session. */
+  readonly windowLineageId?: string;
   /**
    * The probe behind the session-silence verdict, or `null` to make no
    * silence claims at all.
@@ -3525,6 +3527,7 @@ export class RemoteSession<
         CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
       ],
       clientIdentity: this.clientIdentity,
+      windowLineageId: this.options.windowLineageId,
       // Read HERE, per handshake, not captured at construction: this session
       // re-opens across relay drops and wake redials, and each of those must
       // assert the verdict it holds now. A capture would let a session that
