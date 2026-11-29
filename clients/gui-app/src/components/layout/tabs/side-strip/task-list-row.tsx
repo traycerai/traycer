@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { useCompactRelativeTime } from "@/lib/relative-time";
+import { panelTimeLabel } from "@/components/task-bots/task-panel/task-thread-state";
+import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import {
@@ -39,6 +40,8 @@ export function TaskListRow(props: {
   readonly draft: boolean;
   readonly needsYouCount: number;
   readonly workingCount: number;
+  /** When the task's last finished turn failed; `null` while it did not. */
+  readonly stoppedAt: number | null;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /** The task's bots, leading the selected row's summary line. */
@@ -61,7 +64,11 @@ export function TaskListRow(props: {
   readonly cardEnabled: boolean;
 }): ReactNode {
   const { frame } = props;
-  const mark = rowMark(props.needsYouCount, props.workingCount);
+  const mark = rowMark(
+    props.needsYouCount,
+    props.workingCount,
+    props.stoppedAt,
+  );
   const body = (
     <div
       {...frame}
@@ -224,11 +231,17 @@ export function TaskListFoldMark(props: {
 type RowMarkKind =
   | { readonly kind: "needs-you"; readonly count: number }
   | { readonly kind: "working"; readonly count: number }
+  | { readonly kind: "stopped"; readonly at: number }
   | { readonly kind: "time" };
 
-function rowMark(needsYouCount: number, workingCount: number): RowMarkKind {
+function rowMark(
+  needsYouCount: number,
+  workingCount: number,
+  stoppedAt: number | null,
+): RowMarkKind {
   if (needsYouCount > 0) return { kind: "needs-you", count: needsYouCount };
   if (workingCount > 0) return { kind: "working", count: workingCount };
+  if (stoppedAt !== null) return { kind: "stopped", at: stoppedAt };
   return { kind: "time" };
 }
 
@@ -244,6 +257,7 @@ function RowMark(props: {
 }): ReactNode {
   if (props.mark.kind === "needs-you") return <NeedsYouDot />;
   if (props.mark.kind === "working") return <WorkingDots />;
+  if (props.mark.kind === "stopped") return <StoppedDot />;
   if (props.draft) return <DraftMark />;
   if (!knownTime(props.recentAt)) return null;
   return <TaskListWhen at={props.recentAt} />;
@@ -260,6 +274,7 @@ function SummaryMark(props: {
       <>
         {props.mark.kind === "needs-you" ? <NeedsYouDot /> : null}
         {props.mark.kind === "working" ? <WorkingDots /> : null}
+        {props.mark.kind === "stopped" ? <StoppedDot /> : null}
         <span className="min-w-0 truncate">{props.statusLine}</span>
       </>
     );
@@ -286,8 +301,35 @@ function SummaryMark(props: {
       </>
     );
   }
+  if (props.mark.kind === "stopped") {
+    return (
+      <>
+        <StoppedDot />
+        <StoppedLine at={props.mark.at} />
+      </>
+    );
+  }
   if (props.draft) return <span className="min-w-0 truncate">Draft</span>;
   return props.idleLine;
+}
+
+function StoppedDot(): ReactNode {
+  return (
+    <span
+      aria-hidden
+      className="size-1.5 shrink-0 rounded-full bg-destructive"
+    />
+  );
+}
+
+/** The panel's words for a stopped bot. Its own leaf, so the clock does not repaint the row. */
+function StoppedLine(props: { readonly at: number }): ReactNode {
+  const now = useSampledNow();
+  return (
+    <span className="min-w-0 truncate text-destructive">
+      {`Stopped · ${panelTimeLabel(props.at, now)}`}
+    </span>
+  );
 }
 
 export function NeedsYouDot(): ReactNode {

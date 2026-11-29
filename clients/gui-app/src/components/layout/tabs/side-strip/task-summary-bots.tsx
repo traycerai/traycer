@@ -4,6 +4,7 @@ import type { TaskBotSummary } from "@/components/task-bots/task-panel/task-bots
 import { botStateLine } from "@/components/task-bots/task-panel/task-thread-state";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -77,7 +78,12 @@ function BotLine(props: {
   const bot = lastMoved(bots);
   if (bot === null) return <FallbackLine at={props.fallbackAt} />;
   return (
-    <span className="min-w-0 truncate">
+    <span
+      className={cn(
+        "min-w-0 truncate",
+        bot.state.kind === "stopped" && "text-destructive",
+      )}
+    >
       {botStateLine(bot.state, bot.chat, { byChatId }, now)}
     </span>
   );
