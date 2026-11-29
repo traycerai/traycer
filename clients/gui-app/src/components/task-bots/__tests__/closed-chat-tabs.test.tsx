@@ -42,6 +42,11 @@ import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -409,6 +414,7 @@ afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   resetNegotiatedManifests();
   spineRef.value = null;
+  localStorage.clear();
   vi.useRealTimers();
 });
 
@@ -428,6 +434,51 @@ describe("a new bot's tab closing", () => {
       { epicId: TASK_ID, chatId: "bot-untouched", archived: true },
     ]);
     expect(openChatIds()).toEqual([]);
+  });
+
+  it("closing a new bot's tab does not archive it while another window holds a typed, unsent draft for it", async () => {
+    const instanceId = await openGreetedBot("bot-typed-elsewhere");
+    const session = openChatSession("bot-typed-elsewhere");
+    session.loadEmpty();
+    fixture.mountWatcher();
+    await settle();
+
+    const storageKey = useComposerDraftStore.persist.getOptions().name;
+    if (storageKey === undefined) throw new Error("the draft store is unnamed");
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        state: {
+          drafts: {
+            "bot-typed-elsewhere": {
+              content: {
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "half a thought" }],
+                  },
+                ],
+              },
+              selection: null,
+            },
+          },
+          pendingSubmittedDraftDeletes: {},
+        },
+        version: 1,
+      }),
+    );
+    expect(
+      isEmptyLandingDraftContent(
+        readComposerDraftSnapshot("bot-typed-elsewhere").content,
+      ),
+    ).toBe(true);
+
+    closeTile(instanceId);
+    session.release();
+    await settle();
+
+    expect(fixture.archiveCalls).toEqual([]);
   });
 
   it("closing a new bot's tab right after its first message is sent does not archive it", async () => {

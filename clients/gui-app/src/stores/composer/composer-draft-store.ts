@@ -747,6 +747,27 @@ export function readComposerDraftSnapshot(
   return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
 }
 
+/**
+ * The content of `chatId`'s draft as this device last stored it, or null when
+ * none is stored. Every window of the app writes that copy on each edit, while
+ * a window's store hears another window's edits only once the host's draft
+ * mirror relays them.
+ */
+export function readStoredComposerDraftContent(
+  chatId: string,
+): JsonContent | null {
+  const { name, storage } = useComposerDraftStore.persist.getOptions();
+  if (name === undefined || storage === undefined) return null;
+  const stored = storage.getItem(name);
+  if (stored === null || stored instanceof Promise) return null;
+  const persisted: unknown = stored.state;
+  if (!hasDraftMap(persisted)) return null;
+  const drafts = parsePersistedComposerDrafts({
+    [chatId]: persisted.drafts[chatId],
+  });
+  return drafts[chatId]?.content ?? null;
+}
+
 function touchLocalComposerDraft(
   chatId: string,
   patch: {

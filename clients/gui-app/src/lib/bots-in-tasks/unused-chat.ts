@@ -5,7 +5,10 @@ import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  readStoredComposerDraftContent,
+} from "@/stores/composer/composer-draft-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 
@@ -16,7 +19,7 @@ import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
  *
  * - `unused`: the viewer's own live new bot or fresh thread, loaded with
  *   nothing in it, nothing of this window's on its way to it and nothing
- *   typed for it.
+ *   typed for it in any window of this device.
  * - `kept`: anything else that has answered.
  * - `unknown`: its record or its transcript has not arrived here yet.
  */
@@ -38,7 +41,11 @@ export function readChatUse(
   const conversation = session.store.getState();
   if (!conversation.snapshotLoaded) return "unknown";
   if (!isUnwritten(conversation)) return "kept";
-  return isEmptyLandingDraftContent(readComposerDraftSnapshot(chatId).content)
+  if (!isEmptyLandingDraftContent(readComposerDraftSnapshot(chatId).content)) {
+    return "kept";
+  }
+  const stored = readStoredComposerDraftContent(chatId);
+  return stored === null || isEmptyLandingDraftContent(stored)
     ? "unused"
     : "kept";
 }
