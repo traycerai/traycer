@@ -1063,6 +1063,10 @@ export function LandingComposer(props: LandingComposerProps) {
                 fromSurfaceKey: composerSurfaceKey,
                 epicId,
                 content,
+                sandboxSetupFixFile: useLandingDraftStore
+                  .getState()
+                  .drafts.find((draft) => draft.id === draftId)
+                  ?.sandboxSetupFixFile,
                 text,
                 settings,
                 now: Date.now(),

@@ -213,13 +213,16 @@ function EnvironmentSandboxSetup(props: {
     <SandboxSetupSettingsSection
       environmentId={environmentId}
       payerName={configuration.kind === "team" ? configuration.teamName : "You"}
+      beforeFixOpen={close}
       onNewTask={{
         linux:
-          linux === null ? null : () => linux("Set up this environment.", null),
+          linux === null
+            ? null
+            : () => linux("Set up this environment.", null, null),
         windows:
           windows === null
             ? null
-            : () => windows("Set up this environment.", null),
+            : () => windows("Set up this environment.", null, null),
       }}
     />
   );

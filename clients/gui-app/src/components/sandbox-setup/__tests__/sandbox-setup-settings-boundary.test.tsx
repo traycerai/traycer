@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "fake-indexeddb/auto";
 import {
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type {
+  SandboxSetupBuild,
+  SandboxSetupBuildLogPage,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
@@ -27,6 +32,13 @@ const state = vi.hoisted(() => ({
   >(),
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
+  logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
+  logReads: [] as Array<{
+    environmentId: string;
+    buildId: string;
+    before: string | null;
+  }>,
+  fixOpenerAvailable: false,
   offline: false,
   accountCalls: [] as Array<{
     readonly operation: string;
@@ -73,7 +85,8 @@ vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", () => ({
 }));
 
 vi.mock("@/hooks/sandbox-setup/use-open-sandbox-setup-draft", () => ({
-  useOpenSandboxSetupDraft: () => () => null,
+  useOpenSandboxSetupDraft: () => () =>
+    state.fixOpenerAvailable ? () => undefined : null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -250,6 +263,19 @@ function makeAuth(cloud: EnvironmentCloud) {
         kind: "ok" as const,
         value: { builds: state.builds },
       });
+    },
+    readSandboxSetupBuildLog: (
+      environmentId: string,
+      buildId: string,
+      before: string | null,
+    ) => {
+      state.logReads.push({ environmentId, buildId, before });
+      const value = state.logPages.get(before);
+      return Promise.resolve(
+        value === undefined
+          ? { kind: "unavailable" as const }
+          : { kind: "ok" as const, value },
+      );
     },
     rebuildSandboxSetup: () =>
       Promise.resolve({ kind: "route-missing" as const }),
@@ -456,6 +482,9 @@ beforeEach(() => {
   state.accountResponses.clear();
   state.builds = [];
   state.buildListCalls.length = 0;
+  state.logPages.clear();
+  state.logReads.length = 0;
+  state.fixOpenerAvailable = false;
   state.offline = false;
   state.accountCalls.length = 0;
   state.selectedBuilds.length = 0;
@@ -470,6 +499,250 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("sandbox setup Settings boundary", () => {
+  it("opens a replaced row's log at the end and reaches the start by scrolling", async () => {
+    const build = proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "failed",
+      failureKind: "replaced",
+    });
+    state.builds = [build];
+    state.logPages.set(null, {
+      text: "end\n",
+      before: "older/page",
+      detail: "Recorded failure detail",
+    });
+    state.logPages.set("older/page", {
+      text: "start\n",
+      before: null,
+      detail: null,
+    });
+    renderSettings(queryClient());
+
+    expect(await screen.findByText("Replaced")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open log" }));
+    expect(await screen.findByText("end")).toBeTruthy();
+    expect(screen.getByText("Recorded failure detail")).toBeTruthy();
+    const scroll = screen.getByRole("region", { name: "Open log" });
+    scroll.focus();
+    expect(document.activeElement).toBe(scroll);
+    fireEvent.keyDown(scroll, { key: "PageUp" });
+    expect(await within(scroll).findByText("start")).toBeTruthy();
+    expect(scroll.textContent).toContain("start\nend\n");
+    fireEvent.keyDown(scroll, { key: "PageUp" });
+    expect(state.logReads).toEqual([
+      { environmentId, buildId: build.buildId, before: null },
+      { environmentId, buildId: build.buildId, before: "older/page" },
+    ]);
+  });
+
+  it("uses closed failure kinds for Fix and Replaced in mixed history", async () => {
+    state.fixOpenerAvailable = true;
+    const failures = ["script", "platform", "stopped", "replaced"] as const;
+    const failed = failures.map((failureKind, index) =>
+      proposalBuild({
+        versionId:
+          index === 0
+            ? versionId
+            : `55555555-5555-4555-8555-55555555555${index}`,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind,
+      }),
+    );
+    const previous = proposalBuild({
+      versionId: "55555555-5555-4555-8555-555555555559",
+      os: "linux",
+      turnOnCount: 4,
+      state: "built",
+      failureKind: null,
+    });
+    state.builds = [...failed, previous];
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        history: state.builds.map((build, index) => ({
+          ...approvedSettings.approved,
+          versionId: build.versionId,
+          repositories: [{ owner: "org", repo: `history-${index}` }],
+        })),
+      },
+    });
+    renderSettings(queryClient());
+    for (const [index, build] of state.builds.entries()) {
+      const text = await screen.findByText(`Added org/history-${index}`);
+      const row = text.closest("li");
+      if (row === null) throw new Error("History row is missing");
+      expect(
+        within(row).getByRole("button", { name: "Open log" }),
+      ).toBeTruthy();
+      expect(
+        within(row).queryByRole("button", { name: "Fix with an agent" }) !==
+          null,
+      ).toBe(build.failureKind === "script");
+      expect(within(row).queryByText("Replaced") !== null).toBe(
+        build.failureKind === "replaced",
+      );
+    }
+  });
+
+  it("opens the platform failure log from the approved proposal card", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    const build = proposalBuild({
+      versionId,
+      os: "linux",
+      turnOnCount: 4,
+      state: "failed",
+      failureKind: "platform",
+    });
+    state.builds = [build];
+    state.logPages.set(null, {
+      text: "build output",
+      before: null,
+      detail: null,
+    });
+    renderStampedProposal(queryClient());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+    expect(await screen.findByText("build output")).toBeTruthy();
+    expect(state.logReads).toEqual([
+      {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        buildId: build.buildId,
+        before: null,
+      },
+    ]);
+    expect(
+      screen.queryByRole("button", { name: "Fix with an agent" }),
+    ).toBeNull();
+  });
+
+  it.each([200, 409])(
+    "edits the approved script through the version write (HTTP %s)",
+    async (status) => {
+      const currentScript = "echo current";
+      const editedScript = "echo new version";
+      const winningVersionId = "66666666-6666-4666-8666-666666666666";
+      const winningScript =
+        status === 200 ? editedScript : "echo approved by someone else";
+      const approved = { ...approvedSettings.approved, script: currentScript };
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: { ...approvedSettings, approved },
+      });
+      const read = approvedVersionRead();
+      state.accountResponses.set("version", {
+        status: 200,
+        body: {
+          ...read,
+          version: {
+            ...read.version,
+            content: {
+              ...read.version.content,
+              script: currentScript,
+              needsSecrets: true,
+            },
+          },
+        },
+      });
+      state.accountResponses.set("edit", {
+        status,
+        body:
+          status === 200
+            ? {
+                environmentId,
+                os: "linux",
+                versionId: winningVersionId,
+                turnOnCount: 4,
+                approvalNumber: 4,
+              }
+            : { code: "setup_out_of_date" },
+      });
+      renderSettings(queryClient());
+
+      const disclosure = await screen.findByRole("button", { name: "Script" });
+      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(disclosure);
+      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+      const editor = await screen.findByRole("textbox", { name: "Script" });
+      expect(editor).toHaveProperty("value", currentScript);
+      fireEvent.change(editor, { target: { value: editedScript } });
+      const save = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Save",
+      });
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: {
+          ...approvedSettings,
+          approved: {
+            ...approved,
+            versionId: winningVersionId,
+            script: winningScript,
+          },
+        },
+      });
+      fireEvent.click(save);
+      if (status === 200)
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      else {
+        expect((await screen.findByRole("alert")).textContent).toBe(
+          "Could not save setup.",
+        );
+        expect(editor).toHaveProperty("value", editedScript);
+        expect(screen.getByText("The setup changed")).toBeTruthy();
+        expect(save.disabled).toBe(true);
+        fireEvent.click(save);
+        expect(
+          state.accountCalls.filter(({ operation }) => operation === "edit"),
+        ).toHaveLength(1);
+      }
+      expect(
+        await screen.findAllByText(winningScript, {
+          selector: "pre",
+          exact: true,
+        }),
+      ).not.toHaveLength(0);
+      expect(state.accountCalls).toContainEqual({
+        operation: "edit",
+        method: "POST",
+        body: {
+          environmentId,
+          os: "linux",
+          turnOnCount: 4,
+          baseVersionId: versionId,
+          script: editedScript,
+          needsSecrets: true,
+        },
+      });
+      if (status === 409) {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        state.accountResponses.set("version", {
+          status: 200,
+          body: {
+            ...read,
+            version: {
+              ...read.version,
+              versionId: winningVersionId,
+              content: { ...read.version.content, script: winningScript },
+            },
+          },
+        });
+        fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+        expect(
+          await screen.findByRole("textbox", { name: "Script" }),
+        ).toHaveProperty("value", winningScript);
+      }
+    },
+  );
   it("hides an uncoded old Settings route 404", async () => {
     state.accountResponses.set("settings", {
       status: 404,

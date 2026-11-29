@@ -4,6 +4,11 @@ import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
+import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
+import {
+  FILE_ATTACHMENT_NODE_TYPE,
+  type ComposerFileAttachmentAttrs,
+} from "@/lib/composer/file-attachments";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import {
   configurationStageShape,
@@ -37,7 +42,16 @@ export function useOpenSandboxSetupDraft(
 
   return (
     os: SandboxSetupOs,
-  ): ((message: string, origin: OfferOrigin | null) => void) | null => {
+  ):
+    | ((
+        message: string,
+        origin: OfferOrigin | null,
+        attachment: {
+          readonly source: SandboxSetupFixFile;
+          readonly attrs: ComposerFileAttachmentAttrs;
+        } | null,
+      ) => void)
+    | null => {
     if (
       !environments.isSuccess ||
       environment === undefined ||
@@ -68,7 +82,7 @@ export function useOpenSandboxSetupDraft(
     const provider = stageProviderForShape(catalogue, shape);
     if (provider === null) return null;
 
-    return (message, origin) => {
+    return (message, origin, attachment) => {
       const draftId = mintDraftId();
       const installed = useLandingDraftStore.getState().installLandingDraft({
         id: draftId,
@@ -76,6 +90,19 @@ export function useOpenSandboxSetupDraft(
           type: "doc",
           content: [
             { type: "paragraph", content: [{ type: "text", text: message }] },
+            ...(attachment === null
+              ? []
+              : [
+                  {
+                    type: "paragraph",
+                    content: [
+                      {
+                        type: FILE_ATTACHMENT_NODE_TYPE,
+                        attrs: { ...attachment.attrs },
+                      },
+                    ],
+                  },
+                ]),
           ],
         },
         selection: null,
@@ -86,6 +113,9 @@ export function useOpenSandboxSetupDraft(
         closed: false,
         returnedSandbox: null,
         namedHostId: null,
+        ...(attachment === null
+          ? {}
+          : { sandboxSetupFixFile: attachment.source }),
         ...(origin === null
           ? {}
           : {

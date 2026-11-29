@@ -1282,7 +1282,7 @@ describe("RunnerIpcBridge", () => {
     );
     const answers = [
       { status: 200, body: { builds: [] } },
-      { status: 200, body: { log: "log text" } },
+      { status: 200, body: { text: "log text", before: null, detail: null } },
       { status: 200, body: { buildId: "build-new" } },
       {
         status: 200,
@@ -1335,8 +1335,12 @@ describe("RunnerIpcBridge", () => {
         "bearer-1",
         "env-1",
         "build-1",
+        "page/older",
       ),
-    ).resolves.toEqual({ kind: "ok", value: { log: "log text" } });
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { text: "log text", before: null, detail: null },
+    });
     await expect(
       invoke(
         RunnerHostInvoke.rebuildSandboxSetup,
@@ -1362,7 +1366,7 @@ describe("RunnerIpcBridge", () => {
     ).resolves.toEqual({ kind: "route-missing" });
     expect(
       requests.map(({ url, method, body }) => ({
-        path: new URL(url).pathname,
+        path: new URL(url).pathname + new URL(url).search,
         method,
         body,
       })),
@@ -1373,7 +1377,7 @@ describe("RunnerIpcBridge", () => {
         body: null,
       },
       {
-        path: "/api/sandboxes/setup/environments/env-1/builds/build-1/log",
+        path: "/api/sandboxes/setup/environments/env-1/builds/build-1/log?before=page%2Folder",
         method: "GET",
         body: null,
       },

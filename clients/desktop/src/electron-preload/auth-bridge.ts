@@ -454,12 +454,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         environmentId,
       ) as SandboxSetupBuildReturn<"listSandboxSetupBuilds">,
 
-    readSandboxSetupBuildLog: (bearer, environmentId, buildId) =>
+    readSandboxSetupBuildLog: (bearer, environmentId, buildId, before) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.readSandboxSetupBuildLog,
         bearer,
         environmentId,
         buildId,
+        before,
       ) as SandboxSetupBuildReturn<"readSandboxSetupBuildLog">,
 
     rebuildSandboxSetup: (bearer, environmentId, approval) =>

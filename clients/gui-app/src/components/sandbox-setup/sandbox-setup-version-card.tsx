@@ -76,6 +76,7 @@ interface VersionCardProps {
   readonly version: SandboxSetupVersion | null;
   readonly pill: SandboxSetupVersionPill | null;
   readonly actions: VersionCardActionProps | null;
+  readonly buildControls?: ReactNode;
 }
 
 interface VersionCardActionProps {
@@ -115,6 +116,13 @@ export function SandboxSetupVersionCard(props: VersionCardProps) {
       </CardHeader>
       {version === null ? null : <VersionEvidenceContent version={version} />}
       {actions === null ? null : <VersionCardActions {...actions} />}
+      {props.buildControls === undefined ? null : (
+        <CardFooter>
+          <div className="flex w-full flex-wrap items-center gap-2">
+            {props.buildControls}
+          </div>
+        </CardFooter>
+      )}
     </Card>
   );
 }
