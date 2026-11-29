@@ -68,6 +68,7 @@ export interface CommentComposerProps {
   /** Whether to grab focus on mount. Used by the floating draft popover and
    *  by inline reply composers. */
   readonly focusOnMount: boolean;
+  readonly suppressMentionMenu?: boolean;
   readonly submitLabel: string;
   readonly isPending: boolean;
   /** Called with the parsed JSONContent on submit. The composer leaves
@@ -129,6 +130,7 @@ export function CommentComposer(props: CommentComposerProps) {
     initialContent,
     placeholder,
     focusOnMount,
+    suppressMentionMenu,
     submitLabel,
     isPending,
     onSubmit,
@@ -442,7 +444,7 @@ export function CommentComposer(props: CommentComposerProps) {
           {submitLabel}
         </Button>
       </div>
-      {suggestionState === null ? null : (
+      {suggestionState === null || suppressMentionMenu === true ? null : (
         <MentionSuggestionList
           ref={suggestionHandleRef}
           items={suggestionState.items}

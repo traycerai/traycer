@@ -28,6 +28,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -199,6 +200,22 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     selector: selectToolbarState,
   });
 
+  const [toolbarView, setToolbarView] = useState({
+    mounted: false,
+    generation: 0,
+  });
+  useLayoutEffect(
+    () =>
+      observeMountedEditorView(editor, () => {
+        setToolbarView((view) => ({
+          mounted: true,
+          generation: view.generation + 1,
+        }));
+        return () => setToolbarView((view) => ({ ...view, mounted: false }));
+      }),
+    [editor],
+  );
+
   const editable = editor.isEditable;
   const hasActions = commentAction !== null || quoteAction !== null;
   const showFormatting = editable && !state.isCodeBlock;
@@ -273,14 +290,15 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     if (!view.isDestroyed) view.focus();
   };
 
-  const formatting = showFormatting ? (
-    <FormattingControls
-      editor={editor}
-      state={state}
-      compact={compact}
-      run={run}
-    />
-  ) : null;
+  const formatting =
+    toolbarView.mounted && showFormatting ? (
+      <FormattingControls
+        editor={editor}
+        state={state}
+        compact={compact}
+        run={run}
+      />
+    ) : null;
 
   // `style` lands on BubbleMenu's positioned wrapper, not the inner toolbar.
   // Keep z-index 40 below the shared Dialog overlay/content at z-50, including
@@ -293,7 +311,9 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
       shouldShow={shouldShow}
       className="z-40"
     >
+      {/* The controls' own portals retire with each view. */}
       <div
+        key={toolbarView.generation}
         ref={toolbarRef}
         role="toolbar"
         aria-label="Editor formatting"
@@ -301,7 +321,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
         className={className ?? "tc-editor-bubble-menu"}
       >
         {formatting}
-        {hasActions ? (
+        {toolbarView.mounted && hasActions ? (
           <>
             {formatting !== null ? (
               <div className="tc-editor-toolbar-separator" aria-hidden="true" />
