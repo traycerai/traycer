@@ -179,7 +179,6 @@ function dispatchRetryFor(
     send.userId === value.userId &&
     send.delivery === null &&
     send.ended !== true &&
-    send.returnRequested === undefined &&
     record(dispatch) &&
     record(dispatch.input) &&
     dispatch.input.chatId === value.chatId &&
@@ -200,13 +199,19 @@ export function requestPendingDispatchRetry(input: {
   const key = recordMapStorageKey(name, `${RETRY_REGISTER_PREFIX}${input.id}`);
   try {
     const before: unknown = parse(localStorage.getItem(recordKey));
-    if (!record(before) || !dispatchRetryFor(before, request)) return null;
+    if (
+      !record(before) ||
+      before.returnRequested !== undefined ||
+      !dispatchRetryFor(before, request)
+    )
+      return null;
     localStorage.setItem(key, JSON.stringify(request));
     const saved: unknown = parse(localStorage.getItem(key));
     const after: unknown = parse(localStorage.getItem(recordKey));
     return record(saved) &&
       saved.id === request.id &&
       record(after) &&
+      after.returnRequested === undefined &&
       dispatchRetryFor(after, request)
       ? request.id
       : null;

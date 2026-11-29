@@ -1781,6 +1781,47 @@ describe("a send that survives a reload", () => {
     );
   });
 
+  it("keeps a queued dispatch Retry when a durable return blocks new requests", async () => {
+    const name = persistKey(STORE_KEYS.pendingSandboxSend);
+    const input = {
+      id: SEND_ID,
+      userId: "retry-window",
+      chatId: "waiting-chat",
+      hostId: SANDBOX_HOST,
+    };
+    const sendKey = recordMapStorageKey(name, input.id);
+    const retryKey = recordMapStorageKey(name, `retry-request:${input.id}`);
+    const send = {
+      ...pendingSend({ id: input.id, userId: input.userId }),
+      dispatch: { input: { chatId: input.chatId, hostId: input.hostId } },
+    };
+    localStorage.setItem(sendKey, JSON.stringify(send));
+    const queued = requestPendingDispatchRetry(input);
+    const original = localStorage.getItem(retryKey);
+    if (queued === null || original === null)
+      throw new Error("expected a queued Retry");
+
+    localStorage.setItem(
+      sendKey,
+      JSON.stringify({
+        ...send,
+        returnRequested: { saveInDrafts: true },
+      }),
+    );
+    const storage = createPendingSendStorage();
+    const hydrated = await storage.getItem(name);
+    if (hydrated === null)
+      throw new Error("expected the pending Send snapshot");
+    storage.setItem(name, hydrated);
+
+    expect(JSON.parse(hydrated)).toMatchObject({
+      state: { sends: { [input.id]: { retryRequest: { id: queued } } } },
+    });
+    expect(localStorage.getItem(retryKey)).toBe(original);
+    expect(requestPendingDispatchRetry(input)).toBeNull();
+    expect(localStorage.getItem(retryKey)).toBe(original);
+  });
+
   it("declines both Retry mailboxes when the return is already durable", () => {
     const sendKey = persistKey(STORE_KEYS.pendingSandboxSend);
     const stageKey = persistKey(STORE_KEYS.stagedSandboxSend);
