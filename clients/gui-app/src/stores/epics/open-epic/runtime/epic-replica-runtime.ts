@@ -512,7 +512,9 @@ export interface EpicReplicaRuntime {
   readArtifactBodyTakeoverSeed(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
-  readArtifactBodyCarryManifest(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
+  readArtifactBodyCarryManifest(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -2360,11 +2362,12 @@ export function createEpicReplicaRuntime(
       disposed || transportDetached
         ? Promise.resolve(null)
         : rooms.readTakeoverSeed(artifactId, cursor),
-    readArtifactBodyCarryManifest: (includeSeedRequirements) => {
-      const manifest = tier.readCarryManifest(includeSeedRequirements);
+    readArtifactBodyCarryManifest: (input) => {
+      const manifest = tier.readCarryManifest(input);
       const root = recordsSink.read();
       return {
         ...manifest,
+        bodyComplete: manifest.complete,
         complete:
           manifest.complete &&
           root.dirtyWatermarkStateVectorBase64 === null &&

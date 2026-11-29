@@ -756,11 +756,16 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
+  const isWriteSealed = useCallback(
+    () => bodyHandle.isBodyWriterSealed?.(node.id) === true,
+    [bodyHandle, node.id],
+  );
   const editor = useCollabTileEditor({
     doc,
     fragment,
     awareness,
     editable,
+    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope: commentsSupported ? { epicId, artifactId: node.id } : null,
@@ -768,9 +773,15 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
   useLayoutEffect(() => {
+    if (editor === null) return undefined;
+    return bodyHandle.observeMountedBody?.(node.id);
+  }, [bodyHandle, editor, node.id]);
+  useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
-    return bodyHandle.registerBodyWriter?.();
-  }, [bodyHandle, doc, editable, editor]);
+    return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+      editor.setEditable(!suspended, false);
+    });
+  }, [bodyHandle, doc, editable, editor, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
     tileId,

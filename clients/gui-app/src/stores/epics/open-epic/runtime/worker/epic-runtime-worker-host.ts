@@ -121,7 +121,9 @@ export interface EpicRuntimeWorkerCore {
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
-  readBodyCarryManifest?(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
+  readBodyCarryManifest?(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
   updateBody(input: {
     readonly docKey: string;
     readonly update: Uint8Array;
@@ -451,7 +453,7 @@ export function startEpicRuntimeWorkerHost(
       transfer: NO_TRANSFER,
     }),
     "body/read-carry": (request) => ({
-      value: core?.readBodyCarryManifest?.(request.includeSeedRequirements === true) ?? { bodies: [], complete: false },
+      value: core?.readBodyCarryManifest?.(request) ?? { bodies: [], complete: false },
       transfer: NO_TRANSFER,
     }),
     "body/update": async (request) => {

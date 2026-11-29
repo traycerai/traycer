@@ -1,20 +1,28 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import * as Y from "yjs";
 import { appLogger } from "@/lib/logger";
+import { seedCoversOutgoingBody } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
   liveHandleHasUnsyncedEdits,
+  type HeldArtifactBody,
   type OpenEpicSessionRegistry,
 } from "@/stores/epics/open-epic/session-registry";
 import type {
   OpenEpicBodyCarryPin,
   OpenEpicBodyCarryPlacement,
+  OpenEpicBodyCarryScope,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 
 interface BodyCarryReservation {
   readonly keepsOutgoing: boolean;
+  readonly heldBodies: readonly HeldArtifactBody[];
   readonly start: () => void;
   readonly cancel: () => void;
 }
+
+type BodyCapture = ArtifactBodyCarryManifest["bodies"][number];
 
 interface SettledBodyCut {
   readonly docGuid: string;
@@ -26,6 +34,23 @@ const settledBodyCuts = new WeakMap<
   Map<string, SettledBodyCut>
 >();
 
+function isUncovered(source: OpenEpicStoreHandle, capture: BodyCapture): boolean {
+  const last = settledBodyCuts.get(source)?.get(capture.artifactId);
+  return (
+    last?.docGuid !== capture.source.sourceDocGuid ||
+    last.localSequence < capture.source.includedLocalSequence
+  );
+}
+
+function markCovered(source: OpenEpicStoreHandle, capture: BodyCapture): void {
+  const previous = settledBodyCuts.get(source) ?? new Map<string, SettledBodyCut>();
+  previous.set(capture.artifactId, {
+    docGuid: capture.source.sourceDocGuid,
+    localSequence: capture.source.includedLocalSequence,
+  });
+  settledBodyCuts.set(source, previous);
+}
+
 export function reserveEpicSessionBodyCarry(
   registry: OpenEpicSessionRegistry,
   outgoing: OpenEpicStoreHandle | null,
@@ -34,81 +59,224 @@ export function reserveEpicSessionBodyCarry(
   const { epicId, userId } = successor;
   if (userId === null || successor.reserveBodyCarry === undefined) return null;
   const inherited = registry.bodyCarrySources(epicId);
-  const keepsOutgoing =
+  const previousHolds = registry.heldArtifactBodies(epicId);
+  const heldArtifactIds = new Set(previousHolds.map((body) => body.artifactId));
+  const crossesPool =
     outgoing !== null &&
     outgoing.userId === userId &&
-    (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID) &&
-    liveHandleHasUnsyncedEdits(outgoing.store.getState());
+    (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
+
+  const heldBodies: HeldArtifactBody[] = [];
+  if (crossesPool && outgoing.readBodySeedRequirements !== undefined) {
+    // The worker read is posted after the synchronous replacement detaches
+    // the source. Its acknowledged and offered history can no longer move.
+    const readRequirements = outgoing.readBodySeedRequirements;
+    const requirements = Promise.resolve().then(() => readRequirements()).catch(
+      (cause: unknown) => {
+        appLogger.error("[open-epic] could not capture outgoing body coverage", { epicId }, cause);
+        return undefined;
+      },
+    );
+    for (const artifactId of outgoing.mountedBodyIds?.() ?? []) {
+      if (heldArtifactIds.has(artifactId)) continue;
+      const state = outgoing.store.getState();
+      if (state.getArtifactFragment(artifactId) === null) continue;
+      const sourceDocGuid = outgoing.mountedBodyDocGuid?.(artifactId) ?? null;
+      if (sourceDocGuid === null) continue;
+      const lease = state.acquireResidentArtifactBodyLease(artifactId, "immediate");
+      void lease.resident.catch(() => undefined);
+      heldArtifactIds.add(artifactId);
+      heldBodies.push({
+        artifactId,
+        source: outgoing,
+        requirement: requirements.then(
+          (captured) => captured?.find(
+            (cut) => cut.artifactId === artifactId && cut.sourceDocGuid === sourceDocGuid,
+          ) ?? null,
+        ),
+        release: lease.release,
+      });
+    }
+  }
+  const keepsOutgoing =
+    crossesPool &&
+    (heldBodies.length > 0 || liveHandleHasUnsyncedEdits(outgoing.store.getState()));
   const sources = keepsOutgoing ? [...inherited, outgoing] : inherited;
-  if (sources.length === 0) return null;
+  const allHolds = [...previousHolds, ...heldBodies];
+  if (sources.length === 0 && allHolds.length === 0) return null;
 
   const abort = new AbortController();
   const releases = new Map<string, () => void>();
-  const ownsSuccessor = () => registry.peek(epicId) === successor;
+  const ownsSuccessor = () => !abort.signal.aborted && registry.peek(epicId) === successor;
   const ownsSource = (source: OpenEpicStoreHandle) =>
     ownsSuccessor() && registry.bodyCarrySources(epicId).includes(source);
+  const scope = heldArtifactIds.size === 0 ? undefined : { exclude: heldArtifactIds };
   const placements = Promise.all(
     sources
       .filter((source) => source.userId === userId)
-      .map((source) => readSource(source, source.pinBodyCarry?.(abort.signal))),
+      .map((source) => readSource(source, scope)),
   ).then((bySource) => bySource.flat());
   successor.reserveBodyCarry(placements);
 
+  async function captureSource(
+    source: OpenEpicStoreHandle,
+    scope?: OpenEpicBodyCarryScope,
+  ): Promise<{
+    readonly manifest: ArtifactBodyCarryManifest;
+    readonly cut: OpenEpicBodyCarryPin;
+  } | null> {
+    for (;;) {
+      const cut = source.pinBodyCarry?.(abort.signal, scope);
+      if (cut === undefined) return null;
+      const manifest = await cut.manifest;
+      if (!ownsSource(source)) return null;
+      if (cut.isCurrent()) return { manifest, cut };
+    }
+  }
+
   async function readSource(
     source: OpenEpicStoreHandle,
-    initialPin: OpenEpicBodyCarryPin | undefined,
+    scope?: OpenEpicBodyCarryScope,
   ): Promise<readonly OpenEpicBodyCarryPlacement[]> {
     try {
-      let pin = initialPin;
-      while (pin !== undefined) {
-        const manifest = await pin.manifest;
-        if (abort.signal.aborted || !ownsSource(source)) return [];
-        if (!pin.isCurrent()) {
-          pin = source.pinBodyCarry?.(abort.signal);
-          continue;
+      const captured = await captureSource(source, scope);
+      if (captured === null) return [];
+      const { manifest, cut } = captured;
+      const outstanding = manifest.bodies.filter((body) => isUncovered(source, body));
+      const pending = outstanding.filter(({ artifactId }) => scope?.exclude?.has(artifactId) !== true);
+      let remaining = outstanding.length;
+      const retireWhenCovered = () => {
+        if (remaining === 0 && manifest.complete && cut.isCurrent() && ownsSource(source)) {
+          registry.retireCoveredBodyCarrySource(source, successor);
         }
-        const cut = pin;
-        const settled =
-          settledBodyCuts.get(source) ?? new Map<string, SettledBodyCut>();
-        settledBodyCuts.set(source, settled);
-        const pending = manifest.bodies.filter(({ artifactId, source: body }) => {
-          const previous = settled.get(artifactId);
-          return (
-            previous?.docGuid !== body.sourceDocGuid ||
-            previous.localSequence < body.includedLocalSequence
-          );
-        });
-        let remaining = pending.length;
-        const retireWhenCovered = () => {
-          if (
-            remaining === 0 &&
-            manifest.complete &&
-            cut.isCurrent() &&
-            ownsSource(source)
-          ) {
-            registry.retireCoveredBodyCarrySource(source, successor);
-          }
-        };
-        retireWhenCovered();
-        return pending.map(({ artifactId, source: body }) => ({
-          artifactId,
-          source: body,
-          covered: () => {
-            if (!ownsSource(source)) return;
-            settled.set(artifactId, {
-              docGuid: body.sourceDocGuid,
-              localSequence: body.includedLocalSequence,
-            });
-            releases.get(artifactId)?.();
-            remaining -= 1;
-            retireWhenCovered();
-          },
-        }));
-      }
+      };
+      retireWhenCovered();
+      return pending.map((capture) => ({
+        artifactId: capture.artifactId,
+        source: capture.source,
+        covered: () => {
+          if (!ownsSource(source)) return;
+          markCovered(source, capture);
+          releases.get(capture.artifactId)?.();
+          remaining -= 1;
+          retireWhenCovered();
+        },
+      }));
     } catch (cause: unknown) {
       appLogger.error("[open-epic] could not capture carried edits", { epicId }, cause);
+      return [];
     }
-    return [];
+  }
+
+  async function retireCoveredSource(source: OpenEpicStoreHandle): Promise<void> {
+    const captured = await captureSource(source);
+    if (
+      captured !== null &&
+      captured.manifest.complete &&
+      !captured.manifest.bodies.some((body) => isUncovered(source, body)) &&
+      captured.cut.isCurrent() &&
+      ownsSource(source)
+    ) {
+      registry.retireCoveredBodyCarrySource(source, successor);
+    }
+  }
+
+  async function followHeldBody(body: HeldArtifactBody): Promise<void> {
+    const { artifactId } = body;
+    const readSeed = successor.readTakeoverSeed;
+    const place = successor.placeHeldBodyCarry;
+    const seal = body.source.sealBodyWriter;
+    if (readSeed === undefined || place === undefined || seal === undefined) return;
+
+    const readNext = (generation: number | null) =>
+      readSeed(artifactId, generation).catch((cause: unknown) => {
+        if (ownsSuccessor()) {
+          appLogger.error("[open-epic] could not read a held body's seed", { epicId, artifactId }, cause);
+        }
+        return null;
+      });
+    let nextSeed = readNext(null);
+    const lease = successor.store.getState().acquireResidentArtifactBodyLease(
+      artifactId,
+      "linger",
+    );
+    // A reset may leave the original hold editable while the target waits
+    // for another seed. Only this body and this successor own this probe.
+    let stopped = false;
+    const stopProbe = () => {
+      if (stopped) return;
+      stopped = true;
+      lease.release();
+      void readSeed(artifactId, "release").catch(() => undefined);
+    };
+    abort.signal.addEventListener("abort", stopProbe, { once: true });
+    try {
+      const requirement = await body.requirement;
+      if (requirement === null) return;
+      await lease.resident;
+      while (ownsSuccessor() && registry.heldArtifactBody(epicId, artifactId) === body) {
+        const seed = await nextSeed;
+        if (seed === null || !ownsSuccessor()) return;
+        const seedDoc = new Y.Doc();
+        let covered: boolean;
+        try {
+          Y.applyUpdate(seedDoc, seed.update);
+          covered = seedCoversOutgoingBody(requirement, seed.receipt, seedDoc);
+        } finally {
+          seedDoc.destroy();
+        }
+        if (covered) {
+          const unseal = seal(artifactId);
+          let installed = false;
+          try {
+            const relevant = registry.bodyCarrySources(epicId).filter((source) => source.userId === userId);
+            const cuts = await Promise.all(relevant.map(async (source) => ({
+              source,
+              captured: await captureSource(source, { artifactId }),
+            })));
+            if (
+              !ownsSuccessor() ||
+              cuts.some(({ captured }) => captured?.manifest.bodyComplete !== true)
+            ) return;
+            const carries = cuts.flatMap(({ source, captured }) =>
+              (captured?.manifest.bodies ?? [])
+                .filter((capture) => isUncovered(source, capture))
+                .map((capture) => ({
+                  artifactId,
+                  source: capture.source,
+                  covered: () => markCovered(source, capture),
+                })),
+            );
+            if (
+              await place(artifactId, seed, carries) &&
+              ownsSuccessor() &&
+              cuts.every(({ captured }) => captured?.cut.isCurrent() === true)
+            ) {
+              for (const carry of carries) carry.covered();
+              installed = registry.releaseHeldArtifactBody(body, successor);
+              if (installed) {
+                for (const { source } of cuts) {
+                  void retireCoveredSource(source).catch((cause: unknown) => {
+                    appLogger.error("[open-epic] could not retire the covered body", { epicId, artifactId }, cause);
+                  });
+                }
+                return;
+              }
+            }
+          } finally {
+            if (!installed) unseal();
+          }
+        }
+        nextSeed = readNext(seed.generation);
+      }
+    } catch (cause: unknown) {
+      if (ownsSuccessor()) {
+        appLogger.error("[open-epic] held body could not join its successor", { epicId, artifactId }, cause);
+      }
+    } finally {
+      abort.signal.removeEventListener("abort", stopProbe);
+      stopProbe();
+    }
   }
 
   const start = (): void => {
@@ -120,10 +288,7 @@ export function reserveEpicSessionBodyCarry(
       stop();
     });
     void placements.then((pending) => {
-      if (!ownsSuccessor() || pending.length === 0) {
-        stop();
-        return;
-      }
+      if (!ownsSuccessor()) return;
       for (const { artifactId } of pending) {
         if (releases.has(artifactId)) continue;
         const lease = successor.store.getState().acquireResidentArtifactBodyLease(
@@ -137,8 +302,18 @@ export function reserveEpicSessionBodyCarry(
         releases.set(artifactId, release);
         void lease.resident.catch(release);
       }
+      if (pending.length === 0 && allHolds.length === 0) stop();
     });
+    for (const body of allHolds) void followHeldBody(body);
   };
 
-  return { keepsOutgoing, start, cancel: () => abort.abort() };
+  return {
+    keepsOutgoing,
+    heldBodies,
+    start,
+    cancel: () => {
+      abort.abort();
+      for (const body of heldBodies) body.release();
+    },
+  };
 }

@@ -2,7 +2,7 @@ import {
   MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ArtifactBodyCarryManifest, RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The artifact-body hot/cold tier: which rooms are live `Y.Doc`s, which are
  * encoded bytes, and what pins one against being demoted.
@@ -463,7 +463,9 @@ export interface ArtifactRoomTier {
     sourceDocGuid: string | null,
   ): ArtifactBodyReplaySource | null;
   cancelCarryWaiters(): void;
-  readCarryManifest(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
+  readCarryManifest(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
   acceptExternalCarry(
     artifactRoomId: string,
     docGuid: string,
@@ -896,28 +898,29 @@ export function createArtifactRoomTier(
     artifactId: string,
     entry: ArtifactRoomReplicaEntry,
   ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
+    const sourceDocGuid = docGuidByRoom.get(artifactId) ?? null;
     const covered = entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
-    if (covered === null) return { artifactId, receipt: null, coveredUpdate: null };
-    const coveredUpdate = Y.encodeStateAsUpdate(covered);
-    const docGuid = docGuidByRoom.get(artifactId);
-    if (docGuid === undefined) return { artifactId, receipt: null, coveredUpdate };
+    const coveredUpdate = covered === null ? null : Y.encodeStateAsUpdate(covered);
+    if (covered === null || coveredUpdate === null || sourceDocGuid === null) {
+      return { artifactId, sourceDocGuid, receipt: null, coveredUpdate };
+    }
 
     let receipt: ArtifactSeedCoverage | null;
     const { inFlightUpdate, offeredUpdate } = entry;
     if (inFlightUpdate === null && offeredUpdate === null) {
-      receipt = encodeSeedCoverage(docGuid, covered);
+      receipt = encodeSeedCoverage(sourceDocGuid, covered);
     } else {
       const observed = new Y.Doc();
       try {
         Y.applyUpdate(observed, coveredUpdate);
         if (offeredUpdate !== null) Y.applyUpdate(observed, offeredUpdate);
         if (inFlightUpdate !== null) Y.applyUpdate(observed, inFlightUpdate);
-        receipt = encodeSeedCoverage(docGuid, observed);
+        receipt = encodeSeedCoverage(sourceDocGuid, observed);
       } finally {
         observed.destroy();
       }
     }
-    return { artifactId, receipt, coveredUpdate };
+    return { artifactId, sourceDocGuid, receipt, coveredUpdate };
   }
 
   function encodeSeedCoverage(
@@ -1957,14 +1960,18 @@ export function createArtifactRoomTier(
       for (const entry of replicas.values()) cancelCarryWaiters(entry);
     },
 
-    readCarryManifest(includeSeedRequirements) {
+    readCarryManifest({ includeSeedRequirements, artifactId: requestedArtifactId }) {
       const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
       // A same-handle replay may still own a detached body. In that case
       // the live replica alone cannot establish a complete source cutoff.
-      let complete = replacedBodies.size === 0;
+      let complete =
+        requestedArtifactId === undefined
+          ? replacedBodies.size === 0
+          : !replacedBodies.has(requestedArtifactId);
       for (const [artifactId, entry] of replicas) {
-        if (includeSeedRequirements) {
+        if (requestedArtifactId !== undefined && artifactId !== requestedArtifactId) continue;
+        if (includeSeedRequirements === true) {
           seedRequirements.push(encodeSeedRequirement(artifactId, entry));
         }
         if (!hasLocalWork(entry)) continue;
@@ -1984,7 +1991,7 @@ export function createArtifactRoomTier(
       return {
         bodies,
         complete,
-        ...(includeSeedRequirements ? { seedRequirements } : {}),
+        ...(includeSeedRequirements === true ? { seedRequirements } : {}),
       };
     },
 

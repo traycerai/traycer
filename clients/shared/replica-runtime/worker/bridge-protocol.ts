@@ -157,7 +157,7 @@ import type {
  * that does not move with its contract is not a check; it is a comment that
  * looks like one.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 17;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 18;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1192,7 +1192,10 @@ export interface RuntimeWorkerCallMap {
     readonly response: { readonly seed: ArtifactBodyTakeoverSeed | null };
   };
   readonly "body/read-carry": {
-    readonly request: { readonly includeSeedRequirements?: true };
+    readonly request: {
+      readonly includeSeedRequirements?: true;
+      readonly artifactId?: string;
+    };
     readonly response: ArtifactBodyCarryManifest;
   };
   /**
@@ -1255,8 +1258,10 @@ export interface ArtifactBodyCarryManifest {
     readonly source: ArtifactBodyReplaySource;
   }[];
   readonly complete: boolean;
+  readonly bodyComplete?: boolean;
   readonly seedRequirements?: readonly {
     readonly artifactId: string;
+    readonly sourceDocGuid: string | null;
     readonly receipt: ArtifactSeedCoverage | null;
     readonly coveredUpdate: Uint8Array | null;
   }[];
@@ -2016,17 +2021,25 @@ export const CALL_RESPONSE_PARSERS: {
       if (source === null) return null;
       bodies.push({ artifactId: body.artifactId, source });
     }
-    const manifest = { bodies, complete: value.complete };
+    const manifest = {
+      bodies,
+      complete: value.complete,
+      ...(typeof value.bodyComplete === "boolean"
+        ? { bodyComplete: value.bodyComplete }
+        : {}),
+    };
     if (value.seedRequirements === undefined) return manifest;
     if (!Array.isArray(value.seedRequirements)) return null;
     const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
     for (const cut of value.seedRequirements) {
       if (!isRecord(cut) || typeof cut.artifactId !== "string") return null;
-      const { artifactId, coveredUpdate } = cut;
+      const { artifactId, sourceDocGuid, coveredUpdate } = cut;
+      if (sourceDocGuid !== null && typeof sourceDocGuid !== "string") return null;
       if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
       const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
       seedRequirements.push({
         artifactId,
+        sourceDocGuid,
         coveredUpdate,
         receipt: receipt.success ? receipt.data : null,
       });

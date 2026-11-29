@@ -2296,6 +2296,7 @@ function createEpicSessionController(): EpicSessionController {
         ownerIdentityKey: outgoing.ownerIdentityKey,
         editsTransferredToReplacement,
         ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
+        ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
         ...(poolRecovery ? { poolRecovery: true } : {}),
       });
       if (installed) carry?.start();

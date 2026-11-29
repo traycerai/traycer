@@ -1,3 +1,4 @@
+import type { ArtifactSeedRequirement } from "./runtime/artifact-seed-coverage";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -740,6 +741,7 @@ export interface RetainedHandleIdentity {
 export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
+  readonly requirement: Promise<ArtifactSeedRequirement | null>;
   readonly release: () => void;
 }
 
