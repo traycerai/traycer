@@ -22,12 +22,13 @@ export interface NativeCaptureDrawSignal {
 export const RECOVERY_FENCE_MS = 1_000;
 
 /**
- * How far the wall clock must disagree with a frame's stamp before it counts
- * as having stepped. Far wider than the gap between Chromium's sub-millisecond
- * stamps and `Date.now()`'s whole milliseconds, far narrower than a step a
- * suspend or a time sync makes.
+ * How far ahead of `Date.now()` a current stamp can read. Chromium stamps a
+ * frame from the same wall clock, in this process, when it captures it, and
+ * the floor is made of those stamps and `Date.now()` readings, so only
+ * `Date.now()`'s whole milliseconds put either ahead of it. Further ahead,
+ * the clock has stepped back.
  */
-export const CLOCK_STEP_TOLERANCE_SECONDS = 1;
+export const STAMP_PRECISION_SECONDS = 0.01;
 
 export interface CdpScreencastSourceDeps {
   readonly debugger: () => BrowserViewDebugger | null;
@@ -89,15 +90,16 @@ export interface CdpScreencastSourceDeps {
  * - After a return or a zoom change, an unstamped frame cannot show it is
  *   new and is dropped until a stamped one goes out. If none does within
  *   {@link RECOVERY_FENCE_MS}, the screencast restarts.
- * - A wall clock stepped back past the floor would hold every frame under
- *   it. A frame under the floor while the clock itself reads well below the
- *   floor shows the step: the frame is not sent (its pixels may be from
- *   either side of the step), the floor moves to now and the screencast
- *   restarts. A frame stamped well ahead of the clock can only be from
- *   before a step back, and is never sent. A smaller step back drops the
- *   frames under the floor without a restart, so one restart is scheduled
- *   for when the clock passes the floor. Until then no frame is sent: one
- *   at or above the floor was stamped before the step back.
+ * - A wall clock stepped back would hold every frame under the floor. A
+ *   frame stamped ahead of the clock, or under a floor that is itself ahead
+ *   of the clock (beyond {@link STAMP_PRECISION_SECONDS}), shows the step:
+ *   it is not sent, the floor moves to now and the screencast restarts.
+ *   An encode from before the step that arrives once the clock has passed
+ *   its stamp again reads like a current frame, so the highest stamp seen
+ *   before the step is kept: once the clock passes it, the floor rises to it
+ *   and the screencast restarts, and the picture that start sends is newer
+ *   than every frame from before the step. A frame sent that is stamped
+ *   above it first makes that restart unnecessary.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -115,13 +117,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private floorSeconds: number | null = null;
   /** After a return or a zoom change, until a stamped frame goes out. */
   private recovery: NodeJS.Timeout | null = null;
-  /**
-   * A frame was dropped under the floor while the clock itself read behind
-   * the floor (a step back within the tolerance): a restart once the clock
-   * passes the floor, since an idle page may not paint again by itself.
-   * While it is pending, every frame is dropped.
-   */
-  private catchUp: NodeJS.Timeout | null = null;
+  /** The highest stamp seen before the clock last stepped back. */
+  private preStepSeconds: number | null = null;
+  /** The restart for when the clock passes {@link preStepSeconds}. */
+  private preStepRestart: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
@@ -190,7 +189,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.stopped) return;
     this.stopped = true;
     this.endRecovery();
-    this.cancelCatchUp();
+    this.endPreStep();
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
     const browserDebugger = this.attached;
@@ -226,8 +225,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.sink?.drawState(next);
     if (next === "blocked") {
       this.raiseFloor(Date.now() / 1_000);
+      // A pre-step restart stays: the start on return sends a picture newer
+      // than the block, not necessarily newer than the step.
       this.endRecovery();
-      this.cancelCatchUp();
       this.stopScreencast();
       return;
     }
@@ -262,20 +262,48 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.recovery = null;
   }
 
-  private scheduleCatchUp(behindSeconds: number): void {
-    if (this.catchUp !== null) return;
-    this.catchUp = setTimeout(
+  /**
+   * The wall clock went back behind `seenSeconds`: order from now, take the
+   * picture from a fresh start, and restart again once the clock passes
+   * every stamp seen before the step.
+   */
+  private clockSteppedBack(nowSeconds: number, seenSeconds: number): void {
+    this.preStepSeconds = Math.max(
+      this.preStepSeconds ?? seenSeconds,
+      this.floorSeconds ?? seenSeconds,
+      seenSeconds,
+    );
+    this.floorSeconds = nowSeconds;
+    this.beginRecovery();
+    this.restartScreencast();
+    this.schedulePreStepRestart();
+  }
+
+  private schedulePreStepRestart(): void {
+    const preStep = this.preStepSeconds;
+    if (preStep === null) return;
+    if (this.preStepRestart !== null) clearTimeout(this.preStepRestart);
+    const aheadMs = (preStep - Date.now() / 1_000) * 1_000;
+    this.preStepRestart = setTimeout(
       () => {
-        this.catchUp = null;
+        this.preStepRestart = null;
+        // A timer runs on its own clock; the wall clock may not be there yet.
+        if (Date.now() / 1_000 <= preStep) {
+          this.schedulePreStepRestart();
+          return;
+        }
+        this.raiseFloor(preStep);
+        this.preStepSeconds = null;
         this.restartScreencast();
       },
-      Math.ceil(behindSeconds * 1_000) + 1,
+      Math.max(0, Math.ceil(aheadMs)) + 1,
     );
   }
 
-  private cancelCatchUp(): void {
-    if (this.catchUp !== null) clearTimeout(this.catchUp);
-    this.catchUp = null;
+  private endPreStep(): void {
+    if (this.preStepRestart !== null) clearTimeout(this.preStepRestart);
+    this.preStepRestart = null;
+    this.preStepSeconds = null;
   }
 
   private restartScreencast(): void {
@@ -368,28 +396,19 @@ export class CdpScreencastSource implements NativeCaptureSource {
         : null;
     const nowSeconds = Date.now() / 1_000;
     if (stamp === null) {
-      if (this.recovery !== null || this.catchUp !== null) return;
+      if (this.recovery !== null) return;
     } else {
-      if (stamp > nowSeconds + CLOCK_STEP_TOLERANCE_SECONDS) return;
-      if (this.floorSeconds !== null && stamp < this.floorSeconds) {
-        if (nowSeconds >= this.floorSeconds - CLOCK_STEP_TOLERANCE_SECONDS) {
-          if (nowSeconds < this.floorSeconds) {
-            this.scheduleCatchUp(this.floorSeconds - nowSeconds);
-          }
-          return;
-        }
-        // The wall clock went back past the floor: order from now, and take
-        // the picture from a fresh start.
-        this.floorSeconds = nowSeconds;
-        this.cancelCatchUp();
-        this.beginRecovery();
-        this.restartScreencast();
+      const floor = this.floorSeconds;
+      if (stamp > nowSeconds + STAMP_PRECISION_SECONDS) {
+        this.clockSteppedBack(nowSeconds, stamp);
         return;
       }
-      // The clock is still behind the floor, so a stamp at or above it was
-      // taken before the step back, and may predate the change the dropped
-      // frame showed.
-      if (this.catchUp !== null) return;
+      if (floor !== null && stamp < floor) {
+        if (floor > nowSeconds + STAMP_PRECISION_SECONDS) {
+          this.clockSteppedBack(nowSeconds, floor);
+        }
+        return;
+      }
     }
     const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
@@ -403,6 +422,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (stamp !== null) {
       this.raiseFloor(stamp);
       this.endRecovery();
+      if (this.preStepSeconds !== null && stamp > this.preStepSeconds) {
+        this.endPreStep();
+      }
     }
     const width = Math.round(metadata.deviceWidth / scale);
     const height = Math.round(metadata.deviceHeight / scale);
