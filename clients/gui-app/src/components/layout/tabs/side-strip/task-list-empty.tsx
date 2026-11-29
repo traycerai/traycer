@@ -1,5 +1,4 @@
 import { useRef, type ReactNode } from "react";
-import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,8 +15,8 @@ import type { TaskListCategory } from "./task-list-grouping";
 
 /**
  * What a group with no rows shows under its heading, in place of them: what
- * goes there and how to start one. Its controls follow the heading's in the
- * tab order.
+ * goes there, and one link on from it. The + beside the heading starts one.
+ * Its link follows the heading's controls in the tab order.
  */
 export function TaskListEmptyCard(props: {
   readonly kind: TaskListCategory["kind"];
@@ -27,10 +26,7 @@ export function TaskListEmptyCard(props: {
   return <EmptyFactoriesCard onExplain={props.onExplainFactories} />;
 }
 
-/**
- * An empty Factories group's card: what a factory is, a way to start one,
- * and the way to the explainer.
- */
+/** An empty Factories group's card: what a factory is, and the way to the explainer. */
 function EmptyFactoriesCard(props: {
   readonly onExplain: () => void;
 }): ReactNode {
@@ -39,17 +35,19 @@ function EmptyFactoriesCard(props: {
       lead="No factories yet."
       text="A factory is a task whose bots keep doing a job on their own."
     >
-      <Button type="button" size="sm" onClick={openNewFactory}>
-        New factory
-      </Button>
-      <Button type="button" variant="link" size="sm" onClick={props.onExplain}>
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        onClick={props.onExplain}
+      >
         What is a factory?
       </Button>
     </EmptyGroupCard>
   );
 }
 
-/** An empty Tasks group's card: start one, or find one in History. */
+/** An empty Tasks group's card: where a closed task is found again. */
 function EmptyTasksCard(): ReactNode {
   const { openHistory } = useSystemTabModalActions();
   return (
@@ -57,13 +55,10 @@ function EmptyTasksCard(): ReactNode {
       lead="No tasks open."
       text="Start one, or reopen one from History."
     >
-      <Button type="button" size="sm" onClick={startNewTask}>
-        New task
-      </Button>
       <Button
         type="button"
         variant="link"
-        size="sm"
+        size="inline-xs"
         aria-haspopup="dialog"
         onClick={() => {
           openHistory();
@@ -75,18 +70,19 @@ function EmptyTasksCard(): ReactNode {
   );
 }
 
+/** The sentence, then its link on the next line, on the sentence's own start edge. */
 function EmptyGroupCard(props: {
   readonly lead: string;
   readonly text: string;
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="mx-1.5 mt-0.5 mb-2.5 flex flex-col gap-2 rounded-lg border border-border px-3 py-2.5 text-ui-xs text-muted-foreground">
+    <div className="mx-1.5 mt-0.5 mb-2.5 flex flex-col items-start gap-1 rounded-lg border border-border px-3 py-2.5 text-ui-xs text-muted-foreground">
       <p>
         <span className="font-semibold text-foreground">{props.lead}</span>{" "}
         {props.text}
       </p>
-      <div className="flex flex-wrap items-center gap-1">{props.children}</div>
+      {props.children}
     </div>
   );
 }
