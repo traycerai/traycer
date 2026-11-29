@@ -958,6 +958,50 @@ describe("RemoteSession client identity", () => {
   );
 
   it(
+    "emits one configured window lineage on reconnect and on independent transports from the same page",
+    async () => {
+      const windowLineageId = "11111111-1111-4111-8111-111111111111.8";
+      const firstRelay = new FakeRelayHost();
+      const firstLease = new MutableBearerLease("valid-token", "user-1");
+      const firstOptions = buildSessionOptions(firstRelay, firstLease, null);
+      Object.assign(firstOptions, { windowLineageId });
+      const firstSession = new RemoteSession(firstOptions);
+
+      const secondRelay = new FakeRelayHost();
+      const secondLease = new MutableBearerLease("valid-token", "user-1");
+      const secondOptions = buildSessionOptions(secondRelay, secondLease, null);
+      Object.assign(secondOptions, { windowLineageId });
+      const secondSession = new RemoteSession(secondOptions);
+      try {
+        firstSession.start();
+        await vi.waitFor(() => expect(firstSession.isReady()).toBe(true), WAIT);
+        firstRelay.dropCurrentConnection();
+        await vi.waitFor(
+          () => expect(firstRelay.openLineageIds).toHaveLength(2),
+          WAIT,
+        );
+        await vi.waitFor(() => expect(firstSession.isReady()).toBe(true), WAIT);
+
+        secondSession.start();
+        await vi.waitFor(
+          () => expect(secondSession.isReady()).toBe(true),
+          WAIT,
+        );
+
+        expect(firstRelay.openLineageIds).toEqual([
+          windowLineageId,
+          windowLineageId,
+        ]);
+        expect(secondRelay.openLineageIds).toEqual([windowLineageId]);
+      } finally {
+        firstSession.close();
+        secondSession.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
     "omits only a null appVersion, never the identity or the epoch",
     async () => {
       const relay = new FakeRelayHost();

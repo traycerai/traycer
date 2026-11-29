@@ -199,6 +199,8 @@ export interface CreateRemoteTransportOptions<
    * inheriting the only value any consumer could have passed.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** Immutable across all sessions and redials opened by this renderer page. */
+  readonly windowLineageId?: string;
   /**
    * Whether the process-wide wake sweep may proactively poke or force-drop
    * the session this consumer acquires - the consumer's statement that a
@@ -449,6 +451,7 @@ export function createRemoteHostTransport<
         requestId: options.requestId,
         evidence: options.evidence,
         clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
         // The one production fill. Every client session gets the silence
         // verdict; a composition that should not make silence claims (a
         // host-to-host dialer) passes `null` at its own constructor.
@@ -509,6 +512,8 @@ export interface CreatePoolTransportOptions<
   readonly requestId: () => string;
   /** See {@link CreateRemoteTransportOptions.clientIdentity}. */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** See {@link CreateRemoteTransportOptions.windowLineageId}. */
+  readonly windowLineageId?: string;
   /** See {@link CreateRemoteTransportOptions.proactiveWakeEligible}. */
   readonly proactiveWakeEligible: boolean;
 }
@@ -576,6 +581,7 @@ export function createPoolHostTransport<
         requestId: options.requestId,
         evidence: poolSessionPresence,
         clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
         // `host.status` is one of the two floor methods the pool serves
         // genuinely, so the silence verdict works exactly as on a host.
         livenessProbe: HOST_STATUS_LIVENESS_PROBE,

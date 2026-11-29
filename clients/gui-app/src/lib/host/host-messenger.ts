@@ -54,6 +54,7 @@ import { createWhatwgWebSocketFactory } from "@traycer-clients/shared/host-trans
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
+import { getWindowLineageId } from "@/lib/host/window-lineage";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -177,6 +178,7 @@ export function buildRawHostMessengerForTarget<
       webSocketFactory: browserStreamWebSocketFactory,
       requestId: params.requestId,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId(),
       proactiveWakeEligible: true,
     });
     if (poolTransport === null) return null;
@@ -229,6 +231,7 @@ export function buildRawHostMessengerForTarget<
       requestId: params.requestId,
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId(),
       // A messenger binding carries unary RPCs (and, if a stream client is
       // built over the same session, snapshot-shaped streams): nothing a
       // reconnect replay could double-execute. Messenger-only bindings are in

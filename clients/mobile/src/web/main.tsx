@@ -15,6 +15,7 @@ import {
   MOBILE_RETENTION_PROFILE,
   TraycerApp,
   hostRpcRegistry,
+  initializeWindowLineage,
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
@@ -184,6 +185,7 @@ function bootstrap(): void {
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
   }
+  initializeWindowLineage(Capacitor.isNativePlatform());
   // Before the app's first request: Capacitor's native HTTP proxy refuses a
   // request without the per-launch token (`native-http-token.ts`).
   if (!installNativeHttpToken(window) && Capacitor.isNativePlatform()) {

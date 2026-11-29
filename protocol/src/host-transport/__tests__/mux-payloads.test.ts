@@ -8,6 +8,7 @@ import {
   MuxFrameType,
   QosClass,
   resumePayloadSchema,
+  sessionOpenPayloadSchema,
   unaryRequestPayloadSchema,
 } from "../mux";
 import { encodeResumeFrame, parseResumeFrame } from "../resume-ledger";
@@ -35,6 +36,54 @@ describe("unaryRequestPayloadSchema caller attribution", () => {
         callerAgentId: "agent-123",
       }).callerAgentId,
     ).toBe("agent-123");
+  });
+});
+
+describe("session OPEN window lineage", () => {
+  const open = {
+    muxVersion: 1,
+    bearer: "",
+    manifest: { rpc: {}, optionalRpc: {}, stream: {} },
+    authz: null,
+    resume: null,
+    capabilities: ["test-capability"],
+  };
+
+  it("accepts an older OPEN without lineage", () => {
+    expect(sessionOpenPayloadSchema.parse(open)).toMatchObject(open);
+  });
+
+  it("preserves a canonical lineage and its neighboring OPEN fields", () => {
+    const windowLineageId = "11111111-1111-4111-8111-111111111111.42";
+    expect(
+      sessionOpenPayloadSchema.parse({ ...open, windowLineageId }),
+    ).toEqual({ ...open, windowLineageId });
+  });
+
+  it.each([
+    ["malformed", "11111111-1111-4111-8111-111111111111.01"],
+    ["out of range", "11111111-1111-4111-8111-111111111111.9007199254740992"],
+  ])(
+    "treats %s lineage as absent while retaining neighboring fields",
+    (_label, value) => {
+      expect(
+        sessionOpenPayloadSchema.parse({ ...open, windowLineageId: value }),
+      ).toMatchObject({ ...open, windowLineageId: undefined });
+    },
+  );
+
+  it("treats malformed lineage followed by an absent field as absent", () => {
+    const malformed = sessionOpenPayloadSchema.parse({
+      ...open,
+      windowLineageId: "not-a-lineage",
+    });
+    const absent = sessionOpenPayloadSchema.parse(open);
+
+    expect(malformed.windowLineageId).toBeUndefined();
+    expect(absent.windowLineageId).toBeUndefined();
+    expect(malformed.bearer).toBe(absent.bearer);
+    expect(malformed.capabilities).toEqual(absent.capabilities);
+    expect(malformed.manifest).toEqual(absent.manifest);
   });
 });
 
