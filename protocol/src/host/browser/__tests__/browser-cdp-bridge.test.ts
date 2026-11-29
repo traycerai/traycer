@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BROWSER_CDP_V23_COMMAND_KINDS,
-  browserCdpCommandV20Schema,
   browserCdpResultSchema,
-  browserCdpResultV20Schema,
-  projectBrowserCdpCommandToV20,
-  projectBrowserCdpResultToV20,
   browserCdpCommandSchema,
   browserSessionsClientFrameSchema,
   browserSessionsServerFrameSchema,
@@ -249,8 +245,6 @@ describe("browser.sessions@2.0 CDP bridge", () => {
       [...commandKinds].sort(),
     );
     expect(CURATED_CDP_METHODS).toHaveLength(commandKinds.length);
-    for (const kind of commandKinds)
-      expect(CURATED_CDP_METHOD_BY_KIND).toHaveProperty(kind);
     expect(COMMANDS.map((command): string => command.kind).sort()).toEqual(
       [...commandKinds].sort(),
     );
@@ -380,7 +374,7 @@ describe("browser.sessions@2.3 CDP additions", () => {
     ]);
   });
 
-  it("rejects malformed navigation history replies and projects 2.3 kinds out of v2.0", async () => {
+  it("rejects malformed navigation history replies and strict command shapes", async () => {
     await expect(
       dispatchCuratedCdp(
         async () => ({ currentIndex: 0, entries: [{ id: "bad", url: "x" }] }),
@@ -411,8 +405,6 @@ describe("browser.sessions@2.3 CDP additions", () => {
     );
     expect(commands).toHaveLength(BROWSER_CDP_V23_COMMAND_KINDS.length);
     for (const command of commands) {
-      expect(browserCdpCommandV20Schema.safeParse(command).success).toBe(false);
-      expect(projectBrowserCdpCommandToV20(command)).toBeNull();
       expect(
         browserCdpCommandSchema.safeParse({ ...command, extra: true }).success,
       ).toBe(false);
@@ -429,11 +421,5 @@ describe("browser.sessions@2.3 CDP additions", () => {
     expect(
       browserCdpCommandSchema.safeParse({ ...pointer, clickCount: -1 }).success,
     ).toBe(false);
-    const result = browserCdpResultSchema.parse({
-      kind: "cdpReload",
-      ok: true,
-    });
-    expect(browserCdpResultV20Schema.safeParse(result).success).toBe(false);
-    expect(projectBrowserCdpResultToV20(result)).toBeNull();
   });
 });

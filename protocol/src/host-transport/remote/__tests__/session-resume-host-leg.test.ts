@@ -736,6 +736,19 @@ class FakeHost {
       return;
     }
     if (message.type === MuxFrameType.SUBSCRIBE) {
+      const subscribeRecordIndex = this.clientFrames.findIndex(
+        (frame) =>
+          frame.connection === connection.index &&
+          frame.streamId === message.streamId &&
+          frame.type === MuxFrameType.SUBSCRIBE,
+      );
+      const subscribeRecord = this.clientFrames[subscribeRecordIndex];
+      if (subscribeRecord !== undefined) {
+        this.clientFrames[subscribeRecordIndex] = {
+          ...subscribeRecord,
+          method: typeof json.method === "string" ? json.method : null,
+        };
+      }
       connection.streamIds.push(message.streamId);
       this.subscribedStreams.push(message.streamId);
       for (const resolve of this.subscriptionWaiters) resolve();
@@ -1184,6 +1197,9 @@ describe("RemoteSession host-leg resume", () => {
     expect(
       fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
     ).toBeNull();
+    expect(fixture.publishedStreamVersions.has("loopbackTunnel.open")).toBe(
+      false,
+    );
     expect(fixture.host.subscribedStreams).toHaveLength(subscribedBefore);
     expect(transitions).toContainEqual(
       expect.objectContaining({
@@ -1217,12 +1233,17 @@ describe("RemoteSession host-leg resume", () => {
     expect(
       fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
     ).toEqual({ major: 1, minor: 0 });
+    expect(fixture.publishedStreamVersions.has("loopbackTunnel.open")).toBe(
+      true,
+    );
     expect(fixture.publishedStreamVersions.get("loopbackTunnel.open")).toEqual({
       major: 1,
       minor: 0,
     });
     const subscribe = fixture.host.clientFrames.findLast(
-      (frame) => frame.type === MuxFrameType.SUBSCRIBE,
+      (frame) =>
+        frame.type === MuxFrameType.SUBSCRIBE &&
+        frame.method === "loopbackTunnel.open",
     );
     expect(subscribe?.qos).toBe(QosClass.BULK);
   });

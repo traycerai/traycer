@@ -247,7 +247,7 @@ describe("browser.sessions@2.3 contract", () => {
         ...clientFrames[6],
         port: null,
       }).success,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       browserSessionsClientFrameSchema.safeParse({
         ...clientFrames[4],

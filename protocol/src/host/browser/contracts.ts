@@ -1514,15 +1514,17 @@ const browserSessionsClientFrameV23Arms = [
   lazySchema(() =>
     z
       .object({
-        // The loopback port this desktop's DevTools opt-in has open, which
-        // serves unauthenticated CDP; `null` when none is open, or it closed.
-        // The latest report holds for this connection's life, and the host
-        // refuses that port as one of its own control ports - to the phone's
-        // loopback tunnel and to port forwards alike - because it never
-        // learns the ephemeral number any other way.
+        // The loopback port of this desktop's DevTools server, which serves
+        // unauthenticated CDP. Sent on every connection while the process has
+        // one, and never otherwise. The host refuses that port as one of its
+        // own control ports - to the phone's loopback tunnel and to port
+        // forwards alike - until the HOST restarts, never clearing it on a
+        // disconnect: the server lives for the desktop process, which outlives
+        // any one subscription, so no report can say it has closed. A stale
+        // entry costs one refused ephemeral port.
         kind: z.literal("desktopDevToolsPort"),
         ...textFrameFields,
-        port: z.number().int().min(1).max(65_535).nullable(),
+        port: z.number().int().min(1).max(65_535),
       })
       .strict(),
   ),
