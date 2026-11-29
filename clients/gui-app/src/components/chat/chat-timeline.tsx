@@ -989,6 +989,10 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
  * opens a day, the pull requests its turn opened, and the time under a run of
  * cards it ends. A row inside a run sits 8px from the next; a run's last row
  * 18px.
+ *
+ * The column is the message box's: the reading width caps the row's content
+ * box, inside the same 1rem gutter the box keeps from the pane's edges, so
+ * bubbles and box share both edges at any width.
  */
 function CourierTimelineRow({
   rowKey,
@@ -1021,7 +1025,7 @@ function CourierTimelineRow({
       data-row-key={rowKey}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
-        "mx-auto flex w-full flex-col rounded-lg px-6 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         courierRowBottomPaddingClassName(marks.runEnd.has(rowKey)),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
