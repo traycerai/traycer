@@ -4,6 +4,7 @@ import {
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
+  isSandboxSetupOn,
   useSandboxSetupBuilds,
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
@@ -46,42 +47,86 @@ export function SandboxSetupProposalCard(props: SandboxSetupProposalCardProps) {
   const { environmentId, versionId, source } = props;
   const query = useSandboxSetupVersion(environmentId, versionId);
   const read = query.data;
-  // An answer of "no setup here" stands through a failed poll after it.
-  if (read === null || read?.setup.enabled === false) return null;
-  // A stamped card has no setup answer until this read lands, so a failure
-  // before it shows nothing; a review is opened from settings that said on.
-  if (read === undefined && source.kind === "transcript") return null;
-  if (query.isError) return <SandboxSetupError operation="load" />;
-  if (read === undefined) return null;
+  // The last answer stands through a failed read: "no setup here" keeps the
+  // card away, "on" keeps it drawn with the failure beside it. A stamped
+  // card is drawn only under an "on" answer; a review is opened from
+  // settings that said on, so its first failure shows.
+  if (read === undefined || read === null || !isSandboxSetupOn(read))
+    return read === undefined && source.kind === "review" && query.isError ? (
+      <SandboxSetupError operation="load" />
+    ) : null;
   if (source.kind === "transcript")
-    return <TranscriptProposalCard {...props} read={read} />;
-  return <ReadProposalCard {...props} read={read} settings={source.settings} />;
+    return (
+      <TranscriptProposalCard
+        {...props}
+        read={read}
+        versionFailed={query.isError}
+      />
+    );
+  return (
+    <ReadProposalCard
+      {...props}
+      read={read}
+      settings={source.settings}
+      readFailed={query.isError}
+    />
+  );
 }
 
+/**
+ * Drawn once the version read has said setup is on, so it always draws: the
+ * card from the settings answer, or its head alone while that answer is
+ * missing or disagrees.
+ */
 function TranscriptProposalCard(
   props: SandboxSetupProposalCardProps & {
     readonly read: SandboxSetupProposalRead;
+    readonly versionFailed: boolean;
   },
 ) {
   const settings = useSandboxSetupSettings({
     environmentId: props.environmentId,
     os: props.read.version.os,
   });
-  if (settings.data === null || settings.data?.setup.enabled === false)
-    return null;
-  if (settings.isError) return <SandboxSetupError operation="load" />;
-  if (settings.data === undefined) return null;
-  return <ReadProposalCard {...props} settings={settings.data} />;
+  const readFailed = props.versionFailed || settings.isError;
+  if (
+    settings.data !== undefined &&
+    settings.data !== null &&
+    isSandboxSetupOn(settings.data)
+  )
+    return (
+      <ReadProposalCard
+        {...props}
+        settings={settings.data}
+        readFailed={readFailed}
+      />
+    );
+  return (
+    <>
+      <SandboxSetupVersionCard
+        repositories={props.repositories}
+        version={null}
+        pill={null}
+        actions={null}
+      />
+      {readFailed ? <SandboxSetupError operation="load" /> : null}
+    </>
+  );
 }
 
 function ReadProposalCard(
   props: SandboxSetupProposalCardProps & {
     readonly read: SandboxSetupProposalRead;
     readonly settings: SandboxSetupSettings;
+    /** A read behind this card failed after its last answer: one error line. */
+    readonly readFailed: boolean;
   },
 ) {
   const { environmentId, read, source, settings } = props;
-  if (!settings.setup.enabled) return null;
+  const failure = props.readFailed ? (
+    <SandboxSetupError operation="load" />
+  ) : null;
+  if (!settings.setup.enabled) return failure;
   const { version, setup } = read;
   const evidence = "content" in version ? version : null;
   const repositories =
@@ -90,7 +135,7 @@ function ReadProposalCard(
     evidence.proposalRepositories.length > 0
       ? evidence.proposalRepositories
       : props.repositories;
-  if (repositories.length === 0) return null;
+  if (source.kind === "review" && repositories.length === 0) return failure;
   if (version.state === "approved")
     return (
       <ApprovedSandboxSetup
@@ -99,32 +144,35 @@ function ReadProposalCard(
         repositories={repositories}
         turnOnCount={settings.setup.turnOnCount}
         isCurrentApproval={settings.approved?.versionId === version.versionId}
+        readFailed={props.readFailed}
       />
     );
   if (version.state === "discarded")
     return (
-      <SandboxSetupVersionCard
-        repositories={repositories}
-        version={null}
-        pill={version.replaced ? "replaced" : "discarded"}
-        actions={null}
-      />
+      <>
+        <SandboxSetupVersionCard
+          repositories={repositories}
+          version={null}
+          pill={version.replaced ? "replaced" : "discarded"}
+          actions={null}
+        />
+        {failure}
+      </>
     );
-  if (
-    version.state === "ready" &&
-    (source.kind === "review" || evidence === null)
-  )
-    return null;
+  if (version.state === "ready" && source.kind === "review") return failure;
   return (
-    <SandboxSetupProposalDecision
-      {...props}
-      repositories={repositories}
-      view={version}
-      evidence={evidence}
-      canEdit={settings.canEdit}
-      expectedState={version.state}
-      turnOnCount={setup.turnOnCount}
-    />
+    <>
+      <SandboxSetupProposalDecision
+        {...props}
+        repositories={repositories}
+        view={version}
+        evidence={evidence}
+        canEdit={settings.canEdit}
+        expectedState={version.state}
+        turnOnCount={setup.turnOnCount}
+      />
+      {failure}
+    </>
   );
 }
 
@@ -134,6 +182,7 @@ function ApprovedSandboxSetup(props: {
   readonly repositories: readonly SandboxSetupRepository[];
   readonly turnOnCount: number;
   readonly isCurrentApproval: boolean;
+  readonly readFailed: boolean;
 }) {
   const {
     environmentId,
@@ -143,15 +192,16 @@ function ApprovedSandboxSetup(props: {
     isCurrentApproval,
   } = props;
   const builds = useSandboxSetupBuilds(environmentId, true);
-  if (builds.isError) return <SandboxSetupError operation="load" />;
-  if (builds.data === undefined || builds.data === null) return null;
-  const build = builds.data.find(
+  // No builds answer (loading, or no such route): the card without a build pill.
+  const known = builds.data ?? null;
+  const build = known?.find(
     (entry) =>
       entry.versionId === version.versionId &&
       entry.os === version.os &&
       entry.turnOnCount === turnOnCount,
   );
-  const missingBuildPill = isCurrentApproval ? "building" : null;
+  const missingBuildPill =
+    known !== null && isCurrentApproval ? "building" : null;
   const pill = build === undefined ? missingBuildPill : buildPill(build);
   const failedBuild =
     build?.state === "failed" &&
@@ -160,22 +210,27 @@ function ApprovedSandboxSetup(props: {
       : undefined;
   const canFix = isCurrentApproval && failedBuild?.failureKind === "script";
   return (
-    <SandboxSetupVersionCard
-      repositories={repositories}
-      version={null}
-      pill={pill}
-      actions={null}
-      buildControls={
-        failedBuild === undefined ? undefined : (
-          <SandboxSetupBuildControls
-            environmentId={environmentId}
-            build={failedBuild}
-            canFix={canFix}
-            beforeFixOpen={null}
-          />
-        )
-      }
-    />
+    <>
+      <SandboxSetupVersionCard
+        repositories={repositories}
+        version={null}
+        pill={pill}
+        actions={null}
+        buildControls={
+          failedBuild === undefined ? undefined : (
+            <SandboxSetupBuildControls
+              environmentId={environmentId}
+              build={failedBuild}
+              canFix={canFix}
+              beforeFixOpen={null}
+            />
+          )
+        }
+      />
+      {props.readFailed || builds.isError ? (
+        <SandboxSetupError operation="load" />
+      ) : null}
+    </>
   );
 }
 

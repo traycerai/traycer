@@ -875,13 +875,17 @@ export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
-/** The live tail: `chat.subscribe@1.45` adds the feedback draft leaves. */
+/**
+ * The tail `chat.subscribe@1.45` through `@1.47` ship: `1.45` adds the
+ * feedback draft leaves; no setup proposal stamp.
+ */
 export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
   () =>
     openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
+/** The live tail: `chat.subscribe@1.48` adds the setup proposal stamp. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),
@@ -1313,13 +1317,17 @@ export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
-/** The live range response: `chat.subscribe@1.45` adds the feedback draft leaves. */
+/**
+ * The range response `chat.subscribe@1.45` through `@1.47` ship: `1.45` adds
+ * the feedback draft leaves; no setup proposal stamp.
+ */
 export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
   () =>
     openChatRangeResponseSchemaPreFeedbackOrigin.extend({
       messages: z.array(openMessageSchemaPreSandboxSetupProposal),
     }),
 );
+/** The live range response: `chat.subscribe@1.48` adds the setup proposal stamp. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchema),

@@ -32,7 +32,11 @@ vi.mock("sonner", async (importOriginal) => {
   return { ...actual, toast: { ...actual.toast, info: toastInfo } };
 });
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -98,6 +102,8 @@ interface Rig {
   readonly scriptReads: () => number;
   /** Answers the runs reads held by `holdAttempts`. */
   readonly releaseAttempts: () => void;
+  /** Settles once the first runs answer has been handed to the panel. */
+  readonly attemptsAnswerDelivered: Promise<void>;
 }
 
 interface RigOptions {
@@ -226,6 +232,23 @@ function renderPage(options: RigOptions): Rig {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  // The cache's success event and the panel's own update are queued in the
+  // same notify batch, the panel's first; a marker scheduled from the event
+  // runs only once the panel has been handed the answer.
+  const attemptsAnswerDelivered = new Promise<void>((resolve) => {
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        JSON.stringify(event.query.queryKey).includes(
+          "environment.setup.attempts",
+        )
+      ) {
+        unsubscribe();
+        notifyManager.schedule(resolve);
+      }
+    });
+  });
   render(
     <harness.Wrapper>
       <QueryClientProvider client={queryClient}>
@@ -243,6 +266,7 @@ function renderPage(options: RigOptions): Rig {
     releaseAttempts: () => {
       releaseAttempts();
     },
+    attemptsAnswerDelivered,
   };
 }
 
@@ -742,7 +766,9 @@ describe("<MachineSetupSettingsPanel /> runs on this host", () => {
     expect(screen.queryByText("Runs on this host")).toBeNull();
 
     rig.releaseAttempts();
-    await settle();
+    await act(async () => {
+      await rig.attemptsAnswerDelivered;
+    });
     expect(screen.queryByTestId("setup-attempts")).toBeNull();
     expect(screen.queryByText("No runs on this host yet.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();

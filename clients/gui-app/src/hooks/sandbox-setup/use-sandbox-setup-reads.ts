@@ -11,8 +11,6 @@ import {
   readSandboxSetupDecline,
   readSandboxSetupSettings,
   readSandboxSetupVersion,
-  sandboxSetupReadFailureCanPass,
-  SandboxSetupBuildsReadError,
   type SandboxSetupRepository,
   type SandboxSetupSettings,
   type SandboxSetupTarget,
@@ -29,26 +27,62 @@ export function isSandboxSetupOn(
   return answer?.setup.enabled === true;
 }
 
+const SANDBOX_SETUP_POLL_MS = 5_000;
+const SANDBOX_SETUP_BACKOFF_CAP_MS = 60_000;
+
 /**
- * The interval of every setup read that polls. Its last fetch failed with a
- * failure that cannot pass: none, whatever answer it holds. No answer yet:
- * every 5 s. An answer: every 5 s only while `stillWantsReading` says so.
- * Mount and window focus read again in every case.
+ * Each setup query's `errorUpdateCount` as of its last good fetch, so the
+ * interval can tell how many fetches have failed since. The query's state
+ * keeps no such count, and every mount shares the one Query object.
+ */
+const errorCountAtLastAnswer = new WeakMap<object, number>();
+
+/**
+ * The interval of every setup read that polls, from the query's state alone.
+ * A held answer that says setup is not there for this read (`notThere`): no
+ * interval, whatever the last fetch did. A failed last fetch, whatever the
+ * failure, and whether or not an answer is held: 5 s, doubling for each
+ * further failed fetch in the streak up to 60 s, so every failure recovers
+ * on its own within a minute of the service answering again. A good fetch
+ * ends the streak. Otherwise every 5 s while `stillWantsReading` says so.
+ * Mount and window focus read again in every case. A fetch is a request and
+ * the app's one query retry, so the error shows only after both failed.
  */
 function sandboxSetupReadInterval<Answer>(
   query: {
     readonly state: {
       readonly data: Answer | undefined;
       readonly error: unknown;
+      readonly errorUpdateCount: number;
     };
   },
+  notThere: (answer: Answer) => boolean,
   stillWantsReading: (answer: Answer) => boolean,
 ): number | false {
-  const { data, error } = query.state;
-  if (error !== null && !sandboxSetupReadFailureCanPass(error)) return false;
-  if (data === undefined) return 5_000;
-  return stillWantsReading(data) ? 5_000 : false;
+  const { data, error, errorUpdateCount } = query.state;
+  // An observer reads its interval on every update of the query, so a good
+  // fetch is recorded before the next one can fail. Only a held answer marks
+  // one: with none, a refetch clears `error` before it has answered, and no
+  // fetch has been good since the query was made or reset.
+  if (data !== undefined && error === null)
+    errorCountAtLastAnswer.set(query, errorUpdateCount);
+  if (data !== undefined && notThere(data)) return false;
+  if (error !== null) {
+    const answeredAt =
+      data === undefined ? 0 : (errorCountAtLastAnswer.get(query) ?? 0);
+    const streak = errorUpdateCount - answeredAt;
+    return Math.min(
+      SANDBOX_SETUP_POLL_MS * 2 ** (streak - 1),
+      SANDBOX_SETUP_BACKOFF_CAP_MS,
+    );
+  }
+  if (data === undefined) return SANDBOX_SETUP_POLL_MS;
+  return stillWantsReading(data) ? SANDBOX_SETUP_POLL_MS : false;
 }
+
+const isSandboxSetupNotThere = (
+  answer: { readonly setup: { readonly enabled: boolean } } | null,
+): boolean => !isSandboxSetupOn(answer);
 
 /**
  * Setup is a sandbox surface, so its reads run under the sandbox reads' gate
@@ -74,7 +108,11 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
       enabled: reads && auth !== null && userId !== null && target !== null,
       // An answer is read again on the interval only while it says on.
       refetchInterval: (query) =>
-        sandboxSetupReadInterval(query, isSandboxSetupOn),
+        sandboxSetupReadInterval(
+          query,
+          isSandboxSetupNotThere,
+          isSandboxSetupOn,
+        ),
       refetchOnWindowFocus: true,
     }),
   );
@@ -92,7 +130,8 @@ export function useSandboxSetupBuilds(
         if (auth === null || environmentId === null) return null;
         const result = await auth.listSandboxSetupBuilds(environmentId);
         if (result.kind === "route-missing") return null;
-        if (result.kind !== "ok") throw new SandboxSetupBuildsReadError(result);
+        if (result.kind !== "ok")
+          throw new Error("Could not load setup builds.");
         return result.value.builds;
       },
       enabled:
@@ -104,8 +143,11 @@ export function useSandboxSetupBuilds(
       // A list is read again on the interval while Settings say on; "no such
       // route" (`null`) stops it, as it does for Settings.
       refetchInterval: (query) =>
-        sandboxSetupReadInterval(query, (builds) => enabled && builds !== null),
-      // A failure that cannot pass stops the interval; focus reads it again.
+        sandboxSetupReadInterval(
+          query,
+          (builds) => builds === null,
+          () => enabled,
+        ),
       refetchOnWindowFocus: true,
     }),
   );
@@ -189,6 +231,7 @@ export function useSandboxSetupVersion(
       refetchInterval: (query) =>
         sandboxSetupReadInterval(
           query,
+          isSandboxSetupNotThere,
           (read) =>
             read !== null &&
             isSandboxSetupOn(read) &&
@@ -227,9 +270,14 @@ export function useSandboxSetupDecline(
             ),
       enabled: reads && auth !== null && userId !== null,
       // The offer is drawn only under Settings that said on, so a failed
-      // first read must recover on its own; once it has any answer, only
-      // mount, focus and a setup write read it again.
-      refetchInterval: (query) => sandboxSetupReadInterval(query, () => false),
+      // read must recover on its own; once a read has answered, only mount,
+      // focus and a setup write read it again.
+      refetchInterval: (query) =>
+        sandboxSetupReadInterval(
+          query,
+          () => false,
+          () => false,
+        ),
       refetchOnWindowFocus: true,
     }),
   );
@@ -243,8 +291,16 @@ export function useChatSandboxTarget(
   const list = useQuery(
     sandboxListQueryOptions(auth, userId, reads && visible),
   );
-  if (!visible) return null;
-  const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
-  if (sandbox === undefined || sandbox.environmentId === null) return null;
-  return { environmentId: sandbox.environmentId, os: sandbox.os };
+  const sandbox = visible
+    ? list.data?.sandboxes.find((row) => row.hostId === hostId)
+    : undefined;
+  const environmentId = sandbox?.environmentId ?? null;
+  const os = sandbox?.os ?? null;
+  // The tile re-renders on every streamed delta; the target keeps its
+  // identity so the setup answer, and the transcript built from it, do too.
+  return useMemo(
+    () =>
+      environmentId === null || os === null ? null : { environmentId, os },
+    [environmentId, os],
+  );
 }

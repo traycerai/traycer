@@ -1525,8 +1525,11 @@ describe("ChatTimeline setup transcript rows", () => {
   };
   // One ref for every commit: the committed row shape is cached per ref.
   const listRef = createRef<LegendListRef | null>();
-  const timeline = (rows: ReadonlyArray<TranscriptListRow>): ReactElement => (
-    <SandboxSetupTranscriptContext value={transcript}>
+  const timeline = (
+    rows: ReadonlyArray<TranscriptListRow>,
+    setup: SandboxSetupTranscript | null,
+  ): ReactElement => (
+    <SandboxSetupTranscriptContext value={setup}>
       <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
         <ChatTimeline
           rows={rows}
@@ -1554,7 +1557,12 @@ describe("ChatTimeline setup transcript rows", () => {
   });
 
   it("paints the tools-updated row before a hydrated row", async () => {
-    render(timeline([hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)]));
+    render(
+      timeline(
+        [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)],
+        transcript,
+      ),
+    );
     await settleLegendList();
 
     expect(screen.getAllByText("Tools updated")).toHaveLength(1);
@@ -1562,7 +1570,10 @@ describe("ChatTimeline setup transcript rows", () => {
 
   it("paints no tools-updated row on a placeholder", async () => {
     render(
-      timeline([hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)]),
+      timeline(
+        [hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)],
+        transcript,
+      ),
     );
     await settleLegendList();
 
@@ -1571,18 +1582,56 @@ describe("ChatTimeline setup transcript rows", () => {
 
   it("keeps the setup cards out of the header while their worktree row is a placeholder", async () => {
     const { rerender } = render(
-      timeline([hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)]),
+      timeline(
+        [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)],
+        transcript,
+      ),
     );
     await settleLegendList();
     expect(screen.getAllByTestId(SETUP_CARDS_TEST_ID)).toHaveLength(1);
 
     act(() => {
       rerender(
-        timeline([placeholder(worktreeMessage, 0), hydrated(laterMessage, 1)]),
+        timeline(
+          [placeholder(worktreeMessage, 0), hydrated(laterMessage, 1)],
+          transcript,
+        ),
       );
     });
     await settleLegendList();
 
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
+  });
+
+  it("paints setup cards that arrive after their worktree row has painted, and repaints them when they change", async () => {
+    // The same row objects on every commit, as an unchanged transcript hands
+    // them over: only the setup context moves.
+    const rows = [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)];
+    const withCards = (state: string): SandboxSetupTranscript => ({
+      ...transcript,
+      cards: () => <div data-testid={SETUP_CARDS_TEST_ID}>{state}</div>,
+    });
+    const { rerender } = render(timeline(rows, null));
+    await settleLegendList();
+    expect(screen.getByText("User message 2")).toBeTruthy();
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
+
+    act(() => {
+      rerender(timeline(rows, withCards("offer")));
+    });
+    await settleLegendList();
+    expect(screen.getByTestId(SETUP_CARDS_TEST_ID).textContent).toBe("offer");
+
+    act(() => {
+      rerender(timeline(rows, withCards("linked")));
+    });
+    await settleLegendList();
+    expect(screen.getByTestId(SETUP_CARDS_TEST_ID).textContent).toBe("linked");
+
+    act(() => {
+      rerender(timeline(rows, { ...transcript, cards: () => null }));
+    });
+    await settleLegendList();
     expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
   });
 });

@@ -1,6 +1,11 @@
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
-import { setupTranscriptRows } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
+import {
+  sameSetupTranscriptLayout,
+  setupTranscriptLayout,
+  setupTranscriptRows,
+} from "@/components/sandbox-setup/sandbox-setup-transcript-model";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   createContext,
@@ -352,12 +357,18 @@ export const ChatTimeline = memo(function ChatTimeline({
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
+  // `rows` is rebuilt on every streamed delta. The layout keeps its identity
+  // until what the setup rows draw moves, so neither `extraData` nor the list
+  // header and footer change on a delta that leaves the setup rows alone.
+  const setupLayout = useStableValue(
+    setupTranscript === null
+      ? null
+      : setupTranscriptLayout(rows, setupTranscript, lastSetupWorktreeKey),
+    sameSetupTranscriptLayout,
+  );
   const setupRows = useMemo(
-    () =>
-      setupTranscript === null
-        ? null
-        : setupTranscriptRows(rows, setupTranscript, lastSetupWorktreeKey),
-    [lastSetupWorktreeKey, rows, setupTranscript],
+    () => (setupLayout === null ? null : setupTranscriptRows(setupLayout)),
+    [setupLayout],
   );
   const setupWorktreeKey = setupRows?.worktreeKey ?? null;
   if (setupWorktreeKey !== lastSetupWorktreeKey) {
@@ -413,11 +424,11 @@ export const ChatTimeline = memo(function ChatTimeline({
     [onVisibleRowRangeChange],
   );
 
-  // Stable renderItem: `rowHeightMemory` is a mount-lifetime object, not a
-  // value that changes as rows are measured, so naming it as a dep does not
-  // cost the identity this callback is kept stable for. ChatTimelineRow reads
-  // shared state from ChatTimelineRowCtx, which propagates through
-  // LegendList's memo.
+  // A mounted row re-runs `renderItem` only when its item or `extraData`
+  // changes, so everything it closes over besides the item is `extraData`:
+  // `setupRows` is passed as it. `rowHeightMemory` is a mount-lifetime
+  // object. ChatTimelineRow reads shared state from ChatTimelineRowCtx,
+  // which propagates through LegendList's memo.
   const renderItem = useCallback(
     ({ item }: { item: TranscriptListRow }) => {
       // A placeholder's reserved height already holds the setup rows its
@@ -665,6 +676,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           keyExtractor={chatTimelineKeyExtractor}
           getItemType={chatTimelineGetItemType}
           renderItem={renderItem}
+          extraData={setupRows}
           estimatedItemSize={90}
           alwaysRender={alwaysRender}
           // Keep LegendList's proximity threshold explicit for onEndReached and

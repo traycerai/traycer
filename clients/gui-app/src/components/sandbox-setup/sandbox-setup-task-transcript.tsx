@@ -4,6 +4,7 @@ import type { SandboxSetupTaskCard } from "@traycer/protocol/host/sandbox-setup"
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
 import {
+  shownSandboxSetupAnswer,
   useChatSandboxTarget,
   useSandboxSetupData,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
@@ -45,7 +46,9 @@ export function SandboxSetupTaskTranscript(
   const data = useSandboxSetupData(
     task === undefined || task === null ? null : target,
   );
-  const active = data.kind === "active";
+  // A failed check keeps the last answer's cards, with the error beside them.
+  const answer = shownSandboxSetupAnswer(data);
+  const failed = data.kind === "error";
   const cards = useMemo(
     () =>
       task?.cards.filter((card) => {
@@ -58,18 +61,19 @@ export function SandboxSetupTaskTranscript(
   );
   const renderCards = useCallback(
     (failedRepositories: ReadonlySet<string>) => {
-      if (data.kind === "error") return <SandboxSetupError operation="load" />;
-      if (data.kind !== "active") return null;
+      if (answer === null)
+        return failed ? <SandboxSetupError operation="load" /> : null;
       return (
         <div className="mx-auto flex w-full max-w-prose flex-col gap-3 px-3 py-2">
+          {failed ? <SandboxSetupError operation="load" /> : null}
           {cards.map((card) => (
             <TaskSetupCard
               key={sandboxSetupRepositoryKey(card.repository)}
               card={card}
               origin={{ hostId, epicId }}
-              target={data.target}
-              settings={data.settings}
-              builds={data.builds}
+              target={answer.target}
+              settings={answer.settings}
+              builds={answer.builds}
               canAct={canAct}
               showDescription={
                 !failedRepositories.has(
@@ -81,10 +85,10 @@ export function SandboxSetupTaskTranscript(
         </div>
       );
     },
-    [canAct, cards, data, epicId, hostId],
+    [answer, canAct, cards, epicId, failed, hostId],
   );
   const transcript = useMemo(() => {
-    const toolSwitches = active ? (task?.toolSwitches ?? []) : [];
+    const toolSwitches = answer === null ? [] : (task?.toolSwitches ?? []);
     const showCards = cards.length > 0 && data.kind !== "idle";
     return showCards || toolSwitches.length > 0
       ? {
@@ -93,7 +97,7 @@ export function SandboxSetupTaskTranscript(
           toolSwitches,
         }
       : null;
-  }, [active, cards.length, data.kind, renderCards, task, worktreeBinding]);
+  }, [answer, cards.length, data.kind, renderCards, task, worktreeBinding]);
   return (
     <SandboxSetupTranscriptContext value={transcript}>
       {children}
