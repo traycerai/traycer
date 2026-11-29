@@ -110,6 +110,9 @@ function SetupSettingsBody(
   const reviewedPlatform = platforms.find(
     ({ target }) => target.os === review?.os,
   );
+  // A review whose platform has left Settings closes for good, so a later
+  // answer of on does not open it again unasked.
+  if (review !== null && reviewedPlatform === undefined) setReview(null);
   return (
     <section className="grid min-w-0 gap-3">
       <h2 className="font-semibold">Setup</h2>
@@ -206,6 +209,18 @@ function SettingsScripts(props: {
           },
         ];
   });
+  // The editor belongs to the setup it opened on: once its platform answers
+  // off, a new turn-on, or no edit, it closes for good. A failed check keeps
+  // the last answer in `platforms`, so the editor stays open through it.
+  const stillEditable =
+    editing !== null &&
+    scripts.some(
+      (entry) =>
+        entry.canEdit &&
+        entry.target.os === editing.target.os &&
+        entry.turnOnCount === editing.turnOnCount,
+    );
+  if (editing !== null && !stillEditable) setEditing(null);
   if (scripts.length === 0) return null;
   const singleScript = scripts.length === 1 ? scripts[0] : undefined;
   return (
@@ -249,7 +264,7 @@ function SettingsScripts(props: {
           </CollapsibleContent>
         </Card>
       </Collapsible>
-      {editing === null ? null : (
+      {editing === null || !stillEditable ? null : (
         <SandboxSetupScriptEditor
           {...editing}
           onClose={() => setEditing(null)}
