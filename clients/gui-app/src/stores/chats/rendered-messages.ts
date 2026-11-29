@@ -376,7 +376,8 @@ function blockContentVersion(block: OpenContentBlock): number {
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. Every other tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp lands the same way and is
+ * hashed too. Every other tool call keeps the cheap `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,

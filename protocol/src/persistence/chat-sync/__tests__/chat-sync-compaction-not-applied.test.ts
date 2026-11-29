@@ -156,6 +156,8 @@ describe("chat-sync registration retains the 1.11 compaction capability", () => 
     const shard = persistenceRecordRegistry["chat-shard"][1];
     expect(head.latestMinor).toBe(minor);
     expect(shard.latestMinor).toBe(minor);
+    expect(Object.keys(head.versions)).toEqual([String(minor)]);
+    expect(Object.keys(shard.versions)).toEqual([String(minor)]);
     expect(head.versions[minor].contract.schemaVersion).toBe(
       shard.versions[minor].contract.schemaVersion,
     );

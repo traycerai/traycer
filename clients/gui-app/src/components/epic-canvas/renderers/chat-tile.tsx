@@ -4815,11 +4815,11 @@ function useChatTileSessionViewModel(
   return {
     handle,
     node,
+    canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct && !isCopy,
+    worktreeBinding: state.worktreeBinding,
     // The title the tab strip shows. `node.name` is the tile's persisted
     // opening-name snapshot, so a chat opened before its title was generated
     // announced every finished turn as "Untitled agent" for the tile's life.
-    canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct && !isCopy,
-    worktreeBinding: state.worktreeBinding,
     taskTitle:
       projectedChatTitle ??
       (chatStateTitle.length > 0 ? chatStateTitle : node.name),
