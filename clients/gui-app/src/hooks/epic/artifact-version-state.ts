@@ -21,16 +21,27 @@ export interface ArtifactVersionPage<Listed extends ListedArtifactVersion> {
   readonly currentVersionNumber: number | null;
 }
 
-/** A page that lists the current version can show its number only for the live bytes. */
-export function liveCurrentVersionNumber<Listed extends ListedArtifactVersion>(
+/** The live version's number, when this list can confirm its identity. */
+export function useLiveCurrentVersionNumber<
+  Listed extends ListedArtifactVersion,
+>(
   page: ArtifactVersionPage<Listed> | undefined,
+  firstPageHash: string,
   matchesLive: (version: Listed) => boolean,
 ): number | null {
+  const queryClient = useQueryClient();
   if (page === undefined || page.currentVersionNumber === null) return null;
-  const current = page.versions.find(
-    (version) => version.versionNumber === page.currentVersionNumber,
-  );
-  return current === undefined || matchesLive(current)
+  const isCurrent = (version: Listed): boolean =>
+    version.versionNumber === page.currentVersionNumber;
+  // Older pages can reuse proof from the newest page for this same live
+  // content, but the server's number alone does not identify its bytes.
+  const current =
+    page.versions.find(isCurrent) ??
+    queryClient
+      .getQueryCache()
+      .get<ArtifactVersionPage<Listed>>(firstPageHash)
+      ?.state.data?.versions.find(isCurrent);
+  return current !== undefined && matchesLive(current)
     ? page.currentVersionNumber
     : null;
 }

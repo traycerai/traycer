@@ -2,7 +2,13 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hashKey, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ARTIFACT_RESTORE_PRECONDITION_PREFIX,
   ARTIFACT_RESTORE_PRECONDITION_REASONS,
@@ -151,7 +157,7 @@ function useRefusalSurface(
   namesKinds: boolean,
 ): void {
   const visible = useTileBodyVisible();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible) return;
     const keys = entries.flatMap((entry) => {
       const kind = deletedObjectKind(entry, namesKinds);

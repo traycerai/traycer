@@ -20,7 +20,7 @@ import {
 } from "@/hooks/host/use-host-query";
 import {
   artifactVersionPaging,
-  liveCurrentVersionNumber,
+  useLiveCurrentVersionNumber,
   useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
@@ -126,14 +126,13 @@ export function useHtmlArtifactVersion(props: {
   const liveIdentity =
     liveSelection === null ? null : htmlArtifactVersionIdentity(liveSelection);
   const cacheKeyIdentity = [liveIdentity];
-  const placeholderData = useVersionPagePlaceholder(
-    useHostQueryEntryHash({
-      client,
-      method: "epic.listHtmlArtifactVersions",
-      params: { ...list, before: undefined },
-      cacheKeyIdentity,
-    }),
-  );
+  const firstPageHash = useHostQueryEntryHash({
+    client,
+    method: "epic.listHtmlArtifactVersions",
+    params: { ...list, before: undefined },
+    cacheKeyIdentity,
+  });
+  const placeholderData = useVersionPagePlaceholder(firstPageHash);
   const history = useHostQuery({
     client,
     method: "epic.listHtmlArtifactVersions",
@@ -161,15 +160,17 @@ export function useHtmlArtifactVersion(props: {
     [onSelect],
   );
 
+  const currentVersionNumber = useLiveCurrentVersionNumber(
+    history.data,
+    firstPageHash,
+    (version) => htmlArtifactVersionIdentity(version) === liveIdentity,
+  );
   return {
     manifest: selectedVersion?.manifest ?? liveSelection?.manifest ?? null,
     entryPath: selectedVersion?.entryPath ?? null,
     selectedVersion,
     selectedVersionNumber,
-    currentVersionNumber: liveCurrentVersionNumber(
-      history.data,
-      (version) => htmlArtifactVersionIdentity(version) === liveIdentity,
-    ),
+    currentVersionNumber,
     selectionAvailable: viewTabId !== null,
     selectVersion,
     supported,

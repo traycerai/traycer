@@ -244,6 +244,40 @@ describe("a file tile's version list as it is read again", () => {
     await screen.findByText("beta notes, revised");
   });
 
+  it("keeps Latest unnumbered on an older page once the newest page's current version held other bytes", async () => {
+    const cursor = "4".repeat(64);
+    startFileHost((before) =>
+      before === undefined
+        ? {
+            versions: [fileVersion(5, BETA), fileVersion(4, ALPHA)],
+            nextCursor: cursor,
+            currentVersionNumber: 5,
+          }
+        : {
+            versions: [fileVersion(3, ALPHA)],
+            nextCursor: null,
+            currentVersionNumber: 5,
+          },
+    );
+    setTextFile(GAMMA);
+    const tile = mountTile({
+      ...tileRef("file"),
+      fileVersion: fileVersion(4, ALPHA),
+    });
+    await screen.findByText("alpha notes");
+    await openVersionMenu(tile.user);
+    await screen.findByRole("menuitemradio", { name: /Version 5/ });
+    expect(rowLabels()).toEqual(["Latest", "Version 5", "Version 4"]);
+    await tile.user.keyboard("{Escape}");
+
+    await showOlderVersions(tile.user);
+    await screen.findByRole("menuitemradio", { name: /Version 3/ });
+
+    expect(rowLabels()).toEqual(["Latest", "Version 4", "Version 3"]);
+    await tile.user.keyboard("{Escape}");
+    expect(versionButton().textContent).toBe("v4");
+  });
+
   it("keeps a pin's own bytes on show when the host calls its number current, off the shown page, over other live bytes", async () => {
     startFileHost(() => ({
       versions: [fileVersion(5, ALPHA), fileVersion(4, ALPHA)],
@@ -259,7 +293,8 @@ describe("a file tile's version list as it is read again", () => {
     await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
 
     await screen.findByText("beta notes, revised");
-    expect(versionButton().textContent).toBe("v2 of 2");
+    // No page lists the version called current, so it numbers nothing as live.
+    expect(versionButton().textContent).toBe("v2");
   });
 
   it("pages while the read the menu's opening started is still in flight", async () => {
@@ -444,11 +479,21 @@ describe("an html tile's pinned version number", () => {
     // pinned capture current.
     startHost({
       listFiles: () => NO_VERSIONS,
-      htmlPages: () => ({
-        versions: [htmlVersion(3, PINNED), htmlVersion(2, bundle(2, "b"))],
-        nextCursor: null,
-        currentVersionNumber: 3,
-      }),
+      htmlPages: (before) =>
+        before === undefined
+          ? {
+              versions: [
+                htmlVersion(3, PINNED),
+                htmlVersion(2, bundle(2, "b")),
+              ],
+              nextCursor: CURSOR,
+              currentVersionNumber: 3,
+            }
+          : {
+              versions: [htmlVersion(1, bundle(1, "a"))],
+              nextCursor: null,
+              currentVersionNumber: 3,
+            },
     });
     setLiveHtml();
     const tile = mountTile({
@@ -462,6 +507,15 @@ describe("an html tile's pinned version number", () => {
 
     expect(checkedRowLabels()).toEqual(["Version 3"]);
     expect(rowLabels()).toEqual(["Latest", "Version 3", "Version 2"]);
+    await tile.user.keyboard("{Escape}");
+    expect(htmlButton().textContent).toBe("v3");
+
+    // An older page does not list the version the host calls current, which
+    // the newest page already showed to hold another bundle.
+    await showOlderVersions(tile.user);
+    await screen.findByRole("menuitemradio", { name: /Version 1/ });
+
+    expect(rowLabels()).toEqual(["Latest", "Version 3", "Version 1"]);
     await tile.user.keyboard("{Escape}");
     expect(htmlButton().textContent).toBe("v3");
   });

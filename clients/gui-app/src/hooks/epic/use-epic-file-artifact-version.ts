@@ -17,7 +17,7 @@ import {
 } from "@/hooks/host/use-host-query";
 import {
   artifactVersionPaging,
-  liveCurrentVersionNumber,
+  useLiveCurrentVersionNumber,
   useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
@@ -52,14 +52,13 @@ export function useEpicFileArtifactVersion(props: {
     limit: 20,
   };
   const cacheKeyIdentity = [live?.sha256 ?? null];
-  const placeholderData = useVersionPagePlaceholder(
-    useHostQueryEntryHash({
-      client,
-      method: "epic.listFileArtifactVersions",
-      params: { ...list, before: undefined },
-      cacheKeyIdentity,
-    }),
-  );
+  const firstPageHash = useHostQueryEntryHash({
+    client,
+    method: "epic.listFileArtifactVersions",
+    params: { ...list, before: undefined },
+    cacheKeyIdentity,
+  });
+  const placeholderData = useVersionPagePlaceholder(firstPageHash);
   const history = useHostQuery({
     client,
     method: "epic.listFileArtifactVersions",
@@ -70,8 +69,9 @@ export function useEpicFileArtifactVersion(props: {
       placeholderData,
     },
   });
-  const currentVersionNumber = liveCurrentVersionNumber(
+  const currentVersionNumber = useLiveCurrentVersionNumber(
     history.data,
+    firstPageHash,
     (version) => version.object.sha256 === live?.sha256,
   );
   const selectedVersion = selectedFileVersion(
