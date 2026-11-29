@@ -14,6 +14,7 @@ import {
   threadTitleFromText,
   viewersThreadAt,
 } from "@/lib/bots-in-tasks/start-thread";
+import { cn } from "@/lib/utils";
 import {
   useCourierThreadSummary,
   type CourierThreadNewest,
@@ -25,16 +26,31 @@ import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 
 /**
- * The person's thread opened from one bot message, under its bubble and joined
- * to it by an elbow: its title, how many messages it holds once it has any,
- * and who wrote last and what, or that nobody has yet. It opens the thread on
- * the right.
+ * The row's direction, the elbow and the chip's gap from it, per bubble side: a
+ * person's bubble sits at the end, so its elbow drops from the end edge and
+ * turns back into the chip's end edge.
+ */
+const CHIP_SIDE = {
+  bot: { row: null, elbow: "ms-3 rounded-es-lg border-s-2", chip: "ms-1.5" },
+  person: {
+    row: "flex-row-reverse",
+    elbow: "me-3 rounded-ee-lg border-e-2",
+    chip: "me-1.5",
+  },
+} as const;
+
+/**
+ * The person's thread opened from one message, under its bubble and joined to
+ * it by an elbow on the bubble's side: its title, how many messages it holds
+ * once it has any, and who wrote last and what, or that nobody has yet. It
+ * opens the thread on the right.
  */
 export function CourierThreadChip(props: {
   readonly scope: CourierChatScope;
   readonly anchorId: string;
   /** The bubble's text, which names the thread until its first message does. */
   readonly anchorText: string;
+  readonly side: "bot" | "person";
 }): ReactNode {
   const { scope, anchorId } = props;
   const thread = useEpicStore(
@@ -56,17 +72,21 @@ export function CourierThreadChip(props: {
   const inFront = useThreadInFront(scope.taskId, thread?.id ?? null);
   if (thread === null) return null;
   const count = summary?.count ?? null;
+  const side = CHIP_SIDE[props.side];
   return (
-    <div className="flex w-full min-w-0 items-start">
+    <div className={cn("flex w-full min-w-0 items-start", side.row)}>
       <span
         aria-hidden
-        className="-mt-2 ml-3 h-7 w-4.5 shrink-0 rounded-bl-lg border-b-2 border-l-2 border-border"
+        className={cn(
+          "-mt-2 h-7 w-4.5 shrink-0 border-b-2 border-border",
+          side.elbow,
+        )}
       />
       <Button
         type="button"
         variant="card-row"
         size="card-row"
-        className="ml-1.5 w-fit max-w-lg min-w-0 shrink"
+        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip)}
         data-testid="courier-thread-chip"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {

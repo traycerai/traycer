@@ -647,6 +647,7 @@ function UserMessageCourierLine(
             scope={scope}
             anchorId={props.messageId}
             anchorText={props.copyText}
+            side="person"
           />
         </div>
       )}
