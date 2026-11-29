@@ -6,7 +6,7 @@ import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { useLayoutEffect, useRef } from "react";
 import type { XmlFragment } from "yjs";
 import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
-import { ARTIFACT_TITLE_SEED_META } from "./artifact-editor-seed";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 
 const MIN_QUOTE_LENGTH = 16;
 
@@ -83,7 +83,7 @@ function isOwnDocumentEdit(transaction: Transaction): boolean {
     !transaction.before.eq(transaction.doc) &&
     transaction.getMeta(ySyncPluginKey) === undefined &&
     transaction.getMeta("addToHistory") !== false &&
-    transaction.getMeta(ARTIFACT_TITLE_SEED_META) !== true
+    transaction.getMeta(AUTOMATIC_BODY_EDIT_META) !== true
   );
 }
 

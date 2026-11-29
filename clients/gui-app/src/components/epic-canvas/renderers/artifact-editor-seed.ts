@@ -1,6 +1,5 @@
 import type { Editor } from "@tiptap/core";
-
-export const ARTIFACT_TITLE_SEED_META = "artifact-title-seed";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 
 /**
  * Notion-style title line: seed a fresh hand-created artifact's body with an
@@ -29,7 +28,7 @@ export function seedArtifactTitleHeading(editor: Editor): boolean {
         { type: "paragraph" },
       ],
     })
-    .setMeta(ARTIFACT_TITLE_SEED_META, true)
+    .setMeta(AUTOMATIC_BODY_EDIT_META, true)
     .run();
   return true;
 }
