@@ -805,6 +805,21 @@ describe("BrowserPeekTile input ack", () => {
       .length;
   }
 
+  function typeLetter(key: string, code: string): void {
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key, code });
+    fireEvent(
+      ime,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: key,
+      }),
+    );
+    fireEvent.keyUp(ime, { key, code });
+  }
+
   interface FakeChannel extends MediaDataChannel {
     readonly sends: string[];
   }
@@ -869,7 +884,7 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    fireEvent.keyDown(imeInput(), { code: "KeyA", key: "a" });
+    typeLetter("a", "KeyA");
     const beforeChannels = keyboardFrameCount(stream);
     expect(beforeChannels).toBeGreaterThan(0);
 
@@ -897,7 +912,7 @@ describe("BrowserPeekTile input ack", () => {
     });
 
     // Still the mux: the host has not said it consumed what is already there.
-    fireEvent.keyDown(imeInput(), { code: "KeyB", key: "b" });
+    typeLetter("b", "KeyB");
     expect(reliable.sends).toEqual([]);
     const beforeAck = keyboardFrameCount(stream);
     expect(beforeAck).toBeGreaterThan(beforeChannels);
@@ -913,7 +928,7 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    fireEvent.keyDown(imeInput(), { code: "KeyC", key: "c" });
+    typeLetter("c", "KeyC");
 
     // Promoted mid-arm: the next key rides the channel, and the mux carries
     // that same frame under the same seq. Dedup keeps one of them.

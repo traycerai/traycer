@@ -66,6 +66,16 @@ function framesOfKind(
   return stream.sentFrames.filter((frame) => frame.kind === kind);
 }
 
+/** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
 function pointerEventInit(input: {
   readonly clientX: number;
   readonly clientY: number;
@@ -1329,11 +1339,10 @@ describe("BrowserPeekTile input capture", () => {
     const stream = liveStream();
     armPeekTile(stream);
 
-    fireEvent.keyDown(imeInput(), {
-      key: "a",
-      code: "KeyA",
-      repeat: true,
-    });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA", repeat: true });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA", repeat: true });
 
     expect(framesOfKind(stream, "keyboard")).toEqual([
       expect.objectContaining({
@@ -1349,6 +1358,13 @@ describe("BrowserPeekTile input capture", () => {
         code: "KeyA",
         autoRepeat: true,
         seq: 1,
+      }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        autoRepeat: true,
+        seq: 2,
       }),
     ]);
   });

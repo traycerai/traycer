@@ -377,7 +377,7 @@ function armFrame(armEpoch: number): Record<string, unknown> {
 
 /** jsdom's `InputEvent` honors `inputType` and `data`. `fireEvent.input` does not: it builds a plain `Event`. */
 function imeInsertEvent(
-  inputType: "insertText" | "insertReplacementText",
+  inputType: "insertText" | "insertReplacementText" | "insertCompositionText",
   data: string,
 ): InputEvent {
   return new InputEvent("input", {
@@ -1467,21 +1467,206 @@ describe("BrowserPeekTile", () => {
     const stream = liveStream();
     armPeekTile(stream);
 
-    fireEvent.keyDown(
-      screen.getByRole("textbox", { name: "Browser IME input" }),
-      {
-        key: "a",
-        code: "KeyA",
-      },
-    );
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
 
-    expect(
-      stream.sentFrames.filter((frame) => frame.kind === "keyboard"),
-    ).toEqual([
+    // No input arrives, so the key is a key. It goes out at keyup, still not
+    // as insertText.
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "keyUp", key: "a", code: "KeyA" }),
     ]);
     expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("drops an iOS composition-starting letter and commits only the composed text", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const sentBefore = stream.sentFrames.length;
+
+    // iOS WebKit starts a Romaji composition with isComposing false and the
+    // real letter, not keyCode 229. The keyup after the composition ends is
+    // what shows the letter was dropped: a key still held would flush there.
+    fireEvent.keyDown(ime, {
+      key: "k",
+      code: "KeyK",
+      keyCode: 75,
+      isComposing: false,
+    });
+    fireEvent.compositionStart(ime);
+    fireEvent(ime, imeInsertEvent("insertCompositionText", "k"));
+    fireEvent.keyDown(ime, {
+      key: "a",
+      code: "KeyA",
+      isComposing: true,
+    });
+    fireEvent.compositionEnd(ime, { data: "か" });
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    const produced = stream.sentFrames.slice(sentBefore);
+    expect(produced.map((frame) => frame.kind)).toEqual(["insertText"]);
+    expect(produced).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "か",
+        seq: 0,
+      }),
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
+  it("sends nothing for a keyCode 229 keydown and commits the following insertText", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    fireEvent.keyDown(ime, { key: "Process", keyCode: 229 });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK", keyCode: 229 });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    fireEvent(ime, imeInsertEvent("insertText", "k"));
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({ kind: "insertText", text: "k", seq: 0 }),
+    ]);
+  });
+
+  it("drops a printable key when insertCompositionText arrives without compositionstart", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const sentBefore = stream.sentFrames.length;
+
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    fireEvent(ime, imeInsertEvent("insertCompositionText", "k"));
+    // The keyup is what shows the drop. Until something flushes, a held key
+    // and a dropped key look the same on the wire.
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(sentBefore)).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
+  it("sends a printable key as keyboard frames when insertText follows, and at keyup when no input follows", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    fireEvent.keyDown(ime, { key: "H", code: "KeyH" });
+    fireEvent(ime, imeInsertEvent("insertText", "H"));
+    expect(insertTextFrames(stream)).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "H",
+        code: "KeyH",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "H", code: "KeyH", seq: 1 }),
+    ]);
+    fireEvent.keyUp(ime, { key: "H", code: "KeyH" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "H",
+        code: "KeyH",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "H", code: "KeyH", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "H",
+        code: "KeyH",
+        seq: 2,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "H",
+        code: "KeyH",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "H", code: "KeyH", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "H",
+        code: "KeyH",
+        seq: 2,
+      }),
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "a",
+        code: "KeyA",
+        seq: 3,
+      }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA", seq: 4 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        seq: 5,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("sends Enter and Backspace at keydown and cancels the browser default", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    const enter = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Enter",
+      code: "Enter",
+    });
+    ime.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "Enter",
+        code: "Enter",
+        seq: 0,
+      }),
+    ]);
+
+    const backspace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Backspace",
+      code: "Backspace",
+    });
+    ime.dispatchEvent(backspace);
+    expect(backspace.defaultPrevented).toBe(true);
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "Enter",
+        code: "Enter",
+        seq: 0,
+      }),
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "Backspace",
+        code: "Backspace",
+        seq: 1,
+      }),
+    ]);
   });
 
   it("holds printable text typed before the grant and drops Enter", () => {
@@ -1517,9 +1702,21 @@ describe("BrowserPeekTile", () => {
     expect(framesOfKind(stream, "keyboard")).toEqual([]);
 
     fireEvent.keyDown(ime, { key: "c", code: "KeyC" });
+    fireEvent(ime, imeInsertEvent("insertText", "c"));
+    fireEvent.keyUp(ime, { key: "c", code: "KeyC" });
     expect(framesOfKind(stream, "keyboard")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "c", code: "KeyC" }),
       expect.objectContaining({ type: "char", key: "c", code: "KeyC" }),
+      expect.objectContaining({ type: "keyUp", key: "c", code: "KeyC" }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        seq: 0,
+        text: "ab",
+      }),
     ]);
   });
 

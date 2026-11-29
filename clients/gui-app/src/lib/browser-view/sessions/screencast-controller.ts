@@ -394,6 +394,20 @@ export function createScreencastController(options: {
    * page's focus.
    */
   let textTargetLost = false;
+  /**
+   * A printable key's frames, held from its keydown until the rest of its
+   * keystroke says what it did. A keyboard that is not yet composing can
+   * start a composition with this very key (iOS WebKit marks neither
+   * `isComposing` nor `keyCode` 229 on it), and a key that became part of a
+   * composition must not also reach the page as a typed key. Its `input` of
+   * `insertText` says it typed; `compositionstart`, or an `input` of
+   * `insertCompositionText`, says it composed; a keyup before either says it
+   * typed nothing here, which is still a key the page should see.
+   */
+  let pendingKey: {
+    readonly code: string;
+    readonly frames: readonly ScreencastInputFrame[];
+  } | null = null;
   let suppressPointerId: number | null = null;
   let pointerClickCount: PointerClickCount | null = null;
   const acceptedPointerDowns = new Map<
@@ -588,6 +602,7 @@ export function createScreencastController(options: {
     }
     activeTouch = null;
     pendingInput = [];
+    pendingKey = null;
     forwardedKeyDowns.clear();
     claimedLocalCodes.clear();
     suppressPointerId = null;
@@ -1237,9 +1252,26 @@ export function createScreencastController(options: {
     releaseCapturedPointer();
   };
 
+  const flushPendingKey = (): void => {
+    const key = pendingKey;
+    pendingKey = null;
+    if (key === null) return;
+    for (const frame of key.frames) sendInput(frame);
+  };
+
   const onImeKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (activeDialog !== null) return;
-    if (event.nativeEvent.isComposing || composing) return;
+    // `keyCode` 229 is a key an input method is processing: desktop IMEs in
+    // every engine, and Gboard for most keys. Its text, if any, arrives as
+    // `input` or at the composition's end.
+    if (
+      event.nativeEvent.isComposing ||
+      composing ||
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- an IME-processed key reports isComposing false in Chrome, Firefox and Safari; only keyCode 229 marks it, and there is no non-deprecated spelling
+      event.nativeEvent.keyCode === 229
+    ) {
+      return;
+    }
     if (activeArmEpoch === null) {
       // A bare modifier, or a Ctrl or Cmd chord, is the start of an app
       // shortcut rather than typing, and claims nothing. Any other key asks
@@ -1256,11 +1288,16 @@ export function createScreencastController(options: {
       claimedLocalCodes.add(event.code);
       return;
     }
-    event.preventDefault();
     // Its keyup is not forwarded either: only a forwarded keydown has one.
-    if (textTargetLost) return;
+    if (textTargetLost) {
+      event.preventDefault();
+      return;
+    }
+    // A key still held from the keystroke before typed nothing that this
+    // input saw; it is sent before the next one.
+    flushPendingKey();
     const held = forwardedKeyDowns.get(event.code);
-    sendInput({
+    const rawKeyDown: ScreencastInputFrame = {
       kind: "keyboard",
       type: "rawKeyDown",
       code: event.code,
@@ -1270,17 +1307,27 @@ export function createScreencastController(options: {
         held === undefined ? options.readHostIsMac() : held.hostIsMac,
       ),
       autoRepeat: event.repeat,
-    });
-    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
-      sendInput({
-        kind: "keyboard",
-        type: "char",
-        code: event.code,
-        key: event.key,
-        modifiers: inputModifiers(event),
-        autoRepeat: event.repeat,
-      });
+    };
+    if (event.key.length !== 1 || event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      sendInput(rawKeyDown);
+      return;
     }
+    // Not cancelled: whether it types or composes is told by what follows.
+    pendingKey = {
+      code: event.code,
+      frames: [
+        rawKeyDown,
+        {
+          kind: "keyboard",
+          type: "char",
+          code: event.code,
+          key: event.key,
+          modifiers: inputModifiers(event),
+          autoRepeat: event.repeat,
+        },
+      ],
+    };
   };
 
   const onImeKeyUp = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
@@ -1291,6 +1338,7 @@ export function createScreencastController(options: {
       return;
     }
     if (activeArmEpoch === null) return;
+    if (pendingKey?.code === event.code) flushPendingKey();
     const held = forwardedKeyDowns.get(event.code);
     if (held === undefined) return;
     event.preventDefault();
@@ -1575,6 +1623,8 @@ export function createScreencastController(options: {
         sendInput({ kind: "insertText", text });
       },
       onCompositionStart: () => {
+        // The key that started it is part of the composition, not a key.
+        pendingKey = null;
         composing = true;
         listeners.onComposingChange(true);
         // Composing is typing into the tab: ask for control now, so the grant
@@ -1595,16 +1645,25 @@ export function createScreencastController(options: {
       onInput: (event) => {
         if (composing) return;
         event.currentTarget.value = "";
-        // A soft keyboard commits some text outside any composition: a space
-        // or punctuation after a word, an emoji. Its keydown is
-        // `Unidentified`, so `onImeKeyDown` sent no char for it. A key that
-        // did send one cancelled its keydown, which suppresses this event.
+        const native = event.nativeEvent;
+        if (!(native instanceof InputEvent)) return;
+        if (native.inputType === "insertCompositionText") {
+          pendingKey = null;
+          return;
+        }
         // A replacement (`insertReplacementText`) names text this input no
         // longer holds, since it empties after every commit, so there is
         // nothing on the page it could be said to replace.
-        const native = event.nativeEvent;
-        if (!(native instanceof InputEvent)) return;
         if (native.inputType !== "insertText") return;
+        // The held key's own text: it typed, so it goes to the page as that
+        // key, not as text.
+        if (pendingKey !== null) {
+          flushPendingKey();
+          return;
+        }
+        // A soft keyboard commits some text outside any composition: a space
+        // or punctuation after a word, an emoji. Its keydown is `keyCode` 229
+        // or `Unidentified`, so no key is held for it.
         if (native.data === null || native.data === "") return;
         commitText(native.data);
       },

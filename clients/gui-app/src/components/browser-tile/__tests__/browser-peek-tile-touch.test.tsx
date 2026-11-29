@@ -904,9 +904,12 @@ describe("BrowserPeekTile touch translation", () => {
     tapAt(button, 400, 150);
     expect(clickAndTextOrder(stream)).toEqual(["down:0.5,0.25", "up:0.5,0.25"]);
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
     expect(keyboardFrames(stream)).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "keyUp", key: "a", code: "KeyA" }),
     ]);
   });
 
@@ -928,9 +931,12 @@ describe("BrowserPeekTile touch translation", () => {
 
     tapAt(button, 400, 150);
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
     expect(keyboardFrames(stream)).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "keyUp", key: "a", code: "KeyA" }),
     ]);
   });
 

@@ -168,6 +168,16 @@ function firePlatformModKey(
   return event;
 }
 
+/** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
 function pastePlainText(target: HTMLElement, text: string): void {
   fireEvent.paste(target, {
     clipboardData: {
@@ -987,7 +997,11 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     armPeekTile(stream);
     await flushMacrotask();
 
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    // insertText says the letter typed. The key stays down, so the focus
+    // change below is what releases it.
+    fireEvent(ime, insertTextEvent("a"));
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({
         type: "rawKeyDown",
@@ -1390,7 +1404,9 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     // the direct-focus version of this test uses - not just that a key typed
     // afterwards fails to reach the page, which would be true even if release
     // were never called.
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),

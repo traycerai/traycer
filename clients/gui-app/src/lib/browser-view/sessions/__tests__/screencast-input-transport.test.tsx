@@ -151,6 +151,16 @@ function insertTextEvent(data: string): InputEvent {
   });
 }
 
+function completePrintableKey(
+  ime: HTMLElement,
+  key: string,
+  code: string,
+): void {
+  fireEvent.keyDown(ime, { key, code });
+  fireEvent(ime, insertTextEvent(key));
+  fireEvent.keyUp(ime, { key, code });
+}
+
 function frameSeq(frame: BrowserScreencastClientFrame): number {
   if (
     frame.kind === "pointer" ||
@@ -236,11 +246,12 @@ describe("screencast input transport", () => {
     pointerMove(overlay, 100);
     pointerDown(overlay);
     pointerUp(overlay);
-    fireEvent.keyDown(imeInput, { code: "KeyA", key: "a" });
+    completePrintableKey(imeInput, "a", "KeyA");
     controller.requestNav({ kind: "reload" });
 
     expect(channels.sends.map((send) => send.label)).toEqual([
       "input-lossy",
+      "input-reliable",
       "input-reliable",
       "input-reliable",
       "input-reliable",
@@ -252,6 +263,7 @@ describe("screencast input transport", () => {
       "pointer:up",
       "keyboard",
       "keyboard",
+      "keyboard",
     ]);
     // The move went out before any reliable frame, so it stays lossy-only.
     // Each reliable frame is also on the mux under the same seq. Nav stays
@@ -260,6 +272,7 @@ describe("screencast input transport", () => {
     expect(kinds(sent)).toEqual([
       "pointer:down",
       "pointer:up",
+      "keyboard",
       "keyboard",
       "keyboard",
       "reload",
@@ -321,10 +334,10 @@ describe("screencast input transport", () => {
     // JPEG never takes the channel. The key still occupies the mux, and the
     // adopted channel has to step aside until that frame is acked — even
     // though the plane is not video while the key is sent.
-    fireEvent.keyDown(mounted.imeInput, { code: "KeyA", key: "a" });
+    completePrintableKey(mounted.imeInput, "a", "KeyA");
     const jpegSide = mounted.sent.filter((frame) => frame.kind === "keyboard");
     expect(channels.sends).toEqual([]);
-    expect(jpegSide.map((frame) => frameSeq(frame))).toEqual([0, 1]);
+    expect(jpegSide.map((frame) => frameSeq(frame))).toEqual([0, 1, 2]);
     const jpegFrame = jpegSide.at(-1);
     if (jpegFrame === undefined) throw new Error("jpeg key produced no frame");
     const jpegSeq = frameSeq(jpegFrame);
@@ -332,10 +345,10 @@ describe("screencast input transport", () => {
     mounted.controller.setCaptureMode("video");
     mounted.controller.noteViewportEpoch(4);
     const muxBefore = mounted.sent.length;
-    fireEvent.keyDown(mounted.imeInput, { code: "KeyB", key: "b" });
+    completePrintableKey(mounted.imeInput, "b", "KeyB");
     const follow = mounted.sent.slice(muxBefore);
     expect(channels.sends).toEqual([]);
-    expect(kinds(follow)).toEqual(["keyboard", "keyboard"]);
+    expect(kinds(follow)).toEqual(["keyboard", "keyboard", "keyboard"]);
 
     const followFrame = follow.at(-1);
     if (followFrame === undefined)
@@ -345,9 +358,10 @@ describe("screencast input transport", () => {
     mounted.controller.noteInputAck(1, drained);
 
     const muxAtAck = mounted.sent.length;
-    fireEvent.keyDown(mounted.imeInput, { code: "KeyC", key: "c" });
+    completePrintableKey(mounted.imeInput, "c", "KeyC");
     const channelKeys = channels.sends;
     expect(channelKeys.map((send) => send.label)).toEqual([
+      "input-reliable",
       "input-reliable",
       "input-reliable",
     ]);
@@ -668,21 +682,31 @@ describe("screencast input transport", () => {
   it("dispatches a key once whichever copy the host sees first", () => {
     const { sent, imeInput, channels } = armedOnChannels();
 
-    fireEvent.keyDown(imeInput, { code: "KeyA", key: "a" });
+    completePrintableKey(imeInput, "a", "KeyA");
 
     const channelKeys = channels.sends.map((send) => send.frame);
     const muxKeys = sent.filter((frame) => frame.kind === "keyboard");
-    expect(keyboardMarks(channelKeys)).toEqual(["rawKeyDown:a", "char:a"]);
-    expect(keyboardMarks(muxKeys)).toEqual(["rawKeyDown:a", "char:a"]);
+    expect(keyboardMarks(channelKeys)).toEqual([
+      "rawKeyDown:a",
+      "char:a",
+      "keyUp:a",
+    ]);
+    expect(keyboardMarks(muxKeys)).toEqual([
+      "rawKeyDown:a",
+      "char:a",
+      "keyUp:a",
+    ]);
     // Channel first is the order a fast DataChannel produces. Mux first is
     // the other arrival. Same seq, so the second copy is refused.
     expect(deliverKeyCopies(false, sent, channels.sends)).toEqual([
       "rawKeyDown:a",
       "char:a",
+      "keyUp:a",
     ]);
     expect(deliverKeyCopies(true, sent, channels.sends)).toEqual([
       "rawKeyDown:a",
       "char:a",
+      "keyUp:a",
     ]);
   });
 });
