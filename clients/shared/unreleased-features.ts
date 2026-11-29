@@ -11,4 +11,4 @@
  * its name across every service. Stamped per build like the other clients'
  * copies (`clients/scripts/set-unreleased-features.cjs`).
  */
-export const UNRELEASED_FEATURES_ENABLED: boolean = true;
+export const UNRELEASED_FEATURES_ENABLED: boolean = false;

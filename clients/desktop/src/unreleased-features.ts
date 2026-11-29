@@ -10,4 +10,4 @@
  * its name across every service. Stamped per build by
  * `scripts/set-deploy-target.cjs` with the gui-app's and the shared copy.
  */
-export const UNRELEASED_FEATURES_ENABLED: boolean = true;
+export const UNRELEASED_FEATURES_ENABLED: boolean = false;

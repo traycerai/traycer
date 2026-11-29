@@ -52,7 +52,7 @@ const bakedConfig = {
   // `--restore`; a real install bakes `<target>.<epochMs>.<gitSha>` into the
   // Desktop and bundled CLI from the same release. Desktop bundles only the
   // CLI; the CLI subprocess owns host install/update/restart decisions.
-  version: "0.0.0-dev",
+  version: "1.5.4",
   authnBaseUrl: "https://authn.traycer.ai",
   // traycer-server, which serves the sandbox control plane (`/api/sandboxes`).
   // Mirrors the host build's own `traycerServerBaseUrl`; the deploy script
