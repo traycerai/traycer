@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   CourierPullRequestCardsContext,
@@ -83,8 +84,8 @@ interface ChatTimelineRowSharedState {
   readonly nextStepActions: NextStepActionHandler | null;
   readonly onRowMount: ((messageId: string) => void) | undefined;
   /**
-   * The conversation's header (a greeting, a thread's start) while the list
-   * anchors the conversation to the bottom, drawn above the first row: the
+   * The conversation's header (the bot's greeting) while the list anchors
+   * the conversation to the bottom, drawn above the first row: the
    * list keeps its own header at the top, above the anchoring gap, where it
    * would stand apart from the conversation it opens. `null` while the list's
    * header carries it.
@@ -312,6 +313,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A bot's last group keeps its own spacing above what is docked under the
   // transcript, so the list adds no footer of its own.
   const courierSkin = useCourierSkin();
+  const courierScope = useCourierChatScope();
+  const thread =
+    courierScope !== null && courierScope.botChatId !== courierScope.chatId;
 
   const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
 
@@ -514,15 +518,16 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A bot's short conversation sits at the bottom of its pane, above the
   // message box, where a long one ends once it fills the pane. The list pads
   // between its header and its rows for that, so the conversation's own
-  // header moves to the first row. Every restore and landing re-adds the pad,
-  // so the list computes it and the timeline reports what the list says. The
-  // list announces only changes, and measures before this effect could
-  // listen, so the pad is switched on here once listening: its first value
-  // then arrives as a change.
+  // header moves to the first row. A thread reads from the top, its start and
+  // then its messages, so it has no pad. Every restore and landing re-adds
+  // the pad, so the list computes it and the timeline reports what the list
+  // says. The list announces only changes, and measures before this effect
+  // could listen, so the pad is switched on here once listening: its first
+  // value then arrives as a change.
   const hasRows = rows.length > 0;
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (!courierSkin || !hasRows || list === null) {
+    if (!courierSkin || thread || !hasRows || list === null) {
       setAlignAtEnd(false);
       if (endPaddingRef.current !== 0) {
         endPaddingRef.current = 0;
@@ -538,7 +543,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       });
     setAlignAtEnd(true);
     return unlisten;
-  }, [courierSkin, hasRows, listRef, reportTopOffsetAdjustment]);
+  }, [courierSkin, hasRows, listRef, reportTopOffsetAdjustment, thread]);
 
   // The geometry half of reattach suppression. A commit that changes the row
   // shape - a row's key or its kind, so a placeholder replaced by its hydrated
