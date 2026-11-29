@@ -1,4 +1,10 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -388,15 +394,26 @@ test("Escape in the second card's draft asks about discarding it, and keeping it
 // over the cross-origin page frame (every other control is driven by focus
 // and Enter), and a press that never reaches the button leaves nothing in a
 // screenshot to say where it went. A trace keeps the pointer events, their
-// targets and the draft box's position at each action. CI records no traces,
-// and a describe cannot turn the `trace` option on (it would need a worker of
-// its own), so this case records one itself and keeps it only when it fails.
+// targets and the draft box's position at each action. CI's runner records
+// none, and a describe cannot turn the `trace` option on (it would need a
+// worker of its own), so where the runner records none this case records one
+// itself and keeps it only when it fails.
 test.describe(() => {
-  test.beforeEach(async ({ context }) => {
+  // A context takes one recording at a time, and where the runner traces (a
+  // local run, or `--trace`) its own trace already covers the case.
+  const runnerTraces = (testInfo: TestInfo): boolean => {
+    const { trace } = testInfo.project.use;
+    const mode = typeof trace === "object" ? trace.mode : trace;
+    return mode !== undefined && mode !== "off";
+  };
+
+  test.beforeEach(async ({ context }, testInfo) => {
+    if (runnerTraces(testInfo)) return;
     await context.tracing.start({ screenshots: true, snapshots: true });
   });
 
   test.afterEach(async ({ context }, testInfo) => {
+    if (runnerTraces(testInfo)) return;
     const failed = testInfo.status !== testInfo.expectedStatus;
     const path = testInfo.outputPath("trace.zip");
     try {
