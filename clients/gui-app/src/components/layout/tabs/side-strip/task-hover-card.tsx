@@ -1,5 +1,11 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronRight, Maximize2, Plus } from "lucide-react";
+import {
+  ChevronRight,
+  Maximize2,
+  MessagesSquare,
+  MoreHorizontal,
+  Plus,
+} from "lucide-react";
 import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
@@ -336,7 +342,7 @@ function TaskCardView(props: {
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
       <div className="flex min-w-0 items-center gap-1 ps-3 pe-1.5 pb-1">
-        <span className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
+        <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
           {displayTitle(task.title, "epic")}
         </span>
         {addBot === null ? null : (
@@ -393,6 +399,12 @@ function TaskCardView(props: {
       ))}
       {more > 0 ? (
         <CardLinkRow
+          icon={
+            <MoreHorizontal
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          }
           label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
           needs={0}
           value={null}
@@ -403,6 +415,12 @@ function TaskCardView(props: {
       ) : null}
       {unread > 0 || needing.length > 0 ? (
         <CardLinkRow
+          icon={
+            <MessagesSquare
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          }
           label="Threads"
           needs={needing.length}
           value={unread > 0 ? `${String(unread)} unread` : null}
@@ -446,7 +464,12 @@ function CardBotRow(props: {
       <button
         type="button"
         data-testid="task-hover-card-bot"
-        className="flex min-h-8 w-full min-w-0 items-center gap-2 px-3 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className={cn(
+          "flex min-h-9.5 w-full min-w-0 items-center gap-2 px-3 text-start outline-none group-hover/card-bot:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          // The + takes room at the end, so the state stays in sight beside it.
+          props.startsThreads &&
+            "group-focus-within/card-bot:pe-9.5 group-hover/card-bot:pe-9.5",
+        )}
         onClick={props.onOpen}
       >
         <BotMascot
@@ -454,18 +477,18 @@ function CardBotRow(props: {
           appearance={bot.chat.appearance ?? null}
           size="xs"
         />
-        <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
-          {displayTitle(bot.chat.title, "agent")}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate text-ui-sm text-foreground">
+            {displayTitle(bot.chat.title, "agent")}
+          </span>
+          {props.contact ? <FactoryPocMarker /> : null}
         </span>
-        {props.contact ? <FactoryPocMarker /> : null}
         <span
           className={cn(
             "flex shrink-0 items-center gap-1.5 text-ui-xs",
             bot.state.kind === "needs-you"
               ? "text-warning-foreground"
               : "text-muted-foreground",
-            props.startsThreads &&
-              "group-focus-within/card-bot:invisible group-hover/card-bot:invisible",
           )}
         >
           {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
@@ -492,7 +515,7 @@ function CardBotRowSkeletons(): ReactNode {
   return (
     <div aria-hidden data-testid="task-hover-card-loading">
       {[0, 1].map((index) => (
-        <div key={index} className="flex min-h-8 items-center gap-2 px-3">
+        <div key={index} className="flex min-h-9.5 items-center gap-2 px-3">
           <Skeleton className="size-4 shrink-0 rounded-full" />
           <Skeleton className="h-3 w-2/3" />
           <Skeleton className="ms-auto h-3 w-1/6" />
@@ -502,7 +525,9 @@ function CardBotRowSkeletons(): ReactNode {
   );
 }
 
+/** A row under the bots that leads into the panel, sized as a bot row. */
 function CardLinkRow(props: {
+  readonly icon: ReactNode;
   readonly label: string;
   /** How many of the row's conversations wait on the person. */
   readonly needs: number;
@@ -512,22 +537,26 @@ function CardLinkRow(props: {
   return (
     <button
       type="button"
-      className="mt-1 flex min-h-8 min-w-0 items-center gap-2 border-t border-border/60 px-3 pt-1 text-start text-ui-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="flex min-h-9.5 min-w-0 items-center gap-2 px-3 text-start text-ui-sm text-foreground outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
       onClick={props.onClick}
     >
+      {props.icon}
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
       {props.needs > 0 ? (
-        <span className="flex shrink-0 items-center gap-1.5 text-warning-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-warning-foreground">
           <NeedsYouDot />
           {`${String(props.needs)} ${props.needs === 1 ? "needs" : "need"} you`}
         </span>
       ) : null}
       {props.value === null ? null : (
-        <span className="shrink-0 font-semibold text-foreground">
+        <span className="shrink-0 text-ui-xs font-semibold text-foreground">
           {props.value}
         </span>
       )}
-      <ChevronRight className="size-3 shrink-0" aria-hidden />
+      <ChevronRight
+        className="size-3 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
     </button>
   );
 }
