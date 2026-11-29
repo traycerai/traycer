@@ -43,6 +43,11 @@ export function TaskListRow(props: {
   readonly onTogglePanel: (() => void) | null;
   /** The task's bots, leading the selected row's summary line. */
   readonly mascots: ReactNode;
+  /**
+   * The selected row's summary while nothing needs the person and nothing
+   * runs; `null` for a row with nothing to say then.
+   */
+  readonly idleLine: ReactNode;
   /** Replaces the trailing edge while the tab-number chord is held. */
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
@@ -109,9 +114,9 @@ export function TaskListRow(props: {
           {props.mascots}
           <SummaryMark
             mark={mark}
-            recentAt={props.row.recentAt}
             statusLine={props.row.statusLine}
             draft={props.draft}
+            idleLine={props.idleLine}
           />
           <ChevronRight className="ms-auto size-3 shrink-0" aria-hidden />
         </button>
@@ -242,9 +247,9 @@ function RowMark(props: {
 
 function SummaryMark(props: {
   readonly mark: RowMarkKind;
-  readonly recentAt: number;
   readonly statusLine: string | null;
   readonly draft: boolean;
+  readonly idleLine: ReactNode;
 }): ReactNode {
   if (props.statusLine !== null) {
     return (
@@ -276,10 +281,7 @@ function SummaryMark(props: {
     );
   }
   if (props.draft) return <span className="min-w-0 truncate">Draft</span>;
-  if (!knownTime(props.recentAt)) return null;
-  return (
-    <span className="min-w-0 truncate">{`Replied · ${formatReplyClock(props.recentAt)}`}</span>
-  );
+  return props.idleLine;
 }
 
 export function NeedsYouDot(): ReactNode {
@@ -313,12 +315,4 @@ function TaskListWhen(props: { readonly at: number }): ReactNode {
       {label}
     </span>
   );
-}
-
-/** Clock time of a reply. Reads the timestamp only, not the current clock. */
-function formatReplyClock(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }

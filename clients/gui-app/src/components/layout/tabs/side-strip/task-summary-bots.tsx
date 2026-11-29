@@ -1,10 +1,15 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import type { TaskBotSummary } from "@/components/task-bots/task-panel/task-bots-model";
+import { botStateLine } from "@/components/task-bots/task-panel/task-thread-state";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { useSampledNow } from "@/lib/relative-time";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 
 /** The most mascots the selected row's summary draws. */
 const SUMMARY_MASCOT_LIMIT = 4;
@@ -16,17 +21,11 @@ const SUMMARY_MASCOT_LIMIT = 4;
 export function TaskSummaryMascots(props: {
   readonly taskId: string;
 }): ReactNode {
-  const registry = getOpenEpicRegistry();
-  const { taskId } = props;
-  const handle = useSyncExternalStore(
-    (listener) => registry.subscribe(listener),
-    () => registry.peek(taskId),
-    () => null,
-  );
+  const handle = useOpenTaskHandle(props.taskId);
   if (handle === null) return null;
   return (
     <EpicSessionContext.Provider value={handle}>
-      <MascotRow taskId={taskId} />
+      <MascotRow taskId={props.taskId} />
     </EpicSessionContext.Provider>
   );
 }
@@ -45,5 +44,75 @@ function MascotRow(props: { readonly taskId: string }): ReactNode {
         />
       ))}
     </span>
+  );
+}
+
+/**
+ * The selected task's line while nothing needs the person and nothing runs:
+ * the line the task panel shows for the bot that moved last, so the row and
+ * the panel say the same thing. Without an open session or a bot, the time
+ * the task last moved.
+ */
+export function TaskSummaryIdleLine(props: {
+  readonly taskId: string;
+  /** When the task last moved, as the list read it; 0 when unknown. */
+  readonly fallbackAt: number;
+}): ReactNode {
+  const handle = useOpenTaskHandle(props.taskId);
+  if (handle === null) return <FallbackLine at={props.fallbackAt} />;
+  return (
+    <EpicSessionContext.Provider value={handle}>
+      <BotLine taskId={props.taskId} fallbackAt={props.fallbackAt} />
+    </EpicSessionContext.Provider>
+  );
+}
+
+function BotLine(props: {
+  readonly taskId: string;
+  readonly fallbackAt: number;
+}): ReactNode {
+  const bots = useOpenTaskBots(props.taskId);
+  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const now = useSampledNow();
+  const bot = lastMoved(bots);
+  if (bot === null) return <FallbackLine at={props.fallbackAt} />;
+  return (
+    <span className="min-w-0 truncate">
+      {botStateLine(bot.state, bot.chat, { byChatId }, now)}
+    </span>
+  );
+}
+
+function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {
+  let latest: TaskBotSummary | null = null;
+  for (const bot of bots) {
+    if (latest === null || bot.chat.updatedAt > latest.chat.updatedAt) {
+      latest = bot;
+    }
+  }
+  return latest;
+}
+
+function FallbackLine(props: { readonly at: number }): ReactNode {
+  if (props.at <= 0) return null;
+  return (
+    <span className="min-w-0 truncate">{`Replied · ${formatReplyClock(props.at)}`}</span>
+  );
+}
+
+/** Clock time of a reply. Reads the timestamp only, not the current clock. */
+function formatReplyClock(timestamp: number): string {
+  return new Date(timestamp).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function useOpenTaskHandle(taskId: string): OpenEpicStoreHandle | null {
+  const registry = getOpenEpicRegistry();
+  return useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => registry.peek(taskId),
+    () => null,
   );
 }

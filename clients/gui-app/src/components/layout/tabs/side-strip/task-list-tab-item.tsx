@@ -7,6 +7,7 @@ import {
   changeFactoryContactAction,
   makeTaskAFactoryAction,
 } from "@/components/task-bots/new-conversation-actions";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import {
   StripTabContextMenu,
@@ -28,7 +29,7 @@ import { joinedAttribute, useSideTabJoin } from "./side-tab-join";
 import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
-import { TaskSummaryMascots } from "./task-summary-mascots";
+import { TaskSummaryIdleLine, TaskSummaryMascots } from "./task-summary-bots";
 
 /**
  * A lone tab's row in the task list: its reorder frame, displaced along y,
@@ -97,6 +98,7 @@ export function TaskListTabItem(props: {
     tab,
   );
   const activate = item.rootProps.onClick;
+  const summary = selectedSummaryOf(tab, props.isActive, row.recentAt);
   const title = row.draft ? row.title : item.displayName;
   return (
     <m.div
@@ -144,11 +146,8 @@ export function TaskListTabItem(props: {
             workingCount={props.workingCount}
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
-            mascots={
-              props.isActive && tab.kind === "epic" ? (
-                <TaskSummaryMascots taskId={tab.epicId} />
-              ) : null
-            }
+            mascots={summary.mascots}
+            idleLine={summary.idleLine}
             leaderBadge={
               item.leaderBadge === null ? null : (
                 <LeaderDigitBadge
@@ -188,6 +187,23 @@ export function TaskListTabItem(props: {
       </StripTabContextMenu>
     </m.div>
   );
+}
+
+/**
+ * What the selected row's summary line draws from the task's bots: nothing
+ * for a row that is not selected or a tab that is not a task's.
+ */
+function selectedSummaryOf(
+  tab: HeaderTab,
+  selected: boolean,
+  recentAt: number,
+): { readonly mascots: ReactNode; readonly idleLine: ReactNode } {
+  if (!selected || tab.kind !== "epic")
+    return { mascots: null, idleLine: null };
+  return {
+    mascots: <TaskSummaryMascots taskId={tab.epicId} />,
+    idleLine: <TaskSummaryIdleLine taskId={tab.epicId} fallbackAt={recentAt} />,
+  };
 }
 
 /**
