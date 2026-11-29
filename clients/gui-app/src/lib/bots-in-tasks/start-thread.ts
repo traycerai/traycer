@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { displayTitle } from "@/lib/display-title";
 import {
   beginPendingChatCreation,
   clearPendingChatCreation,
@@ -183,9 +184,6 @@ export function createBotThread(
   });
 }
 
-/** What a new bot's tab is called until its first message titles it. */
-const NEW_BOT_TAB_NAME = "New bot";
-
 /**
  * New bots this window added, by chat id. Its composer mounts with its
  * conversation, so until that loads here nothing can have been written in one
@@ -230,7 +228,7 @@ export function createTaskBot(taskId: string): void {
         taskChatTileRef({
           taskId,
           chatId,
-          name: NEW_BOT_TAB_NAME,
+          name: displayTitle("", "bot"),
           ownerHostId: hostId,
           ownerUserId,
           sessionHostId: handle.hostId,
