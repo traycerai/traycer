@@ -57,4 +57,37 @@ describe("sandbox setup attempt metadata compatibility", () => {
       released,
     );
   });
+
+  it("retains scriptRetired on 1.2 and drops it at the host's 1.1 wire projection", () => {
+    const attempts = [
+      {
+        ...legacyAttempt,
+        sandboxSetup: { trigger: "approval", startNumber: 8 },
+      },
+    ];
+    for (const scriptRetired of [true, false]) {
+      const latest = { attempts, scriptRetired };
+      const canonical = versions[2].contract.responseSchema.parse(latest);
+
+      expect(canonical).toEqual(latest);
+      expect(versions[1].contract.responseSchema.parse(canonical)).toEqual({
+        attempts,
+      });
+    }
+  });
+
+  it("upgrades an older host's 1.1 response with scriptRetired absent", () => {
+    const older = versions[1].contract.responseSchema.parse({ attempts: [] });
+    const upgraded = versions[2].contract.responseSchema.parse(
+      upgradeResponseToVersion(
+        method,
+        { major: 1, minor: 1 },
+        { major: 1, minor: 2 },
+        older,
+      ),
+    );
+
+    expect(upgraded).toEqual({ attempts: [] });
+    expect("scriptRetired" in upgraded).toBe(false);
+  });
 });
