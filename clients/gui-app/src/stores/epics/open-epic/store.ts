@@ -1318,6 +1318,7 @@ export interface OpenEpicStoreHandle {
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
+    ownsCut: () => boolean,
   ) => Promise<boolean>;
   readonly reserveBodyCarry?: (
     incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
@@ -2365,6 +2366,7 @@ export function createOpenEpicStore(
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
+    ownsCut: () => boolean,
   ): Promise<boolean> {
     const resident =
       storeApi?.getState().getArtifactFragment(artifactId)?.doc ?? null;
@@ -2376,16 +2378,23 @@ export function createOpenEpicStore(
         bodyDocs.isResidentDoc(artifactId, resident) &&
         bodyDocs.docGuid(artifactId) === at.docGuid &&
         rooms?.bodyGenerationByArtifactId?.[artifactId] === at.generation &&
-        rooms.reconnectingByArtifactId?.[artifactId] !== true
+        rooms.reconnectingByArtifactId?.[artifactId] !== true &&
+        !incomingBodyCarries.has(artifactId) &&
+        ownsCut()
       );
     }
-    if (!canAdopt() || resident === null) return false;
+    if (resident === null || !canAdopt()) return false;
     if (captures.length === 0) return true;
+    if (writableCarryGeneration(artifactId, at.docGuid) !== at.generation) {
+      return false;
+    }
     const candidate = new Y.Doc();
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
       const staged = stageBodyCarries(artifactId, candidate, captures);
       if (staged.unplacedCarries.length > 0) return false;
+      // Wait for the worker to take these bytes, so typing in the new editor
+      // can depend on them even if the lane refuses or moves before docAck.
       const answer = await callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
@@ -2395,13 +2404,17 @@ export function createOpenEpicStore(
             generation: at.generation,
             update: staged.update,
             seedSnapshot: staged.seedSnapshot,
+            admitOnly: true,
           },
           NO_TRANSFER,
         ),
       );
-      if (answer?.covered !== true || !canAdopt()) return false;
+      if (answer?.admitted !== true || !canAdopt()) return false;
+      incomingBodyCarries.set(artifactId, [...captures]);
+      const start = prepareBodyCarry(artifactId, at.docGuid, resident, staged);
       if (staged.update !== null)
         bodyDocs.applyRemote(artifactId, staged.update);
+      start?.();
       return true;
     } finally {
       candidate.destroy();
@@ -2439,15 +2452,13 @@ export function createOpenEpicStore(
     artifactId: string,
     docGuid: string,
     freshDoc: Y.Doc,
+    staged: StagedBodyCarries | undefined,
   ): (() => void) | undefined {
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     let carries = reserved;
-    let placement: StagedBodyCarries | null = stageBodyCarries(
-      artifactId,
-      freshDoc,
-      carries,
-    );
+    let placement: StagedBodyCarries | null =
+      staged ?? stageBodyCarries(artifactId, freshDoc, carries);
     let attemptedGeneration: number | null = null;
     let waitingForWritable = false;
     let sending = false;
@@ -2649,7 +2660,8 @@ export function createOpenEpicStore(
   }
 
   const bodyDocs = createMainThreadBodyDocStore({
-    prepareCarry: prepareBodyCarry,
+    prepareCarry: (artifactId, docGuid, doc) =>
+      prepareBodyCarry(artifactId, docGuid, doc, undefined),
     prepareReplay: ({
       docKey,
       freshDoc,

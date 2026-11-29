@@ -1183,8 +1183,13 @@ export interface RuntimeWorkerCallMap {
       readonly generation: number;
       readonly update: Uint8Array | null;
       readonly seedSnapshot: Uint8Array;
+      readonly admitOnly?: true;
     };
-    readonly response: { readonly covered: boolean };
+    readonly response: {
+      readonly covered: boolean;
+      /** The worker took local custody on the named attachment. */
+      readonly admitted?: true;
+    };
   };
   /** Observe only an artifact whose outgoing body is held across takeover. */
   readonly "body/takeover-seed": {
@@ -1988,8 +1993,13 @@ export const CALL_RESPONSE_PARSERS: {
     return { accepted, settledBytes, reason };
   },
   "body/accept-carry": (value) =>
-    isRecord(value) && typeof value.covered === "boolean"
-      ? { covered: value.covered }
+    isRecord(value) &&
+    typeof value.covered === "boolean" &&
+    (value.admitted === undefined || value.admitted === true)
+      ? {
+          covered: value.covered,
+          ...(value.admitted === true ? { admitted: true } : {}),
+        }
       : null,
   "body/takeover-seed": (value) => {
     if (!isRecord(value)) return null;

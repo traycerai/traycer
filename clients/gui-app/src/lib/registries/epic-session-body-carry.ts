@@ -17,6 +17,21 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 
+/** A new tile mount asks a terminally refused successor to serve the body again. */
+export function observeArtifactBodyEditorMount(
+  artifactId: string,
+  active: OpenEpicStoreHandle,
+  heldSource: OpenEpicStoreHandle | undefined,
+): (() => void) | undefined {
+  if (heldSource === undefined) return active.observeMountedBody?.(artifactId);
+  const stop = heldSource.observeMountedBody?.(artifactId);
+  const state = active.store.getState();
+  if (state.artifactRooms.stateByArtifactId[artifactId] === "unavailable") {
+    state.retryArtifactBody(artifactId);
+  }
+  return stop;
+}
+
 interface BodyCarryReservation {
   readonly keepsOutgoing: boolean;
   readonly heldBodies: readonly HeldArtifactBody[];
@@ -149,6 +164,19 @@ export function reserveEpicSessionBodyCarry(
   });
   successor.reserveBodyCarry(placements);
 
+  function leasePendingPlacement(artifactId: string): void {
+    if (releases.has(artifactId)) return;
+    const lease = successor.store
+      .getState()
+      .acquireResidentArtifactBodyLease(artifactId, "immediate");
+    const release = () => {
+      releases.delete(artifactId);
+      lease.release();
+    };
+    releases.set(artifactId, release);
+    void lease.resident.catch(release);
+  }
+
   function markArtifactPlacementCovered(artifactId: string): void {
     const count = pendingByArtifact.get(artifactId);
     if (count === undefined) return;
@@ -263,34 +291,51 @@ export function reserveEpicSessionBodyCarry(
       ) {
         return "stop";
       }
+      const ownsCut = () =>
+        ownsSuccessor() &&
+        registry.heldArtifactBody(epicId, artifactId) === body &&
+        cuts.every(({ captured }) => captured?.cut.isCurrent() === true);
+      const retireSources = () => {
+        for (const { source } of cuts) {
+          void retireCoveredSource(source).catch((cause: unknown) => {
+            appLogger.error(
+              "[open-epic] could not retire the covered body",
+              { epicId, artifactId },
+              cause,
+            );
+          });
+        }
+      };
+      let remaining = 0;
       const captures = cuts.flatMap(({ source, captured }) =>
         (captured?.manifest.bodies ?? [])
           .filter((capture) => isUncovered(source, capture))
           .map((capture) => ({
             artifactId,
             source: capture.source,
-            covered: () => markCovered(source, capture),
+            covered: () => {
+              if (!ownsSource(source)) return;
+              markCovered(source, capture);
+              remaining -= 1;
+              if (installed) {
+                markArtifactPlacementCovered(artifactId);
+                if (remaining === 0) retireSources();
+              }
+            },
           })),
       );
-      if (
-        !(await place(artifactId, seed, captures)) ||
-        !ownsSuccessor() ||
-        cuts.some(({ captured }) => captured?.cut.isCurrent() !== true)
-      ) {
+      remaining = captures.length;
+      if (!(await place(artifactId, seed, captures, ownsCut)) || !ownsCut()) {
         return "retry";
       }
-      for (const capture of captures) capture.covered();
+      if (remaining > 0) {
+        const pending = pendingByArtifact.get(artifactId) ?? 0;
+        pendingByArtifact.set(artifactId, pending + remaining);
+        leasePendingPlacement(artifactId);
+      }
       installed = registry.releaseHeldArtifactBody(body, successor);
       if (!installed) return "retry";
-      for (const { source } of cuts) {
-        void retireCoveredSource(source).catch((cause: unknown) => {
-          appLogger.error(
-            "[open-epic] could not retire the covered body",
-            { epicId, artifactId },
-            cause,
-          );
-        });
-      }
+      if (remaining === 0) retireSources();
       return "joined";
     } finally {
       if (!installed) unseal();
@@ -371,16 +416,7 @@ export function reserveEpicSessionBodyCarry(
     void placements.then((pending) => {
       if (!ownsSuccessor()) return;
       for (const { artifactId } of pending) {
-        if (releases.has(artifactId)) continue;
-        const lease = successor.store
-          .getState()
-          .acquireResidentArtifactBodyLease(artifactId, "immediate");
-        const release = () => {
-          releases.delete(artifactId);
-          lease.release();
-        };
-        releases.set(artifactId, release);
-        void lease.resident.catch(release);
+        leasePendingPlacement(artifactId);
       }
       if (pending.length === 0 && allHolds.length === 0) stop();
     });

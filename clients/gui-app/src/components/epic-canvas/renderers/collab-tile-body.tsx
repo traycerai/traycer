@@ -76,6 +76,7 @@ import {
 } from "@/stores/comments/comment-threads-store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
 import { cn } from "@/lib/utils";
 import {
   useArrangementValue,
@@ -774,8 +775,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   });
   useLayoutEffect(() => {
     if (editor === null) return undefined;
-    return bodyHandle.observeMountedBody?.(node.id);
-  }, [bodyHandle, editor, node.id]);
+    return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);
+  }, [activeHandle, editor, heldSource, node.id]);
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
     return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {

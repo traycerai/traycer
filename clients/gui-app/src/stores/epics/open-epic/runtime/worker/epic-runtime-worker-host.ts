@@ -443,10 +443,16 @@ export function startEpicRuntimeWorkerHost(
         transfer: prepared.transfer,
       };
     },
-    "body/accept-carry": async (request) => ({
-      value: { covered: (await core?.acceptBodyCarry?.(request)) ?? false },
-      transfer: NO_TRANSFER,
-    }),
+    "body/accept-carry": async (request) => {
+      const accepted = (await core?.acceptBodyCarry?.(request)) ?? false;
+      return {
+        value:
+          request.admitOnly === true
+            ? { covered: false, ...(accepted ? { admitted: true } : {}) }
+            : { covered: accepted },
+        transfer: NO_TRANSFER,
+      };
+    },
     "body/takeover-seed": async (request) => ({
       value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,

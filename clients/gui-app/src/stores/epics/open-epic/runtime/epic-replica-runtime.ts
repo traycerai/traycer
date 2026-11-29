@@ -2332,13 +2332,8 @@ export function createEpicReplicaRuntime(
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
-    acceptArtifactBodyCarry: async ({
-      artifactId,
-      docGuid,
-      generation,
-      update,
-      seedSnapshot,
-    }) => {
+    acceptArtifactBodyCarry: async (input) => {
+      const { artifactId, docGuid, generation } = input;
       function isCurrentAttachment(): boolean {
         const rooms = roomsSink.read().artifactRooms;
         return (
@@ -2352,13 +2347,8 @@ export function createEpicReplicaRuntime(
         );
       }
       if (!isCurrentAttachment()) return false;
-      const covered = await tier.acceptExternalCarry(
-        artifactId,
-        docGuid,
-        update,
-        seedSnapshot,
-      );
-      return covered && isCurrentAttachment();
+      const accepted = await tier.acceptExternalCarry(input);
+      return accepted && isCurrentAttachment();
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
       disposed || transportDetached

@@ -469,10 +469,7 @@ export interface ArtifactRoomTier {
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
   acceptExternalCarry(
-    artifactRoomId: string,
-    docGuid: string,
-    update: Uint8Array | null,
-    seedSnapshot: Uint8Array,
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
   settleReplay(
     artifactRoomId: string,
@@ -1176,6 +1173,15 @@ export function createArtifactRoomTier(
       entry.pendingReconcileUpdate !== null ||
       entry.pendingUpdates.length > 0
     );
+  }
+
+  function hasCarryCustody(artifactRoomId: string): boolean {
+    const live = replicas.get(artifactRoomId);
+    if (live !== undefined && live.carryBaseline !== null) return true;
+    for (const archived of replacedBodies.get(artifactRoomId)?.values() ?? []) {
+      if (archived.carryBaseline !== null) return true;
+    }
+    return false;
   }
 
   function isPinnedByTierState(entry: ArtifactRoomReplicaEntry): boolean {
@@ -2061,8 +2067,14 @@ export function createArtifactRoomTier(
       };
     },
 
-    acceptExternalCarry(artifactRoomId, docGuid, update, seedSnapshot) {
-      const target = writableReplayTarget(artifactRoomId, docGuid);
+    acceptExternalCarry({
+      artifactId,
+      docGuid,
+      update,
+      seedSnapshot,
+      admitOnly,
+    }) {
+      const target = writableReplayTarget(artifactId, docGuid);
       if (target === undefined) return Promise.resolve(false);
       if (update === null) {
         const covered = target.coveredDoc ?? target.doc;
@@ -2080,11 +2092,21 @@ export function createArtifactRoomTier(
       ) {
         return Promise.resolve(true);
       }
+      // Admission lets the held editor yield to a writable successor. Server
+      // coverage is still observed by the ordinary carry waiter.
+      const apply = () => {
+        if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) return;
+        recordCarryPlacement(target, update);
+        Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+      };
+      if (admitOnly === true) {
+        apply();
+        return Promise.resolve(true);
+      }
       return new Promise((resolve, reject) => {
         target.carryWaiters.set(resolve, update);
         try {
-          recordCarryPlacement(target, update);
-          Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+          apply();
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
           reject(
@@ -2543,7 +2565,12 @@ export function createArtifactRoomTier(
       // replace rule for exactly the window a recreate is most likely to
       // happen in - the next snapshot would merge two histories and read as a
       // successful rebuild.
-      discardEverythingFor(artifactRoomId, keepLocalCut);
+      // A refusal can end the lane after a placed carry has become editable.
+      // Preserve that cut, including later edits made against it.
+      discardEverythingFor(
+        artifactRoomId,
+        keepLocalCut || hasCarryCustody(artifactRoomId),
+      );
     },
 
     scheduleCooldownCheck: scheduleCooldown,
