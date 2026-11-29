@@ -248,10 +248,12 @@ export function versionTileHarness(state: VersionTileState) {
       doc.transact(() => {
         const root = doc.getMap<unknown>("epic");
         const known = root.get("artifacts");
-        const artifacts = known instanceof Y.Map ? known : new Y.Map<unknown>();
+        const artifacts: Y.Map<unknown> =
+          known instanceof Y.Map ? known : new Y.Map();
         if (artifacts !== known) root.set("artifacts", artifacts);
         const found: unknown = artifacts.get(artifactId);
-        const entry = found instanceof Y.Map ? found : new Y.Map<unknown>();
+        const entry: Y.Map<unknown> =
+          found instanceof Y.Map ? found : new Y.Map();
         if (entry !== found) artifacts.set(artifactId, entry);
         const written = {
           id: artifactId,

@@ -292,7 +292,10 @@ function DeletedArtifactsTileContent(props: {
   const surface = hashKey(objectReviveKey);
   useRefusalSurface(surface, entries, support.namesKinds);
   const objectRestoreDates = useRef(new WeakMap<object, number>());
-  const reviveObject = useHostScopedMutationForClient(client, {
+  const reviveObject = useHostScopedMutationForClient<
+    "epic.deletedArtifacts.revive",
+    number | null
+  >(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: objectReviveKey,
     errorMessage: (error, variables, deletedAt) => {
