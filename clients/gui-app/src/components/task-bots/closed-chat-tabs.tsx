@@ -7,6 +7,7 @@ import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutat
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { isUnwritten } from "@/lib/bots-in-tasks/start-thread";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
@@ -35,6 +36,7 @@ export function ClosedChatTabsWatcher(props: {
   const { epicId, tabId } = props;
   const archiveChat = useEpicArchiveChat();
   const { snapshotLoaded } = useSnapshotLoading();
+  const chatListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatIds = useEpicStore((state) => state.chats.allIds);
 
   const closed = useEffectEvent((chatId: string, tileHostId: string): void => {
@@ -92,10 +94,12 @@ export function ClosedChatTabsWatcher(props: {
     });
   }, [tabId]);
 
+  // A chat missing from the rows is gone only once the chat list has
+  // answered: until then a reload's rows can lag its snapshot.
   useEffect(() => {
-    if (!snapshotLoaded) return;
+    if (!snapshotLoaded || !chatListAuthoritative) return;
     pruneChatGreetings(epicId, new Set(chatIds), Date.now());
-  }, [chatIds, epicId, snapshotLoaded]);
+  }, [chatIds, chatListAuthoritative, epicId, snapshotLoaded]);
 
   return null;
 }
