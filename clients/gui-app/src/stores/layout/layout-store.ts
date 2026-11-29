@@ -176,16 +176,25 @@ const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
  *
  * It is a read, never a write: a record that exists, whatever it holds, is
  * left for `migrate` to read, and nothing written here can stand in for a
- * record another window or an import is still delivering.
+ * record another window or an import is still delivering. It answers only
+ * the store's first read, at this launch's hydration: a record gone later
+ * (a reset, a delete) is gone, and rebuilding it from the legacy records
+ * this launch captured would bring back what was cleared.
  */
 const MISSING_LAYOUT_RECORD = JSON.stringify({
   state: {},
   version: MISSING_LAYOUT_VERSION,
 });
 
+let layoutRecordRead = false;
+
 const layoutStorage = {
-  getItem: (key: string): string =>
-    preferenceStorage.getItem(key) ?? MISSING_LAYOUT_RECORD,
+  getItem: (key: string): string | null => {
+    const record = preferenceStorage.getItem(key);
+    const first = !layoutRecordRead;
+    layoutRecordRead = true;
+    return record ?? (first ? MISSING_LAYOUT_RECORD : null);
+  },
   setItem: (key: string, value: string): void => {
     preferenceStorage.setItem(key, value);
   },

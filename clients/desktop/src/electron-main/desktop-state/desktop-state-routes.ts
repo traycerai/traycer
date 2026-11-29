@@ -6,12 +6,21 @@ import type {
 /** The cap every seen store built on `keyed-seen-store.ts` keeps. */
 const SEEN_CAP = 500;
 
+/** A zustand persist store's route: its record is `{ state, version }`. */
 function device(
   key: string,
   file: string,
   members: DesktopStateMembers | null,
 ): DesktopStateRoute {
-  return { key, file, scope: "device", members };
+  return { key, file, scope: "device", record: "persist", members };
+}
+
+/**
+ * A store that writes its own record rather than through zustand's persist:
+ * any JSON object, exactly what it keeps in Local Storage today.
+ */
+function deviceObject(key: string, file: string): DesktopStateRoute {
+  return { key, file, scope: "device", record: "object", members: null };
 }
 
 /**
@@ -23,7 +32,8 @@ function device(
 export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device("traycer-gui-app:layout", "layout", null),
   device("traycer-gui-app:settings", "settings", null),
-  device("traycer-gui-app:theme-library", "theme-library", null),
+  // The theme library's record is the library itself (`theme-library-store.ts`).
+  deviceObject("traycer-gui-app:theme-library", "theme-library"),
   device("traycer-gui-app:keybindings", "keybindings", null),
   device("traycer-gui-app:side-tab-strip", "side-tab-strip", null),
   device("traycer-gui-app:layout-editor-dock", "layout-editor-dock", null),

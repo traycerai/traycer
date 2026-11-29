@@ -148,6 +148,11 @@ try {
 
 interface PendingChange {
   readonly change: (library: Library) => Library;
+  /**
+   * `false` for a change that replaces the library whatever it holds (the
+   * reset), so it still saves over a stored library that cannot be read.
+   */
+  readonly readsLibrary: boolean;
   /** The error shown when the save is refused. */
   readonly failure: string;
   readonly resolve: (saved: boolean) => void;
@@ -168,19 +173,23 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   let pending: PendingChange[] = [];
   let saving = false;
   const saveBatch = async (batch: readonly PendingChange[]): Promise<void> => {
-    let library: Library;
+    let library: Library | null = null;
+    let unreadable: string | null = null;
     try {
       library = readLibrary();
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : SAVE_FAILED });
-      for (const item of batch) item.resolve(false);
-      return;
+      unreadable = error instanceof Error ? error.message : SAVE_FAILED;
     }
     const accepted: PendingChange[] = [];
     let refused: string | null = null;
     for (const item of batch) {
+      if (item.readsLibrary && library === null) {
+        refused = unreadable;
+        item.resolve(false);
+        continue;
+      }
       try {
-        library = librarySchema.parse(item.change(library));
+        library = librarySchema.parse(item.change(library ?? emptyLibrary));
         accepted.push(item);
       } catch (error) {
         refused = error instanceof Error ? error.message : item.failure;
@@ -188,7 +197,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
       }
     }
     const last = accepted.at(-1);
-    if (last === undefined) {
+    if (last === undefined || library === null) {
       set({ error: refused });
       return;
     }
@@ -215,9 +224,10 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   const update = (
     change: (library: Library) => Library,
     failure: string,
+    readsLibrary: boolean,
   ): Promise<boolean> =>
     new Promise((resolve) => {
-      pending.push({ change, failure, resolve });
+      pending.push({ change, readsLibrary, failure, resolve });
       if (!saving) void drain();
     });
   return {
@@ -228,6 +238,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
       update(
         () => emptyLibrary,
         "The theme library could not be reset. Storage is unavailable.",
+        false,
       ).then((saved) => {
         if (saved) set({ draft: null });
         return saved;
@@ -236,74 +247,82 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
     cancelDraft: () => set({ draft: null }),
     saveTheme: (theme) => get().saveThemes([theme]),
     saveThemes: async (themes) => {
-      const saved = await update((library) => {
-        const selected = { ...library.selected };
-        for (const theme of themes) selected[theme.appearance] = theme.id;
-        return {
-          ...library,
-          themes: [
-            ...library.themes.filter(
-              (entry) => !themes.some((theme) => entry.id === theme.id),
-            ),
-            ...themes,
-          ],
-          selected,
-        };
-      }, SAVE_FAILED);
+      const saved = await update(
+        (library) => {
+          const selected = { ...library.selected };
+          for (const theme of themes) selected[theme.appearance] = theme.id;
+          return {
+            ...library,
+            themes: [
+              ...library.themes.filter(
+                (entry) => !themes.some((theme) => entry.id === theme.id),
+              ),
+              ...themes,
+            ],
+            selected,
+          };
+        },
+        SAVE_FAILED,
+        true,
+      );
       if (saved) set({ draft: null });
       return saved;
     },
     installThemes: (themes, replaceCollectionIds, expectedBaseline) =>
-      update((library) => {
-        if (
-          expectedBaseline !== null &&
-          JSON.stringify(
-            getThemeImportConflicts(
-              library.themes,
-              themes,
-              replaceCollectionIds,
-            ),
-          ) !== expectedBaseline
-        ) {
-          throw new Error(
-            "These themes changed while you were reviewing them. Review the import again or save copies to keep those changes.",
-          );
-        }
-        const ids = new Set(themes.map((theme) => theme.id));
-        if (ids.size !== themes.length)
-          throw new Error("Import one version of each theme at a time.");
-        const collections = new Set(replaceCollectionIds);
-        if (
-          replaceCollectionIds.some(
-            (id) => !themes.some((theme) => theme.collection?.id === id),
-          )
-        ) {
-          throw new Error(
-            "A replacement theme pack is missing from this import.",
-          );
-        }
-        const nextThemes = [
-          ...library.themes.filter(
-            (theme) =>
-              !ids.has(theme.id) &&
-              !(theme.collection && collections.has(theme.collection.id)),
-          ),
-          ...themes,
-        ];
-        const selected = { ...library.selected };
-        for (const appearance of ["light", "dark"] as const) {
-          const id = selected[appearance];
+      update(
+        (library) => {
           if (
-            id &&
-            library.themes.some((theme) => theme.id === id) &&
-            !nextThemes.some(
-              (theme) => theme.id === id && theme.appearance === appearance,
+            expectedBaseline !== null &&
+            JSON.stringify(
+              getThemeImportConflicts(
+                library.themes,
+                themes,
+                replaceCollectionIds,
+              ),
+            ) !== expectedBaseline
+          ) {
+            throw new Error(
+              "These themes changed while you were reviewing them. Review the import again or save copies to keep those changes.",
+            );
+          }
+          const ids = new Set(themes.map((theme) => theme.id));
+          if (ids.size !== themes.length)
+            throw new Error("Import one version of each theme at a time.");
+          const collections = new Set(replaceCollectionIds);
+          if (
+            replaceCollectionIds.some(
+              (id) => !themes.some((theme) => theme.collection?.id === id),
             )
-          )
-            selected[appearance] = null;
-        }
-        return { ...library, selected, themes: nextThemes };
-      }, SAVE_FAILED),
+          ) {
+            throw new Error(
+              "A replacement theme pack is missing from this import.",
+            );
+          }
+          const nextThemes = [
+            ...library.themes.filter(
+              (theme) =>
+                !ids.has(theme.id) &&
+                !(theme.collection && collections.has(theme.collection.id)),
+            ),
+            ...themes,
+          ];
+          const selected = { ...library.selected };
+          for (const appearance of ["light", "dark"] as const) {
+            const id = selected[appearance];
+            if (
+              id &&
+              library.themes.some((theme) => theme.id === id) &&
+              !nextThemes.some(
+                (theme) => theme.id === id && theme.appearance === appearance,
+              )
+            )
+              selected[appearance] = null;
+          }
+          return { ...library, selected, themes: nextThemes };
+        },
+        SAVE_FAILED,
+        true,
+      ),
     deleteTheme: (id) =>
       update(
         (library) => ({
@@ -316,24 +335,29 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
           },
         }),
         SAVE_FAILED,
+        true,
       ),
     selectTheme: (appearance, id) =>
-      update((library) => {
-        if (
-          id !== null &&
-          !THEME_PRESETS.some((preset) => preset.id === id) &&
-          !library.themes.some(
-            (theme) => theme.id === id && theme.appearance === appearance,
+      update(
+        (library) => {
+          if (
+            id !== null &&
+            !THEME_PRESETS.some((preset) => preset.id === id) &&
+            !library.themes.some(
+              (theme) => theme.id === id && theme.appearance === appearance,
+            )
           )
-        )
-          throw new Error("This theme does not have that appearance.");
-        return {
-          ...library,
-          selected: { ...library.selected, [appearance]: id },
-        };
-      }, SAVE_FAILED),
+            throw new Error("This theme does not have that appearance.");
+          return {
+            ...library,
+            selected: { ...library.selected, [appearance]: id },
+          };
+        },
+        SAVE_FAILED,
+        true,
+      ),
     setAppearancePreference: (preference) =>
-      update((library) => ({ ...library, ...preference }), SAVE_FAILED),
+      update((library) => ({ ...library, ...preference }), SAVE_FAILED, true),
     clearSelection: () =>
       update(
         (library) => ({
@@ -341,6 +365,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
           selected: { light: null, dark: null },
         }),
         SAVE_FAILED,
+        true,
       ),
   };
 });

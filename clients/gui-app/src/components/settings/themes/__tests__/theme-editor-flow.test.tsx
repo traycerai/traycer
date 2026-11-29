@@ -227,14 +227,18 @@ describe("theme editor flow", () => {
       collection,
     );
     expect(
-      useThemeLibraryStore.getState().saveThemes([light, dark, darkAlternate]),
+      await useThemeLibraryStore
+        .getState()
+        .saveThemes([light, dark, darkAlternate]),
     ).toBe(true);
     renderThemes();
     await user.click(screen.getByRole("button", { name: "Dark theme" }));
     await user.click(
       screen.getByRole("option", { name: "Use Pack Dark dark" }),
     );
-    expect(useThemeLibraryStore.getState().selected.dark).toBe(dark.id);
+    await waitFor(() => {
+      expect(useThemeLibraryStore.getState().selected.dark).toBe(dark.id);
+    });
 
     await user.click(screen.getByRole("button", { name: "Manage themes" }));
     const manager = await screen.findByRole("dialog", {
@@ -299,7 +303,9 @@ describe("theme editor flow", () => {
     await user.type(lightSearch, "Nord");
     await user.click(screen.getByRole("option", { name: "Use Nord light" }));
 
-    expect(useThemeLibraryStore.getState().selected.light).toBe("nord");
+    await waitFor(() => {
+      expect(useThemeLibraryStore.getState().selected.light).toBe("nord");
+    });
     expect(useThemeLibraryStore.getState().selected.dark).toBeNull();
     expect(useSettingsStore.getState().themePreset).toBe("neutral");
     expect(

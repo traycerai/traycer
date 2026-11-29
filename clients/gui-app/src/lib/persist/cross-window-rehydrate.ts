@@ -20,22 +20,31 @@ import {
  */
 const installedKeys = new Set<string>();
 
-interface RehydratableStore {
+interface RehydratableStore<S> {
   readonly persist: { rehydrate: () => Promise<void> | void };
+  readonly getInitialState: () => S;
+  readonly setState: (state: S) => void;
 }
 
-export function installCrossWindowRehydrate(
-  store: RehydratableStore,
+export function installCrossWindowRehydrate<S>(
+  store: RehydratableStore<S>,
   key: string,
 ): void {
   if (installedKeys.has(key)) return;
   if (typeof window === "undefined") return;
   installedKeys.add(key);
   // A routed preference hears other windows through its storage, which on
-  // the desktop is the main process rather than Local Storage.
+  // the desktop is the main process rather than Local Storage. A record that
+  // is gone puts the store back on its defaults: a rehydrate would keep
+  // whatever this window holds, and its next write would bring the record
+  // back. The storage drops that reset's own write.
   if (isRoutedPreferenceKey(key)) {
-    preferenceStorage.subscribe(key, () => {
-      void store.persist.rehydrate();
+    preferenceStorage.subscribe(key, (notice) => {
+      if (notice === "reset") {
+        store.setState(store.getInitialState());
+      } else {
+        void store.persist.rehydrate();
+      }
     });
     return;
   }

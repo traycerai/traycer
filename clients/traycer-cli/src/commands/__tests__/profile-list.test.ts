@@ -521,11 +521,11 @@ describe("traycer profile list 10.11 keys", () => {
     expect(result.human).toBe(
       [
         "claude (Claude Code)",
-        "  PROFILE      LABEL       ACCOUNT              STATE     SIGN-IN              LIMIT",
-        "  row-plain    Plain       -                    enabled   authenticated        ok",
-        "  row-sign-in  Signed out  work@example.test    disabled  Needs a sign-in      ok",
-        "  row-waiting  Slow        -                    enabled   Waiting for Traycer  ok",
-        "  row-term     Record      record@example.test  enabled   authenticated        ok",
+        "  PROFILE      LABEL       ACCOUNT              STATE     SIGN-IN          LIMIT",
+        "  row-plain    Plain       -                    enabled   authenticated    ok",
+        "  row-sign-in  Signed out  work@example.test    disabled  Needs a sign-in  ok",
+        "  row-waiting  Slow        -                    enabled   Not ready yet    ok",
+        "  row-term     Record      record@example.test  enabled   authenticated    ok",
         "               Terminal account on this computer",
         "",
         "codex (Codex)",

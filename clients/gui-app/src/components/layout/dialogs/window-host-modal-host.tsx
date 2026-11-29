@@ -28,6 +28,7 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { retryHostDoor } from "@/lib/host/host-door-retry";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { useMarkDrawnDoorCover } from "@/stores/host/drawn-door-cover-store";
+import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { isMobileApp } from "@/lib/mobile-app";
 import { appLogger } from "@/lib/logger";
@@ -232,11 +233,18 @@ function NarratingWindowHostModal(props: {
   // is naming WHICH card won, and re-deriving that from the readiness here
   // would be the second copy this suppression exists to avoid.
   useSuppressionLog(gateDrawn?.kind ?? null, narration);
-  useMarkDrawnDoorCover(
-    drawsNarration(gateDrawn !== null, signOutQuestionOpen, blocking, narration)
-      ? props.doorCoverHostId
-      : null,
-  );
+  const drawnDoorCoverHostId = drawsNarration(
+    gateDrawn !== null,
+    signOutQuestionOpen,
+    blocking,
+    narration,
+  )
+    ? props.doorCoverHostId
+    : null;
+  useMarkDrawnDoorCover(drawnDoorCoverHostId);
+  // The window holds the computer it draws, which can be the target after
+  // that computer lost effectiveness, where the app-wide stream no longer is.
+  useHoldNobodySignedInSession(drawnDoorCoverHostId);
   if (gateDrawn !== null || signOutQuestionOpen) {
     return null;
   }

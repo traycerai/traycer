@@ -3,10 +3,17 @@ import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrat
 
 function fakeStore(): {
   readonly persist: { rehydrate: () => void };
+  readonly getInitialState: () => null;
+  readonly setState: (state: null) => void;
   readonly calls: () => number;
 } {
   const rehydrate = vi.fn();
-  return { persist: { rehydrate }, calls: () => rehydrate.mock.calls.length };
+  return {
+    persist: { rehydrate },
+    getInitialState: () => null,
+    setState: () => undefined,
+    calls: () => rehydrate.mock.calls.length,
+  };
 }
 
 describe("installCrossWindowRehydrate", () => {

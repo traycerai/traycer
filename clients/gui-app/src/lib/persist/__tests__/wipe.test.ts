@@ -1,5 +1,25 @@
+/// <reference types="node" />
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+  type DesktopStateClock,
+  type DesktopStateFs,
+  type DesktopStateLogger,
+} from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
+import type {
+  DesktopStateChange,
+  DesktopStateRecord,
+  DesktopStateRecordValue,
+  DesktopStateSnapshot,
+  JsonValue,
+} from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 
 // Mock the projection-debounce module so `flushActiveDesktopPerWindowProjection`
 // is observable; the real implementation would no-op without an active bridge,
@@ -62,7 +82,6 @@ import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
   PreferenceChange,
-  PreferenceImportReport,
   PreferenceJson,
   PreferenceRecord,
   PreferenceSnapshot,
@@ -786,7 +805,14 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
 });
 
 const SETTINGS_KEY = "traycer-gui-app:settings";
-const CLEAR_DELETE_FAILED = "desktop state clear could not delete a file";
+/**
+ * Shares the ledger prefix up to its trailing dot. Losing that dot sweeps it.
+ */
+const RATE_LIMIT_NEIGHBOUR = "traycer.rateLimits.manualReadBackup.x";
+
+const ROUTE_STEMS: ReadonlySet<string> = new Set(
+  DESKTOP_STATE_ROUTES.map((route) => route.file),
+);
 
 interface RoutedWindow {
   readonly preferenceStorage: PreferenceStorage;
@@ -798,109 +824,109 @@ interface RoutedWindow {
   }) => Promise<void>;
 }
 
-interface DelayedSetItemReply {
-  readonly key: string;
-  readonly result: {
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  };
-  readonly resolve: (result: {
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }) => void;
+interface PreferenceWindow {
+  readonly preferenceStorage: PreferenceStorage;
+  readonly openDesktopPreferences: (
+    bridge: DesktopPreferenceBridge,
+  ) => Promise<void>;
 }
 
-type ServedKey =
-  | { readonly kind: "local" }
-  | {
-      readonly kind: "record";
-      readonly record: PreferenceRecord;
-      readonly retired: boolean;
-    };
+const quietLogger: DesktopStateLogger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
 
-const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
+/** The service's answer to one confirmed save, delivered onward unchanged. */
+interface ConfirmedSaveAnswer {
+  readonly requestId: string;
+  readonly saved: boolean;
+  readonly record: PreferenceRecord;
+}
+
+interface ScheduledTimer {
+  readonly id: number;
+  readonly at: number;
+  cancelled: boolean;
+  readonly callback: () => void;
+}
 
 /**
- * One revision counter and one set of files, shared by every window's bridge.
- * A larger revision is later. `clear` retires every routed key, drops writes
- * that have not been saved, and deletes the files; a later open reports a
- * Local Storage value for a retired key in `retiredKeys` with a null record.
+ * One window's view of the shared service. A reply or a cleared broadcast
+ * can wait in transit; what arrives is the service's own result.
  */
-class FakePreferenceMain implements DesktopPreferenceBridge {
-  failDelete = false;
+class WindowPreferenceBridge implements DesktopPreferenceBridge {
+  holdReplies = false;
+  holdCleared = false;
   /**
-   * The wiping window applies the clear answer itself. Holding the broadcast
-   * is how a test sees that, instead of the broadcast arriving first.
+   * Answers already produced by the service, in call order. Delivery to the
+   * window may wait; the entry is the service's result, not a stand-in.
    */
-  holdClearedBroadcast = false;
-  delaySetItemReplies = false;
+  readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
+  /** Newest cleared revision the service broadcast, or 0 before the first. */
+  clearRevision = 0;
 
-  private revisionCounter = 0;
-  private clearCount = 0;
-  private clearedBroadcasts = 0;
-  private readonly memory = new Map<string, PreferenceRecord>();
-  private readonly files = new Map<string, PreferenceJson>();
-  private readonly retired = new Set<string>();
   private readonly listeners = new Set<(change: PreferenceChange) => void>();
-  private readonly delayedSetItems: DelayedSetItemReply[] = [];
-  private heldCleared: PreferenceChange | null = null;
+  private readonly parked: Array<() => void> = [];
+  private readonly parkedWaiters: Array<() => void> = [];
+  private readonly heldCleared: PreferenceChange[] = [];
+  private readonly service: DesktopStateService;
+  private readonly stop: () => void;
 
-  callsToClear(): number {
-    return this.clearCount;
+  constructor(service: DesktopStateService) {
+    this.service = service;
+    this.stop = service.onChange((change) => {
+      const preferenceChange = toPreferenceChange(change);
+      if (preferenceChange === null) return;
+      if (preferenceChange.kind === "cleared") {
+        this.clearRevision = preferenceChange.revision;
+        if (this.holdCleared) {
+          this.heldCleared.push(preferenceChange);
+          return;
+        }
+      }
+      this.emit(preferenceChange);
+    });
   }
 
-  deliveredClearedBroadcasts(): number {
-    return this.clearedBroadcasts;
+  close(): void {
+    this.stop();
   }
 
-  delayedReplyCount(): number {
-    return this.delayedSetItems.length;
+  /**
+   * Resolves once a reply is parked. A confirmed save parks only after the
+   * service has answered, so the parked value is that answer.
+   */
+  replyParked(): Promise<void> {
+    return new Promise((resolve) => {
+      this.parkedWaiters.push(resolve);
+    });
   }
 
-  hasFile(key: string): boolean {
-    return this.files.has(key);
+  releaseReplies(): void {
+    const parked = this.parked.splice(0);
+    for (const deliver of parked) deliver();
   }
 
-  isRetired(key: string): boolean {
-    return this.retired.has(key);
-  }
-
-  onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {
-    this.listeners.add(handler);
-    return {
-      dispose: () => {
-        this.listeners.delete(handler);
-      },
-    };
+  releaseCleared(): void {
+    const held = this.heldCleared.splice(0);
+    for (const change of held) this.emit(change);
   }
 
   open(request: {
     readonly requestId: string;
-    readonly importReport: PreferenceImportReport;
+    readonly importReport:
+      | {
+          readonly kind: "complete";
+          readonly values: Readonly<Record<string, string>>;
+        }
+      | { readonly kind: "failed" };
   }): Promise<PreferenceSnapshot> {
-    const records: Record<string, PreferenceRecord> = {};
-    const localStorageKeys: string[] = [];
-    const retiredKeys: string[] = [];
-    for (const key of DEVICE_PREFERENCE_KEYS) {
-      const served = this.serveKey(
-        key,
-        request.importReport,
-        request.requestId,
-      );
-      if (served.kind === "local") {
-        localStorageKeys.push(key);
-      } else {
-        records[key] = served.record;
-        if (served.retired) retiredKeys.push(key);
-      }
-    }
-    return Promise.resolve({
-      requestId: request.requestId,
-      revision: this.revisionCounter,
-      records,
-      localStorageKeys,
-      retiredKeys,
-    });
+    return this.deliver(
+      this.service
+        .open(request)
+        .then((snapshot) => toPreferenceSnapshot(snapshot)),
+    );
   }
 
   setItem(request: {
@@ -911,20 +937,13 @@ class FakePreferenceMain implements DesktopPreferenceBridge {
     readonly requestId: string;
     readonly record: PreferenceRecord;
   }> {
-    this.requireDevice(request.id);
-    const record = this.remember(
-      request.id.key,
-      request.value,
-      request.requestId,
+    return this.answered(
+      this.service.setItem({
+        requestId: request.requestId,
+        id: request.id,
+        value: preferenceToRecord(request.value),
+      }),
     );
-    const result = { requestId: request.requestId, record };
-    if (!this.delaySetItemReplies) {
-      this.saveFile(request.id.key, request.value);
-      return Promise.resolve(result);
-    }
-    return new Promise((resolve) => {
-      this.delayedSetItems.push({ key: request.id.key, result, resolve });
-    });
   }
 
   removeItem(request: {
@@ -935,12 +954,16 @@ class FakePreferenceMain implements DesktopPreferenceBridge {
     readonly record: PreferenceRecord;
     readonly removeLocalStorage: true;
   }> {
-    return Promise.reject(
-      new Error(`removeItem is outside the reset fake: ${request.requestId}`),
+    return this.deliver(
+      this.service.removeItem(request).then((result) => ({
+        requestId: result.requestId,
+        record: toPreferenceRecord(result.record),
+        removeLocalStorage: result.removeLocalStorage,
+      })),
     );
   }
 
-  saveConfirmed(request: {
+  async saveConfirmed(request: {
     readonly requestId: string;
     readonly id: { readonly key: string; readonly accountId: string | null };
     readonly value: PreferenceJson;
@@ -950,11 +973,19 @@ class FakePreferenceMain implements DesktopPreferenceBridge {
     readonly record: PreferenceRecord;
     readonly saved: boolean;
   }> {
-    return Promise.reject(
-      new Error(
-        `saveConfirmed is outside the reset fake: ${request.requestId}`,
-      ),
-    );
+    const result = await this.service.saveConfirmed({
+      requestId: request.requestId,
+      id: request.id,
+      value: preferenceToRecord(request.value),
+      baseRevision: request.baseRevision,
+    });
+    const answer: ConfirmedSaveAnswer = {
+      requestId: result.requestId,
+      saved: result.saved,
+      record: toPreferenceRecord(result.record),
+    };
+    this.confirmedSaves.push(answer);
+    return this.deliver(Promise.resolve(answer));
   }
 
   setClearTime(request: {
@@ -967,9 +998,7 @@ class FakePreferenceMain implements DesktopPreferenceBridge {
     readonly requestId: string;
     readonly record: PreferenceRecord;
   }> {
-    return Promise.reject(
-      new Error(`setClearTime is outside the reset fake: ${request.requestId}`),
-    );
+    return this.answered(this.service.setClearTime(request));
   }
 
   markSeen(request: {
@@ -982,163 +1011,318 @@ class FakePreferenceMain implements DesktopPreferenceBridge {
     readonly requestId: string;
     readonly record: PreferenceRecord;
   }> {
-    return Promise.reject(
-      new Error(`markSeen is outside the reset fake: ${request.requestId}`),
-    );
+    return this.answered(this.service.markSeen(request));
   }
 
   clear(request: {
     readonly requestId: string;
   }): Promise<{ readonly requestId: string; readonly revision: number }> {
-    this.clearCount += 1;
-    if (this.failDelete) return Promise.reject(new Error(CLEAR_DELETE_FAILED));
-    const revision = this.nextRevision();
-    this.files.clear();
-    for (const key of DEVICE_PREFERENCE_KEYS) {
-      this.memory.set(key, { value: null, revision });
-      this.retired.add(key);
-    }
-    const change: PreferenceChange = {
-      kind: "cleared",
-      requestId: request.requestId,
-      revision,
+    return this.deliver(this.service.clear(request));
+  }
+
+  onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {
+    this.listeners.add(handler);
+    return {
+      dispose: () => {
+        this.listeners.delete(handler);
+      },
     };
-    if (this.holdClearedBroadcast) {
-      this.heldCleared = change;
-    } else {
-      this.broadcast(change);
-    }
-    return Promise.resolve({ requestId: request.requestId, revision });
   }
 
-  releaseClearedBroadcast(): void {
-    const change = this.heldCleared;
-    this.heldCleared = null;
-    if (change !== null) this.broadcast(change);
+  private answered(
+    pending: Promise<{
+      readonly requestId: string;
+      readonly record: DesktopStateRecord;
+    }>,
+  ): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    return this.deliver(
+      pending.then((result) => ({
+        requestId: result.requestId,
+        record: toPreferenceRecord(result.record),
+      })),
+    );
   }
 
-  /**
-   * Deliver each setItem the renderer is waiting on, then a turn that runs
-   * after that reply's settle. A key already retired by clear is not saved.
-   */
-  releaseDelayedSetItemReplies(): Promise<void> {
-    const waiting = this.delayedSetItems.splice(0);
-    for (const reply of waiting) {
-      if (!this.retired.has(reply.key)) {
-        const value = reply.result.record.value;
-        if (value !== null) this.saveFile(reply.key, value);
-      }
-      reply.resolve(reply.result);
-    }
-    return new Promise((resolve) => {
-      queueMicrotask(resolve);
+  private deliver<T>(pending: Promise<T>): Promise<T> {
+    if (!this.holdReplies) return pending;
+    return new Promise((resolve, reject) => {
+      this.parked.push(() => {
+        pending.then(resolve, reject);
+      });
+      const waiters = this.parkedWaiters.splice(0);
+      for (const waiter of waiters) waiter();
     });
   }
 
-  private serveKey(
-    key: string,
-    report: PreferenceImportReport,
-    requestId: string,
-  ): ServedKey {
-    if (this.retired.has(key)) {
-      return { kind: "record", record: this.memoryRecord(key), retired: true };
-    }
-    if (this.files.has(key)) {
-      return { kind: "record", record: this.memoryRecord(key), retired: true };
-    }
-    const imported = importedValue(report, key);
-    if (imported === undefined) {
-      if (report.kind === "failed") return { kind: "local" };
-      return {
-        kind: "record",
-        record: this.memoryRecord(key),
-        retired: false,
-      };
-    }
-    const record = this.remember(key, imported, requestId);
-    this.saveFile(key, imported);
-    return { kind: "record", record, retired: true };
+  private emit(change: PreferenceChange): void {
+    for (const listener of this.listeners) listener(change);
+  }
+}
+
+const openBridges: WindowPreferenceBridge[] = [];
+
+function connect(service: DesktopStateService): WindowPreferenceBridge {
+  const bridge = new WindowPreferenceBridge(service);
+  openBridges.push(bridge);
+  return bridge;
+}
+
+function closeBridges(): void {
+  for (const bridge of openBridges) bridge.close();
+  openBridges.length = 0;
+}
+
+function freshPreferenceDirectory(): Promise<string> {
+  return mkdtemp(join(tmpdir(), "traycer-wipe-preferences-"));
+}
+
+async function loadedService(
+  directory: string,
+  fs: DesktopStateFs,
+  clock: DesktopStateClock,
+): Promise<DesktopStateService> {
+  const service = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs,
+    clock,
+    logger: quietLogger,
+  });
+  await service.load();
+  return service;
+}
+
+/**
+ * Fires timers only when `advance` says so, in due order. A retry the service
+ * armed can be driven to its callback without waiting out the delay.
+ */
+class FakeClock implements DesktopStateClock {
+  private timeMs: number;
+  private nextId = 1;
+  private readonly timers: ScheduledTimer[] = [];
+
+  constructor(startMs: number) {
+    this.timeMs = startMs;
   }
 
-  private memoryRecord(key: string): PreferenceRecord {
-    return this.memory.get(key) ?? { value: null, revision: 0 };
+  now(): number {
+    return this.timeMs;
   }
 
-  private remember(
-    key: string,
-    value: PreferenceJson | null,
-    requestId: string,
-  ): PreferenceRecord {
-    const revision = this.nextRevision();
-    const record: PreferenceRecord = { value, revision };
-    this.memory.set(key, record);
-    this.broadcast({
-      kind: "record",
-      requestId,
-      id: { key, accountId: null },
-      record,
+  schedule(delayMs: number, callback: () => void): { cancel(): void } {
+    const id = this.nextId;
+    this.nextId += 1;
+    const timer: ScheduledTimer = {
+      id,
+      at: this.timeMs + delayMs,
+      cancelled: false,
+      callback,
+    };
+    this.timers.push(timer);
+    return {
+      cancel: () => {
+        timer.cancelled = true;
+      },
+    };
+  }
+
+  /** Whether a timer is armed to fire `delayMs` from now. */
+  hasTimerIn(delayMs: number): boolean {
+    const at = this.timeMs + delayMs;
+    return this.timers.some((timer) => !timer.cancelled && timer.at === at);
+  }
+
+  advance(ms: number): void {
+    const target = this.timeMs + ms;
+    for (;;) {
+      const next = this.nextDue(target);
+      if (next === null) break;
+      this.timeMs = next.at;
+      next.cancelled = true;
+      next.callback();
+    }
+    this.timeMs = target;
+  }
+
+  private nextDue(target: number): ScheduledTimer | null {
+    let next: ScheduledTimer | null = null;
+    for (const timer of this.timers) {
+      if (!isDueBefore(timer, target, next)) continue;
+      next = timer;
+    }
+    return next;
+  }
+}
+
+function isDueBefore(
+  timer: ScheduledTimer,
+  target: number,
+  next: ScheduledTimer | null,
+): boolean {
+  if (timer.cancelled || timer.at > target) return false;
+  if (next === null || timer.at < next.at) return true;
+  return timer.at === next.at && timer.id < next.id;
+}
+
+/**
+ * Real filesystem, except `settings.json` unlink fails until `recover`.
+ * `deletedAfterRecovery` settles once that file's unlink succeeds, which only
+ * a retry the service runs on its own can do.
+ */
+class SettingsUnlinkFs implements DesktopStateFs {
+  readonly deletedAfterRecovery: Promise<void>;
+  private failSettingsUnlink = true;
+  private markDeleted: () => void = () => undefined;
+  private readonly settingsSuffix = `${sep}settings.json`;
+
+  constructor() {
+    this.deletedAfterRecovery = new Promise((resolve) => {
+      this.markDeleted = resolve;
     });
-    return record;
   }
 
-  private saveFile(key: string, value: PreferenceJson): void {
-    this.files.set(key, value);
-    this.retired.add(key);
+  recover(): void {
+    this.failSettingsUnlink = false;
   }
 
-  private requireDevice(id: {
-    readonly key: string;
-    readonly accountId: string | null;
-  }): void {
-    if (id.accountId !== null || !DEVICE_KEYS.has(id.key)) {
-      throw new Error(`not a routed device preference: ${id.key}`);
+  mkdir(path: string): Promise<void> {
+    return nodeDesktopStateFs.mkdir(path);
+  }
+
+  readdir(path: string): Promise<readonly string[]> {
+    return nodeDesktopStateFs.readdir(path);
+  }
+
+  readFile(path: string): Promise<string> {
+    return nodeDesktopStateFs.readFile(path);
+  }
+
+  writeFile(path: string, data: string): Promise<void> {
+    return nodeDesktopStateFs.writeFile(path, data);
+  }
+
+  rename(from: string, to: string): Promise<void> {
+    return nodeDesktopStateFs.rename(from, to);
+  }
+
+  syncDirectory(path: string): Promise<void> {
+    return nodeDesktopStateFs.syncDirectory(path);
+  }
+
+  async unlink(path: string): Promise<void> {
+    if (!path.endsWith(this.settingsSuffix)) {
+      return nodeDesktopStateFs.unlink(path);
     }
-  }
-
-  private nextRevision(): number {
-    this.revisionCounter += 1;
-    return this.revisionCounter;
-  }
-
-  private broadcast(change: PreferenceChange): void {
-    if (change.kind === "cleared") this.clearedBroadcasts += 1;
-    for (const listener of [...this.listeners]) listener(change);
+    if (this.failSettingsUnlink) {
+      throw new Error(`unlink failed: ${path}`);
+    }
+    await nodeDesktopStateFs.unlink(path);
+    this.markDeleted();
   }
 }
 
-function importedValue(
-  report: PreferenceImportReport,
-  key: string,
-): PreferenceJson | null | undefined {
-  if (report.kind !== "complete" || !Object.hasOwn(report.values, key)) {
-    return undefined;
+function toPreferenceChange(
+  change: DesktopStateChange,
+): PreferenceChange | null {
+  if (change.kind === "retired") return null;
+  if (change.kind === "cleared") {
+    return {
+      kind: "cleared",
+      requestId: change.requestId,
+      revision: change.revision,
+    };
   }
-  return parseStoredPreference(report.values[key] ?? "");
+  return {
+    kind: "record",
+    requestId: change.requestId,
+    id: { key: change.id.key, accountId: change.id.accountId },
+    record: toPreferenceRecord(change.record),
+  };
 }
 
-function parseStoredPreference(raw: string): PreferenceJson | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isPreferenceJson(parsed) ? parsed : null;
-  } catch {
-    return null;
+function toPreferenceSnapshot(
+  snapshot: DesktopStateSnapshot,
+): PreferenceSnapshot {
+  const records: { [key: string]: PreferenceRecord } = {};
+  for (const [key, record] of Object.entries(snapshot.records)) {
+    records[key] = toPreferenceRecord(record);
   }
+  return {
+    requestId: snapshot.requestId,
+    revision: snapshot.revision,
+    records,
+    localStorageKeys: snapshot.localStorageKeys,
+    retiredKeys: snapshot.retiredKeys,
+  };
 }
 
-function isPreferenceJson(value: unknown): value is PreferenceJson {
-  if (value === null) return true;
-  if (typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every(isPreferenceJson);
-  if (typeof value === "object") return objectIsPreferenceJson(value);
-  return false;
+function toPreferenceRecord(record: DesktopStateRecord): PreferenceRecord {
+  return {
+    value: record.value === null ? null : jsonToPreference(record.value),
+    revision: record.revision,
+  };
 }
 
-function objectIsPreferenceJson(value: object): boolean {
-  for (const item of Object.values(value)) {
-    if (!isPreferenceJson(item)) return false;
+function isJsonList(value: JsonValue): value is readonly JsonValue[] {
+  return Array.isArray(value);
+}
+
+function isPreferenceList(
+  value: PreferenceJson,
+): value is readonly PreferenceJson[] {
+  return Array.isArray(value);
+}
+
+function jsonToPreference(value: JsonValue): PreferenceJson {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    typeof value === "number"
+  ) {
+    return value;
   }
-  return true;
+  if (isJsonList(value)) {
+    return value.map((item) => jsonToPreference(item));
+  }
+  const record: { [key: string]: PreferenceJson } = {};
+  for (const [key, item] of Object.entries(value)) {
+    record[key] = jsonToPreference(item);
+  }
+  return record;
+}
+
+function preferenceToRecord(value: PreferenceJson): DesktopStateRecordValue {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("preference value is not a record");
+  }
+  const record: { [key: string]: JsonValue } = {};
+  for (const [key, item] of Object.entries(value)) {
+    record[key] = preferenceToJson(item);
+  }
+  return record;
+}
+
+function preferenceToJson(value: PreferenceJson): JsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    typeof value === "number"
+  ) {
+    return value;
+  }
+  if (isPreferenceList(value)) {
+    return value.map((item) => preferenceToJson(item));
+  }
+  const record: { [key: string]: JsonValue } = {};
+  for (const [key, item] of Object.entries(value)) {
+    record[key] = preferenceToJson(item);
+  }
+  return record;
 }
 
 function routedChoice(key: string): string {
@@ -1166,25 +1350,41 @@ function expectChoiceReads(
   }
 }
 
-function expectChoiceFiles(
-  main: FakePreferenceMain,
-  written: ReadonlyMap<string, string>,
-): void {
-  for (const key of written.keys()) {
-    expect(main.hasFile(key)).toBe(true);
-  }
-}
-
 function expectDefaultReads(storage: PreferenceStorage): void {
   for (const key of DEVICE_PREFERENCE_KEYS) {
     expect(storage.getItem(key)).toBeNull();
   }
 }
 
-function expectNoRoutedFiles(main: FakePreferenceMain): void {
-  for (const key of DEVICE_PREFERENCE_KEYS) {
-    expect(main.hasFile(key)).toBe(false);
-    expect(main.isRetired(key)).toBe(true);
+/** A store file's stem, for `settings.json` and `settings.unreadable-<time>.json`. */
+function routedStem(name: string): string | null {
+  const dot = name.indexOf(".");
+  if (dot <= 0) return null;
+  const stem = name.slice(0, dot);
+  return ROUTE_STEMS.has(stem) ? stem : null;
+}
+
+/** Routed stems only. `import.json` is the retirement ledger, not a store file. */
+async function routedFileNames(directory: string): Promise<string[]> {
+  const names = await readdir(directory);
+  return names.filter((name) => routedStem(name) !== null).sort();
+}
+
+function fileNameForKey(key: string): string {
+  const route = DESKTOP_STATE_ROUTES.find((item) => item.key === key);
+  if (route === undefined) {
+    throw new Error(`not a desktop state route: ${key}`);
+  }
+  return `${route.file}.json`;
+}
+
+async function expectChoiceFiles(
+  directory: string,
+  written: ReadonlyMap<string, string>,
+): Promise<void> {
+  const names = new Set(await routedFileNames(directory));
+  for (const key of written.keys()) {
+    expect(names.has(fileNameForKey(key))).toBe(true);
   }
 }
 
@@ -1200,10 +1400,8 @@ async function loadWipeWindow(): Promise<RoutedWindow> {
   };
 }
 
-/** The next launch: a new storage module on the same main process. */
-async function loadPreferenceWindow(): Promise<
-  Pick<RoutedWindow, "preferenceStorage" | "openDesktopPreferences">
-> {
+/** The next launch: a new storage module. The caller opens a new service. */
+async function loadPreferenceWindow(): Promise<PreferenceWindow> {
   vi.resetModules();
   const preferences = await import("@/lib/persist/preference-storage");
   return {
@@ -1212,49 +1410,97 @@ async function loadPreferenceWindow(): Promise<
   };
 }
 
+async function launchNext(directory: string): Promise<PreferenceWindow> {
+  const service = await loadedService(
+    directory,
+    nodeDesktopStateFs,
+    systemDesktopStateClock,
+  );
+  const window = await loadPreferenceWindow();
+  await window.openDesktopPreferences(connect(service));
+  return window;
+}
+
+async function openWindow(
+  directory: string,
+  fs: DesktopStateFs,
+  clock: DesktopStateClock,
+): Promise<{
+  service: DesktopStateService;
+  gui: RoutedWindow;
+  bridge: WindowPreferenceBridge;
+}> {
+  const service = await loadedService(directory, fs, clock);
+  const gui = await loadWipeWindow();
+  const bridge = connect(service);
+  await gui.openDesktopPreferences(bridge);
+  return { service, gui, bridge };
+}
+
 describe("clearAllPersistedStores — preference files", () => {
-  beforeEach(() => {
+  let directory = "";
+
+  beforeEach(async () => {
     // The IndexedDB cases above leave their own factory installed. A wipe that
     // reaches the renderer-database step needs one whose deletes succeed.
     installIndexedDB({ databases: () => Promise.resolve([]) });
+    directory = await freshPreferenceDirectory();
+  });
+
+  afterEach(async () => {
+    closeBridges();
+    if (directory !== "") {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("drops every routed file and the next launch reads defaults", async () => {
-    const gui = await loadWipeWindow();
-    const main = new FakePreferenceMain();
-    main.holdClearedBroadcast = true;
-    await gui.openDesktopPreferences(main);
-    const written = writeEveryRoutedChoice(gui.preferenceStorage);
-    expectChoiceReads(gui.preferenceStorage, written);
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    writeEveryRoutedChoice(gui.preferenceStorage);
+    await service.flush();
+    bridge.holdCleared = true;
 
     await gui.clearAllPersistedStores({ hostClear: null });
 
-    // The cleared broadcast has not been delivered. This window's copy follows
-    // the clear answer on its own.
-    expect(main.deliveredClearedBroadcasts()).toBe(0);
-    expect(main.callsToClear()).toBe(1);
     expectDefaultReads(gui.preferenceStorage);
-    expectNoRoutedFiles(main);
+    expect(await routedFileNames(directory)).toEqual([]);
     expect(reloadSpy).toHaveBeenCalledTimes(1);
+    bridge.releaseCleared();
+    expectDefaultReads(gui.preferenceStorage);
 
-    main.releaseClearedBroadcast();
-    const next = await loadPreferenceWindow();
-    await next.openDesktopPreferences(main);
-
+    const next = await launchNext(directory);
     expectDefaultReads(next.preferenceStorage);
-    expectNoRoutedFiles(main);
+    expect(await routedFileNames(directory)).toEqual([]);
   });
 
-  it("never imports a routed Local Storage value an interrupted sweep left behind", async () => {
+  it("never imports a Local Storage value an interrupted sweep left behind", async () => {
     const gui = await loadWipeWindow();
-    const main = new FakePreferenceMain();
-    await gui.openDesktopPreferences(main);
-    gui.preferenceStorage.setItem(SETTINGS_KEY, routedChoice(SETTINGS_KEY));
+    const service = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
     const leftover = JSON.stringify({
       state: { theme: "leftover" },
       version: 2,
     });
     localStorageMock.setItem(SETTINGS_KEY, leftover);
+    const getItem = vi
+      .spyOn(localStorageMock, "getItem")
+      .mockImplementation(() => {
+        throw new Error("preference scan failed");
+      });
+    try {
+      await gui.openDesktopPreferences(connect(service));
+    } finally {
+      getItem.mockRestore();
+    }
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(leftover);
+    expect(await routedFileNames(directory)).toEqual([]);
     const removeItem = localStorageMock.removeItem.bind(localStorageMock);
     vi.spyOn(localStorageMock, "removeItem").mockImplementation(
       (key: string) => {
@@ -1267,24 +1513,23 @@ describe("clearAllPersistedStores — preference files", () => {
       gui.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow("sweep interrupted");
 
-    expect(main.callsToClear()).toBe(1);
-    expect(main.hasFile(SETTINGS_KEY)).toBe(false);
-    expect(main.isRetired(SETTINGS_KEY)).toBe(true);
     expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(leftover);
     expect(reloadSpy).not.toHaveBeenCalled();
 
-    const next = await loadPreferenceWindow();
-    await next.openDesktopPreferences(main);
-
+    const next = await launchNext(directory);
     expect(next.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(main.hasFile(SETTINGS_KEY)).toBe(false);
+    expect(await routedFileNames(directory)).toEqual([]);
   });
 
   it("leaves every routed choice in place when tab-recovery reset fails", async () => {
-    const gui = await loadWipeWindow();
-    const main = new FakePreferenceMain();
-    await gui.openDesktopPreferences(main);
+    const { service, gui } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
     const written = writeEveryRoutedChoice(gui.preferenceStorage);
+    await service.flush();
+    const clear = vi.spyOn(service, "clear");
     resetTabRecoveryHistory.mockRejectedValueOnce(
       new Error("tab recovery reset failed"),
     );
@@ -1293,67 +1538,96 @@ describe("clearAllPersistedStores — preference files", () => {
       gui.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow("tab recovery reset failed");
 
-    expect(main.callsToClear()).toBe(0);
+    expect(clear).not.toHaveBeenCalled();
     expectChoiceReads(gui.preferenceStorage, written);
-    expectChoiceFiles(main, written);
+    await expectChoiceFiles(directory, written);
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
-  it("leaves the other window on defaults when its write reply arrives after the clear", async () => {
-    const main = new FakePreferenceMain();
-    main.delaySetItemReplies = true;
+  it("leaves the other window on defaults when its confirmed save arrives after the clear", async () => {
+    const service = await loadedService(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
     const windowA = await loadWipeWindow();
-    await windowA.openDesktopPreferences(main);
+    await windowA.openDesktopPreferences(connect(service));
     const windowB = await loadPreferenceWindow();
-    await windowB.openDesktopPreferences(main);
+    const bridgeB = connect(service);
+    await windowB.openDesktopPreferences(bridgeB);
+    // Open has to finish on the real reply. Only the confirmed save waits.
+    bridgeB.holdReplies = true;
     expect(windowA.preferenceStorage).not.toBe(windowB.preferenceStorage);
     const stored = routedChoice(SETTINGS_KEY);
-    windowB.preferenceStorage.setItem(SETTINGS_KEY, stored);
-    expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
-    expect(main.delayedReplyCount()).toBe(1);
+    const parked = bridgeB.replyParked();
+    const pending = windowB.preferenceStorage.saveConfirmed(
+      SETTINGS_KEY,
+      stored,
+    );
+    await parked;
 
     await windowA.clearAllPersistedStores({ hostClear: null });
 
-    expect(main.delayedReplyCount()).toBe(1);
+    bridgeB.releaseReplies();
+    await pending;
+    expect(bridgeB.confirmedSaves).toHaveLength(1);
+    const answer = bridgeB.confirmedSaves[0];
+    // The service committed B's record before the clear. The window still
+    // shows defaults because that revision is older than the clear.
+    expect(answer.saved).toBe(true);
+    expect(answer.record.value).not.toBeNull();
+    expect(JSON.stringify(answer.record.value)).toBe(stored);
+    expect(answer.record.revision).toBeLessThan(bridgeB.clearRevision);
     expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
-    await main.releaseDelayedSetItemReplies();
-
-    expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(main.hasFile(SETTINGS_KEY)).toBe(false);
+    expect(await routedFileNames(directory)).toEqual([]);
   });
 
   it("rejects and does not sweep when deleting a preference file fails", async () => {
-    const gui = await loadWipeWindow();
-    const main = new FakePreferenceMain();
-    main.failDelete = true;
-    await gui.openDesktopPreferences(main);
+    const clock = new FakeClock(1_700_000_000_000);
+    const fs = new SettingsUnlinkFs();
+    const { service, gui } = await openWindow(directory, fs, clock);
     const stored = routedChoice(SETTINGS_KEY);
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
 
     await expect(
       gui.clearAllPersistedStores({ hostClear: null }),
-    ).rejects.toThrow(CLEAR_DELETE_FAILED);
+    ).rejects.toThrow("desktop state could not finish the clear yet");
 
-    expect(main.callsToClear()).toBe(1);
-    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
-    expect(main.hasFile(SETTINGS_KEY)).toBe(true);
+    // Accepted in memory at the broadcast, while the file delete is still owed.
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(await routedFileNames(directory)).toContain("settings.json");
     expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
       "{}",
     );
     expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
     expect(reloadSpy).not.toHaveBeenCalled();
+
+    // The first owed-work delay: main retries the delete on its own.
+    expect(clock.hasTimerIn(1_000)).toBe(true);
+    fs.recover();
+    clock.advance(1_000);
+    await fs.deletedAfterRecovery;
+
+    expect(await routedFileNames(directory)).not.toContain("settings.json");
+    const next = await launchNext(directory);
+    expectDefaultReads(next.preferenceStorage);
   });
 
-  it("sweeps the rate-limit read ledger and leaves another traycer key", async () => {
+  it("sweeps the rate-limit read ledger and leaves a near neighbour", async () => {
     const gui = await loadWipeWindow();
     const ledgerKey = `${LEDGER_KEY_PREFIX}host-1:provider-1:profile-1`;
     localStorageMock.setItem(ledgerKey, "1");
     sessionStorageMock.setItem(ledgerKey, "1");
+    localStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
+    sessionStorageMock.setItem(RATE_LIMIT_NEIGHBOUR, "keep");
 
     await gui.clearAllPersistedStores({ hostClear: null });
 
     expect(localStorageMock.getItem(ledgerKey)).toBeNull();
     expect(sessionStorageMock.getItem(ledgerKey)).toBeNull();
+    expect(localStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
+    expect(sessionStorageMock.getItem(RATE_LIMIT_NEIGHBOUR)).toBe("keep");
     expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
     expect(sessionStorageMock.getItem("traycer.session")).toBe(
       "secret-session",
@@ -1370,5 +1644,49 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1);
     expect(localStorageMock.getItem(SETTINGS_KEY)).toBeNull();
     expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
+  });
+});
+
+describe("clearAllPersistedStores — a write after the clear", () => {
+  let directory = "";
+
+  beforeEach(async () => {
+    installIndexedDB({ databases: () => Promise.resolve([]) });
+    directory = await freshPreferenceDirectory();
+  });
+
+  afterEach(async () => {
+    closeBridges();
+    if (directory !== "") {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a write landed after the clear when the clear's broadcast arrives", async () => {
+    const { gui, bridge } = await openWindow(
+      directory,
+      nodeDesktopStateFs,
+      systemDesktopStateClock,
+    );
+    bridge.holdCleared = true;
+    await gui.clearAllPersistedStores({ hostClear: null });
+    const stored = JSON.stringify({
+      state: { marker: "after-clear" },
+      version: 3,
+    });
+
+    const saved = await gui.preferenceStorage.saveConfirmed(
+      SETTINGS_KEY,
+      stored,
+    );
+
+    expect(saved).toBe(true);
+    bridge.releaseCleared();
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    const onDisk = await readFile(
+      join(directory, fileNameForKey(SETTINGS_KEY)),
+      "utf8",
+    );
+    expect(onDisk).toContain("after-clear");
   });
 });
