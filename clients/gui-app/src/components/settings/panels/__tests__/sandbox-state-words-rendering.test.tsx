@@ -48,6 +48,7 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxReadsEnabled: () => false,
   useSandboxList: () => ({
     data: { sandboxes: fixtures.rows },
     isError: false,

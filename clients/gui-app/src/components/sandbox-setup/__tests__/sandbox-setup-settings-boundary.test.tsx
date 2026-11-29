@@ -1,6 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import "fake-indexeddb/auto";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,9 +18,12 @@ import {
   within,
 } from "@testing-library/react";
 import {
+  defaultScheduler,
+  notifyManager,
   QueryClient,
   QueryClientProvider,
   queryOptions,
+  type RefetchQueryFilters,
 } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
@@ -27,6 +39,7 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
@@ -73,6 +86,14 @@ const state = vi.hoisted(() => ({
     (reply: { readonly status: number; readonly text: string }) => void
   >,
   onFirstActionStarted: null as (() => void) | null,
+  /** `IRunnerHost.sandboxControlUnavailableReason` as the setup reads see it. */
+  unavailableReason: null as string | null,
+}));
+
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => ({
+    sandboxControlUnavailableReason: state.unavailableReason,
+  }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -318,6 +339,25 @@ function renderSettings(client: QueryClient) {
   );
 }
 
+/**
+ * Refetches and renders the result. TanStack Query hands an observer its new
+ * state on its notify scheduler, a zero-delay timer by default; running that
+ * scheduler inline makes the render part of the refetch, so a negative
+ * assertion after it sees what React rendered for the failure.
+ */
+async function refetchAndRender(
+  client: QueryClient,
+  filters: RefetchQueryFilters,
+): Promise<void> {
+  notifyManager.setScheduler((callback) => callback());
+  onTestFinished(() => {
+    notifyManager.setScheduler(defaultScheduler);
+  });
+  await act(async () => {
+    await client.refetchQueries(filters);
+  });
+}
+
 function offerTree(turnOnCount: number) {
   return (
     <SandboxSetupOffer
@@ -538,6 +578,7 @@ beforeEach(() => {
   state.actionReplies.length = 0;
   state.heldActionResolvers.length = 0;
   state.onFirstActionStarted = null;
+  state.unavailableReason = null;
   state.auth = makeAuth(makeCloud());
 });
 
@@ -1099,6 +1140,85 @@ describe("sandbox setup Settings boundary", () => {
 
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a switched-off setup hidden when a later poll fails", async () => {
+    const disabledSetup = {
+      ...settings,
+      setup: { enabled: false, turnOnCount: 4 },
+    };
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: disabledSetup,
+    });
+    const client = queryClient();
+    renderSettings(client);
+    const settingsKeys = (["linux", "windows"] as const).map((os) =>
+      sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+        environmentId,
+        os,
+      }),
+    );
+    for (const key of settingsKeys)
+      await waitFor(() =>
+        expect(client.getQueryData(key)).toEqual(disabledSetup),
+      );
+
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
+      type: "active",
+    });
+
+    for (const key of settingsKeys)
+      expect(client.getQueryState(key)?.status).toBe("error");
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+  });
+
+  it("reads no setup and renders nothing on a build that cannot reach the control plane", () => {
+    state.unavailableReason = SANDBOXES_UNAVAILABLE_IN_STAGING;
+    renderSettings(queryClient());
+
+    expect(state.accountCalls).toEqual([]);
+    expect(state.buildListCalls).toEqual([]);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a switched-off stamped proposal hidden when a later poll fails", async () => {
+    const switchedOff = {
+      ...approvedVersionRead(),
+      setup: { enabled: false, turnOnCount: 4 },
+    };
+    state.accountResponses.set("version", { status: 200, body: switchedOff });
+    const client = queryClient();
+    renderStampedProposal(client);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(versionKey)).toMatchObject({
+        setup: { enabled: false },
+      }),
+    );
+
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+
+    expect(client.getQueryState(versionKey)?.status).toBe("error");
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    client.clear();
   });
 
   it("keeps a coded version 404 private in the Review dialog", async () => {
