@@ -212,6 +212,16 @@ type GateBindingUsage = Pick<
   "properties" | "execUsedAsCallee" | "identifierEscapes"
 >;
 
+function symbolAtIdentifier(
+  checker: ts.TypeChecker,
+  identifier: ts.Identifier,
+): ts.Symbol | undefined {
+  const parent = identifier.parent;
+  return ts.isShorthandPropertyAssignment(parent) && parent.name === identifier
+    ? checker.getShorthandAssignmentValueSymbol(parent)
+    : checker.getSymbolAtLocation(identifier);
+}
+
 function scanGateBinding(
   scope: ts.Node,
   binding: ts.Identifier,
@@ -227,7 +237,7 @@ function scanGateBinding(
       ts.isIdentifier(node) &&
       node !== binding &&
       symbol !== undefined &&
-      checker.getSymbolAtLocation(node) === symbol
+      symbolAtIdentifier(checker, node) === symbol
     ) {
       const access = node.parent;
       if (ts.isPropertyAccessExpression(access) && access.expression === node) {
@@ -356,6 +366,11 @@ describe("the Scheduled Task source gate: a mutating verb is spelled only in win
       "async function f(l, d) { const end = await gateWindowsTaskVerb(l, 'end', d); other(end); }",
     );
     expect(passedOn[0]?.identifierEscapes).toBe(true);
+    const shorthand = gateResultUses(
+      "escape.ts",
+      "async function f(l, d) { const end = await gateWindowsTaskVerb(l, 'end', d); return { end }; }",
+    );
+    expect(shorthand[0]?.identifierEscapes).toBe(true);
   });
   it("checks uses of the create gate inside the task action rewrite helper", () => {
     const source = (helperBody: string) => `

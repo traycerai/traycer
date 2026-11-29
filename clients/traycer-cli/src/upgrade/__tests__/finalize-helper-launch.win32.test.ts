@@ -1258,6 +1258,8 @@ describe.skipIf(process.platform !== "win32")(
           const label = serviceLabelFor("production");
           const runner = join(workRoot, "fixture-cli.exe");
           copyFileSync(runnerPath, runner);
+          const stagedBinaryPath = join(workRoot, "staged-cli.exe");
+          copyFileSync(runnerPath, stagedBinaryPath);
           mkdirSync(cliInstallHomeDir("production"), { recursive: true });
           await writeCliManifest("production", {
             version: "1.4.0",
@@ -1266,7 +1268,7 @@ describe.skipIf(process.platform !== "win32")(
             source: "manual",
             pendingUpgrade: {
               version: "1.5.0",
-              stagedBinaryPath: join(workRoot, "missing-staged.exe"),
+              stagedBinaryPath,
               stagedAt: new Date().toISOString(),
               reason: "binary-locked",
               allowDowngrade: false,

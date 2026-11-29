@@ -1687,35 +1687,36 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           }
 
           fsMocks.failBinaryRenameTarget = null;
-          const command = buildCliFinalizeUpgradeCommand({
+          windowsHandoff.waitingForDemand = true;
+          await useReadinessServer(
+            createServer((_request, response) => {
+              response.writeHead(200, { "content-type": "application/json" });
+              response.end('{"busy":false}');
+            }),
+          );
+          const { writeStopIntent } = await import("../../host/stop-intent");
+          const intent = await writeStopIntent("production", "restart");
+          if (intent === null) throw new Error("Missing restart intent");
+          const frame = Buffer.from(
+            JSON.stringify({ supervisor: null, runtime: null }),
+          ).toString("base64url");
+          const now = Math.floor(uptime() * 1000);
+          const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
+          if (stdin === undefined)
+            throw new Error("The stdin property is missing");
+          Object.defineProperty(process, "stdin", {
+            value: Readable.from([
+              `restart swap ${now + 90_000} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
+            ]),
+          });
+          const finalize = await buildCliFinalizeUpgradeCommand({
             legacyDetached: true,
             expectedStagedPath: stagedBinaryPath,
             expectedStagedSha256: signedDigest,
-          });
-          const finalize = await command({
-            runtime: {
-              json: false,
-              quiet: false,
-              noProgress: false,
-              noBootstrap: false,
-              nonInteractive: false,
-              environment: "production",
-              logger: {
-                debug: vi.fn(),
-                info: vi.fn(),
-                warn: vi.fn(),
-                error: vi.fn(),
-              },
-            },
-            output: {
-              progress: vi.fn(),
-              human: vi.fn(),
-              humanRequired: vi.fn(),
-              emitResult: vi.fn(),
-              emitError: vi.fn(),
-            },
-            progress: vi.fn(),
-          });
+            windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+          })(finalizeContext()).finally(() =>
+            Object.defineProperty(process, "stdin", stdin),
+          );
 
           expect(queryCalls).toHaveLength(modes.length);
           expect(events).toEqual([
@@ -1725,9 +1726,11 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           ]);
           expect(windowsHandoff.serviceCalls).toEqual(["start"]);
           expect(windowsHandoff.hostRunning).toBe(true);
-          expect(finalize.data).toMatchObject({ serviceRestore: "started" });
+          expect(finalize.data).toMatchObject({
+            swapStatus: result === "swapped" ? "swapped" : "swap-failed",
+            serviceObservation: { status: "endpoint-ready" },
+          });
           if (result === "swapped") {
-            expect(finalize.data).toMatchObject({ status: "swapped" });
             expect(readFileSync(liveBinaryPath)).toEqual(stagedBytes);
             expect(existsSync(stagedBinaryPath)).toBe(false);
             expect(
@@ -1737,20 +1740,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
             });
             return;
           }
-          expect(finalize.data).toMatchObject({ status: "swap-failed" });
           expect(finalize.human).not.toContain(workHome);
           expect(JSON.stringify(finalize.data)).not.toContain(workHome);
-          expect(
-            JSON.parse(readFileSync(writtenReceiptPath(), "utf8")),
-          ).toMatchObject({
-            status: "swap-failed",
-            livePath: liveBinaryPath,
-            stagedBinaryPath,
-            errorMessage: expect.stringContaining(
-              "could not verify the CLI binary",
-            ),
-            serviceStartError: null,
-          });
           expect(readFileSync(liveBinaryPath)).toEqual(liveBytes);
           expect(readFileSync(stagedBinaryPath)).toEqual(stagedBytes);
           expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toMatchObject({

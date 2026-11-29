@@ -628,7 +628,7 @@ export async function gateWindowsTaskRun(
  * The typed refusal for a task that is not the caller's, logged the one way
  * every verdict here is.
  */
-function refuseNotOwned(
+export function refuseNotOwned(
   label: ServiceLabel,
   verb: WindowsTaskVerb,
   ownership: Extract<WindowsTaskOwnership, { kind: "not-owned" }>,

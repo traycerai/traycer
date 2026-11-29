@@ -97,6 +97,7 @@ import {
 import { ProcessRunError, type RunResult } from "../../process-runner";
 import type { SpawnEvidenceBaseline } from "../../../host/spawn-evidence";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
+import { escapeXml } from "../../escape-xml";
 import { didServiceRegistrationCommit } from "../../cli-invocation-record";
 import { windowsTaskName } from "../../label";
 import {
@@ -7342,6 +7343,12 @@ describe("Windows controller — task registration mode and rollback", () => {
     LAUNCHER_RESTORE_FAILURE.writeFile = null;
     LAUNCHER_RESTORE_FAILURE.rm = null;
     await rm(hiddenHostLauncherPathForTest(label), { force: true });
+    await rm(
+      hiddenHostLauncherPathForTest(
+        serviceLabelFor("win-registration-mode-&-rollback"),
+      ),
+      { force: true },
+    );
   });
 
   it("explicit repair enables a disabled Boot task, starts it, and retains its registration settings", async () => {
@@ -7418,17 +7425,22 @@ describe("Windows controller — task registration mode and rollback", () => {
   });
 
   it("ordinary definition refresh keeps a disabled Boot task disabled while rewriting its stale action", async () => {
+    const refreshLabel = serviceLabelFor("win-registration-mode-&-rollback");
+    const refreshCli = {
+      command: testCliCommandFor(refreshLabel),
+      args: [],
+    };
     const launcherAction = buildWindowsTaskActionForLauncher(
-      hiddenHostLauncherPathForTest(label),
+      hiddenHostLauncherPathForTest(refreshLabel),
     );
-    const disabledXml = bootTaskXmlForTest(label, false)
+    const disabledXml = bootTaskXmlForTest(refreshLabel, false)
       .replace(
         /<Command>[\s\S]*?<\/Command>/u,
-        `<Command>${testCliCommandFor(label)}</Command>`,
+        `<Command>${escapeXml(testCliCommandFor(refreshLabel))}</Command>`,
       )
       .replace(
         /<Arguments>[\s\S]*?<\/Arguments>/u,
-        '<Arguments>"host" "start"</Arguments>',
+        `<Arguments>${escapeXml('"host" "start"')}</Arguments>`,
       );
     let currentXml = disabledXml;
     let queryCount = 0;
@@ -7437,8 +7449,8 @@ describe("Windows controller — task registration mode and rollback", () => {
         queryCount += 1;
         return { kind: "xml", xml: currentXml };
       },
-      predictCli: async () => cli,
-      resolveCli: async () => cli,
+      predictCli: async () => refreshCli,
+      resolveCli: async () => refreshCli,
     });
     const calls: RecordedCall[] = [];
     let stagedXml: string | null = null;
@@ -7452,7 +7464,7 @@ describe("Windows controller — task registration mode and rollback", () => {
       }
       return success("");
     };
-    await refreshWindowsServiceDefinition(label, runner);
+    await refreshWindowsServiceDefinition(refreshLabel, runner);
 
     const registeredXml = stagedXml;
     if (registeredXml === null) throw new Error("/Create was not staged");
@@ -7470,14 +7482,10 @@ describe("Windows controller — task registration mode and rollback", () => {
     expect(settings).toContain("<Priority>7</Priority>");
     expect(registeredXml).toContain("<BootTrigger>");
     expect(registeredXml).toContain(
-      `<Command>${launcherAction.command}</Command>`,
-    );
-    const serializedLauncherArguments = launcherAction.argumentsLine.replace(
-      /"/gu,
-      "&quot;",
+      `<Command>${escapeXml(launcherAction.command)}</Command>`,
     );
     expect(registeredXml).toContain(
-      `<Arguments>${serializedLauncherArguments}</Arguments>`,
+      `<Arguments>${escapeXml(launcherAction.argumentsLine)}</Arguments>`,
     );
     expect(
       calls
@@ -7487,7 +7495,7 @@ describe("Windows controller — task registration mode and rollback", () => {
     expect(queryCount).toBe(2);
   });
 
-  it("treats a confirmed hidden owner as absent for host swap preparation but unavailable for CLI publication", async () => {
+  it("refuses hidden other-owner task preparation and keeps CLI publication unavailable", async () => {
     const taskName = windowsTaskName(label);
     const pathFailure = new ProcessRunError(
       `schtasks /Query /TN ${taskName} exited with code 1: ERROR: The system cannot find the path specified.`,
@@ -7499,12 +7507,11 @@ describe("Windows controller — task registration mode and rollback", () => {
     );
     const hiddenProbe = vi.fn(async () => true);
     setWindowsTaskHiddenProbeForTests(hiddenProbe);
-    let queryCount = 0;
     setWindowsDefinitionDepsForTests({
-      queryTaskXml: async () => {
-        queryCount += 1;
-        return { kind: "failed", reason: pathFailure.message };
-      },
+      queryTaskXml: async () => ({
+        kind: "failed",
+        reason: pathFailure.message,
+      }),
       predictCli: async () => {
         throw new Error("unexpected CLI prediction");
       },
@@ -7518,16 +7525,20 @@ describe("Windows controller — task registration mode and rollback", () => {
       createWindowsController(runner, noTimingDeps).prepareUnattendedHostSwap(
         label,
       ),
-    ).resolves.toBeNull();
-    expect(queryCount).toBe(1);
-    expect(hiddenProbe).toHaveBeenCalledOnce();
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+      exitCode: 1,
+      details: {
+        reason: "Windows did not confirm how the task starts",
+      },
+    });
+    expect(hiddenProbe).toHaveBeenCalled();
     expect(runner).not.toHaveBeenCalled();
 
     await expect(retryWindowsRegistrationMode(label)).resolves.toBe(
       "unavailable",
     );
-    expect(queryCount).toBe(3);
-    expect(hiddenProbe).toHaveBeenCalledTimes(3);
+    expect(hiddenProbe).toHaveBeenCalled();
   });
 
   it("keeps an unreadable task definition unavailable for host swap preparation", async () => {
@@ -7662,52 +7673,93 @@ describe("Windows controller — task registration mode and rollback", () => {
     expect((await readFile(launcherPath)).equals(previousLauncher)).toBe(true);
   });
 
-  it("preserves the access-denied remedy after refresh restores its previous launcher", async () => {
-    const unattendedXml = unattendedOwnedTaskXml(label);
-    setWindowsDefinitionDepsForTests({
-      queryTaskXml: async () => ({ kind: "xml", xml: unattendedXml }),
-      predictCli: async () => cli,
-      resolveCli: async () => cli,
-    });
-    const launcherPath = await writeLeftoverLauncher(label);
-    const previousLauncher = await readFile(launcherPath);
-    const calls: RecordedCall[] = [];
-    const runner: ProcessRunner = async (command, args) => {
-      calls.push({ command, args });
-      if (command === "schtasks" && args[0] === "/Create") {
-        throw new ProcessRunError(
-          "schtasks /Create exited with code 1: Access is denied.",
-          command,
-          args,
-          1,
-          "",
-          "ERROR: Access is denied.",
+  it.each([false, true] as const)(
+    "preserves the public refresh failure after launcher rollback (restore fails: %s)",
+    async (restoreFails) => {
+      const taskName = windowsTaskName(label);
+      const unattendedXml = unattendedOwnedTaskXml(label);
+      const { SERVICE_REFRESH_COMMAND } =
+        await import("../../service-definition");
+      setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "xml", xml: unattendedXml }),
+        predictCli: async () => cli,
+        resolveCli: async () => cli,
+      });
+      const launcherPath = await writeLeftoverLauncher(label);
+      const previousLauncher = await readFile(launcherPath);
+      const calls: RecordedCall[] = [];
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (command === "schtasks" && args[0] === "/Create") {
+          if (restoreFails)
+            LAUNCHER_RESTORE_FAILURE.writeFile = "EACCES: permission denied";
+          throw new ProcessRunError(
+            "schtasks /Create exited with code 1: Access is denied.",
+            command,
+            args,
+            1,
+            "",
+            "ERROR: Access is denied.",
+          );
+        }
+        return success("");
+      };
+
+      const rejection: unknown = await refreshWindowsServiceDefinition(
+        label,
+        runner,
+      ).catch((cause: unknown) => cause);
+
+      expect(rejection).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+        exitCode: 1,
+        details: {
+          subject: `Scheduled Task '${taskName}'`,
+          reason:
+            "schtasks /Create exited with code 1: Access is denied. (exit=1)",
+          remedy: SERVICE_REFRESH_COMMAND,
+        },
+      });
+      if (!(rejection instanceof Error)) {
+        throw new Error("missing public refresh error");
+      }
+      expect(rejection.message).toBe(
+        `could not bring Scheduled Task '${taskName}' to the current launcher form: schtasks /Create exited with code 1: Access is denied. (exit=1). Nothing was started or stopped. Run '${SERVICE_REFRESH_COMMAND}' to repair it.`,
+      );
+      if (restoreFails) {
+        expect(rejection.cause).toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+          details: { launcherRestoreFailure: "EACCES: permission denied" },
+          cause: {
+            code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+            details: {
+              schedulerFailure: "access-denied",
+              launcherRestoreFailed: false,
+            },
+          },
+        });
+        expect((await readFile(launcherPath)).equals(previousLauncher)).toBe(
+          false,
+        );
+      } else {
+        expect(rejection.cause).toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+          details: {
+            schedulerFailure: "access-denied",
+            launcherRestoreFailed: false,
+          },
+        });
+        expect((await readFile(launcherPath)).equals(previousLauncher)).toBe(
+          true,
         );
       }
-      return success("");
-    };
-
-    const rejection: unknown = await refreshWindowsServiceDefinition(
-      label,
-      runner,
-    ).catch((cause: unknown) => cause);
-
-    expect(rejection).toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
-      message:
-        "Windows denied registration of the host task. Retry from an administrator terminal.",
-      details: {
-        schedulerFailure: "access-denied",
-        launcherRestoreFailed: false,
-      },
-    });
-    expect(
-      calls.filter(
-        (call) => call.command === "schtasks" && call.args[0] === "/Create",
-      ),
-    ).toHaveLength(1);
-    expect((await readFile(launcherPath)).equals(previousLauncher)).toBe(true);
-  });
+      expect(
+        calls.filter(
+          (call) => call.command === "schtasks" && call.args[0] === "/Create",
+        ),
+      ).toHaveLength(1);
+    },
+  );
 });
 
 describe("Windows controller — unattended task final snapshots", () => {
@@ -7825,6 +7877,63 @@ describe("Windows controller — unattended task final snapshots", () => {
 
     expect(queryCount).toBe(3);
     expect(publish).toHaveBeenCalledOnce();
+    expect(lease.waitForSpawn).not.toHaveBeenCalled();
+    expect(lease.cancel).toHaveBeenCalledOnce();
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/Run",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not run the launcher-refresh task when the final principal cannot be attributed", async () => {
+    const currentXml = unattendedLauncherTaskXml(label, true, "S4U");
+    const unattributedXml = currentXml.replace(
+      /<UserId>[\s\S]*?<\/UserId>/u,
+      "<UserId>unresolved-scheduler-principal</UserId>",
+    );
+    const snapshots = [currentXml, currentXml, unattributedXml];
+    setWindowsAccountSidResolverForTests(async () => null);
+    let queryCount = 0;
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml: async () => ({
+        kind: "xml",
+        xml:
+          snapshots[Math.min(queryCount++, snapshots.length - 1)] ?? currentXml,
+      }),
+      predictCli: async () => cli,
+      resolveCli: async () => cli,
+    });
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return success("");
+    };
+    const lease = {
+      waitForSpawn: vi.fn(async () => undefined),
+      cancel: vi.fn(async () => undefined),
+    };
+    const publish = vi.fn(async () => lease);
+
+    const rejection: unknown = await runWithLeaseAtServiceSpawnEdge(
+      publish,
+      () =>
+        createWindowsController(runner, noTimingDeps).install({
+          windowsBootRunLevel: null,
+          label,
+          cli,
+          enableLinger: false,
+        }),
+    )
+      .catch((cause: unknown) => cause)
+      .finally(() => setWindowsAccountSidResolverForTests(null));
+
+    expect(publish).toHaveBeenCalledOnce();
+    expect(rejection).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+      exitCode: 1,
+      details: { reason: "the unattended task changed during the host update" },
+    });
     expect(lease.waitForSpawn).not.toHaveBeenCalled();
     expect(lease.cancel).toHaveBeenCalledOnce();
     expect(

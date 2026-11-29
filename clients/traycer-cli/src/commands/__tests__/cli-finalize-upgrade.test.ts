@@ -341,54 +341,29 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     });
   });
 
-  it("keeps a confirmed Windows swap successful when post-finalize receipt publication fails", async () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform");
-    if (platform === undefined) throw new Error("missing platform descriptor");
-    Object.defineProperty(process, "platform", {
-      ...platform,
-      value: "win32",
-    });
-    try {
-      const paths = await import("../../store/paths");
-      const blocked = join(workHome, "blocked-receipt-directory");
-      const receipt = join(blocked, "post-finalize.json");
-      writeFileSync(blocked, "receipt parent is a file");
-      vi.spyOn(paths, "newCliPostFinalizeReceiptPath").mockReturnValue(receipt);
-      mocks.finalizeResult = {
-        status: "finalised",
-        previousVersion: "1.4.0",
-        version: "1.5.0",
-        binaryPath: join(workHome, "traycer.exe"),
-      };
-
+  it.each(["path", "receipt"] as const)(
+    "rejects a lone Windows worker %s flag before any file or lock operation",
+    async (flag) => {
+      const { CLI_ERROR_CODES } = await import("../../runner/errors");
       const { buildCliFinalizeUpgradeCommand } =
         await import("../cli-finalize-upgrade");
-      const result = await buildCliFinalizeUpgradeCommand({
-        expectedStagedPath: join(workHome, "staged.exe"),
-      })(fakeCtx());
+      const command = buildCliFinalizeUpgradeCommand(
+        flag === "path"
+          ? { expectedStagedPath: join(workHome, "staged.exe") }
+          : { windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd" },
+      );
 
-      expect(mocks.callOrder).toEqual([
-        "lock-enter",
-        "finalize-call",
-        "guarded-start",
-        "lock-exit",
-        "credential-provision",
-      ]);
-      expect(result.data).toEqual({
-        status: "swapped",
-        version: "1.5.0",
-        previousVersion: "1.4.0",
-        serviceStartError: null,
-        serviceRestore: "started",
-        credentialProvision: null,
+      await expect(command(fakeCtx())).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        exitCode: 1,
+        details: null,
       });
-      expect(result.human).toBe("The CLI upgrade finished.");
-      expect(readFileSync(blocked, "utf8")).toBe("receipt parent is a file");
-      expect(existsSync(receipt)).toBe(false);
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
-  });
+      expect(mocks.callOrder).toEqual([]);
+      expect(mocks.lockCalls).toEqual([]);
+      expect(mocks.controllerCalls).toEqual([]);
+      expect(existsSync(markerPath())).toBe(false);
+    },
+  );
 
   // Finding 6 (ticket-2 review round 1): no test in this repo executes the
   // Windows finalize-helper's full real path (parent-exit wait -> staged-
@@ -875,85 +850,6 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         expect(mocks.callOrder).toEqual([]);
         expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
         expect(existsSync(markerPath())).toBe(false);
-      } finally {
-        Object.defineProperty(process, "platform", platform);
-      }
-    },
-  );
-
-  it.each(["plain", "receipt-write-failed", "receipt-collision"] as const)(
-    "records an unconfirmed detached start without a second demand start (%s)",
-    async (mode) => {
-      const platform = Object.getOwnPropertyDescriptor(process, "platform");
-      if (platform === undefined)
-        throw new Error("missing platform descriptor");
-      Object.defineProperty(process, "platform", {
-        ...platform,
-        value: "win32",
-      });
-      try {
-        const { CLI_ERROR_CODES, cliError } =
-          await import("../../runner/errors");
-        const { buildCliFinalizeUpgradeCommand } =
-          await import("../cli-finalize-upgrade");
-        const paths = await import("../../store/paths");
-        mocks.lockThrows = cliError({
-          code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-          message: "fixture lock held",
-          details: null,
-          exitCode: 1,
-        });
-        const expected =
-          "The service start could not be confirmed. Retry with 'traycer host start'.";
-        const existingReceipt = JSON.stringify({
-          status: "swapped",
-          attemptedAt: "2026-05-01T00:00:00.000Z",
-          livePath: join(workHome, "live.exe"),
-          stagedBinaryPath: join(workHome, "other-staged.exe"),
-          errorMessage: null,
-          serviceStartError: null,
-        });
-        const blocked = join(workHome, "blocked-receipt-directory");
-        const receipt =
-          mode === "receipt-write-failed"
-            ? join(blocked, "receipt.json")
-            : paths.newCliPostFinalizeReceiptPath("production");
-        if (mode === "receipt-write-failed") {
-          writeFileSync(blocked, "existing file");
-        } else if (mode === "receipt-collision") {
-          mkdirSync(dirname(receipt), { recursive: true });
-          writeFileSync(receipt, existingReceipt);
-        }
-        vi.spyOn(paths, "newCliPostFinalizeReceiptPath").mockReturnValue(
-          receipt,
-        );
-        const result = await buildCliFinalizeUpgradeCommand({
-          expectedStagedPath: join(workHome, "staged.exe"),
-        })(fakeCtx());
-
-        expect(mocks.controllerCalls).toEqual([]);
-        expect(result.data).toMatchObject({
-          status: "lock-timeout",
-          serviceRestore: "restore-failed",
-        });
-        expect(result.human).toContain(expected);
-        if (mode === "receipt-write-failed") {
-          expect(result.data).toMatchObject({
-            serviceRestoreReceiptErrorCode:
-              "E_WINDOWS_RESTORE_RECEIPT_WRITE_FAILED",
-          });
-          expect(readFileSync(blocked, "utf8")).toBe("existing file");
-        } else if (mode === "receipt-collision") {
-          expect(result.data).not.toHaveProperty(
-            "serviceRestoreReceiptErrorCode",
-          );
-          expect(readFileSync(receipt, "utf8")).toBe(existingReceipt);
-        } else {
-          expect(JSON.parse(readFileSync(receipt, "utf8"))).toMatchObject({
-            status: "swap-failed",
-            serviceStartError: expected,
-          });
-        }
       } finally {
         Object.defineProperty(process, "platform", platform);
       }

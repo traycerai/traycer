@@ -675,48 +675,89 @@ describe("buildHostRestartCommand", () => {
     };
   }
 
-  it("restarts without scheduling a helper when the pending Windows stage is missing", async () => {
-    mocks.platform = "win32";
-    const { stagedBinaryPath } = writePriorSwapFailedMarker({
-      serviceStartError: null,
-      stagedBinaryName: "traycer-1.5.0.exe",
-    });
-    rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
-    rmSync(stagedBinaryPath);
-    setArmedWindowsHelper("missing-stage-fixture");
+  it.each(["current", "unrecognized"] as const)(
+    "checks a %s unattended action before restarting with a missing staged CLI",
+    async (action) => {
+      mocks.platform = "win32";
+      const { stagedBinaryPath } = writePriorSwapFailedMarker({
+        serviceStartError: null,
+        stagedBinaryName: "traycer-1.5.0.exe",
+      });
+      rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+      rmSync(stagedBinaryPath);
+      setArmedWindowsHelper("missing-stage-fixture");
+      const windows = await import("../../service/platforms/windows");
+      const { serviceLabelFor } = await import("../../service");
+      const label = serviceLabelFor("production");
+      const sid = "S-1-5-21-100-200-300-1001";
+      const cli = { command: "C:\\Traycer\\traycer.exe", args: [] };
+      const currentXml = windows.buildScheduledTaskXml(
+        { label, cli, windowsBootRunLevel: "LeastPrivilege" },
+        sid,
+        true,
+      );
+      const xml =
+        action === "current"
+          ? currentXml
+          : currentXml.replace(
+              /<Command>[\s\S]*?<\/Command>/u,
+              "<Command>C:\\unrelated.exe</Command>",
+            );
+      windows.setWindowsTaskUserSidReaderForTests(() => sid);
+      const queryTaskXml = vi.fn(async () => ({ kind: "xml" as const, xml }));
+      windows.setWindowsDefinitionDepsForTests({
+        queryTaskXml,
+        predictCli: async () => cli,
+        resolveCli: async () => cli,
+      });
+      try {
+        const { buildHostRestartCommand } = await import("../host-restart");
+        const restart = buildHostRestartCommand({
+          ifIdle: false,
+          force: false,
+          deferIfParked: false,
+          expectedHost: null,
+          lifecycleOrigin: "terminal",
+        })(fakeCtx());
 
-    const { buildHostRestartCommand } = await import("../host-restart");
-    const result = await buildHostRestartCommand({
-      ifIdle: false,
-      force: false,
-      deferIfParked: false,
-      expectedHost: null,
-      lifecycleOrigin: "terminal",
-    })(fakeCtx());
-
-    expect(mocks.scheduleCalls).toEqual([]);
-    expect(mocks.publicationAdmissions).toEqual([]);
-    expect(mocks.controllerCalls).toEqual([
-      "stopForRestart",
-      "relaunchAfterRestart",
-    ]);
-    expect(existsSync(stagedBinaryPath)).toBe(false);
-    expect(result.data).toMatchObject({
-      restarted: true,
-      cliUpgrade: { status: "staged-binary-missing" },
-      helper: null,
-    });
-    expect(result.human).toContain(
-      "The staged CLI is missing. Retry with 'traycer cli upgrade'.",
-    );
-    const { readCliManifest } = await import("../../manifest/cli-manifest");
-    expect((await readCliManifest("production"))?.pendingUpgrade).toMatchObject(
-      {
-        version: "1.5.0",
-        stagedBinaryPath,
-      },
-    );
-  });
+        if (action === "unrecognized") {
+          await expect(restart).rejects.toMatchObject({
+            code: "E_SERVICE_TASK_NOT_OWNED",
+            message:
+              "The Windows task at the host label does not launch this Traycer host.",
+            details: { verb: "run" },
+            exitCode: 1,
+          });
+          expect(mocks.controllerCalls).toEqual([]);
+        } else {
+          const result = await restart;
+          expect(mocks.controllerCalls).toEqual([
+            "stopForRestart",
+            "relaunchAfterRestart",
+          ]);
+          expect(result.data).toMatchObject({
+            restarted: true,
+            cliUpgrade: { status: "staged-binary-missing" },
+            helper: null,
+          });
+          expect(result.human).toContain(
+            "The staged CLI is missing. Retry with 'traycer cli upgrade'.",
+          );
+        }
+        expect(queryTaskXml).toHaveBeenCalledOnce();
+        expect(mocks.scheduleCalls).toEqual([]);
+        expect(mocks.publicationAdmissions).toEqual([]);
+        expect(existsSync(stagedBinaryPath)).toBe(false);
+        const { readCliManifest } = await import("../../manifest/cli-manifest");
+        expect(
+          (await readCliManifest("production"))?.pendingUpgrade,
+        ).toMatchObject({ version: "1.5.0", stagedBinaryPath });
+      } finally {
+        windows.setWindowsDefinitionDepsForTests(null);
+        windows.setWindowsTaskUserSidReaderForTests(null);
+      }
+    },
+  );
 
   it.each([
     "armed",

@@ -96,6 +96,7 @@ import {
   isServiceTaskNotOwnedError,
   isSidShaped,
   readWindowsTaskOwnership,
+  refuseNotOwned,
   serviceTaskNotOwnedError,
   taskUsesInteractiveLogon,
   taskUsesUnattendedRegistration,
@@ -617,7 +618,7 @@ async function prepareUnattendedHostSwap(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<(() => Promise<void>) | null> {
-  const mode = await retryRegistrationMode(label, "host-swap");
+  const mode = await retryWindowsRegistrationMode(label);
   if (mode === "absent" || mode === "logon") return null;
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
@@ -659,7 +660,6 @@ type WindowsRegistrationMode =
 
 async function readWindowsRegistrationMode(
   label: ServiceLabel,
-  purpose: "host-swap" | "cli-publication",
 ): Promise<WindowsRegistrationMode> {
   const taskName = windowsTaskName(label);
   const task = await readWindowsTaskOwnership(
@@ -669,31 +669,19 @@ async function readWindowsRegistrationMode(
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
-  if (
-    task.kind === "not-owned" &&
-    task.reason === "other-owner" &&
-    (task.xml !== null || purpose === "host-swap")
-  )
-    return "absent";
   if (task.xml === null) return "unavailable";
+  if (task.kind === "not-owned" && task.reason === "other-owner") {
+    return "absent";
+  }
   if (taskUsesUnattendedRegistration(task.xml)) return "unattended";
   return taskUsesInteractiveLogon(task.xml) ? "logon" : "unavailable";
 }
 
-export function retryWindowsRegistrationMode(
+export async function retryWindowsRegistrationMode(
   label: ServiceLabel,
 ): Promise<WindowsRegistrationMode> {
-  return retryRegistrationMode(label, "cli-publication");
-}
-
-async function retryRegistrationMode(
-  label: ServiceLabel,
-  purpose: "host-swap" | "cli-publication",
-): Promise<WindowsRegistrationMode> {
-  const mode = await readWindowsRegistrationMode(label, purpose);
-  return mode === "unavailable"
-    ? readWindowsRegistrationMode(label, purpose)
-    : mode;
+  const mode = await readWindowsRegistrationMode(label);
+  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
 }
 
 function taskRegistrationFailed(
@@ -705,7 +693,7 @@ function taskRegistrationFailed(
   const message = accessDenied
     ? "Windows denied registration of the host task. Retry from an administrator terminal."
     : "Windows could not register the host task.";
-  return cliError({
+  const error = cliError({
     code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
     message: launcherRestoreFailed
       ? `${message} The previous launcher could not be restored.`
@@ -718,6 +706,8 @@ function taskRegistrationFailed(
     },
     exitCode: 1,
   });
+  error.cause = cause;
+  return error;
 }
 
 async function refreshWindowsUnattendedLauncher(
@@ -809,7 +799,7 @@ async function stagingFailedAfterLauncherRestore(
     previousLauncher,
   );
   if (restoreFailure === null) return cause;
-  return cliError({
+  const error = cliError({
     code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
     message: `staging the task definition for ${taskName} failed: ${describeCause(cause)}. ${launcherRestoreFailed(taskName, previousLauncher, restoreFailure)}`,
     details: {
@@ -819,6 +809,8 @@ async function stagingFailedAfterLauncherRestore(
     },
     exitCode: 1,
   });
+  error.cause = cause;
+  return error;
 }
 
 // The launcher's bytes before this install touches it, or `null` when there is
@@ -2223,7 +2215,7 @@ async function runTaskAndVerifyStart(
   // uses the task name and runs the definition Task Scheduler finds then.
   const start = await gateWindowsTaskRun(label, ownershipDeps);
   if (
-    unattendedStart === "unattended-update" &&
+    unattendedStart !== null &&
     (start.kind !== "permitted" ||
       start.task.kind !== "caller" ||
       !taskUsesUnattendedRegistration(start.task.xml) ||
@@ -4050,6 +4042,22 @@ function taskOwnershipDeps(
   };
 }
 
+export async function refuseUnrecognizedWindowsRestartAction(
+  label: ServiceLabel,
+): Promise<void> {
+  const ownership = await readWindowsTaskOwnership(
+    windowsTaskName(label),
+    taskOwnershipDeps(label),
+  );
+  if (
+    ownership.kind === "not-owned" &&
+    ownership.probe === "unrecognized-action" &&
+    ownership.xml !== null &&
+    taskUsesUnattendedRegistration(ownership.xml)
+  )
+    throw refuseNotOwned(label, "run", ownership);
+}
+
 // Task Scheduler keeps each task's definition as a file under
 // `%SystemRoot%\System32\Tasks`, at the task's own path, and hides a task -
 // and its folder - from an account that may not read it: a non-admin's
@@ -4836,17 +4844,21 @@ export async function refreshWindowsServiceDefinition(
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     if (isServiceTaskNotOwnedError(cause)) throw cause;
-    if (
-      cause instanceof CliError &&
-      cause.code === CLI_ERROR_CODES.SERVICE_INSTALL_FAILED &&
-      cause.details?.schedulerFailure === "access-denied"
-    )
-      throw cause;
-    throw serviceDefinitionRefreshFailed({
+    const registrationCause = cause instanceof CliError ? cause.cause : cause;
+    const schedulerCause =
+      registrationCause instanceof CliError
+        ? registrationCause.cause
+        : registrationCause;
+    const error = serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${taskName}'`,
-      reason: `Windows could not update the task definition (${windowsFailureClass(cause)})`,
+      reason:
+        schedulerCause instanceof ProcessRunError
+          ? describeCause(schedulerCause)
+          : `Windows could not update the task definition (${windowsFailureClass(cause)})`,
       remedy: SERVICE_REFRESH_COMMAND,
     });
+    error.cause = cause;
+    throw error;
   }
   return { kind: "refreshed", form: plan.form, appliesAt: plan.appliesAt };
 }

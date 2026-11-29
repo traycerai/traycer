@@ -3,7 +3,6 @@ import {
   readStopIntentAtWindowsDemand,
   type StopIntentIdentity,
 } from "../host/stop-intent";
-import { readCliManifest } from "../manifest/cli-manifest";
 import {
   incumbentMayBeAlive,
   readWindowsRestartSlot,
@@ -27,7 +26,7 @@ import {
 } from "../host/install-auth";
 import { link, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { uptime } from "node:os";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
@@ -36,13 +35,15 @@ import { finalizePendingCliUpgrade } from "./cli-upgrade";
 import type { CliPendingUpgrade } from "../manifest/cli-manifest";
 import { createCliLogger, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
-import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  isErrnoException,
+} from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { createServiceController, serviceLabelFor } from "../service";
-import {
-  cliInstallHomeDir,
-  newCliPostFinalizeReceiptPath,
-} from "../store/paths";
+import { newCliPostFinalizeReceiptPath } from "../store/paths";
 import {
   readSupervisorRelaunchInstalledIdentity,
   withCliAttemptMutation,
@@ -56,16 +57,14 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
-import {
-  discardSupersededFinalizeStartFailures,
-  type PostFinalizeMarker,
-  type WindowsServiceObservation,
+import type {
+  PostFinalizeMarker,
+  WindowsServiceObservation,
 } from "../upgrade/finalize-helper";
 import { publicWindowsCliDiagnostic } from "../upgrade/windows-cli-publication";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
-  WINDOWS_RESTORE_RECEIPT_WRITE_FAILED,
   WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
   WINDOWS_RESTORE_UNCONFIRMED,
 } from "../service/windows-task-restoration";
@@ -74,7 +73,6 @@ interface FinalizeStartObservation {
   started: boolean;
   actuatorRefused: "slot-changed" | "superseded-by-later-stop" | null;
   demandIssued: boolean;
-  readonly confirmWindowsStart: boolean;
   readonly recovery: WindowsWorkerAdmission | null;
 }
 
@@ -83,11 +81,6 @@ interface DetachedFinalizeOptions {
   readonly expectedStagedPath?: string;
   readonly expectedStagedSha256?: string;
   readonly windowsWorkerReceiptId?: string;
-}
-
-interface WindowsTaskRestoreResult {
-  readonly status: "started" | "restore-failed";
-  readonly receiptErrorCode?: typeof WINDOWS_RESTORE_RECEIPT_WRITE_FAILED;
 }
 
 export const cliFinalizeUpgradeCommand = buildCliFinalizeUpgradeCommand({});
@@ -99,6 +92,17 @@ export function buildCliFinalizeUpgradeCommand(
   detached: DetachedFinalizeOptions,
 ): CommandFn {
   return async (ctx): Promise<CommandResult> => {
+    if (
+      (detached.expectedStagedPath === undefined) !==
+      (detached.windowsWorkerReceiptId === undefined)
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "Invalid argument.",
+        details: null,
+        exitCode: 1,
+      });
+    }
     const environment = ctx.runtime.environment;
     const workerMode =
       detached.windowsWorkerReceiptId === undefined
@@ -114,17 +118,10 @@ export function buildCliFinalizeUpgradeCommand(
       pollIntervalMs: 100,
       admission: "service-maintenance",
     };
-    const receiptPath = windowsReceiptPath(
-      environment,
-      detached.windowsWorkerReceiptId,
-    );
-    const windowsHandoff =
-      process.platform === "win32" && detached.expectedStagedPath !== undefined;
     const start: FinalizeStartObservation = {
       started: false,
       actuatorRefused: null,
       demandIssued: false,
-      confirmWindowsStart: windowsHandoff,
       recovery: workerMode,
     };
     if (workerMode !== null) {
@@ -149,7 +146,6 @@ export function buildCliFinalizeUpgradeCommand(
         exitCode: 0,
       };
     }
-    const commandBeganAt = Date.now();
     let outcome: FinalizeSwapOutcome;
     try {
       outcome = await withCliUpdateContender(contenderOptions, (capability) =>
@@ -157,7 +153,6 @@ export function buildCliFinalizeUpgradeCommand(
           {
             environment,
             ...detached,
-            receiptPath,
           },
           capability,
           contenderOptions,
@@ -176,40 +171,9 @@ export function buildCliFinalizeUpgradeCommand(
           await startBesideUpdateAttempt(environment, start);
         }
         outcome = { status: "lock-timeout" };
-      } else if (windowsHandoff) {
-        outcome = {
-          status: "swap-failed",
-          errorMessage: "The CLI upgrade could not finish.",
-          serviceStartError: null,
-        };
       } else {
         throw err;
       }
-    }
-    let serviceRestore: WindowsTaskRestoreResult | null = null;
-    if (windowsHandoff) {
-      if (start.started) {
-        await discardSupersededFinalizeStartFailures(
-          environment,
-          commandBeganAt,
-        );
-        serviceRestore = { status: "started" };
-      } else {
-        serviceRestore = await recordWindowsRestoreFailure(
-          environment,
-          receiptPath,
-          detached.expectedStagedPath,
-        );
-      }
-    }
-    if (serviceRestore !== null && "serviceStartError" in outcome) {
-      outcome = {
-        ...outcome,
-        serviceStartError:
-          serviceRestore.status === "started"
-            ? null
-            : WINDOWS_RESTORE_UNCONFIRMED,
-      };
     }
     const credentialProvision = start.started
       ? await maybeProvisionCredential(ctx, "start", null)
@@ -228,75 +192,12 @@ export function buildCliFinalizeUpgradeCommand(
     return {
       data: {
         ...data,
-        ...(serviceRestore !== null && {
-          serviceRestore: serviceRestore.status,
-        }),
-        ...(serviceRestore?.receiptErrorCode !== undefined && {
-          serviceRestoreReceiptErrorCode: serviceRestore.receiptErrorCode,
-        }),
         credentialProvision: credentialProvisionForResult(credentialProvision),
       },
-      human: [
-        human,
-        serviceRestore?.status === "restore-failed" &&
-        !("serviceStartError" in outcome)
-          ? WINDOWS_RESTORE_UNCONFIRMED
-          : null,
-        serviceRestore?.receiptErrorCode === undefined
-          ? null
-          : WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
-        note,
-      ]
-        .filter((part) => part !== null)
-        .join("; "),
+      human: note === null ? human : `${human}; ${note}`,
       exitCode: 0,
     };
   };
-}
-
-async function recordWindowsRestoreFailure(
-  environment: Environment,
-  markerPath: string,
-  stagedBinaryPath: string | undefined,
-): Promise<WindowsTaskRestoreResult> {
-  const manifest = await readCliManifest(environment).catch(() => null);
-  const marker: PostFinalizeMarker = {
-    status: "swap-failed",
-    attemptedAt: new Date().toISOString(),
-    livePath: manifest?.binaryPath ?? "",
-    stagedBinaryPath:
-      stagedBinaryPath ?? manifest?.pendingUpgrade?.stagedBinaryPath ?? "",
-    errorMessage: "The CLI upgrade is still pending.",
-    serviceStartError: WINDOWS_RESTORE_UNCONFIRMED,
-  };
-  try {
-    await writePostFinalizeMarkerFile(markerPath, marker);
-  } catch (error) {
-    if (error instanceof FinalizeReceiptAlreadyWritten) {
-      return { status: "restore-failed" };
-    }
-    createCliLogger(environment).warn(
-      WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
-      {},
-    );
-    return {
-      status: "restore-failed",
-      receiptErrorCode: WINDOWS_RESTORE_RECEIPT_WRITE_FAILED,
-    };
-  }
-  return { status: "restore-failed" };
-}
-
-function windowsReceiptPath(
-  environment: Environment,
-  workerReceiptId: string | undefined,
-): string {
-  return workerReceiptId === undefined
-    ? newCliPostFinalizeReceiptPath(environment)
-    : join(
-        cliInstallHomeDir(environment),
-        `post-finalize.${workerReceiptId}.json`,
-      );
 }
 
 interface WindowsWorkerAdmission {
@@ -476,24 +377,13 @@ export async function runFinalizeUpgradeSwap(
 async function runFinalizeUpgradeSwapWithAttempt(
   opts: {
     readonly environment: Environment;
-    readonly receiptPath: string;
   } & DetachedFinalizeOptions,
   capability: UpdateMutationCapability,
   contenderOptions: WithCliUpdateContenderOptions,
   start: FinalizeStartObservation,
 ): Promise<FinalizeSwapOutcome> {
-  return runFinalizeUpgradeSwapWithStart(
-    {
-      ...opts,
-      windowsStartConfirmed: () => start.confirmWindowsStart && start.started,
-    },
-    () =>
-      startHostWithAttempt(
-        opts.environment,
-        capability,
-        contenderOptions,
-        start,
-      ),
+  return runFinalizeUpgradeSwapWithStart(opts, () =>
+    startHostWithAttempt(opts.environment, capability, contenderOptions, start),
   );
 }
 
@@ -527,7 +417,7 @@ async function startHostWithAttempt(
           },
         },
     label,
-    start.confirmWindowsStart ? () => undefined : undefined,
+    recovery === null ? undefined : () => undefined,
   );
   start.started = outcome.kind === "started";
   if (recovery !== null && outcome.kind === "supervisor-relaunching")
@@ -989,16 +879,13 @@ function logStartNotAdmitted(
 async function runFinalizeUpgradeSwapWithStart(
   opts: {
     readonly environment: Environment;
-    readonly receiptPath?: string;
     readonly coordinatorOwnsReceipt?: boolean;
     readonly onPending?: (pending: CliPendingUpgrade) => void;
-    readonly windowsStartConfirmed?: () => boolean;
   } & DetachedFinalizeOptions,
   startService: (() => Promise<void>) | null,
 ): Promise<FinalizeSwapOutcome> {
   const logger = createCliLogger(opts.environment);
-  const markerPath =
-    opts.receiptPath ?? newCliPostFinalizeReceiptPath(opts.environment);
+  const markerPath = newCliPostFinalizeReceiptPath(opts.environment);
   const writeReceipt = async (marker: PostFinalizeMarker): Promise<void> => {
     if (opts.coordinatorOwnsReceipt === true) return;
     await writePostFinalizeMarkerFile(markerPath, marker);
@@ -1150,19 +1037,14 @@ async function runFinalizeUpgradeSwapWithStart(
 
   // swap.status === "finalised"
   const serviceStartError = await handBack();
-  try {
-    await writeReceipt({
-      status: "swapped",
-      attemptedAt: new Date().toISOString(),
-      livePath: swap.binaryPath,
-      stagedBinaryPath: "",
-      errorMessage: null,
-      serviceStartError,
-    });
-  } catch (error) {
-    if (opts.windowsStartConfirmed?.() !== true) throw error;
-    // The receipt is diagnostic; the binary, manifest and start are settled.
-  }
+  await writeReceipt({
+    status: "swapped",
+    attemptedAt: new Date().toISOString(),
+    livePath: swap.binaryPath,
+    stagedBinaryPath: "",
+    errorMessage: null,
+    serviceStartError,
+  });
   return {
     status: "swapped",
     previousVersion: swap.previousVersion,

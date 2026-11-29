@@ -88,13 +88,24 @@ function Invoke-ProofProcess {
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $process = [Diagnostics.Process]::Start($info)
     try {
-        $streams = @(
-            @{ Name = 'stdout'; Reader = $process.StandardOutput; Read = $process.StandardOutput.ReadLineAsync() },
-            @{ Name = 'stderr'; Reader = $process.StandardError; Read = $process.StandardError.ReadLineAsync() }
-        )
-        $clock = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $process.HasExited -and $clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
-            Receive-ProofProcessLines $streams $Case $TranscriptPath
+        try {
+            $streams = @(
+                @{ Name = 'stdout'; Reader = $process.StandardOutput; Read = $process.StandardOutput.ReadLineAsync() },
+                @{ Name = 'stderr'; Reader = $process.StandardError; Read = $process.StandardError.ReadLineAsync() }
+            )
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while (-not $process.HasExited -and $clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
+                Receive-ProofProcessLines $streams $Case $TranscriptPath
+            }
+        } catch {
+            try {
+                if (-not $process.HasExited) {
+                    try { $process.Kill() } finally {
+                        $null = $process.WaitForExit($proofProcessTerminationTimeoutMilliseconds)
+                    }
+                }
+            } catch {}
+            throw
         }
         $exited = $process.HasExited
         if (-not $exited) {

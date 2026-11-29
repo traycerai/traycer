@@ -62,7 +62,7 @@ $description = "Traycer Host (Dev restoreproof-$id)"
 try {
     $task = Get-ScheduledTask -TaskPath $taskPath -TaskName $name -ErrorAction Stop
 } catch {
-    if ($_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound_Task(?:Name|Path),Get-ScheduledTask$') { throw }
+    if ($_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound(?:_Task(?:Name|Path))?,Get-ScheduledTask$') { throw }
     $task = $null
 }
 if ($Action -eq 'register') {

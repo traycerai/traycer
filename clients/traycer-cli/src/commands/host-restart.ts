@@ -543,6 +543,9 @@ async function restartWithActuators(
     if (manifest !== null && pending !== null) {
       const stage = await pendingUpgradeStageState(pending);
       if (stage === "missing") {
+        const { refuseUnrecognizedWindowsRestartAction } =
+          await import("../service/platforms/windows");
+        await refuseUnrecognizedWindowsRestartAction(args.label);
         const stopped = await actuators.stop();
         const relaunchOutcome = await actuators.relaunch(stopped);
         return {

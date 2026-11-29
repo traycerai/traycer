@@ -1784,7 +1784,7 @@ describe("reconcilePostFinalizeMarker", () => {
     const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
     const workerMarker = {
       status: "swapped",
-      attemptedAt: "2026-05-11T00:00:00Z",
+      attemptedAt: "2026-05-13T00:00:00Z",
       livePath: liveBinaryPath,
       stagedBinaryPath,
       errorMessage: null,
