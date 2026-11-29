@@ -147,7 +147,6 @@ describe("chat-tile saving a queued message's folders while a chat shell runs wh
     expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
     expect(await outcome).toBe(false);
     expect(toastTitles()).toEqual([BEGUN_DIALOG]);
-    expect(queueEditFrames()).toEqual([]);
     expect(await saveEdit(staleSubmit)).toBe(false);
     expect(queueEditFrames()).toEqual([]);
   });

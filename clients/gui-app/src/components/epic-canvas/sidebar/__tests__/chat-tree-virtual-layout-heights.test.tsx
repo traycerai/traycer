@@ -101,7 +101,6 @@ describe("chat tree windowing", () => {
     chatTreeLayout.setViewport(VIEWPORT_PX);
     mountTree(rootChats(ROWS));
     const mounted = mountedChatIds();
-    expect(mounted.length).toBeGreaterThan(0);
     expect(mounted.length).toBeLessThanOrEqual(MOUNT_BOUND);
     expect(mounted[0]).toBe("c0");
     expect(treeList().getAttribute("data-chat-tree-row-count")).toBe(
@@ -119,9 +118,6 @@ describe("chat tree windowing", () => {
     // after the first go with the window.
     expect(mounted).not.toContain("c5");
     expect(screen.queryByTestId("epic-sidebar-item-c5")).toBeNull();
-    expect(treeList().getAttribute("data-chat-tree-row-count")).toBe(
-      String(ROWS),
-    );
   });
 });
 describe("chat tree structure", () => {

@@ -10,7 +10,6 @@ export interface DragStepResult {
 declare global {
   interface Window {
     __chatTreeDragProbe: {
-      parentOf(id: string): string | null | undefined;
       reparentRequests(): ReadonlyArray<{
         chatId: string;
         newParentId: string | null;

@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   BASE,
   ROOTS,
@@ -21,7 +21,6 @@ import {
   lastDrawnFrame,
   openTree,
   padded,
-  pageErrors,
   placesOf,
   recordChevron,
   recordHide,
@@ -31,6 +30,7 @@ import {
   settled,
   startTop,
   type Shape,
+  test,
 } from "./support/chat-tree-motion.ts";
 
 // How the virtualised Agents tree moves its rows (`ChatTreePanelBody` over a
@@ -62,15 +62,7 @@ interface Place {
    * a hidden row) are checked for the glide that closes its gap once it has
    * faded: scrolled, a hidden row's followers are held where they were until
    * the fade ends, then ease up 30 px; a reparented row's followers slide down
-   * a row during the fade, then ease back. Base (traycer 2f451d3ee5, recorded
-   * 22:19:17Z on the fixture that answers `epic.listTaskHosts` and
-   * `epic.listCollaborators`):
-   * - reparent: g 272 down to 302 during the fade, then 302, 301.1, 298.6, 293.8, 289.6, 285.6, 281.9, 278.8, 276,
-   *   273.9, 272.5, 272; h the same 30 px lower;
-   * - hide child: b3 122, 118.9, 114.4, 109.9, 106, 102.3, 99, 96.2, 94.1,
-   *   92.6, 92;
-   * - hide root: d 182, 180.7, 178.6, 174.4, 169.9, 165.8, 162.3, 159, 156.2,
-   *   154.1, 152.6, 152; e to h the same shape.
+   * a row during the fade, then ease back.
    * Only the order of the motion and where it ends are asserted: a step's size
    * depends on the frame rate and the load.
    */
@@ -91,25 +83,7 @@ const PLACES: readonly Place[] = [
   },
 ];
 
-const test = base.extend<{ pageErrorLog: string[] }>({
-  pageErrorLog: [
-    async ({ page }, use) => {
-      const log: string[] = [];
-      page.on("pageerror", (error) => {
-        log.push(error.stack ?? error.message);
-      });
-      await use(log);
-      expect(log, "uncaught page errors").toEqual([]);
-    },
-    { auto: true },
-  ],
-});
-
 /** No error the page or the fixture raised. */
-async function expectCleanPage(page: Page): Promise<void> {
-  expect(await pageErrors(page), "errors in the fixture").toEqual([]);
-}
-
 const ABOVE_AN_INSERT = ["a", "b", "b1"];
 const BELOW_AN_INSERT = ["b2", "b3", "c", "d", "e", "f", "g", "h"];
 const NESTED: Shape = {
@@ -135,7 +109,6 @@ for (const place of PLACES) {
       expectAppearsAtOnce(recording, "bn");
       for (const id of ABOVE_AN_INSERT) expectHeld(recording, id);
       for (const id of BELOW_AN_INSERT) expectSlides(recording, id, ROW_PITCH);
-      await expectCleanPage(page);
     });
 
     test("collapsing a branch drops its children at once and slides the rows below up; expanding it brings them back at once and slides the rows below down", async ({
@@ -157,7 +130,6 @@ for (const place of PLACES) {
       for (const id of below) {
         expectSlides(expand, id, groupHeight(children.length));
       }
-      await expectCleanPage(page);
     });
 
     test("expanding and collapsing a nested branch brings its children in and drops them at once, and slides every row below it", async ({
@@ -180,7 +152,6 @@ for (const place of PLACES) {
       for (const id of below) {
         expectSlides(collapse, id, -groupHeight(nested.length));
       }
-      await expectCleanPage(page);
     });
 
     test("a row deleted from the store vanishes at once and the rows below slide up", async ({
@@ -196,7 +167,6 @@ for (const place of PLACES) {
       for (const id of ["b3", "c", "d", "e", "f", "g", "h"]) {
         expectSlides(recording, id, -ROW_PITCH);
       }
-      await expectCleanPage(page);
     });
 
     test("a child its branch hides while its node stays fades in its slot, then only its siblings slide up and the rows outside the branch snap", async ({
@@ -228,7 +198,6 @@ for (const place of PLACES) {
       for (const id of ["c", "d", "e", "f", "g", "h"]) {
         expectSnaps(recording, id, -ROW_PITCH);
       }
-      await expectCleanPage(page);
     });
 
     test("a root row the list hides while its node stays fades in its slot, then the roots below it slide up", async ({
@@ -257,7 +226,6 @@ for (const place of PLACES) {
           });
         }
       }
-      await expectCleanPage(page);
     });
 
     test("reparenting a row fades its old place out and puts it in the new one at once, and the moved row never slides", async ({
@@ -312,7 +280,6 @@ for (const place of PLACES) {
           });
         }
       }
-      await expectCleanPage(page);
     });
 
     test.describe("with reduced motion", () => {
@@ -331,7 +298,6 @@ for (const place of PLACES) {
         expectAppearsAtOnce(recording, "bn");
         for (const id of ABOVE_AN_INSERT) expectHeld(recording, id);
         for (const id of BELOW_AN_INSERT) expectSnaps(recording, id, ROW_PITCH);
-        await expectCleanPage(page);
       });
 
       test("a hidden child vanishes at once, with no fade, and the rows below it are set down at once", async ({
@@ -348,7 +314,6 @@ for (const place of PLACES) {
         for (const id of ["b3", "c", "d", "e", "f", "g", "h"]) {
           expectSnaps(recording, id, -ROW_PITCH);
         }
-        await expectCleanPage(page);
       });
     });
   });
@@ -386,5 +351,4 @@ test("scrolling an 80-row list animates nothing: no row is drawn at more than tw
       );
     }
   }
-  await expectCleanPage(page);
 });

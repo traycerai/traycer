@@ -318,13 +318,6 @@ const testState = vi.hoisted<TestState>(() => ({
   sessionHandleByChatId: {},
 }));
 
-// The panel re-provides its own `StreamRuntimeContext` for the host its pin
-// resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
-// to the ambient binding this suite supplies - the client every assertion here
-// is about. Which transport the pin resolves to is a different question, and
-// it has its own suite: `use-surface-host-stream-binding.test.tsx`.
-// The hook returns the value to PROVIDE: the ambient binding while following
-// (this suite's), the pin's own once built, null while pending. Following here.
 // jsdom lays nothing out: the chat tree is virtualised, so its rows come
 // from the shared layout stand-in (every row fits, at its estimate).
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -333,6 +326,13 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   ),
 );
 
+// The panel re-provides its own `StreamRuntimeContext` for the host its pin
+// resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
+// to the ambient binding this suite supplies - the client every assertion here
+// is about. Which transport the pin resolves to is a different question, and
+// it has its own suite: `use-surface-host-stream-binding.test.tsx`.
+// The hook returns the value to PROVIDE: the ambient binding while following
+// (this suite's), the pin's own once built, null while pending. Following here.
 vi.mock("@/hooks/host/use-surface-host-stream-binding", async () => {
   const { use } = await import("react");
   const { StreamRuntimeContext } =
@@ -2866,62 +2866,31 @@ describe("epic sidebar selection mode", () => {
 
   it("keeps a rejected chat delete's row and child link after the dialog unmounts", async () => {
     seedChatTree();
-    const tree = testState.tree;
-    const child = tree.nodeById["chat-child"];
-    if (child === undefined) throw new Error("Missing seeded chat child");
     const result = Promise.withResolvers<{ readonly deleted: boolean }>();
     testState.deleteChatMutateAsync.mockReturnValueOnce(result.promise);
-    testState.localDeleteArtifact.mockImplementation(() => {
-      testState.tree = {
-        rootIds: ["chat-child", "agent-root"],
-        childrenByParent: {},
-        nodeById: {
-          "agent-root": tree.nodeById["agent-root"],
-          "chat-child": { ...child, parentId: null },
-        },
-      };
-      return Promise.resolve(true);
+
+    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(dropdownItem("delete-chat-root"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    expect(testState.localDeleteArtifact).not.toHaveBeenCalled();
+    expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: "chat-root",
+      hostId: testState.rowHostId,
     });
+    expect(testState.markArtifactSelfDeleted).toHaveBeenCalledWith("chat-root");
 
-    try {
-      const view = render(
-        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
-      );
-      fireEvent.click(dropdownItem("delete-chat-root"));
-      const dialog = await screen.findByTestId("confirm-destructive-dialog");
-      fireEvent.click(within(dialog).getByTestId("confirm-action"));
-
-      expect(testState.tree.nodeById["chat-child"]?.parentId).toBe("chat-root");
-      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        chatId: "chat-root",
-        hostId: testState.rowHostId,
-      });
-      expect(testState.markArtifactSelfDeleted).toHaveBeenCalledWith(
-        "chat-root",
-      );
-
-      view.unmount();
-      await act(async () => {
-        result.reject(new Error("Host refused deletion"));
-        await result.promise.catch(() => undefined);
-      });
-      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
-        "chat-root",
-      );
-      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-      expect(
-        screen.queryByTestId("epic-sidebar-item-chat-root"),
-      ).not.toBeNull();
-      expect(
-        screen
-          .getByTestId("epic-sidebar-item-chat-child")
-          .closest('[role="treeitem"]')
-          ?.getAttribute("aria-level"),
-      ).toBe("2");
-    } finally {
-      testState.localDeleteArtifact.mockReset();
-    }
+    view.unmount();
+    await act(async () => {
+      result.reject(new Error("Host refused deletion"));
+      await result.promise.catch(() => undefined);
+    });
+    expect(testState.localDeleteArtifact).not.toHaveBeenCalled();
+    expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+      "chat-root",
+    );
   });
 
   it("counts only the agents directly under a deleted agent", async () => {

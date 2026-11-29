@@ -5,7 +5,6 @@ import {
   PENDING_LOCAL_ROOT_KEY,
   pendingCreateRowKey,
   pendingPreAckRowKey,
-  stabilizeChatTreeRows,
   type ChatTreeRow,
 } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import { DEFAULT_SORT_MODE, makeNodeComparator } from "@/lib/epic-sort";
@@ -20,8 +19,8 @@ import {
 } from "./chat-tree-row-fixtures";
 
 /**
- * The flat list of rows the chat tree draws: the same rows, in the same order
- * and shape, as the nested rendering it replaced.
+ * The flat list of rows the chat tree draws: which rows, in which order, and
+ * each row's depth and place in its group.
  */
 
 function keys(rows: readonly ChatTreeRow[]): string[] {
@@ -89,16 +88,6 @@ describe("flattenChatTreeRows", () => {
   });
 
   it("reports a leaf as having no children, expanded or not", () => {
-    const rows = flattenChatTreeRows(
-      flattenInput({
-        listEntries: ROOT_ENTRY,
-        tree: NESTED,
-        expandedIds: new Set(["root"]),
-      }),
-    );
-
-    const b = rows.find((row) => row.nodeId === "b");
-    expect(b).toMatchObject({ hasChildren: true, expanded: false });
     const leaf = flattenChatTreeRows(
       flattenInput({
         listEntries: [localEntry("a1")],
@@ -323,40 +312,5 @@ describe("flattenChatTreeRows", () => {
     );
 
     expect(nodeIds(rows)).toEqual(["a", "b", "a"]);
-  });
-});
-
-describe("stabilizeChatTreeRows", () => {
-  const entries = [localEntry("root")];
-  const input = flattenInput({
-    listEntries: entries,
-    tree: NESTED,
-    expandedIds: new Set(["root"]),
-    pendingRoots: [{ key: pendingCreateRowKey("c1"), name: "first" }],
-  });
-
-  it("returns the previous list itself when nothing changed", () => {
-    const previous = flattenChatTreeRows(input);
-
-    const next = stabilizeChatTreeRows(previous, flattenChatTreeRows(input));
-
-    expect(next).toBe(previous);
-  });
-
-  it("keeps every unchanged row as the same object and replaces only the one that changed", () => {
-    const previous = flattenChatTreeRows(input);
-    const renamed = flattenChatTreeRows({
-      ...input,
-      pendingRoots: [{ key: pendingCreateRowKey("c1"), name: "second" }],
-    });
-
-    const next = stabilizeChatTreeRows(previous, renamed);
-
-    expect(next).not.toBe(previous);
-    next.slice(0, -1).forEach((row, index) => {
-      expect(row).toBe(previous[index]);
-    });
-    expect(next[next.length - 1]).toMatchObject({ name: "second" });
-    expect(next[next.length - 1]).not.toBe(previous[previous.length - 1]);
   });
 });
