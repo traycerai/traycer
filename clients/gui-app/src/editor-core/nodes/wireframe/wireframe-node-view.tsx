@@ -1,3 +1,9 @@
+import { useEffect } from "react";
+import { EditorOverlayPortal } from "../../editor-overlay-portal";
+import {
+  observeEditorOverlay,
+  readEditorOverlayAnchor,
+} from "../../editor-overlay-scope";
 import { useCallback, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { toast } from "sonner";
@@ -20,12 +26,18 @@ import { WireframeIframe } from "./wireframe-iframe";
  * accurate because `<body>` might not exist yet.
  */
 export function WireframeNodeView(props: NodeViewProps) {
-  const { node, selected } = props;
+  const { node, selected, editor } = props;
   const htmlContent =
     (node.attrs as { htmlContent?: string }).htmlContent ?? "";
   const title = (node.attrs as { title?: string }).title ?? "UI Preview";
 
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  useEffect(
+    () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
+    [editor],
+  );
+  const openFullscreen = () =>
+    readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
 
   const handleCopy = useCallback(() => {
     if (typeof navigator === "undefined") return;
@@ -41,10 +53,12 @@ export function WireframeNodeView(props: NodeViewProps) {
       className={cn("tc-node-wireframe", selected && "is-selected")}
     >
       <BlockErrorBoundary title="Wireframe block crashed" onCopy={handleCopy}>
-        <WireframeBlockToolbar
-          onOpenFullscreen={() => setFullscreenOpen(true)}
-          onCopyHtml={handleCopy}
-        />
+        <EditorOverlayPortal editor={editor}>
+          <WireframeBlockToolbar
+            onOpenFullscreen={openFullscreen}
+            onCopyHtml={handleCopy}
+          />
+        </EditorOverlayPortal>
 
         <div className="tc-node-wireframe__preview">
           {empty ? (
@@ -65,12 +79,14 @@ export function WireframeNodeView(props: NodeViewProps) {
           )}
         </div>
 
-        <WireframeFullscreenDialog
-          open={fullscreenOpen}
-          onOpenChange={setFullscreenOpen}
-          htmlContent={htmlContent}
-          title={title}
-        />
+        <EditorOverlayPortal editor={editor}>
+          <WireframeFullscreenDialog
+            open={fullscreenOpen}
+            onOpenChange={setFullscreenOpen}
+            htmlContent={htmlContent}
+            title={title}
+          />
+        </EditorOverlayPortal>
       </BlockErrorBoundary>
     </NodeViewWrapper>
   );
