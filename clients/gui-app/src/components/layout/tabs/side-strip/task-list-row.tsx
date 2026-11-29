@@ -279,6 +279,11 @@ function rowBox(inDrawer: boolean, selected: boolean): RowBox {
 }
 
 const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
+/**
+ * The card inside the drawer it opens in (`card.html`): the drawer's width,
+ * 82% of the window and at most 24rem, less the row's 8px inset each side.
+ */
+const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
 
 /**
  * The row's mark in the phone's drawer, where it opens the row's card: a
@@ -357,7 +362,10 @@ function TaskRowHoverCard(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       testId="task-row-hover-card"
-      className="w-[min(90vw,21rem)] p-0"
+      className={cn(
+        "p-0",
+        props.inDrawer ? DRAWER_CARD_WIDTH_CLASS : "w-[min(90vw,21rem)]",
+      )}
     />
   );
 }

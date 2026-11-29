@@ -10,6 +10,7 @@ import {
   useBrowserTabPresentation,
   type BrowserTabPresentation,
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
+import { useThreadTabTitle } from "@/components/epic-canvas/canvas/use-thread-tab-title";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
@@ -36,7 +37,8 @@ interface MobileTileLabelProps {
 
 /**
  * Resolves a tile's icon and title with the desktop tab strip's own resolution
- * (`TabIcon`, `useEpicTabDisplayTitle`), a terminal's through its bound host so
+ * (`TabIcon`, `useThreadTabTitle`, `useEpicTabDisplayTitle`), a terminal's
+ * through its bound host so
  * it shows the live host title rather than the stored name, and a browser's
  * from its page, and hands them to `children`.
  */
@@ -143,6 +145,9 @@ function TileLabelBody(props: {
     epicId,
     terminalHostClient,
   );
+  // A thread is named as the desktop's tab names it: "New thread" until a
+  // message names it.
+  const threadTitle = useThreadTabTitle(epicId, tile);
   const titleGenerationPending = useEpicLiveArtifactTitleGenerating(
     tile.type === "chat" ? tile.id : null,
     epicId,
@@ -150,7 +155,10 @@ function TileLabelBody(props: {
   );
   const title =
     browserPresentation?.title ??
-    terminalTabDisplayTitle(terminalControl, fallbackDisplayTitle);
+    terminalTabDisplayTitle(
+      terminalControl,
+      threadTitle ?? fallbackDisplayTitle,
+    );
   return props.children({
     icon: (
       <TabIcon

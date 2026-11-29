@@ -39,6 +39,7 @@ export function MobileTaskPanelDrawer(props: {
   useCloseOnFrontTileChange(props.frontInstanceId, close);
   useApplyPendingView(epicId, tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const contentRef = useRef<HTMLDivElement | null>(null);
   return (
     <Sheet
       open={open}
@@ -52,6 +53,15 @@ export function MobileTaskPanelDrawer(props: {
         className="gap-0 pb-safe-bottom data-[side=right]:w-[87%]"
         data-testid="mobile-task-panel-drawer"
         data-mobile-shell-touch-scope=""
+        ref={contentRef}
+        // The drawer itself takes the focus: the first control in it is the
+        // panel's menu, whose tooltip would open with the drawer.
+        onOpenAutoFocus={(event) => {
+          const content = contentRef.current;
+          if (content === null) return;
+          event.preventDefault();
+          content.focus({ preventScroll: true });
+        }}
       >
         <SheetTitle className="sr-only">In this task</SheetTitle>
         <TaskPanelDrawerContext value={close}>
