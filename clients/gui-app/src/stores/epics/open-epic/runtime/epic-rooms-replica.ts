@@ -1,3 +1,4 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The artifact-body doc plane: availability, binding invalidation, and the tier
  * that holds the bytes.
@@ -187,6 +188,7 @@ export function createEpicRoomsReplica(
    */
   const bodySyncingByRoom = new Set<string>();
   const readOnlyByRoom = new Set<string>();
+  const seedCoverageByRoom = new Map<string, ArtifactSeedCoverage>();
   const reconnectingByRoom = new Set<string>();
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
@@ -227,6 +229,12 @@ export function createEpicRoomsReplica(
         reconnectingByArtifactId[artifactId] = true;
       }
     }
+    const seedCoverageByArtifactId: Record<string, ArtifactSeedCoverage> = {};
+    for (const [roomId, receipt] of seedCoverageByRoom) {
+      for (const artifactId of artifactIdsForRoom(roomId)) {
+        seedCoverageByArtifactId[artifactId] = receipt;
+      }
+    }
     return {
       stateByArtifactId,
       bodySyncingByArtifactId,
@@ -235,6 +243,7 @@ export function createEpicRoomsReplica(
         : {}),
       docGuidByArtifactId,
       reconnectingByArtifactId,
+      seedCoverageByArtifactId,
     };
   }
 
@@ -263,6 +272,10 @@ export function createEpicRoomsReplica(
       sameRecord(
         held.reconnectingByArtifactId ?? {},
         next.reconnectingByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.seedCoverageByArtifactId ?? {},
+        next.seedCoverageByArtifactId ?? {},
       )
     );
   }
@@ -305,6 +318,7 @@ export function createEpicRoomsReplica(
     availabilityByRoom.clear();
     bodySyncingByRoom.clear();
     readOnlyByRoom.clear();
+    seedCoverageByRoom.clear();
     reconnectingByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
@@ -319,6 +333,7 @@ export function createEpicRoomsReplica(
     readonly update: Uint8Array;
     readonly hostStateVectorBase64: string | null;
     readonly seed: DocSeedMode;
+    readonly seedCoverage?: ArtifactSeedCoverage;
     readonly readOnly?: true;
     readonly docGuid: string | null;
   }): void {
@@ -326,6 +341,11 @@ export function createEpicRoomsReplica(
     // it right after this frame, so forgetting it here cannot leave a stale
     // "syncing" over a body that has since synced.
     bodySyncingByRoom.delete(event.artifactRoomId);
+    if (event.seedCoverage === undefined || event.docGuid === null) {
+      seedCoverageByRoom.delete(event.artifactRoomId);
+    } else {
+      seedCoverageByRoom.set(event.artifactRoomId, event.seedCoverage);
+    }
     if (event.readOnly === true) {
       readOnlyByRoom.add(event.artifactRoomId);
     } else {
@@ -388,6 +408,7 @@ export function createEpicRoomsReplica(
       // The sync state describes a served body; there is none now.
       bodySyncingByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);
+      seedCoverageByRoom.delete(artifactRoomId);
     }
     // No publish at all when nothing moved. The closure returned the previous
     // state object from its updater here, which zustand reads as "no change"
@@ -408,6 +429,7 @@ export function createEpicRoomsReplica(
   ): void {
     const { artifactRoomId, state } = event;
     if (state === "reset" || state === "released") {
+      seedCoverageByRoom.delete(artifactRoomId);
       tier.abandonPendingReceipt(artifactRoomId);
     }
     if (state === "pending" || state === "reset") {
@@ -559,6 +581,7 @@ export function createEpicRoomsReplica(
       availabilityByRoom.clear();
       bodySyncingByRoom.clear();
       readOnlyByRoom.clear();
+      seedCoverageByRoom.clear();
       reconnectingByRoom.clear();
       if (!hadRoomState) return false;
       invalidateBindings();

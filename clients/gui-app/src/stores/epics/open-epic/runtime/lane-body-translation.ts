@@ -93,6 +93,9 @@ export function laneBodyTranslationOf(
           seed: event.seed,
           docGuid: event.docGuid,
           ...(event.readOnly === true ? { readOnly: true } : {}),
+          ...(event.seedCoverage === undefined
+            ? {}
+            : { seedCoverage: event.seedCoverage }),
         },
       };
     case "doc-update":
