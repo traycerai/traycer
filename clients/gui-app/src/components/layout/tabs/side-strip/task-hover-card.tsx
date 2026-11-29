@@ -23,7 +23,10 @@ import {
   showTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
-import { useMeetThreads } from "@/components/task-bots/task-panel/use-task-bots";
+import {
+  useMeetThreads,
+  useTaskStoppedAt,
+} from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -52,7 +55,7 @@ import {
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
 
-const STATE_RANK = { "needs-you": 0, working: 1, idle: 2 } as const;
+const STATE_RANK = { "needs-you": 0, working: 1, stopped: 2, idle: 3 } as const;
 
 const NO_AGENTS: ReadonlyArray<TaskAgentLink> = [];
 
@@ -285,6 +288,7 @@ function TaskCardView(props: {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
   const needsYouItems = useNeedsYouItems();
+  const stoppedAt = useTaskStoppedAt(task.id);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const now = useSampledNow();
@@ -296,6 +300,7 @@ function TaskCardView(props: {
         artifactIds: props.artifactIds,
         activity,
         needsYou: needsYouByChat(needsYouItems, task.id),
+        stoppedAt,
       }),
     [
       activity,
@@ -303,6 +308,7 @@ function TaskCardView(props: {
       props.artifactIds,
       props.chats,
       props.terminalAgents,
+      stoppedAt,
       task.id,
     ],
   );
@@ -465,9 +471,10 @@ function CardBotRow(props: {
         <span
           className={cn(
             "flex shrink-0 items-center gap-1.5 text-ui-xs",
-            bot.state.kind === "needs-you"
-              ? "text-warning-foreground"
-              : "text-muted-foreground",
+            bot.state.kind === "needs-you" && "text-warning-foreground",
+            bot.state.kind === "stopped" && "text-destructive",
+            (bot.state.kind === "working" || bot.state.kind === "idle") &&
+              "text-muted-foreground",
             props.startsThreads &&
               "group-focus-within/card-bot:invisible group-hover/card-bot:invisible",
           )}

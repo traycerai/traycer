@@ -65,6 +65,9 @@ export function botStateLine(
     const noun = state.agents === 1 ? "agent" : "agents";
     return `Working · ${String(state.agents)} ${noun}`;
   }
+  if (state.kind === "stopped") {
+    return `Stopped · ${panelTimeLabel(state.at, now)}`;
+  }
   const word = botReplied(readState, bot) ? "Replied" : "Idle";
   return `${word} · ${panelTimeLabel(bot.updatedAt, now)}`;
 }
@@ -78,6 +81,9 @@ export function botStateWord(
 ): string {
   if (state.kind === "needs-you") return "Needs you";
   if (state.kind === "working") return "Working";
+  if (state.kind === "stopped") {
+    return `Stopped · ${panelTimeLabel(state.at, now)}`;
+  }
   if (!botReplied(readState, bot)) return "Idle";
   return `Replied · ${panelTimeLabel(bot.updatedAt, now)}`;
 }

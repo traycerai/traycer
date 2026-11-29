@@ -4,11 +4,13 @@ import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
   needsYouByChat,
+  stoppedAtByChat,
   summarizeTaskBots,
   taskChatRowOf,
   type ArchivedTaskBot,
@@ -39,6 +41,12 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
   }, [bots, meetThreads]);
 }
 
+/** {@link stoppedAtByChat} of a task, from the notifications this window holds. */
+export function useTaskStoppedAt(taskId: string): ReadonlyMap<string, number> {
+  const rows = useMergedNotificationRows();
+  return useMemo(() => stoppedAtByChat(rows, taskId), [rows, taskId]);
+}
+
 /** The open task's bots, with their states and threads. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
@@ -47,6 +55,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
   const needsYouItems = useNeedsYouItems();
+  const stoppedAt = useTaskStoppedAt(epicId);
   const bots = useMemo(() => {
     const links: TaskAgentLink[] = [];
     for (const id of terminalAgents.allIds) {
@@ -60,6 +69,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       activity,
       needsYou: needsYouByChat(needsYouItems, epicId),
+      stoppedAt,
     });
   }, [
     activity,
@@ -68,6 +78,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
     epicId,
     needsYouItems,
     rows,
+    stoppedAt,
     terminalAgents,
   ]);
   useMeetThreads(bots);

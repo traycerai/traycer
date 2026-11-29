@@ -316,9 +316,9 @@ function TaskBotBlock(props: {
             <span
               className={cn(
                 "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
-                bot.state.kind === "needs-you"
-                  ? "text-warning-foreground"
-                  : "text-muted-foreground",
+                bot.state.kind === "needs-you" && "text-warning-foreground",
+                bot.state.kind === "stopped" && "text-destructive",
+                bot.state.kind === "idle" && "text-muted-foreground",
               )}
             >
               {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
