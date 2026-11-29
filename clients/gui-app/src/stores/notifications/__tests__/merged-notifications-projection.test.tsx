@@ -1505,6 +1505,59 @@ describe("cloud feed projection authority", () => {
     expect(result.current.attention).toEqual([hostFeedId("outage-prompt")]);
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
+
+  it("joins copy hides and MIN markers from the notification host and another origin", () => {
+    const hiddenByA = {
+      ...cloudPrompt("hidden-copy-a", 10),
+      originHostId: mockLocalHostEntry.hostId,
+    };
+    const hiddenByB = {
+      ...cloudPrompt("hidden-copy-b", 20),
+      originHostId: "host-b",
+    };
+    const patched = {
+      ...cloudPrompt("patched-copy-both", 30),
+      originHostId: mockLocalHostEntry.hostId,
+    };
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [hiddenByA, hiddenByB, patched],
+      summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+      version: 7,
+    });
+    cloudLaneReconnects();
+    reportCopyVersion(7);
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [{ entryId: "patched-copy-both", readAt: 20, resolvedAt: 10 }],
+        hiddenIds: ["hidden-copy-a"],
+        copyVersion: 7,
+      });
+      useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+      useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+        rows: [],
+        patches: [{ entryId: "patched-copy-both", readAt: 30, resolvedAt: 40 }],
+        hiddenIds: ["hidden-copy-b"],
+        copyVersion: 7,
+      });
+    });
+
+    const { result } = renderCenter();
+    const { result: patchedRow } = renderHook(() =>
+      useMergedNotificationRow(cloudNotificationFeedId("patched-copy-both")),
+    );
+
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("hidden-copy-a"),
+    );
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("hidden-copy-b"),
+    );
+    expect(patchedRow.current?.readAt).toBe(20);
+    expect(patchedRow.current?.resolvedAt).toBe(10);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+  });
 });
 
 describe("Recent filters leave Attention invariant", () => {
