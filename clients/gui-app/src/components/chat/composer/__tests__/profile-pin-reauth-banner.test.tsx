@@ -146,24 +146,35 @@ function ChatBanner(props: { readonly profileId: string | null }): ReactNode {
   return <GateBanner gate={gate} />;
 }
 
-describe("the landing reauth banner and a Terminal pin", () => {
+describe("composer reauth with a Terminal selection", () => {
   afterEach(() => {
     holder.client = null;
     cleanup();
   });
 
-  it("offers Sign in and no Continue when a record row gates the Terminal pin", async () => {
+  it("does not offer reauthentication for a signed-out saved row carrying the Terminal badge", async () => {
     const host = hostFor({
       providers: [
         providerState({
           providerId: "codex",
           authStatus: "authenticated",
           profiles: [
+            pinProfile({
+              profileId: "ambient",
+              label: "Terminal account",
+              kind: "ambient",
+              enabled: true,
+              authStatus: "authenticated",
+              aliases: [],
+              personNotice: null,
+              terminalOnThisComputer: false,
+              otherNames: [],
+            }),
             managed({
               profileId: "work-row",
               label: "Work",
-              authStatus: "authenticated",
-              personNotice: "needs-sign-in",
+              authStatus: "unauthenticated",
+              personNotice: null,
               terminalOnThisComputer: true,
             }),
           ],
@@ -174,17 +185,18 @@ describe("the landing reauth banner and a Terminal pin", () => {
     });
     render(
       <host.Wrapper>
-        <Banner profileId={null} />
+        <ChatBanner profileId={null} />
       </host.Wrapper>,
     );
 
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
-      expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+      expect(screen.getByText("clear")).toBeDefined();
     });
     expect(
       screen.queryByRole("button", { name: "Continue on Terminal account" }),
     ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
   it("still offers Continue on Terminal account for a signed-out managed pin", async () => {

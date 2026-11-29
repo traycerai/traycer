@@ -5035,10 +5035,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const bodyLane = firstSession.bodyLanes.at(0);
       assertTestFixture(bodyLane, "expected pool artifact lane");
 
-      const seedDoc = new Y.Doc();
-      seedDoc
-        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
-        .insert(0, [new Y.XmlText("published body")]);
+      const seedDoc = paragraphBodyDoc(
+        ARTIFACT_ID,
+        "published body",
+        501,
+      );
       deliverArtifactDoc(bodyLane, EPOCH, "guid-original", seedDoc);
       await waitFor(() => {
         expect(
@@ -5052,9 +5053,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(initialFragment, "expected seeded body");
       if (dirty) {
-        initialFragment.insert(initialFragment.length, [
-          new Y.XmlText(" local edit"),
-        ]);
+        appendArtifactParagraph(initialFragment, "local edit");
         await waitFor(() => {
           expect(originalHandle.store.getState().isDirty).toBe(true);
         });
@@ -5089,13 +5088,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         Y.applyUpdate(replacementDoc, Y.encodeStateAsUpdate(seedDoc));
       }
       seedDoc.destroy();
-      replacementDoc
-        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
-        .insert(
-          replacementDoc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
-            .length,
-          [new Y.XmlText("replacement body")],
-        );
+      appendArtifactParagraph(
+        replacementDoc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+        "replacement body",
+      );
+      const replacementSeedUpdate = Y.encodeStateAsUpdate(replacementDoc);
       act(() =>
         deliverArtifactDoc(reattachedBodyLane, EPOCH, nextGuid, replacementDoc),
       );
@@ -5113,7 +5110,43 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
         const preserveDirtyBody =
           dirty && host === "pool" && nextGuid === "guid-original";
-        if (preserveDirtyBody) {
+        const replayComputerBody =
+          dirty && host === "computer" && nextGuid === "guid-next";
+        if (replayComputerBody) {
+          await waitFor(() =>
+            expect(reattachedBodyLane.updates).toHaveLength(1),
+          );
+          const replayUpdate = reattachedBodyLane.updates.at(0);
+          assertTestFixture(replayUpdate, "expected replay on the active lane");
+          expect(replayUpdate.docGuid).toBe(nextGuid);
+          const authority = new Y.Doc();
+          try {
+            Y.applyUpdate(authority, replacementSeedUpdate);
+            Y.applyUpdate(authority, replayUpdate.update);
+            const authorityBody = authority.getXmlFragment(
+              artifactBodyFragmentName(ARTIFACT_ID),
+            );
+            expect(authorityBody.toString()).toContain("replacement body");
+            expect(authorityBody.toString()).toContain("local edit");
+            expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+            expect(originalHandle.store.getState().isDirty).toBe(true);
+            await act(async () => {
+              deliverArtifactDocAck(
+                reattachedBodyLane,
+                EPOCH,
+                nextGuid,
+                encodeDocStateVectorBase64(authority),
+              );
+              await worker.flush();
+            });
+            await waitFor(() => {
+              expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+              expect(originalHandle.store.getState().isDirty).toBe(false);
+            });
+          } finally {
+            authority.destroy();
+          }
+        } else if (preserveDirtyBody) {
           await waitFor(() => {
             expect(
               originalHandle.store

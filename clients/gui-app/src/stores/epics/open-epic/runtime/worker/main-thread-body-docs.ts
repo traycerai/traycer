@@ -250,6 +250,7 @@ export function createMainThreadBodyDocStore(
   return {
     install(input): void {
       const held = bodies.get(input.docKey);
+      const remoteUpdates = input.remoteUpdates ?? [];
       // A GUID-less full seed provides no lineage and replaces the held
       // document. A same-lineage update can be applied to it in place.
       if (
@@ -258,6 +259,9 @@ export function createMainThreadBodyDocStore(
         (input.docGuid !== null || input.seedMode === "delta-against-offer")
       ) {
         Y.applyUpdate(held.doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+        for (const update of remoteUpdates) {
+          Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
+        }
         held.hostStateVector = input.hostStateVector;
         return;
       }
@@ -269,6 +273,11 @@ export function createMainThreadBodyDocStore(
       let commitCarry: (() => void) | undefined;
       try {
         Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+        // The replacement observer may have received peer updates after the
+        // seed was encoded. Placement and deduplication need that newer view.
+        for (const update of remoteUpdates) {
+          Y.applyUpdate(doc, update, MAIN_BODY_REMOTE_ORIGIN);
+        }
         if (input.replay !== undefined && input.docGuid !== null) {
           commitReplay = sinks.prepareReplay({
             docKey: input.docKey,

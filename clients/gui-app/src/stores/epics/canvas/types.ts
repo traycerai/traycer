@@ -1,4 +1,5 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { PendingBrowserTabRequest } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
@@ -124,6 +125,8 @@ export interface EpicArtifactRef {
   readonly ownerUserId?: string;
   /** A chosen immutable HTML bundle; absent means follow Latest. Per tab instance. */
   readonly htmlVersion?: HtmlArtifactVersionSelection;
+  /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
+  readonly fileVersion?: FileArtifactVersion;
   readonly id: string;
   readonly instanceId: string;
   readonly type: RecordBackedEpicNodeKind;

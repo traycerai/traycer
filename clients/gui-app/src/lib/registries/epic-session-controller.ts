@@ -1,3 +1,5 @@
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
  * The tab-owned epic session controller: one per authenticated renderer, one
  * logical entry per epic with tab-id membership.
@@ -994,6 +996,9 @@ function createEpicSessionController(): EpicSessionController {
    */
   function onAuthBoundary(): void {
     authEpoch += 1;
+    // These in-memory drafts can outlive their composing views.
+    useCommentThreadsStore.setState({ draftByEpicId: {} });
+    useAnchoredDraftStore.getState().clearDrafts();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
       cancelGapDeadline(entry);

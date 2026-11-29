@@ -80,13 +80,13 @@ const TILE_RENDERERS: TileRendererRegistry = {
     />
   ),
   html: ({ node, epicId }) => (
-    <ObjectArtifactTile node={node} epicId={epicId} />
+    <ObjectArtifactTile key={node.instanceId} node={node} epicId={epicId} />
   ),
   canvas: ({ node, epicId }) => (
-    <ObjectArtifactTile node={node} epicId={epicId} />
+    <ObjectArtifactTile key={node.instanceId} node={node} epicId={epicId} />
   ),
   file: ({ node, epicId }) => (
-    <ObjectArtifactTile node={node} epicId={epicId} />
+    <ObjectArtifactTile key={node.instanceId} node={node} epicId={epicId} />
   ),
   spec: ({ node, viewTabId, tileId, isActive }) => (
     <SpecTile

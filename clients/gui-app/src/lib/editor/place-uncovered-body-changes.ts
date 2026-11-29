@@ -4,7 +4,12 @@ import {
   type Node as ProseMirrorNode,
   Slice,
 } from "@tiptap/pm/model";
-import { ReplaceStep, type Step, StepMap } from "@tiptap/pm/transform";
+import {
+  ReplaceAroundStep,
+  ReplaceStep,
+  type Step,
+  StepMap,
+} from "@tiptap/pm/transform";
 import { diffArrays } from "diff";
 
 export interface UnplacedBodyChange {
@@ -18,7 +23,9 @@ export interface BodyChangePlacement {
   readonly unplaced: readonly UnplacedBodyChange[];
 }
 
-type Change = UnplacedBodyChange;
+type Change = UnplacedBodyChange & {
+  readonly markup?: ProseMirrorNode;
+};
 
 interface BlockUnit {
   readonly node: ProseMirrorNode;
@@ -117,10 +124,30 @@ function replayGroups(
 
   // Apply right to left so the seed coordinates stay valid.
   for (const group of groups.toReversed()) {
-    if (group.local.length === 0) continue;
+    if (group.local.length === 0 || insertionAlreadyPresent(group)) continue;
 
     const localRange = mapGroup(group, group.local, source.localMap);
     const seedRange = mapGroup(group, group.seed, seedMap);
+    const markup = group.local.at(0)?.markup;
+    if (
+      !group.ancestor &&
+      markup !== undefined &&
+      group.to === group.from + 1
+    ) {
+      const result = replayTextblockMarkup(
+        source.base,
+        doc,
+        group,
+        seedRange.from,
+      );
+      if (result === null) return { steps, failed: group };
+      if (result !== undefined) {
+        steps.push(result.step);
+        doc = result.doc;
+      }
+      continue;
+    }
+
     let applied = false;
     for (const step of replacementSteps(source, group, localRange, seedRange)) {
       if (step.slice.eq(seed.slice(step.from, step.to))) {
@@ -137,6 +164,83 @@ function replayGroups(
     if (!applied) return { steps, failed: group };
   }
   return { steps, failed: undefined };
+}
+
+function insertionAlreadyPresent(group: ChangeGroup): boolean {
+  if (group.from !== group.to) return false;
+  const inserted = group.local.at(0)?.slice.content;
+  const seeded = group.seed.at(0)?.slice.content;
+  if (inserted === undefined || seeded === undefined) return false;
+
+  // Only consume the entire local insertion at the same base gap. In
+  // inline content, avoid matching a word inside an unrelated longer word.
+  const offsets = inlineUnits(seeded).map(({ offset }) => offset);
+  const boundaries = new Set(offsets);
+  boundaries.add(seeded.size);
+  return offsets.some((from) => {
+    const to = from + inserted.size;
+    return boundaries.has(to) && seeded.cut(from, to).eq(inserted);
+  });
+}
+
+interface MarkupReplay {
+  readonly step: Step;
+  readonly doc: ProseMirrorNode;
+}
+
+function replayTextblockMarkup(
+  base: ProseMirrorNode,
+  doc: ProseMirrorNode,
+  group: ChangeGroup,
+  position: number,
+): MarkupReplay | null | undefined {
+  const original = base.nodeAt(group.from);
+  const current = doc.nodeAt(position);
+  const local = group.local.at(0)?.markup;
+  if (!original?.isTextblock || !current?.isTextblock || local === undefined)
+    return null;
+
+  const markup = mergeTextblockMarkup(original, local, current);
+  if (current.sameMarkup(markup)) return undefined;
+  if (!markup.type.validContent(current.content)) return null;
+
+  // Replace the wrapper around the merged inline content without re-inserting it.
+  const end = position + current.nodeSize;
+  const step = new ReplaceAroundStep(
+    position,
+    end,
+    position + 1,
+    end - 1,
+    new Slice(Fragment.from(markup), 0, 0),
+    1,
+    true,
+  );
+  const result = step.apply(doc);
+  return result.doc === null ? null : { step, doc: result.doc };
+}
+
+function mergeTextblockMarkup(
+  base: ProseMirrorNode,
+  local: ProseMirrorNode,
+  seed: ProseMirrorNode,
+): ProseMirrorNode {
+  if (base.type !== local.type || local.type !== seed.type) {
+    return local.type.create(local.attrs, null, local.marks);
+  }
+
+  const attrs: Record<string, unknown> = { ...seed.attrs };
+  const localAttrs: Readonly<Record<string, unknown>> = local.attrs;
+  for (const [key, value] of Object.entries(localAttrs)) {
+    if (
+      !base.hasMarkup(base.type, { ...base.attrs, [key]: value }, base.marks)
+    ) {
+      attrs[key] = value;
+    }
+  }
+  const marks = Mark.sameSet(base.marks, local.marks)
+    ? seed.marks
+    : local.marks;
+  return local.type.create(attrs, null, marks);
 }
 
 function expandGroup(
@@ -180,9 +284,10 @@ function expandGroup(
     seed: covered.flatMap((group) => group.seed),
     ancestor: true,
   };
+  const coveredGroups = new Set(covered);
   return groups.flatMap((group) => {
     if (group === first) return [replacement];
-    return covered.includes(group) ? [] : [group];
+    return coveredGroups.has(group) ? [] : [group];
   });
 }
 
@@ -203,7 +308,7 @@ function collectChanges(
   const collection: DiffCollection = { base, target, start, changes };
 
   if (base.inlineContent) {
-    visitDiff(inlineUnits(base), inlineUnits(target), {
+    visitDiff(inlineUnits(base.content), inlineUnits(target.content), {
       equal: sameInlineUnit,
       changed: (left, right) => recordChange(collection, left, right),
       matched: (left, right) => collectMarkChanges(collection, left, right),
@@ -288,7 +393,19 @@ function collectBlockPair(
   before: BlockUnit,
   after: BlockUnit,
 ): void {
-  if (before.node.sameMarkup(after.node) && !before.node.isLeaf) {
+  const sameMarkup = before.node.sameMarkup(after.node);
+  const textblocks = before.node.isTextblock && after.node.isTextblock;
+  if ((!before.node.isLeaf && sameMarkup) || textblocks) {
+    if (!sameMarkup) {
+      // The opening token changes independently of the inline content.
+      const from = collection.start + before.offset;
+      collection.changes.push({
+        from,
+        to: from + 1,
+        slice: Slice.empty,
+        markup: after.node,
+      });
+    }
     return collectChanges(
       before.node,
       after.node,
@@ -304,7 +421,12 @@ function collectBlockPair(
 }
 
 function resembles(before: ProseMirrorNode, after: ProseMirrorNode): boolean {
-  if (!before.sameMarkup(after) || before.isLeaf) return false;
+  if (
+    before.isLeaf ||
+    (!before.sameMarkup(after) && !(before.isTextblock && after.isTextblock))
+  ) {
+    return false;
+  }
   const left = before.textContent;
   const right = after.textContent;
   if (left.length === 0 || right.length === 0) return false;
@@ -329,7 +451,7 @@ function blockUnits(node: ProseMirrorNode): BlockUnit[] {
   return result;
 }
 
-function inlineUnits(node: ProseMirrorNode): InlineUnit[] {
+function inlineUnits(content: Fragment): InlineUnit[] {
   const result: InlineUnit[] = [];
   let text = "";
   let start = 0;
@@ -341,7 +463,7 @@ function inlineUnits(node: ProseMirrorNode): InlineUnit[] {
     }
     text = "";
   };
-  node.forEach((child, offset) => {
+  content.forEach((child, offset) => {
     if (child.text !== undefined) {
       if (text.length === 0) start = offset;
       text += child.text;
@@ -461,7 +583,8 @@ function recordChange(
 function changeMap(changes: readonly Change[]): MapPosition {
   const replacements: number[] = [];
   const insertions: number[] = [];
-  for (const { from, to, slice } of changes) {
+  for (const { from, to, slice, markup } of changes) {
+    if (markup !== undefined) continue;
     const ranges = from === to ? insertions : replacements;
     ranges.push(from, to - from, slice.size);
   }
@@ -558,6 +681,10 @@ function* replacementSteps(
     ) {
       const edited = editedTextblocks(base, local, group, localMap);
       if (edited !== undefined) {
+        if (replacementContainsEdits(deletion.slice.content, edited)) {
+          yield new ReplaceStep(seedRange.from, seedRange.to, deletion.slice);
+          return;
+        }
         // Recover the edited descendants at the removed wrapper's location.
         // A different node inserted there by the seed keeps its content.
         const at = seedRange.to;
@@ -575,6 +702,22 @@ function* replacementSteps(
     seedRange.from,
     seedRange.to,
     local.slice(localRange.from, localRange.to),
+  );
+}
+
+function replacementContainsEdits(
+  replacement: Fragment,
+  edited: ReadonlyMap<number, ProseMirrorNode>,
+): boolean {
+  const textblocks: ProseMirrorNode[] = [];
+  replacement.descendants((node) => {
+    if (node.isTextblock) textblocks.push(node);
+  });
+  return (
+    textblocks.length === edited.size &&
+    [...edited.values()].every((node, index) =>
+      node.content.eq(textblocks[index].content),
+    )
   );
 }
 

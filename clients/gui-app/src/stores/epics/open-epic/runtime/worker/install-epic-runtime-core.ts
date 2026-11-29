@@ -123,8 +123,7 @@ export function epicRuntimeCorePortSourceOf(
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
     encodeColdState: (docKey) => runtime.encodeArtifactBodyColdState(docKey),
-    acceptBodyCarry: ({ artifactId, docGuid, update, seedSnapshot }) =>
-      runtime.acceptArtifactBodyCarry(artifactId, docGuid, update, seedSnapshot),
+    acceptBodyCarry: (input) => runtime.acceptArtifactBodyCarry(input),
     readBodyCarryManifest: (includeSeedRequirements) =>
       runtime.readArtifactBodyCarryManifest(includeSeedRequirements),
     readBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>

@@ -504,10 +504,7 @@ export interface EpicReplicaRuntime {
     input: RuntimeWorkerCallRequest<"body/update">,
   ): SendOutcome;
   acceptArtifactBodyCarry(
-    artifactId: string,
-    docGuid: string,
-    update: Uint8Array | null,
-    seedSnapshot: Uint8Array,
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
   readArtifactBodyCarryManifest(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
@@ -2324,19 +2321,33 @@ export function createEpicReplicaRuntime(
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
-    acceptArtifactBodyCarry: (artifactId, docGuid, update, seedSnapshot) => {
-      const rooms = roomsSink.read().artifactRooms;
-      if (
-        disposed ||
-        transportDetached ||
-        installedArm !== "lanes" ||
-        rooms.docGuidByArtifactId?.[artifactId] !== docGuid ||
-        (update === null && rooms.reconnectingByArtifactId?.[artifactId] === true) ||
-        rooms.readOnlyByArtifactId?.[artifactId] === true
-      ) {
-        return Promise.resolve(false);
+    acceptArtifactBodyCarry: async ({
+      artifactId,
+      docGuid,
+      generation,
+      update,
+      seedSnapshot,
+    }) => {
+      function isCurrentAttachment(): boolean {
+        const rooms = roomsSink.read().artifactRooms;
+        return (
+          !disposed &&
+          !transportDetached &&
+          installedArm === "lanes" &&
+          rooms.docGuidByArtifactId?.[artifactId] === docGuid &&
+          rooms.bodyGenerationByArtifactId?.[artifactId] === generation &&
+          rooms.reconnectingByArtifactId?.[artifactId] !== true &&
+          rooms.readOnlyByArtifactId?.[artifactId] !== true
+        );
       }
-      return tier.acceptExternalCarry(artifactId, docGuid, update, seedSnapshot);
+      if (!isCurrentAttachment()) return false;
+      const covered = await tier.acceptExternalCarry(
+        artifactId,
+        docGuid,
+        update,
+        seedSnapshot,
+      );
+      return covered && isCurrentAttachment();
     },
     readArtifactBodyCarryManifest: (includeSeedRequirements) => {
       const manifest = tier.readCarryManifest(includeSeedRequirements);

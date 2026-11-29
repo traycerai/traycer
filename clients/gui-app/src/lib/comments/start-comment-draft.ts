@@ -4,6 +4,7 @@ import {
   type CommentThreadsStore,
   type DraftRange,
 } from "@/stores/comments/comment-threads-store";
+import { captureDraftRelativeRange } from "./draft-body-projection";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 
 export interface StartCommentDraftResult {
@@ -46,6 +47,10 @@ export function startCommentDraft(
     artifactId: target.artifactId,
     bodyDoc: target.bodyDoc,
     bodyEditor: commentDraftEditorIdentity(editor),
+    bodyRelativeRange: captureDraftRelativeRange(editor, target.bodyDoc, {
+      from,
+      to,
+    }),
     from,
     to,
     quotedText,

@@ -7,7 +7,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -47,11 +46,6 @@ import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { claudeChatSessionAnchorSchema } from "@traycer/protocol/persistence/epic/senders";
-import {
-  providersPreviewProfileMoveRequestSchema,
-  providersPreviewProfileMoveResponseSchema,
-  type ProvidersPreviewProfileMoveRequest,
-} from "@traycer/protocol/host/profile-move-schemas";
 import {
   chatAccountWaitSchema,
   type LastFailedAttempt,
@@ -235,18 +229,6 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: (): boolean => true,
-}));
-vi.mock("@/hooks/providers/use-profile-move-computer-names", () => ({
-  useProfileMoveComputerNames:
-    () =>
-    (hostId: string | null): string =>
-      hostId === null ? "" : `Computer ${hostId}`,
-}));
-vi.mock("@/hooks/home-focus/use-focus-actions", () => ({
-  useFocusActions: () => ({ openAgent: () => undefined }),
-}));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
@@ -261,9 +243,6 @@ afterAll(() => {
   vi.doUnmock("@/lib/host");
   vi.doUnmock("@/lib/host/use-durable-stream-transport");
   vi.doUnmock("@/stores/chats/skeleton-resume-cache");
-  vi.doUnmock("@/hooks/host/use-host-supports-method");
-  vi.doUnmock("@/hooks/providers/use-profile-move-computer-names");
-  vi.doUnmock("@/hooks/home-focus/use-focus-actions");
   vi.doUnmock("@/stores/tabs/use-system-tab-modal");
   vi.doUnmock("@/lib/layout-overrides");
 });
@@ -391,7 +370,7 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 
 const LOCAL_HOST_ID = "chat-registry-local-host";
 const ACCOUNT_WAIT_CHAT_ID = "chat-account-wait-removed-source";
-const ACCOUNT_WAIT_SOURCE: ProvidersPreviewProfileMoveRequest["source"] = {
+const ACCOUNT_WAIT_SOURCE = {
   providerId: "claude-code",
   profileId: "removed-source",
 };
@@ -430,22 +409,6 @@ const ACCOUNT_WAIT_LIST: ProvidersListResponse =
     ],
     offersSignIns: true,
   });
-const ACCOUNT_WAIT_PREVIEW = providersPreviewProfileMoveResponseSchema.parse({
-  extent: "fleet",
-  mode: "waiting",
-  targets: [
-    {
-      kind: "agent",
-      epicId: "epic-waiting",
-      agentId: "agent-waiting",
-      hostId: LOCAL_HOST_ID,
-      title: "Waiting agent",
-      standing: "waiting",
-    },
-  ],
-  terminals: [],
-  pendingComputers: [],
-});
 const ACCOUNT_WAIT_FAILURE: LastFailedAttempt = {
   userMessageId: "user-account-wait",
   turnId: "turn-account-wait",
@@ -475,43 +438,7 @@ function localEntry(
   };
 }
 
-function accountWaitClient(): {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly previewRequests: ProvidersPreviewProfileMoveRequest[];
-} {
-  const previewRequests: ProvidersPreviewProfileMoveRequest[] = [];
-  const hostEntry = localEntry("ws://127.0.0.1:55300/rpc", "2.0.0");
-  const client = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => undefined },
-    findHostById: (hostId) => (hostId === LOCAL_HOST_ID ? hostEntry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "account-wait-preview",
-      handlers: {
-        "providers.previewProfileMove": (params) => {
-          previewRequests.push(
-            providersPreviewProfileMoveRequestSchema.parse(params),
-          );
-          return ACCOUNT_WAIT_PREVIEW;
-        },
-      },
-    }),
-  });
-  client.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "tok-account-wait",
-    }),
-  );
-  return {
-    client: client.createRequester(hostEntry),
-    previewRequests,
-  };
-}
-
 function RegisteredAccountWaitScene(props: {
-  readonly client: HostClient<HostRpcRegistry>;
   readonly chatId: string;
   readonly toolbarStore: ComposerToolbarStore;
   readonly providersList: ProvidersListResponse;
@@ -530,7 +457,6 @@ function RegisteredAccountWaitScene(props: {
         chatId={props.chatId}
         providersList={props.providersList}
         wait={wait}
-        client={props.client}
         hostId={LOCAL_HOST_ID}
         toolbarStore={props.toolbarStore}
         canAct
@@ -1154,8 +1080,7 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
     expect(tracked.records()[0].closeCount).toBe(0);
   });
 
-  it("uses the failed turn's registered removed-profile snapshot to name and open the bulk count", async () => {
-    const user = userEvent.setup();
+  it("uses the failed turn's registered removed-profile snapshot to name the account wait card", async () => {
     const handle = await openRegisteredAccountWaitSession();
     const anchor = claudeChatSessionAnchorSchema.parse({
       harnessId: "claude",
@@ -1187,7 +1112,6 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
       });
     });
 
-    const { client, previewRequests } = accountWaitClient();
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -1197,7 +1121,6 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <RegisteredAccountWaitScene
-          client={client}
           chatId={ACCOUNT_WAIT_CHAT_ID}
           toolbarStore={accountWaitToolbarStore()}
           providersList={ACCOUNT_WAIT_LIST}
@@ -1207,22 +1130,9 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
 
     expect(await screen.findByText("Source profile")).toBeTruthy();
     expect(screen.getByText("Was removed")).toBeTruthy();
-    await user.click(
-      screen.getByRole("button", { name: "Move all waiting agents" }),
-    );
-    expect(
-      await screen.findByText("1 agent is waiting on Source profile."),
-    ).toBeTruthy();
-    expect(previewRequests).toEqual([
-      {
-        extent: "fleet",
-        mode: "waiting",
-        source: ACCOUNT_WAIT_SOURCE,
-      },
-    ]);
   });
 
-  it("shows only Was removed and Choose when the registered session has no name snapshot", async () => {
+  it("shows only Was removed and Use another profile when the registered session has no name snapshot", async () => {
     const handle = await openRegisteredAccountWaitSession();
     act(() => {
       handle.store.setState({
@@ -1231,7 +1141,6 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
         transcriptRowContext: {},
       });
     });
-    const { client, previewRequests } = accountWaitClient();
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -1241,7 +1150,6 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <RegisteredAccountWaitScene
-          client={client}
           chatId={ACCOUNT_WAIT_CHAT_ID}
           toolbarStore={accountWaitToolbarStore()}
           providersList={ACCOUNT_WAIT_LIST}
@@ -1251,15 +1159,11 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
 
     expect(await screen.findByText("Was removed")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "Use another profile" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Move all waiting agents" }),
-    ).toBeNull();
     expect(screen.queryByText("removed-source")).toBeNull();
     expect(screen.queryByText("legacy-source-alias")).toBeNull();
-    expect(previewRequests).toEqual([]);
   });
 
   const losses: ReadonlyArray<
