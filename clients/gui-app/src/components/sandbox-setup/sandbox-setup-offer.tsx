@@ -2,7 +2,10 @@ import type { ReactNode } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { useDeclineSandboxSetup } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
-import { useSandboxSetupDecline } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import {
+  isSandboxSetupOn,
+  useSandboxSetupDecline,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
 import {
   sandboxSetupRepositoryKey,
@@ -65,7 +68,7 @@ function ReadableOffer(props: SetupOfferProps) {
     open === null ||
     reply === undefined ||
     reply === null ||
-    !reply.setup.enabled ||
+    !isSandboxSetupOn(reply) ||
     reply.declined ||
     reply.setup.turnOnCount !== turnOnCount ||
     declinedNow

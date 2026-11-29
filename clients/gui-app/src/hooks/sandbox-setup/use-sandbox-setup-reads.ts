@@ -18,6 +18,16 @@ import {
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 
 /**
+ * Whether an answer from the account service says setup is on. A setup
+ * surface appears, polls, and reports a failed read only once one has.
+ */
+export function isSandboxSetupOn(
+  answer: { readonly setup: { readonly enabled: boolean } } | null | undefined,
+): boolean {
+  return answer?.setup.enabled === true;
+}
+
+/**
  * Setup is a sandbox surface, so its reads run under the sandbox reads' gate
  * (`useSandboxReadsEnabled`): signed out, or on a build that cannot reach the
  * control plane, nothing is read and no setup surface appears.
@@ -42,7 +52,7 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
       // Only an answer that setup is on polls. Before one, or after "off" or
       // "no such route", the read goes out again on mount and on focus.
       refetchInterval: (query) =>
-        query.state.data?.setup.enabled === true ? 5_000 : false,
+        isSandboxSetupOn(query.state.data) ? 5_000 : false,
       refetchOnWindowFocus: true,
     }),
   );
@@ -91,7 +101,7 @@ export function useSandboxSetupData(
     useSandboxSetupSettings(target);
   const { data: builds, isError: buildsFailed } = useSandboxSetupBuilds(
     target?.environmentId ?? null,
-    settings?.setup.enabled === true,
+    isSandboxSetupOn(settings),
   );
   return useMemo(() => {
     // Setup appears, and its read failures show, only once an answer said it
@@ -101,7 +111,7 @@ export function useSandboxSetupData(
       target === null ||
       settings === undefined ||
       settings === null ||
-      !settings.setup.enabled
+      !isSandboxSetupOn(settings)
     )
       return { kind: "idle" };
     if (settingsFailed) return { kind: "error" };
@@ -135,7 +145,7 @@ export function useSandboxSetupVersion(
       enabled: reads && auth !== null && userId !== null && versionId !== null,
       refetchInterval: (query) => {
         const read = query.state.data;
-        if (read === undefined || read === null || !read.setup.enabled)
+        if (read === undefined || read === null || !isSandboxSetupOn(read))
           return false;
         return read.version.state === "ready" || read.version.state === "sent"
           ? 5_000
