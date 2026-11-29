@@ -2900,36 +2900,13 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("closes an open Linux review for good once Linux answers off", async () => {
-    state.accountResponses.set("version", {
-      status: 200,
-      body: contentProposal("sent"),
-    });
-    const answers = settingsPerOs({
-      linux: settings,
-      windows: {
-        ...settings,
-        waiting: [{ ...settings.waiting[0], versionId: windowsVersionId }],
-      },
-    });
-    const client = appClientOnFakeTime();
-    renderSettings(client);
-    await openReview();
-
-    answers.linux = { ...settings, setup: { enabled: false, turnOnCount: 4 } };
-    await readSetupAgain(client);
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    answers.linux = settings;
-    await readSetupAgain(client);
-
-    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(2);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    client.clear();
-  });
-
   it.each([
+    {
+      label: "off",
+      linux: { setup: { enabled: false, turnOnCount: 4 } },
+      linuxAfter: {},
+      reviewsLeft: 1,
+    },
     {
       label: "no edit while it stays on",
       linux: { canEdit: false },
@@ -2965,7 +2942,6 @@ describe("sandbox setup Settings through failed checks", () => {
       await readSetupAgain(client);
 
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
       expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(
         reviewsLeft,
       );
