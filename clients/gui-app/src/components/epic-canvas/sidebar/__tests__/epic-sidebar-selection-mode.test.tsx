@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   render as renderWithoutQueryClient,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -23,9 +24,17 @@ import { domMax, LazyMotion } from "motion/react";
 import { forwardRef, type ReactElement, type ReactNode } from "react";
 import { userEvent } from "@testing-library/user-event";
 import type { Mock } from "vitest";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
+import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   AgentSessionLastExit,
   AgentSessionState,
@@ -87,7 +96,16 @@ interface TestRecord {
   readonly name: string;
   readonly type: TestTreeNode["type"];
   readonly status: number | null;
+  readonly createdAt: number;
   readonly hostId: string;
+}
+
+interface TestDeleteArtifactMutation {
+  readonly mutateAsync: (variables: {
+    readonly epicId: string;
+    readonly artifactId: string;
+    readonly confirmedWitness?: DeleteAdoptionWitness | null;
+  }) => Promise<{ readonly deleted: boolean }>;
 }
 
 interface TestIndicatorState {
@@ -102,6 +120,8 @@ interface TestState {
   readonly createChatMutate: Mock;
   readonly createArtifactMutate: Mock;
   readonly deleteArtifactMutateAsync: Mock;
+  deleteArtifactMutation: TestDeleteArtifactMutation | null;
+  realOpenEpicHandle: OpenEpicStoreHandle | null;
   readonly deleteChatMutateAsync: Mock;
   readonly deleteTuiAgentMutateAsync: Mock;
   /**
@@ -259,6 +279,8 @@ const testState = vi.hoisted<TestState>(() => ({
   createChatMutate: vi.fn(),
   createArtifactMutate: vi.fn(),
   deleteArtifactMutateAsync: vi.fn(),
+  deleteArtifactMutation: null,
+  realOpenEpicHandle: null,
   deleteChatMutateAsync: vi.fn(),
   deleteTuiAgentMutateAsync: vi.fn(),
   renameChatMutateAsync: vi.fn(() => new Promise(() => {})),
@@ -891,7 +913,9 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => ({
   }),
   useEpicDeleteArtifactInBatch: () => ({
     mutate: vi.fn(),
-    mutateAsync: testState.deleteArtifactMutateAsync,
+    mutateAsync:
+      testState.deleteArtifactMutation?.mutateAsync ??
+      testState.deleteArtifactMutateAsync,
     isPending: false,
   }),
   useEpicRenameArtifact: () => ({ mutate: vi.fn(), isPending: false }),
@@ -945,6 +969,8 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   // The deletion controller below gets its own store fixture for preflight.
   useMaybeOpenEpicHandle: () => null,
   useOpenEpicHandle: () => {
+    if (testState.realOpenEpicHandle !== null)
+      return testState.realOpenEpicHandle;
     if (!testState.sessionReady) {
       throw new Error(
         "useOpenEpicHandle must be called inside <EpicSessionProvider>.",
@@ -1402,7 +1428,9 @@ function fakeEpicStoreState() {
           {
             id: record.id,
             kind: record.type,
+            parentId: record.parentId,
             status: record.status,
+            createdAt: record.createdAt,
             title: record.name,
             updatedAt: 1,
           },
@@ -1623,6 +1651,8 @@ describe("epic sidebar selection mode", () => {
     testState.chatPublicationRedirectRevisionSupported = null;
     testState.tuiAgentRecordListAuthoritative = true;
     testState.deletedArtifactsAvailable = false;
+    testState.deleteArtifactMutation = null;
+    testState.realOpenEpicHandle = null;
     testState.activeArtifactId = null;
     testState.openTileContentIds = new Set<string>();
     testState.activePanelId = "chats";
@@ -3592,6 +3622,166 @@ describe("epic sidebar selection mode", () => {
       epicId: EPIC_ID,
       artifactId: "ticket-child",
     });
+  });
+
+  it("submits the bulk delete witness for a pool parent with an optimistically moved child", async () => {
+    const parentId = "spec-root";
+    const sourceId = "spec-source";
+    const childId = "ticket-child";
+    const predecessorReply = Promise.withResolvers<{
+      readonly hostId: string;
+    }>();
+    const predecessorStarted = Promise.withResolvers<void>();
+    const fixture = openPoolWriteAdoptionFixture({
+      epoch: "bulk-confirmation",
+      epicId: EPIC_ID,
+      userId: "test-user",
+      artifactIds: [parentId, sourceId, childId],
+      initialParents: { [childId]: sourceId },
+      write: (_commandId, intent) => {
+        if (
+          intent.kind === "reparent-artifact" &&
+          intent.artifactId === childId
+        ) {
+          predecessorStarted.resolve();
+          return predecessorReply.promise;
+        }
+        return Promise.resolve({ hostId: POOL_HOST_ID });
+      },
+    });
+    handleHostIds.set(fixture.handle, POOL_HOST_ID);
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "test-user",
+        userName: "Test viewer",
+        email: "viewer@example.com",
+      },
+      { userId: "test-user", username: "test-viewer" },
+      [],
+    );
+
+    try {
+      const moveSubmission = fixture.handle.store
+        .getState()
+        .submitWriteCommand({
+          kind: "reparent-artifact",
+          artifactId: childId,
+          parentId,
+        });
+      if (moveSubmission === "busy")
+        throw new Error("the fixture unexpectedly occupied its child move");
+      const moveId = await moveSubmission;
+      if (moveId === null)
+        throw new Error("the fixture refused its child move");
+      await predecessorStarted.promise;
+      await waitFor(() => {
+        expect(
+          fixture.handle.store.getState().artifacts.byId[childId]?.parentId,
+        ).toBe(parentId);
+      });
+
+      const parent = {
+        ...treeNode(parentId, null, "Root spec", "spec"),
+        createdAt: 10,
+      };
+      const child = {
+        ...treeNode(childId, parentId, "Child spec", "spec"),
+        createdAt: 10,
+      };
+      const source = {
+        ...treeNode(sourceId, null, "Source spec", "spec"),
+        createdAt: 10,
+      };
+      testState.activePanelId = "artifacts";
+      testState.expandedIds = new Set([parentId]);
+      testState.tree = {
+        rootIds: [parentId, sourceId],
+        childrenByParent: { [parentId]: [childId] },
+        nodeById: { [parentId]: parent, [childId]: child, [sourceId]: source },
+      };
+      testState.records = [parent, child, source].map(recordFromNode);
+      testState.realOpenEpicHandle = fixture.handle;
+
+      const actualNodeMutations = await vi.importActual<
+        typeof import("@/hooks/epic/use-epic-node-mutations")
+      >("@/hooks/epic/use-epic-node-mutations");
+      const hookWrapper = ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <EpicSessionContext.Provider value={fixture.handle}>
+            {children}
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>
+      );
+      const { result } = renderHook(
+        () => actualNodeMutations.useEpicDeleteArtifactInBatch(),
+        { wrapper: hookWrapper },
+      );
+      testState.deleteArtifactMutation = result.current;
+
+      render(
+        <EpicSessionContext.Provider value={fixture.handle}>
+          <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSessionContext.Provider>,
+      );
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Select artifacts" }),
+      );
+      expect(screen.getByTestId(`epic-sidebar-item-${childId}`)).toBeTruthy();
+      fireEvent.click(screen.getByTestId(`epic-sidebar-select-${parentId}`));
+      fireEvent.click(
+        screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+      );
+      expect(
+        await screen.findByTestId("confirm-destructive-dialog"),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByTestId("confirm-action"));
+
+      let submittedDelete = fixture.handle.store
+        .getState()
+        .writeCommands.find(
+          (command) => command.intent.kind === "delete-artifact",
+        );
+      await waitFor(() => {
+        submittedDelete = fixture.handle.store
+          .getState()
+          .writeCommands.find(
+            (command) => command.intent.kind === "delete-artifact",
+          );
+        expect(submittedDelete).toBeDefined();
+      });
+      if (
+        submittedDelete === undefined ||
+        submittedDelete.intent.kind !== "delete-artifact"
+      ) {
+        throw new Error("the confirmed bulk delete was not submitted locally");
+      }
+      expect(submittedDelete.intent.confirmedWitness).toEqual({
+        kind: "delete-artifact",
+        taskId: EPIC_ID,
+        artifact: { id: parentId, kind: "spec", createdAt: 10 },
+        parentId: null,
+        descendants: [
+          {
+            artifact: { id: childId, kind: "spec", createdAt: 10 },
+            parentId,
+          },
+        ],
+      });
+
+      predecessorReply.resolve({ hostId: POOL_HOST_ID });
+      const [moveOutcome, deleteOutcome] = await Promise.all([
+        fixture.handle.store.getState().waitForWriteCommand(moveId),
+        fixture.handle.store
+          .getState()
+          .waitForWriteCommand(submittedDelete.commandId),
+      ]);
+      expect(moveOutcome.state).toBe("committed");
+      expect(deleteOutcome.state).toBe("committed");
+    } finally {
+      predecessorReply.resolve({ hostId: POOL_HOST_ID });
+      fixture.handle.dispose();
+      useAuthStore.getState().setSignedOut();
+    }
   });
 
   it("reports one notice for a bulk artifact delete in which every delete failed", async () => {
@@ -7113,6 +7303,7 @@ function recordFromNode(node: TestTreeNode): TestRecord {
     name: node.title,
     type: node.type,
     status: node.status,
+    createdAt: node.createdAt,
     hostId: "host-1",
   };
 }

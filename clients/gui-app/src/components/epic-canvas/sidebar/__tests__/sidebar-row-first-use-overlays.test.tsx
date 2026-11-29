@@ -25,7 +25,10 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
@@ -44,6 +47,9 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import {
   getPaneScopedDndId,
   getSidebarNodeDragId,
@@ -752,7 +758,7 @@ function renderArtifactTreeWithSession(
   existingHandle: OpenedStoreForTest | null,
 ): HTMLElement {
   const handle = existingHandle ?? createArtifactSession();
-  opened.push(handle);
+  if (!opened.includes(handle)) opened.push(handle);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={handle}>
@@ -1425,6 +1431,123 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.getByRole("menu")).toBeTruthy();
     expect(overlayMounted.dropdownMenu).toBe(1);
     expect(screen.queryByTestId(`epic-sidebar-add-spec-${ART_B}`)).toBeNull();
+  });
+
+  it("submits the delete witness for a pool parent with an optimistically moved child", async () => {
+    const predecessorReply = Promise.withResolvers<{
+      readonly hostId: string;
+    }>();
+    const predecessorStarted = Promise.withResolvers<void>();
+    let predecessorId = "";
+    let deleteId = "";
+    const fixture = openPoolWriteAdoptionFixture({
+      epoch: "artifact-tree-confirmation",
+      epicId: EPIC_ID,
+      userId: USER_ID,
+      artifactIds: [ART_A, ART_B, "ticket-c"],
+      initialParents: { "ticket-c": ART_A },
+      write: (commandId, intent) => {
+        if (
+          intent.kind === "reparent-artifact" &&
+          intent.artifactId === "ticket-c"
+        ) {
+          predecessorId = commandId;
+          predecessorStarted.resolve();
+          return predecessorReply.promise;
+        }
+        return Promise.resolve({ hostId: POOL_HOST_ID });
+      },
+    });
+    opened.push(fixture.handle);
+    handleHostIds.set(fixture.handle, POOL_HOST_ID);
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: USER_ID,
+        userName: "Test viewer",
+        email: "viewer@example.com",
+      },
+      { userId: USER_ID, username: "test-viewer" },
+      [],
+    );
+
+    try {
+      const moveSubmission = fixture.handle.store
+        .getState()
+        .submitWriteCommand({
+          kind: "reparent-artifact",
+          artifactId: "ticket-c",
+          parentId: ART_B,
+        });
+      if (moveSubmission === "busy")
+        throw new Error("the fixture unexpectedly occupied its child move");
+      predecessorId = (await moveSubmission) ?? "";
+      if (predecessorId.length === 0)
+        throw new Error("the fixture refused its child move");
+      await predecessorStarted.promise;
+      await waitFor(() => {
+        expect(
+          fixture.handle.store.getState().artifacts.byId["ticket-c"]?.parentId,
+        ).toBe(ART_B);
+      });
+
+      const row = renderArtifactTreeWithSession(fixture.handle);
+      const chevron = row.firstElementChild;
+      if (!(chevron instanceof HTMLElement))
+        throw new Error("the parent row did not render its tree chevron");
+      fireEvent.click(chevron);
+      expect(screen.getByTestId("epic-sidebar-item-ticket-c")).toBeTruthy();
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId(`epic-sidebar-more-${ART_B}`));
+      await user.click(screen.getByTestId(`epic-sidebar-delete-${ART_B}`));
+      expect(
+        await screen.findByTestId("confirm-destructive-dialog"),
+      ).toBeTruthy();
+      await user.click(screen.getByTestId("confirm-action"));
+
+      let submittedDelete = fixture.handle.store
+        .getState()
+        .writeCommands.find(
+          (command) => command.intent.kind === "delete-artifact",
+        );
+      await waitFor(() => {
+        submittedDelete = fixture.handle.store
+          .getState()
+          .writeCommands.find(
+            (command) => command.intent.kind === "delete-artifact",
+          );
+        expect(submittedDelete).toBeDefined();
+      });
+      if (
+        submittedDelete === undefined ||
+        submittedDelete.intent.kind !== "delete-artifact"
+      ) {
+        throw new Error("the confirmed delete was not submitted locally");
+      }
+      deleteId = submittedDelete.commandId;
+      expect(submittedDelete.intent.confirmedWitness).toEqual({
+        kind: "delete-artifact",
+        taskId: EPIC_ID,
+        artifact: { id: ART_B, kind: "spec", createdAt: 10 },
+        parentId: null,
+        descendants: [
+          {
+            artifact: { id: "ticket-c", kind: "spec", createdAt: 10 },
+            parentId: ART_B,
+          },
+        ],
+      });
+
+      predecessorReply.resolve({ hostId: POOL_HOST_ID });
+      const [moveOutcome, deleteOutcome] = await Promise.all([
+        fixture.handle.store.getState().waitForWriteCommand(predecessorId),
+        fixture.handle.store.getState().waitForWriteCommand(deleteId),
+      ]);
+      expect(moveOutcome.state).toBe("committed");
+      expect(deleteOutcome.state).toBe("committed");
+    } finally {
+      predecessorReply.resolve({ hostId: POOL_HOST_ID });
+      useAuthStore.getState().setSignedOut();
+    }
   });
 
   it("opens the artifact add-child menu on the first Enter of a focused add button", async () => {
