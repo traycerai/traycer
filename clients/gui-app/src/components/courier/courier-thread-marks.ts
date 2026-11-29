@@ -13,18 +13,17 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
  * id, its segment ids), so a row reads its marks without the row model
  * carrying them.
  *
- * A run is consecutive messages of one side on one local day. Each bubble has
- * a time; a run shows it under its last bubble, and under any bubble the next
- * one in the run follows by more than {@link RUN_BREAK_MS}. The rest show it
- * while hovered.
+ * A run is consecutive messages of one side on one local day. Each of the
+ * bot's bubbles has a time; a run shows it under its last bubble, and under
+ * any bubble the next one in the run follows by more than
+ * {@link RUN_BREAK_MS}. The rest show it while hovered. The person's messages
+ * show no time.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
   readonly dayBefore: ReadonlyMap<string, string>;
   /** Each bot bubble's time, by {@link courierSegmentKey}. */
   readonly botBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
-  /** Each of the person's messages' time, by message id. */
-  readonly personBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
   /** List key of the item each run ends on. */
   readonly runEnd: ReadonlySet<string>;
   /**
@@ -71,7 +70,6 @@ interface OpenRun {
 interface MutableMarks {
   readonly dayBefore: Map<string, string>;
   readonly botBubbleTime: Map<string, CourierBubbleTime>;
-  readonly personBubbleTime: Map<string, CourierBubbleTime>;
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, string>;
   unreadFrom: string | null;
@@ -112,6 +110,7 @@ function placeBubble(run: OpenRun, bubble: PlacedBubble): void {
 function closeRun(run: OpenRun | null, marks: MutableMarks): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
+  if (run.side === "you") return;
   if (run.lastBubble !== null) {
     showTime(run.lastBubble);
     return;
@@ -235,7 +234,6 @@ export function courierThreadMarks(
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
-    personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
     unreadFrom: null,
@@ -288,9 +286,7 @@ export function courierThreadMarks(
     }
     const run = walk.run;
     run.anchor = row.key;
-    run.time = at;
     run.messageId = message.id;
-    placeBubble(run, { times: marks.personBubbleTime, key: message.id, at });
   }
   closeRun(walk.run, marks);
   return marks;

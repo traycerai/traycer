@@ -1316,6 +1316,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   attachmentsStrip={
                     <ChatComposerAttachmentsStrip
                       taskId={taskId}
+                      hostId={tabHostId}
                       content={draftContent}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}

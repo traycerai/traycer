@@ -10,8 +10,6 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
-import { taskChatRowOf } from "@/components/task-bots/task-panel/task-bots-model";
-import { openBotTab } from "@/components/task-bots/task-panel/task-panel-open";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,7 +19,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  closeTaskTile,
+  openInBotsPaneOnLeft,
+  taskChatTileRef,
+} from "@/lib/bots-in-tasks/open-task-pane";
+import { displayTitle } from "@/lib/display-title";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
@@ -114,13 +117,27 @@ export function CourierThreadHeader(props: {
   );
 }
 
-/** Opens the bot's own chat as its tab in the task's bots pane. */
+/**
+ * Brings the bot's own chat back as its tab in the task's bots pane, which
+ * opens on the left when the task has none.
+ */
 function openBotChat(taskId: string, botChatId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
   const chats = handle.store.getState().chats.byId;
   if (!Object.hasOwn(chats, botChatId)) return;
-  openBotTab(taskId, taskChatRowOf(chats[botChatId]), handle.hostId);
+  const bot = chats[botChatId];
+  openInBotsPaneOnLeft(
+    taskId,
+    taskChatTileRef({
+      taskId,
+      chatId: bot.id,
+      name: displayTitle(bot.title, "bot"),
+      ownerHostId: bot.hostId,
+      ownerUserId: bot.userId,
+      sessionHostId: handle.hostId,
+    }),
+  );
 }
 
 function ThreadFollowToggle(props: {

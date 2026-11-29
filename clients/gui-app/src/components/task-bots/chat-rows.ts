@@ -24,27 +24,6 @@ export function threadParentId(chat: ChatProjection | null): string | null {
 }
 
 /**
- * The bot whose settings a chat's tab opens: the chat itself when the task
- * classifies it as a bot, a thread's bot, and null for any other chat.
- */
-export function useSettingsBotChatId(chatId: string): string | null {
-  return useEpicStore((state) => {
-    const chat = chatRow(state.chats.byId, chatId);
-    if (chat === null) return null;
-    const parentId = threadParentId(chat);
-    if (parentId !== null) return parentId;
-    const census = censusOf({
-      chatIds: state.chats.allIds,
-      terminalAgentIds: state.tuiAgents.allIds,
-      artifactIds: taskArtifactIds(state),
-    });
-    return classifyTaskChat(classifiableChat(chat), census) === "bot"
-      ? chat.id
-      : null;
-  });
-}
-
-/**
  * The task panel list that has a row for a chat: Bots for a bot, Threads for
  * a thread. Any other chat (a bot's agent, an artifact's chat, an archived
  * bot or thread) has no row in the panel.

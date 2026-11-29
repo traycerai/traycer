@@ -1,22 +1,32 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { Reply, X } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { X } from "lucide-react";
+import { useCourierQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { Button } from "@/components/ui/button";
 import {
   clearCourierReply,
   useCourierReply,
-  type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
 
 /**
- * Above the message box while the person is replying to a bot message: who
- * sent it and as much of it as two lines hold, with a cancel. Escape in the
- * message box cancels it too, once nothing in the box has taken the key.
+ * At the top of the message box while the person is replying to a message:
+ * who sent it, on its own line in the bot's colour, and one line of it, with
+ * a cancel. Escape in the message box cancels it too, once nothing in the box
+ * has taken the key.
  */
 export function CourierReplyBar(props: {
-  readonly replyKey: CourierReplyKey;
+  readonly hostId: string | null;
+  readonly chatId: string;
 }): ReactNode {
-  const { replyKey } = props;
+  const { hostId, chatId } = props;
+  const replyKey = useMemo(() => ({ hostId, chatId }), [chatId, hostId]);
   const reply = useCourierReply(replyKey);
+  const quoteColor = useCourierQuoteColor(chatId);
   const barRef = useRef<HTMLDivElement | null>(null);
   const shown = reply !== null;
   useEffect(() => {
@@ -43,16 +53,14 @@ export function CourierReplyBar(props: {
     <div
       ref={barRef}
       data-testid="courier-reply-bar"
-      className="flex min-w-0 items-start gap-2 rounded-lg border-l-2 border-primary/60 bg-foreground/5 py-1.5 pr-1 pl-3 text-ui-sm"
+      className="flex w-full min-w-0 items-center gap-1.5"
     >
-      <Reply
-        className="mt-1 size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
-      <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">
-        <b className="font-semibold text-foreground">{reply.author}</b>
-        <span className="text-muted-foreground">
-          {" · "}
+      <span
+        style={{ "--qc": quoteColor } as CSSProperties}
+        className="flex min-w-0 flex-1 flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-ui-xs"
+      >
+        <b className="font-semibold text-(--qc)">{reply.author}</b>
+        <span className="truncate text-foreground/80">
           {replyExcerpt(reply.text)}
         </span>
       </span>

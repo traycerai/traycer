@@ -625,6 +625,7 @@ function CourierTextItem({
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
+        author={scope.botName}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,

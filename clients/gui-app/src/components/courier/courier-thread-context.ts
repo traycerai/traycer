@@ -23,7 +23,8 @@ export const CourierChatIdContext = createContext<string | null>(null);
 export interface CourierPullRequestCards {
   /** By the message id of the row whose last item carries the cards. */
   readonly byMessageId: ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
-  readonly open: (pr: PrLightItem) => void;
+  /** Shows the task's changes, where the pull requests are. */
+  readonly open: () => void;
 }
 
 export const CourierPullRequestCardsContext =

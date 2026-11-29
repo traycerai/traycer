@@ -650,7 +650,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     return header === null ? (
       <ChatEmptyState />
     ) : (
-      <div className="h-full overflow-y-auto overscroll-y-contain">
+      <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
         {listHeader}
       </div>
     );

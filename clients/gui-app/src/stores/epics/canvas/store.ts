@@ -83,6 +83,7 @@ import {
   ensureEmptyCanvasPane,
   openTile,
   openTileInSidePane,
+  openTileInBotsPane,
   seedBotTabs,
   withLegacyTaskPaneRoles,
   evictTileWithoutClosing,
@@ -496,6 +497,16 @@ export interface EpicCanvasStore {
    */
   openSidePaneTileInTab: (tabId: string, node: EpicCanvasTileRef) => void;
   prepareOpenSidePaneTileFocusTarget: (
+    tabId: string,
+    node: EpicCanvasTileRef,
+  ) => NestedFocusTarget | null;
+  /**
+   * Open `node` in the tab's bots pane, creating that pane on the left when
+   * it is absent. Same dedup as `openTileInTab`: an id already open is
+   * focused where it is.
+   */
+  openBotsPaneTileInTab: (tabId: string, node: EpicCanvasTileRef) => void;
+  prepareOpenBotsPaneTileFocusTarget: (
     tabId: string,
     node: EpicCanvasTileRef,
   ) => NestedFocusTarget | null;
@@ -2116,6 +2127,19 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         prepareOpenSidePaneTileFocusTarget: (tabId, node) => {
           get().openSidePaneTileInTab(tabId, node);
+          return currentNestedFocusTargetForTab(get(), tabId);
+        },
+
+        openBotsPaneTileInTab: (tabId, node) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              openTileInBotsPane(canvas, node),
+            ),
+          );
+        },
+
+        prepareOpenBotsPaneTileFocusTarget: (tabId, node) => {
+          get().openBotsPaneTileInTab(tabId, node);
           return currentNestedFocusTargetForTab(get(), tabId);
         },
 

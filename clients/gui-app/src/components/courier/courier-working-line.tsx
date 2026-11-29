@@ -1,14 +1,13 @@
-import type { MouseEvent } from "react";
-import { ChevronDown } from "lucide-react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
+import { ChevronUp } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import { useOpenAgentTile } from "@/hooks/agent/use-open-agent-tile";
-import { sideChatPlacementForTile } from "@/lib/commands/actions/start-side-chat";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   setWorkingAgentsOpen,
   useWorkingAgentsOpen,
@@ -17,27 +16,48 @@ import {
 /**
  * Above a bot's message box while it works: one line, "Working", or while
  * agents it started work, "Working with N agents", which opens a list of them
- * between itself and the box. Each row names the agent and what it is doing,
- * opens the agent's tile beside this chat, and, from a Stop shown while the
- * row is hovered or holds focus, stops it with everything it started.
+ * between itself and the box; Escape closes it. Each row names the agent and
+ * what it is doing, switches this chat to Detailed view, where the agent's
+ * work shows, and, from a Stop shown while the row is hovered or holds focus,
+ * stops it with everything it started.
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
-  /** The view tab this chat's tile is in. */
-  readonly viewTabId: string;
   /** The bot's own chat, whose list this is. */
   readonly chatId: string;
   readonly agents: ReadonlyArray<AgentRow>;
 }) {
-  const { epicId, viewTabId, chatId, agents } = props;
+  const { epicId, chatId, agents } = props;
   const open = useWorkingAgentsOpen(chatId);
   const { doing } = useEpicAgentActivity(epicId);
-  const openAgentTile = useOpenAgentTile(viewTabId);
-  const onOpenAgent: CourierOpenAgent = (agent, event) => {
-    // Beside this chat's pane: never a tab among the bots or the threads.
-    openAgentTile(agent, event, sideChatPlacementForTile(viewTabId, chatId));
-  };
+  const lineRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const count = agents.length;
+  const listShown = open && count > 0;
+  // Escape from anywhere in the list closes it and puts focus back on its line.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!listShown || list === null) return undefined;
+    const onListKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      setWorkingAgentsOpen(chatId, false);
+      lineRef.current?.focus();
+    };
+    list.addEventListener("keydown", onListKeyDown);
+    return () => {
+      list.removeEventListener("keydown", onListKeyDown);
+    };
+  }, [chatId, listShown]);
+  const onOpenAgent = (): void => {
+    setWorkingAgentsOpen(chatId, false);
+    setCourierDetailedView(chatId, true);
+  };
+  const onLineKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== "Escape" || !open) return;
+    event.preventDefault();
+    setWorkingAgentsOpen(chatId, false);
+  };
   if (count === 0) {
     return (
       <div className="flex flex-col pb-2" data-testid="courier-working-line">
@@ -67,6 +87,7 @@ export function CourierWorkingLine(props: {
         )}
       >
         <Button
+          ref={lineRef}
           type="button"
           variant="link"
           size="inline-xs"
@@ -74,6 +95,7 @@ export function CourierWorkingLine(props: {
           onClick={() => {
             setWorkingAgentsOpen(chatId, !open);
           }}
+          onKeyDown={onLineKeyDown}
         >
           <AgentSpinningDots
             className={undefined}
@@ -81,11 +103,12 @@ export function CourierWorkingLine(props: {
             variant="typing"
           />
           Working with {count} {count === 1 ? "agent" : "agents"}
-          {open ? <ChevronDown aria-hidden /> : null}
+          {open ? <ChevronUp aria-hidden /> : null}
         </Button>
       </div>
       {open ? (
         <div
+          ref={listRef}
           role="group"
           aria-label="Agents working"
           // Capped, so a long list leaves the conversation and the message
@@ -107,17 +130,11 @@ export function CourierWorkingLine(props: {
   );
 }
 
-/** Opens an agent's tile, from the click on its row. */
-type CourierOpenAgent = (
-  agent: AgentRow,
-  event: MouseEvent<HTMLButtonElement>,
-) => void;
-
 function CourierAgentRow(props: {
   readonly epicId: string;
   readonly agent: AgentRow;
   readonly doing: string;
-  readonly onOpenAgent: CourierOpenAgent;
+  readonly onOpenAgent: () => void;
 }) {
   const { epicId, agent } = props;
   return (
@@ -130,7 +147,7 @@ function CourierAgentRow(props: {
         />
       </span>
       <TooltipWrapper
-        label="Open its chat"
+        label="Open the detailed view"
         side="top"
         sideOffset={undefined}
         align="start"
@@ -141,9 +158,7 @@ function CourierAgentRow(props: {
           size="inline-xs-wrap"
           // A long name wraps in its half, leaving the rest for what it does.
           className="max-w-1/2"
-          onClick={(event) => {
-            props.onOpenAgent(agent, event);
-          }}
+          onClick={props.onOpenAgent}
         >
           {agent.title}
         </Button>

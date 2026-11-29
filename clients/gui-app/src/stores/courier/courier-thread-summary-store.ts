@@ -6,9 +6,18 @@ import { create } from "zustand";
  */
 export type CourierThreadAuthor = "you" | "bot" | "someone";
 
+/** Another person who wrote in a thread, as the chip draws them. */
+export interface CourierThreadSender {
+  readonly userId: string;
+  readonly name: string;
+  readonly avatarUrl: string | null;
+}
+
 /** The newest message of a thread, as its chip shows it. */
 export interface CourierThreadNewest {
   readonly author: CourierThreadAuthor;
+  /** Who wrote it when `author` is `"someone"`; `null` otherwise. */
+  readonly sender: CourierThreadSender | null;
   readonly text: string;
   readonly at: number | null;
 }
@@ -69,6 +78,16 @@ export function publishCourierThreadSummary(
   });
 }
 
+function sameSender(
+  a: CourierThreadSender | null,
+  b: CourierThreadSender | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return (
+    a.userId === b.userId && a.name === b.name && a.avatarUrl === b.avatarUrl
+  );
+}
+
 function sameSummary(
   a: CourierThreadSummary,
   b: CourierThreadSummary,
@@ -77,6 +96,7 @@ function sameSummary(
   if (a.newest === null || b.newest === null) return a.newest === b.newest;
   return (
     a.newest.author === b.newest.author &&
+    sameSender(a.newest.sender, b.newest.sender) &&
     a.newest.text === b.newest.text &&
     a.newest.at === b.newest.at
   );

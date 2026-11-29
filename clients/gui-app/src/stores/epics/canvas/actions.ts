@@ -707,6 +707,39 @@ export function openTileInSidePane(
 }
 
 /**
+ * Open `node` in the pane whose role is `bots`.
+ *
+ * An id already open in any pane is focused there and not moved. Otherwise
+ * the tile joins the bots pane, or a new one split to the left of the first
+ * pane, so the bot comes back on the left. An empty canvas becomes a bots
+ * pane, which is the full width. A split the depth cap refuses leaves the
+ * canvas unchanged.
+ */
+export function openTileInBotsPane(
+  state: EpicCanvasState,
+  node: EpicCanvasTileRef,
+): EpicCanvasState {
+  if (findPaneTabForRef(state, node) !== null) {
+    return openTile(state, node, false, null);
+  }
+  if (state.root === null) {
+    const seeded = seedRootPane(node, false);
+    if (seeded.activePaneId === null) return seeded;
+    return withPaneRole(seeded, seeded.activePaneId, "bots");
+  }
+  const botsPane = findPaneByRole(state.root, "bots");
+  if (botsPane !== null) {
+    return insertTileInPane(state, botsPane, node, false);
+  }
+  const split = splitPaneAtEdge(state, firstPaneId(state.root), "left", {
+    kind: "node",
+    node,
+  });
+  if (split === state || split.activePaneId === null) return split;
+  return withPaneRole(split, split.activePaneId, "bots");
+}
+
+/**
  * Fill one empty pane with `nodes` and stamp it `bots`.
  *
  * `nodes` is already ordered most-recent first; the first becomes the
