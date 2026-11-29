@@ -1,6 +1,6 @@
 /**
  * AnchorReporter - Tiptap extension that pushes the live `threadAnchor`
- * mark positions out of the editor every time the doc changes. Replaces
+ * mark positions out of the editor at mount and whenever the doc changes. Replaces
  * the previous imperative `useEffect(editor.on('update'), ...)` wiring in
  * `collab-tile-body.tsx` with a declarative ProseMirror plugin so the
  * subscription lives next to the editor instance and tears down with it.
@@ -14,6 +14,7 @@
  * artifacts in the same Epic don't collide.
  */
 import { Extension } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import {
   scanThreadAnchorsFromDoc,
@@ -25,14 +26,14 @@ export interface AnchorReporterOptions {
   readonly epicId: string;
   /** Stable artifact id; used by the report callback as a partition key. */
   readonly artifactId: string;
-  /** Receives the latest anchor map. Identity-equal results are NOT filtered
-   *  here - the receiver should de-dupe (the `useAnchorPositionsStore`
-   *  already shallow-compares before re-emitting). */
-  readonly onAnchorsChanged: (
+  /** Owns the report for this editor view until it is destroyed. */
+  readonly openReporter: (
     epicId: string,
     artifactId: string,
-    anchors: AnchorPositionMap,
-  ) => void;
+  ) => {
+    report(anchors: AnchorPositionMap): void;
+    close(): void;
+  };
 }
 
 const PLUGIN_KEY = new PluginKey("anchorReporter");
@@ -44,30 +45,31 @@ export const AnchorReporter = Extension.create<AnchorReporterOptions>({
     return {
       epicId: "",
       artifactId: "",
-      onAnchorsChanged: () => undefined,
+      openReporter: () => ({
+        report: () => undefined,
+        close: () => undefined,
+      }),
     };
   },
 
   addProseMirrorPlugins() {
-    const { epicId, artifactId, onAnchorsChanged } = this.options;
+    const { epicId, artifactId, openReporter } = this.options;
     return [
       new Plugin({
         key: PLUGIN_KEY,
-        view: () => {
-          // Initial push so the receiver sees current anchors before the
-          // first edit even arrives.
-          // (Editor view is not exposed here; the plugin's `view` factory
-          //  receives the EditorView, but we want state.doc - read it via
-          //  the closure created below.)
+        view: (view) => {
+          const reporter = openReporter(epicId, artifactId);
+          const report = (doc: ProseMirrorNode) => {
+            reporter.report(scanThreadAnchorsFromDoc(doc));
+          };
+
+          report(view.state.doc);
           return {
-            update: (view, prevState) => {
-              if (prevState.doc === view.state.doc) return;
-              onAnchorsChanged(
-                epicId,
-                artifactId,
-                scanThreadAnchorsFromDoc(view.state.doc),
-              );
+            update: (currentView, prevState) => {
+              if (prevState.doc === currentView.state.doc) return;
+              report(currentView.state.doc);
             },
+            destroy: () => reporter.close(),
           };
         },
       }),
