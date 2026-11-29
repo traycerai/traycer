@@ -22,7 +22,8 @@ import {
 
 // The app's hover cards (`components/ui/hover-card.tsx`), in real Chrome, on
 // the real surfaces: the side tab strip's rows (`side-tab-strip.html`, the
-// real `SideTabStrip`) and, for the two claims a list of agent rows and a modal
+// real `SideTabStrip`: the task list's rows, and the halves of its split pair)
+// and, for the two claims a list of agent rows and a modal
 // dialog need, `hover-card-agents.html` (the real `AgentHoverTooltip` and the
 // primitive itself).
 //
@@ -78,12 +79,23 @@ async function openAgents(page: Page): Promise<void> {
   await installHoverCardProbe(page);
 }
 
-/** The row: its `[data-side-tab]` element, found through the close control it carries. */
+/** A row's tab element: a task list row's, or a split pair half's. */
 function stripRow(page: Page, id: string): Locator {
-  return page.locator("[data-side-tab]").filter({
-    has: page.getByTestId(`tab-close-epic-fixture-${id}`),
+  return page.getByTestId(`tab-epic-fixture-${id}`);
+}
+
+/**
+ * The whole task list row around a tab element, which is the card's trigger:
+ * it also holds the controls beside the tab element.
+ */
+function taskListRow(page: Page, id: string): Locator {
+  return page.locator("[data-task-list-row]").filter({
+    has: stripRow(page, id),
   });
 }
+
+/** What a strip row is, whichever kind: what the pointer being "on a row" means. */
+const ANY_STRIP_ROW = "[data-task-list-row], [data-side-tab]";
 
 function agentRow(page: Page, index: number): Locator {
   return page.getByTestId(`epic-sidebar-item-agent-${String(index)}`);
@@ -210,15 +222,18 @@ test("while a row's context menu is up no row opens a card, and none opens when 
   await openStrip(page);
   const beta = await settledCentreOf(page, stripRow(page, "beta"));
   const alpha = await settledCentreOf(page, stripRow(page, "alpha"));
-  await resetHoverCardProbe(page);
 
   // The real strip's real menu, opened by a real right-click. It is non-modal,
   // so the rows beside it still get the pointer: what keeps a sibling's card
   // shut is the menu's own `MenuOpenMarker`, and only a strip that mounts one
   // has it. (`hover-card.test.tsx` (k) decides the logic with a menu of its own.)
+  // The strip's cards open with no wait, so the hover on the way in opens the
+  // row's own card and the press shuts it: the watch starts with the menu up.
   await moveTo(page, beta);
   await page.mouse.click(beta.x, beta.y, { button: "right" });
   await expect(page.getByRole("menu")).toBeVisible();
+  await expect(theOpenCard(page)).toHaveCount(0);
+  await resetHoverCardProbe(page);
   await page.mouse.move(alpha.x, alpha.y, { steps: 4 });
   expect(
     await framesWithOtherThanOpenCards(page, 0, NO_REOPEN_WINDOW_MS),
@@ -243,8 +258,8 @@ test("the pointer can travel from a row into its card, and the card closes when 
   page,
 }) => {
   await openStrip(page);
-  const row = stripRow(page, "alpha");
-  const alpha = await settledCentreOf(page, row);
+  const row = taskListRow(page, "alpha");
+  const alpha = await settledCentreOf(page, stripRow(page, "alpha"));
   await moveTo(page, alpha);
   await expect(theOpenCard(page)).toContainText(STRIP_TITLES.alpha);
 
@@ -261,13 +276,16 @@ test("the pointer can travel from a row into its card, and the card closes when 
     y: alpha.y,
   };
   expect(
-    await page.evaluate(({ x, y }) => {
-      const hit = document.elementFromPoint(x, y);
-      return (
-        hit?.closest("[data-side-tab]") === null &&
-        hit.closest('[data-slot="hover-card-content"]') === null
-      );
-    }, gap),
+    await page.evaluate(
+      ({ point, anyRow }) => {
+        const hit = document.elementFromPoint(point.x, point.y);
+        return (
+          hit?.closest(anyRow) === null &&
+          hit.closest('[data-slot="hover-card-content"]') === null
+        );
+      },
+      { point: gap, anyRow: ANY_STRIP_ROW },
+    ),
     "the gap point must be over neither the row nor the card, or dwelling there proves nothing",
   ).toBe(true);
 
@@ -334,9 +352,7 @@ test("a wheel scroll of the list closes an open card even when the pointer stays
       ({ x, y }) =>
         document
           .elementFromPoint(x, y)
-          ?.closest("[data-side-tab]")
-          ?.querySelector('[data-testid="tab-close-epic-fixture-delta"]') !==
-        null,
+          ?.closest('[data-testid="tab-epic-fixture-delta"]') !== null,
       centre,
     );
   expect(await underPointerIsRow(), "the pointer must start on the row").toBe(
@@ -378,15 +394,18 @@ test("focus opens a card only from the keyboard: a mouse or scripted focus opens
   const alphaRow = stripRow(page, "alpha");
   const betaRow = stripRow(page, "beta");
   const alpha = await settledCentreOf(page, alphaRow);
-  await resetHoverCardProbe(page);
 
   // A mouse press focuses the row. That focus is not `:focus-visible`, so it
-  // must open nothing once the pointer has gone.
+  // must open nothing once the pointer has gone. The strip's cards open with
+  // no wait, so the hover on the way in opens the row's card and the press
+  // shuts it: the watch starts once the pointer has left.
   await moveTo(page, alpha);
   await page.mouse.click(alpha.x, alpha.y);
   await expect(alphaRow).toBeFocused();
   const empty = await emptySurface(page);
   await moveTo(page, empty);
+  await expect(theOpenCard(page)).toHaveCount(0);
+  await resetHoverCardProbe(page);
 
   // A focus a script gives a row after a click elsewhere (a dialog handing
   // focus back, a tab activation) is not the keyboard's either: Chrome decides
@@ -407,11 +426,10 @@ test("focus opens a card only from the keyboard: a mouse or scripted focus opens
   // Tab is a keyboard focus: it opens the focused row's card, with no hover.
   const focusedRowId = async (): Promise<string> =>
     page.evaluate(() => {
-      const row = document.activeElement?.closest("[data-side-tab]");
-      const close = row
-        ?.querySelector('[data-testid^="tab-close-epic-fixture-"]')
+      const tab = document.activeElement
+        ?.closest('[data-testid^="tab-epic-fixture-"]')
         ?.getAttribute("data-testid");
-      return close?.replace("tab-close-epic-fixture-", "") ?? "";
+      return tab?.replace("tab-epic-fixture-", "") ?? "";
     });
   await page.keyboard.press("Tab");
   const firstStop = await focusedRowId();
