@@ -9,10 +9,10 @@ import { FolderPlus } from "lucide-react";
 import { FirstTaskWorkspaceSetup } from "@/components/onboarding/first-task-workspace-setup";
 import { Slot } from "radix-ui";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { useActivePaneEffect } from "@/components/epic-tabs/pane-visibility-context";
 import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -316,12 +316,12 @@ export function WorkspaceFolderSummaryControl(props: {
   ) : (
     <HoverCard
       trigger={
-        <PopoverTrigger asChild>
+        <PickerPopoverTrigger asChild>
           {/* Innermost, so the press guard runs BEFORE the popover's own open
               handler and can prevent it - `Slot` composes a child's handler
               ahead of the slot's. */}
           <Slot.Root {...preview.triggerProps}>{trigger}</Slot.Root>
-        </PopoverTrigger>
+        </PickerPopoverTrigger>
       }
       content={<WorkspaceFolderHoverList items={props.items} />}
       appearance="preview"
@@ -366,7 +366,7 @@ export function WorkspaceFolderSummaryControl(props: {
   );
 
   const picker = (
-    <Popover
+    <PickerPopover
       open={popoverOpen}
       onOpenChange={(open) => {
         setPopoverOpen(open);
@@ -392,7 +392,8 @@ export function WorkspaceFolderSummaryControl(props: {
       }}
     >
       {popoverTrigger}
-      <PopoverContent
+      <PickerPopoverContent
+        sheetTitle="Folder and branch"
         layout="bare"
         ref={contentRef}
         side={props.popoverSide}
@@ -438,8 +439,8 @@ export function WorkspaceFolderSummaryControl(props: {
             onRefresh={triggerRefresh}
           />
         )}
-      </PopoverContent>
-    </Popover>
+      </PickerPopoverContent>
+    </PickerPopover>
   );
   return (
     <>
@@ -488,7 +489,7 @@ function EmptyRecentFolderTrigger(props: {
         sideOffset={undefined}
         align={undefined}
       >
-        <PopoverTrigger asChild>{props.trigger}</PopoverTrigger>
+        <PickerPopoverTrigger asChild>{props.trigger}</PickerPopoverTrigger>
       </TooltipWrapper>
     );
   }

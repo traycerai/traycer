@@ -26,10 +26,10 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
@@ -415,7 +415,7 @@ export function HostSwitcher(props: {
       {/* The gear keeps its size. The trigger yields width, so the row stays
           inside its container and a long staged label truncates. */}
       <span className="min-w-0 flex-1">
-        <Popover open={open} onOpenChange={setOpen}>
+        <PickerPopover open={open} onOpenChange={setOpen}>
           <HostSwitcherTrigger
             intent={props.intent}
             selected={selected}
@@ -425,7 +425,8 @@ export function HostSwitcher(props: {
             surface={surface}
             composer={props.composer}
           />
-          <PopoverContent
+          <PickerPopoverContent
+            sheetTitle="Computer"
             align="start"
             sideOffset={surface.sideOffsetPx}
             // Never narrower than the row it drops out of. A list floating at its
@@ -615,8 +616,8 @@ export function HostSwitcher(props: {
                 </button>
               </div>
             ) : null}
-          </PopoverContent>
-        </Popover>
+          </PickerPopoverContent>
+        </PickerPopover>
       </span>
       <HostSwitcherStagedGear
         composer={props.composer}
@@ -1386,7 +1387,7 @@ function HostSwitcherTrigger(props: {
       open={tooltip.open}
       onOpenChange={tooltip.onOpenChange}
     >
-      <PopoverTrigger asChild>
+      <PickerPopoverTrigger asChild>
         <Button
           type="button"
           variant="ghost"
@@ -1450,7 +1451,7 @@ function HostSwitcherTrigger(props: {
           />
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
         </Button>
-      </PopoverTrigger>
+      </PickerPopoverTrigger>
     </TooltipWrapper>
   );
 }
