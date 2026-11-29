@@ -38,6 +38,7 @@ import {
   TASK_PANEL_TABS,
   useTaskPanelStore,
   useTaskPanelView,
+  useTaskThreadFilter,
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
@@ -170,7 +171,7 @@ export function TaskPanel(props: {
             />
           </ScrollContent>
           <ScrollContent value="threads">
-            <TaskPanelThreadsTab epicId={epicId} bots={bots} />
+            <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />
           </ScrollContent>
           <SectionContent value="changes">
             <TaskPanelChangesTab epicId={epicId} tabId={tabId} />
@@ -203,7 +204,7 @@ export function TaskPanel(props: {
             />
           </SectionContent>
         </Tabs>
-        <TaskPanelFooter view={view} />
+        <TaskPanelFooter tabId={tabId} view={view} />
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
@@ -410,8 +411,11 @@ function SectionContent(props: {
   );
 }
 
-function TaskPanelFooter(props: { readonly view: TaskPanelView }): ReactNode {
-  const threadFilter = useTaskPanelStore((state) => state.threadFilter);
+function TaskPanelFooter(props: {
+  readonly tabId: string;
+  readonly view: TaskPanelView;
+}): ReactNode {
+  const threadFilter = useTaskThreadFilter(props.tabId);
   const text = footerText(props.view, threadFilter === "mine");
   if (text === null) return null;
   return (
@@ -462,8 +466,8 @@ function useFocusFollowsView(
 }
 
 /**
- * Shows the view a hover card asked for before this task's tab existed, and
- * opens the panel for it.
+ * Shows the view a hover card asked for before this task's tab existed, with
+ * the Threads filter it needs, and opens the panel for it.
  */
 function useApplyPendingView(epicId: string, tabId: string): void {
   const pending = useTaskPanelStore((state) =>
@@ -473,9 +477,12 @@ function useApplyPendingView(epicId: string, tabId: string): void {
   );
   useEffect(() => {
     if (pending === null) return;
-    const view = useTaskPanelStore.getState().takePendingView(epicId);
-    if (view === null) return;
-    useTaskPanelStore.getState().showView(tabId, view);
+    const request = useTaskPanelStore.getState().takePendingView(epicId);
+    if (request === null) return;
+    if (request.threadFilter !== null) {
+      useTaskPanelStore.getState().setThreadFilter(tabId, request.threadFilter);
+    }
+    useTaskPanelStore.getState().showView(tabId, request.view);
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   }, [epicId, pending, tabId]);
 }

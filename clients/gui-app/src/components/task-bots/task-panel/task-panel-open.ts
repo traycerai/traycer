@@ -25,6 +25,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   useTaskPanelStore,
   type TaskPanelView,
+  type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { setWorkingAgentsOpen } from "@/stores/task-bots/working-agents-open-store";
 import type { TaskChatRow } from "./task-bots-model";
@@ -86,12 +87,22 @@ export function openBotWithDraft(
   openBotTab(taskId, bot, sessionHostId);
 }
 
-/** Shows `view` in the task's panel, opening the panel. */
-export function showTaskPanel(taskId: string, view: TaskPanelView): void {
+/**
+ * Shows `view` in the task's panel, opening the panel, with Threads set to
+ * `threadFilter` when it is not null.
+ */
+export function showTaskPanel(
+  taskId: string,
+  view: TaskPanelView,
+  threadFilter: TaskThreadFilter | null,
+): void {
   const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
   if (tabId === null) {
-    useTaskPanelStore.getState().requestView(taskId, view);
+    useTaskPanelStore.getState().requestView(taskId, { view, threadFilter });
     return;
+  }
+  if (threadFilter !== null) {
+    useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
   useTaskPanelStore.getState().showView(tabId, view);
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);

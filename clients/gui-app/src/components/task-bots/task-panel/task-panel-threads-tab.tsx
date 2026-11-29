@@ -9,6 +9,7 @@ import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import {
   useTaskPanelStore,
+  useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -37,9 +38,10 @@ function isThreadFilter(value: string): value is TaskThreadFilter {
 /** The task's threads, grouped by the bot each branched from. */
 export function TaskPanelThreadsTab(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReactNode {
-  const filter = useTaskPanelStore((state) => state.threadFilter);
+  const filter = useTaskThreadFilter(props.tabId);
   const setThreadFilter = useTaskPanelStore((state) => state.setThreadFilter);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
@@ -65,7 +67,7 @@ export function TaskPanelThreadsTab(props: {
       <Tabs
         value={filter}
         onValueChange={(value) => {
-          if (isThreadFilter(value)) setThreadFilter(value);
+          if (isThreadFilter(value)) setThreadFilter(props.tabId, value);
         }}
         className="px-2"
       >

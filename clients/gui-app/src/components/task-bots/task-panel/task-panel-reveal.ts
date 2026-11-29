@@ -61,7 +61,7 @@ export function revealChatInTaskPanel(
     if (
       !isThreadFollowed(useThreadReadStore.getState(), chat, chat.ownedByViewer)
     ) {
-      useTaskPanelStore.getState().setThreadFilter("all");
+      useTaskPanelStore.getState().setThreadFilter(tabId, "all");
     }
   }
   revealIn(tabId, list, chatId);

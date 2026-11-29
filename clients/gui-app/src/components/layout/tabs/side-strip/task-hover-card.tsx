@@ -43,7 +43,6 @@ import {
 } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   isThreadFollowed,
   isThreadUnread,
@@ -328,7 +327,7 @@ function TaskCardView(props: {
   const contactChatId = useFactoryContactChatId(task.id);
   const openPanel = (view: "bots" | "threads"): void => {
     task.onOpen();
-    showTaskPanel(task.id, view);
+    showTaskPanel(task.id, view, null);
   };
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
@@ -424,7 +423,9 @@ function TaskCardView(props: {
                   ),
               )
             ) {
-              useTaskPanelStore.getState().setThreadFilter("all");
+              task.onOpen();
+              showTaskPanel(task.id, "threads", "all");
+              return;
             }
             openPanel("threads");
           }}

@@ -18,53 +18,72 @@ export type TaskPanelView = TaskPanelTab | "files" | "comments" | "sharing";
 
 export type TaskThreadFilter = "mine" | "all";
 
+/** A view asked for, with the Threads filter it needs; null keeps the tab's. */
+export interface TaskPanelRequest {
+  readonly view: TaskPanelView;
+  readonly threadFilter: TaskThreadFilter | null;
+}
+
 interface TaskPanelState {
   readonly viewByTabId: Readonly<Record<string, TaskPanelView>>;
   /** A view asked for a task before its view tab existed, applied once it mounts. */
-  readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelView>>;
-  readonly threadFilter: TaskThreadFilter;
+  readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
+  /** Each view tab's Threads filter, so one task's choice stays its own. */
+  readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
   readonly showView: (tabId: string, view: TaskPanelView) => void;
-  readonly requestView: (epicId: string, view: TaskPanelView) => void;
-  /** The pending view for `epicId`, cleared as it is read. */
-  readonly takePendingView: (epicId: string) => TaskPanelView | null;
-  readonly setThreadFilter: (filter: TaskThreadFilter) => void;
+  readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
+  /** The pending request for `epicId`, cleared as it is read. */
+  readonly takePendingView: (epicId: string) => TaskPanelRequest | null;
+  readonly setThreadFilter: (tabId: string, filter: TaskThreadFilter) => void;
 }
 
 const DEFAULT_VIEW: TaskPanelView = "bots";
+const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
 
 export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
   viewByTabId: {},
   pendingViewByEpicId: {},
-  threadFilter: "mine",
+  threadFilterByTabId: {},
   showView: (tabId, view) => {
     set((state) => {
       if (state.viewByTabId[tabId] === view) return state;
       return { viewByTabId: { ...state.viewByTabId, [tabId]: view } };
     });
   },
-  requestView: (epicId, view) => {
+  requestView: (epicId, request) => {
     set((state) => ({
-      pendingViewByEpicId: { ...state.pendingViewByEpicId, [epicId]: view },
+      pendingViewByEpicId: { ...state.pendingViewByEpicId, [epicId]: request },
     }));
   },
   takePendingView: (epicId) => {
     const pending = get().pendingViewByEpicId;
     if (!Object.hasOwn(pending, epicId)) return null;
-    const view = pending[epicId];
+    const request = pending[epicId];
     set((state) => {
       const next = { ...state.pendingViewByEpicId };
       delete next[epicId];
       return { pendingViewByEpicId: next };
     });
-    return view;
+    return request;
   },
-  setThreadFilter: (filter) => {
-    set({ threadFilter: filter });
+  setThreadFilter: (tabId, filter) => {
+    set((state) => {
+      if (state.threadFilterByTabId[tabId] === filter) return state;
+      return {
+        threadFilterByTabId: { ...state.threadFilterByTabId, [tabId]: filter },
+      };
+    });
   },
 }));
 
 export function useTaskPanelView(tabId: string): TaskPanelView {
   return useTaskPanelStore((state) => state.viewByTabId[tabId] ?? DEFAULT_VIEW);
+}
+
+export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
+  return useTaskPanelStore(
+    (state) => state.threadFilterByTabId[tabId] ?? DEFAULT_THREAD_FILTER,
+  );
 }
 
 /**
