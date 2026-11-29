@@ -216,6 +216,19 @@ function landingComposerHeader(
   return greeting ? null : <div className="flex justify-start">{switcher}</div>;
 }
 
+/** Under a greeting the box reads as the chat's own message box does. */
+const GREETING_COMPOSER_PLACEHOLDER =
+  "Ask anything, @tag files/folder, or use / to show available commands";
+
+/** The greeting's own prompt, else the chat's words under a greeting. */
+function landingComposerPlaceholder(
+  greeting: boolean,
+  introPlaceholder: string | null,
+): string | null {
+  if (introPlaceholder !== null) return introPlaceholder;
+  return greeting ? GREETING_COMPOSER_PLACEHOLDER : null;
+}
+
 function landingComposerCanSubmit(args: {
   readonly isSubmitting: boolean;
   readonly attachmentPending: boolean;
@@ -1391,7 +1404,7 @@ export function LandingComposer(props: LandingComposerProps) {
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         stagedAhead={workspaceGate.stagedAhead}
-        placeholder={introPlaceholder}
+        placeholder={landingComposerPlaceholder(greeting, introPlaceholder)}
         header={landingComposerHeader(greeting, switcher)}
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}
