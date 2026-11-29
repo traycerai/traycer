@@ -44,6 +44,7 @@ export function reserveEpicSessionBodyCarry(
 
   const abort = new AbortController();
   const releases = new Map<string, () => void>();
+  const pendingByArtifact = new Map<string, number>();
   const ownsSuccessor = () => registry.peek(epicId) === successor;
   const ownsSource = (source: OpenEpicStoreHandle) =>
     ownsSuccessor() && registry.bodyCarrySources(epicId).includes(source);
@@ -51,8 +52,25 @@ export function reserveEpicSessionBodyCarry(
     sources
       .filter((source) => source.userId === userId)
       .map((source) => readSource(source, source.pinBodyCarry?.(abort.signal))),
-  ).then((bySource) => bySource.flat());
+  ).then((bySource) => {
+    const pending = bySource.flat();
+    for (const { artifactId } of pending) {
+      pendingByArtifact.set(artifactId, (pendingByArtifact.get(artifactId) ?? 0) + 1);
+    }
+    return pending;
+  });
   successor.reserveBodyCarry(placements);
+
+  function markArtifactPlacementCovered(artifactId: string): void {
+    const count = pendingByArtifact.get(artifactId);
+    if (count === undefined) return;
+    if (count > 1) {
+      pendingByArtifact.set(artifactId, count - 1);
+      return;
+    }
+    pendingByArtifact.delete(artifactId);
+    releases.get(artifactId)?.();
+  }
 
   async function readSource(
     source: OpenEpicStoreHandle,
@@ -99,7 +117,7 @@ export function reserveEpicSessionBodyCarry(
               docGuid: body.sourceDocGuid,
               localSequence: body.includedLocalSequence,
             });
-            releases.get(artifactId)?.();
+            markArtifactPlacementCovered(artifactId);
             remaining -= 1;
             retireWhenCovered();
           },

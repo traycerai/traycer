@@ -861,7 +861,9 @@ export function createArtifactBodyLeaseBridge(options: {
         NO_TRANSFER,
       );
     const barrier = options.beforeMaterialize?.();
-    return barrier == null ? request() : barrier.then(request);
+    return barrier === null || barrier === undefined
+      ? request()
+      : barrier.then(request);
   }
 
   async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {

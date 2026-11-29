@@ -2031,9 +2031,7 @@ export function createOpenEpicStore(
     }
     reconcileResidentBodies();
     retryBodiesWhoseRoomBecameReady();
-    if (projected.artifactRooms !== undefined) {
-      for (const retry of retryBodyCarryByArtifact.values()) retry(false);
-    }
+    retryCarriesOnRoomsProjection(projected.artifactRooms);
   }
 
   /**
@@ -2199,11 +2197,12 @@ export function createOpenEpicStore(
 
   function pinBodyCarry(signal: AbortSignal): OpenEpicBodyCarryPin {
     let cutoff: number | null = null;
+    const canceled = () => signal.aborted || isDisposed();
     const manifest = waitForBodyWriters(signal).then(async () => {
-      if (signal.aborted || isDisposed()) return { bodies: [], complete: false };
+      if (canceled()) return { bodies: [], complete: false };
       cutoff = nextBodyLocalSequence;
       await Promise.all(pendingBodyDispatches);
-      if (signal.aborted || isDisposed()) return { bodies: [], complete: false };
+      if (canceled()) return { bodies: [], complete: false };
       const captured = await runtime.port.call("body/read-carry", {}, NO_TRANSFER);
       return {
         ...captured,
@@ -2269,6 +2268,23 @@ export function createOpenEpicStore(
     (authorityAdvanced: boolean) => void
   >();
 
+  function retryCarriesOnRoomsProjection(rooms: OpenEpicState["artifactRooms"] | undefined): void {
+    if (rooms === undefined) return;
+    for (const retry of retryBodyCarryByArtifact.values()) retry(false);
+  }
+
+  function writableCarryGeneration(artifactId: string, docGuid: string): number | undefined {
+    const rooms = storeApi?.getState().artifactRooms;
+    if (
+      rooms?.docGuidByArtifactId?.[artifactId] !== docGuid ||
+      rooms.reconnectingByArtifactId?.[artifactId] === true ||
+      rooms.readOnlyByArtifactId?.[artifactId] === true
+    ) {
+      return undefined;
+    }
+    return rooms.bodyGenerationByArtifactId?.[artifactId];
+  }
+
   function prepareBodyCarry(
     artifactId: string,
     docGuid: string,
@@ -2295,17 +2311,10 @@ export function createOpenEpicStore(
         authorityAdvancedWhileSending ||= authorityAdvanced;
         return;
       }
-      const rooms = storeApi?.getState().artifactRooms;
-      const generation = rooms?.bodyGenerationByArtifactId?.[artifactId];
-      if (
-        generation === undefined ||
-        rooms?.docGuidByArtifactId?.[artifactId] !== docGuid ||
-        rooms.reconnectingByArtifactId?.[artifactId] === true ||
-        rooms.readOnlyByArtifactId?.[artifactId] === true
-      ) {
+      const generation = writableCarryGeneration(artifactId, docGuid);
+      if (generation === undefined || (generation === attemptedGeneration && !authorityAdvanced)) {
         return;
       }
-      if (generation === attemptedGeneration && !authorityAdvanced) return;
 
       // Only retry semantic placement while no update was staged on this doc.
       // An already staged update is retried by its Yjs identity, so a same-GUID

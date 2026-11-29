@@ -1958,7 +1958,7 @@ export function createArtifactRoomTier(
           }
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
-          reject(cause);
+          reject(new Error("Could not apply the carried artifact edit", { cause }));
         }
       });
     },
