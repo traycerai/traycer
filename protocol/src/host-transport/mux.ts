@@ -297,6 +297,8 @@ export interface SessionOpenPayload {
    * logical stream.
    */
   readonly cloudAuthorized?: boolean;
+  /** Window UUID v4 and page generation, separated by a dot. Older peers may omit it. */
+  readonly windowLineageId?: string;
 }
 
 /**
@@ -451,6 +453,16 @@ const reservedAuthzSlotSchema: z.ZodType<ReservedAuthzSlot> = lazySchema(() =>
     .nullable(),
 );
 
+export const windowLineageIdSchema: z.ZodType<string> = lazySchema(() =>
+  z
+    .string()
+    .max(53)
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[1-9][0-9]{0,15}$/,
+    )
+    .refine((value) => Number.isSafeInteger(Number(value.slice(37)))),
+);
+
 export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
   lazySchema(() =>
     z.object({
@@ -467,6 +479,7 @@ export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
       // only the second may later be withdrawn by a control frame - so the parse
       // boundary keeps them apart instead of collapsing them.
       cloudAuthorized: z.boolean().optional(),
+      windowLineageId: windowLineageIdSchema.optional(),
     }),
   );
 
