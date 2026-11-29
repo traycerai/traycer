@@ -2393,28 +2393,43 @@ export function createOpenEpicStore(
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
       const staged = stageBodyCarries(artifactId, candidate, captures);
       if (staged.unplacedCarries.length > 0) return false;
-      // Wait for the worker to take these bytes, so typing in the new editor
-      // can depend on them even if the lane refuses or moves before docAck.
+      // Reserve the worker replica without publishing any bytes. Only the
+      // renderer's committed handoff authorizes the ordinary carry send.
+      const admission = {
+        artifactId,
+        docGuid: at.docGuid,
+        generation: at.generation,
+        update: staged.update,
+        seedSnapshot: staged.seedSnapshot,
+      };
       const answer = await callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
-          {
-            artifactId,
-            docGuid: at.docGuid,
-            generation: at.generation,
-            update: staged.update,
-            seedSnapshot: staged.seedSnapshot,
-            admitOnly: true,
-          },
+          { ...admission, admission: "prepare" },
           NO_TRANSFER,
         ),
       );
-      if (answer?.admitted !== true || !canAdopt()) return false;
+      if (answer?.admitted !== true || !canAdopt()) {
+        void callOrNullOnTeardown(() =>
+          runtime.port.call(
+            "body/accept-carry",
+            { ...admission, admission: "cancel" },
+            NO_TRANSFER,
+          ),
+        ).catch((cause: unknown) => {
+          appLogger.error(
+            "[open-epic] could not release a carry reservation",
+            { artifactId },
+            cause,
+          );
+        });
+        return false;
+      }
       incomingBodyCarries.set(artifactId, [...captures]);
       const start = prepareBodyCarry(artifactId, at.docGuid, resident, staged);
+      start?.();
       if (staged.update !== null)
         bodyDocs.applyRemote(artifactId, staged.update);
-      start?.();
       return true;
     } finally {
       candidate.destroy();
@@ -2460,6 +2475,7 @@ export function createOpenEpicStore(
     let placement: StagedBodyCarries | null =
       staged ?? stageBodyCarries(artifactId, freshDoc, carries);
     let attemptedGeneration: number | null = null;
+    let commitAdmission = staged !== undefined;
     let waitingForWritable = false;
     let sending = false;
     let authorityAdvancedWhileSending = false;
@@ -2519,6 +2535,8 @@ export function createOpenEpicStore(
       const submitted = placement;
       if (submitted.placedCarries.length === 0) return;
       sending = true;
+      const admission = commitAdmission ? "commit" : undefined;
+      commitAdmission = false;
       void callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
@@ -2528,6 +2546,7 @@ export function createOpenEpicStore(
             generation,
             update: submitted.update,
             seedSnapshot: submitted.seedSnapshot,
+            ...(admission === undefined ? {} : { admission }),
           },
           NO_TRANSFER,
         ),

@@ -447,7 +447,7 @@ export function startEpicRuntimeWorkerHost(
       const accepted = (await core?.acceptBodyCarry?.(request)) ?? false;
       return {
         value:
-          request.admitOnly === true
+          request.admission === "prepare"
             ? { covered: false, ...(accepted ? { admitted: true } : {}) }
             : { covered: accepted },
         transfer: NO_TRANSFER,

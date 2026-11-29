@@ -2346,8 +2346,15 @@ export function createEpicReplicaRuntime(
           rooms.readOnlyByArtifactId?.[artifactId] !== true
         );
       }
-      if (!isCurrentAttachment()) return false;
-      const accepted = await tier.acceptExternalCarry(input);
+      const current = isCurrentAttachment();
+      if (
+        !current &&
+        input.admission !== "commit" &&
+        input.admission !== "cancel"
+      ) {
+        return false;
+      }
+      const accepted = await tier.acceptExternalCarry(input, current);
       return accepted && isCurrentAttachment();
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>

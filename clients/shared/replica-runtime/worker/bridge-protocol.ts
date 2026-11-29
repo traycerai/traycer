@@ -1183,11 +1183,11 @@ export interface RuntimeWorkerCallMap {
       readonly generation: number;
       readonly update: Uint8Array | null;
       readonly seedSnapshot: Uint8Array;
-      readonly admitOnly?: true;
+      readonly admission?: "prepare" | "commit" | "cancel";
     };
     readonly response: {
       readonly covered: boolean;
-      /** The worker took local custody on the named attachment. */
+      /** The worker reserved the named replica for the renderer's handoff. */
       readonly admitted?: true;
     };
   };
