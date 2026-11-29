@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import * as Y from "yjs";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -17,21 +18,23 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
-import type {
-  ArtifactProjection,
-  ArtifactsSlice,
-} from "@/stores/epics/open-epic/types";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasTile } from "./artifact-version-canvas-tile";
 
 /**
  * What the version-tile suites share: the real `ObjectArtifactTile` over the
- * real canvas store, and a fake host behind a real `HostClient`. Each suite
- * keeps its own `vi.mock`s and hands this the state they read.
+ * real canvas store and a real open-epic store, and a fake host behind a real
+ * `HostClient`. Each suite keeps its own `vi.mock`s and hands this the state
+ * they read.
  */
 export interface VersionTileState {
-  artifacts: ArtifactsSlice;
   client: HostClient<HostRpcRegistry> | null;
 }
 
@@ -109,12 +112,9 @@ export function tileRef(type: "file" | "html"): EpicArtifactRef {
   };
 }
 
-export function mountTile(node: EpicArtifactRef) {
-  return mountTileIn(node, "view-tab");
-}
-
 /** `preview` mounts the tile outside any view tab, where no pick can be kept. */
-export function mountTileIn(
+function mountTileOver(
+  session: OpenedStoreForTest,
   node: EpicArtifactRef,
   surface: "view-tab" | "preview",
 ) {
@@ -127,28 +127,28 @@ export function mountTileIn(
   });
   let shownInstanceId = node.instanceId;
   const tree = () => (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider delayDuration={0}>
-        <EpicViewTabContext.Provider
-          value={surface === "view-tab" ? tabId : null}
-        >
-          <TabHostContext.Provider value={HOST_ID}>
-            <CanvasTile
-              epicId={EPIC_ID}
-              tabId={tabId}
-              instanceId={shownInstanceId}
-            />
-          </TabHostContext.Provider>
-        </EpicViewTabContext.Provider>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <EpicSessionContext.Provider value={session}>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <EpicViewTabContext.Provider
+            value={surface === "view-tab" ? tabId : null}
+          >
+            <TabHostContext.Provider value={HOST_ID}>
+              <CanvasTile
+                epicId={EPIC_ID}
+                tabId={tabId}
+                instanceId={shownInstanceId}
+              />
+            </TabHostContext.Provider>
+          </EpicViewTabContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </EpicSessionContext.Provider>
   );
   const view = render(tree());
   return {
     user: userEvent.setup(),
     queryClient,
-    /** The projection changed under the open tile. */
-    reproject: () => view.rerender(tree()),
     /** The mounted tile is handed another artifact's node. */
     reuseFor: (next: EpicArtifactRef) => {
       useEpicCanvasStore.getState().openTileInTab(tabId, next);
@@ -204,54 +204,92 @@ export async function showOlderVersions(user: UserEvent): Promise<void> {
   );
 }
 
+/**
+ * An open-epic session over the real runtime and projector, its wire silent.
+ * Its artifacts are whatever the test writes into the replica's doc.
+ */
+function openTileSession(): OpenedStoreForTest {
+  return openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: {
+      streamClientFactory: () => ({
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      }),
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+}
+
 export function versionTileHarness(state: VersionTileState) {
-  function setArtifact(
-    overrides: Partial<ArtifactProjection> &
-      Pick<ArtifactProjection, "kind" | "folderName">,
+  let opened: OpenedStoreForTest | null = null;
+
+  function session(): OpenedStoreForTest {
+    if (opened === null) throw new Error("prepare() opens the session");
+    return opened;
+  }
+
+  /**
+   * Writes `fields` onto `artifactId`'s entry, creating it. A change reaches
+   * an open tile through the store's own projection.
+   */
+  function writeArtifact(
+    artifactId: string,
+    fields: Partial<ArtifactProjection>,
   ): void {
-    state.artifacts = {
-      allIds: [ARTIFACT_ID],
-      byId: {
-        [ARTIFACT_ID]: {
-          id: ARTIFACT_ID,
+    const { doc } = session();
+    act(() => {
+      doc.transact(() => {
+        const root = doc.getMap<unknown>("epic");
+        const known = root.get("artifacts");
+        const artifacts = known instanceof Y.Map ? known : new Y.Map<unknown>();
+        if (artifacts !== known) root.set("artifacts", artifacts);
+        const found: unknown = artifacts.get(artifactId);
+        const entry = found instanceof Y.Map ? found : new Y.Map<unknown>();
+        if (entry !== found) artifacts.set(artifactId, entry);
+        const written = {
+          id: artifactId,
           title: "Untitled",
           parentId: null,
           artifactRoomId: null,
           createdAt: 0,
           updatedAt: 0,
-          status: null,
           createdManually: false,
-          ...overrides,
-        },
-      },
-    };
+          ...fields,
+        };
+        for (const [key, value] of Object.entries(written))
+          entry.set(key, value);
+      });
+    });
   }
 
-  /** A second text file projected beside the first. */
-  function addTextFile(
+  function setArtifact(
+    overrides: Partial<ArtifactProjection> &
+      Pick<ArtifactProjection, "kind" | "folderName">,
+  ): void {
+    writeArtifact(ARTIFACT_ID, overrides);
+  }
+
+  /** Projects `artifactId` as a text file holding `object`. */
+  function writeTextFile(
     artifactId: string,
     object: FileArtifactVersion["object"],
   ): void {
-    const first = state.artifacts.byId[ARTIFACT_ID];
-    state.artifacts = {
-      allIds: [...state.artifacts.allIds, artifactId],
-      byId: {
-        ...state.artifacts.byId,
-        [artifactId]: {
-          ...first,
-          id: artifactId,
-          object: { ...object, status: "published" },
-        },
-      },
-    };
-  }
-
-  function setTextFile(object: FileArtifactVersion["object"]): void {
-    setArtifact({
+    writeArtifact(artifactId, {
       kind: "file",
       folderName: "notes.txt",
       object: { ...object, status: "published" },
     });
+  }
+
+  function setTextFile(object: FileArtifactVersion["object"]): void {
+    writeTextFile(ARTIFACT_ID, object);
   }
 
   function startHost(options: {
@@ -311,13 +349,24 @@ export function versionTileHarness(state: VersionTileState) {
     return startHost({ listFiles, htmlPages: () => NO_HTML_VERSIONS });
   }
 
+  function mountTileIn(node: EpicArtifactRef, surface: "view-tab" | "preview") {
+    return mountTileOver(session(), node, surface);
+  }
+
+  function mountTile(node: EpicArtifactRef) {
+    return mountTileIn(node, "view-tab");
+  }
+
   return {
+    mountTile,
+    mountTileIn,
     setArtifact,
-    addTextFile,
+    writeTextFile,
     setTextFile,
     startHost,
     startFileHost,
     prepare: (): void => {
+      opened = openTileSession();
       // jsdom implements neither, and the viewer mints one per file it shows.
       Object.defineProperty(URL, "createObjectURL", {
         configurable: true,
@@ -337,7 +386,8 @@ export function versionTileHarness(state: VersionTileState) {
       cleanup();
       resetNegotiatedManifests();
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
-      state.artifacts = { byId: {}, allIds: [] };
+      session().dispose();
+      opened = null;
       state.client = null;
     },
   };

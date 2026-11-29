@@ -2,7 +2,7 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hashKey, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ARTIFACT_RESTORE_PRECONDITION_PREFIX,
   ARTIFACT_RESTORE_PRECONDITION_REASONS,
@@ -20,6 +20,7 @@ import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-arti
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { Button } from "@/components/ui/button";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -144,17 +145,30 @@ function preconditionRefusal(
  */
 const refusalSurfaces = new Map<string, number>();
 
-function useRefusalSurface(surface: string): void {
+function useRefusalSurface(
+  surface: string,
+  entries: readonly DeletedArtifactEntry[],
+  namesKinds: boolean,
+): void {
   const visible = useTileBodyVisible();
   useEffect(() => {
     if (!visible) return;
-    refusalSurfaces.set(surface, (refusalSurfaces.get(surface) ?? 0) + 1);
+    const keys = entries.flatMap((entry) => {
+      const kind = deletedObjectKind(entry, namesKinds);
+      return kind === "html" || kind === "file"
+        ? [hashKey([surface, entry.artifactId, entry.deletedAt])]
+        : [];
+    });
+    for (const key of keys)
+      refusalSurfaces.set(key, (refusalSurfaces.get(key) ?? 0) + 1);
     return () => {
-      const left = (refusalSurfaces.get(surface) ?? 1) - 1;
-      if (left === 0) refusalSurfaces.delete(surface);
-      else refusalSurfaces.set(surface, left);
+      for (const key of keys) {
+        const left = (refusalSurfaces.get(key) ?? 1) - 1;
+        if (left === 0) refusalSurfaces.delete(key);
+        else refusalSurfaces.set(key, left);
+      }
     };
-  }, [surface, visible]);
+  }, [entries, namesKinds, surface, visible]);
 }
 
 interface ObjectRestoreAttempt {
@@ -206,17 +220,17 @@ function objectRestoreStates(
   );
   const latest = new Map<string, ObjectRestoreAttempt>();
   for (const attempt of attempts) {
-    if (attempt !== null) latest.set(attempt.artifactId, attempt);
+    if (
+      attempt !== null &&
+      attempt.deletedAt === deletedAt.get(attempt.artifactId)
+    )
+      latest.set(attempt.artifactId, attempt);
   }
   const restoring = new Set<string>();
   const refusals = new Map<string, RestoreRefusal>();
   for (const [artifactId, attempt] of latest) {
     if (attempt.pending) restoring.add(artifactId);
-    if (
-      attempt.refusal !== null &&
-      attempt.deletedAt === deletedAt.get(artifactId)
-    )
-      refusals.set(artifactId, attempt.refusal);
+    if (attempt.refusal !== null) refusals.set(artifactId, attempt.refusal);
   }
   return { restoring, refusals };
 }
@@ -259,7 +273,7 @@ function DeletedArtifactsTileContent(props: {
     client,
     method: "epic.deletedArtifacts.list",
     params: { epicId: props.node.epicId },
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: [support.listMinor],
     options: { enabled: true },
   });
   const revive = useHostScopedMutationForClient(client, {
@@ -276,19 +290,20 @@ function DeletedArtifactsTileContent(props: {
     props.node.epicId,
   );
   const surface = hashKey(objectReviveKey);
-  useRefusalSurface(surface);
+  useRefusalSurface(surface, entries, support.namesKinds);
+  const objectRestoreDates = useRef(new WeakMap<object, number>());
   const reviveObject = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: objectReviveKey,
-    errorMessage: (error) => {
+    errorMessage: (error, variables, deletedAt) => {
       const refusal = restoreRefusalOf(error);
       if (refusal === null) return RESTORE_FAILED_COPY;
-      return refusalSurfaces.has(surface) ? null : refusal.copy;
+      const key = hashKey([surface, variables.artifactId, deletedAt]);
+      return refusalSurfaces.has(key) ? null : refusal.copy;
     },
     invalidateMethods: ["epic.deletedArtifacts.list"],
     captureContext: (variables) =>
-      entries.find((entry) => entry.artifactId === variables.artifactId)
-        ?.deletedAt ?? null,
+      objectRestoreDates.current.get(variables) ?? null,
   });
   // Every attempt, not only the latest one the hook reports: each entry keeps
   // its own pending state and refusal while another is restored.
@@ -304,9 +319,6 @@ function DeletedArtifactsTileContent(props: {
     entries.find((entry) => entry.artifactId === selectedArtifactId) ??
     entries.at(0) ??
     null;
-  const restoringArtifactIds = revive.isPending
-    ? new Set([...objectRestores.restoring, revive.variables.artifactId])
-    : objectRestores.restoring;
   return (
     <section
       aria-label="Deleted artifacts"
@@ -322,7 +334,10 @@ function DeletedArtifactsTileContent(props: {
           loading={deleted.isLoading}
           failed={deleted.isError}
           canRestore={canRestore}
-          restoringArtifactIds={restoringArtifactIds}
+          restoringObjectIds={objectRestores.restoring}
+          restoringVersionId={
+            revive.isPending ? revive.variables.artifactId : null
+          }
           refusals={objectRestores.refusals}
           onRetry={() => {
             const hostId = client?.getActiveHostId() ?? null;
@@ -347,6 +362,7 @@ function DeletedArtifactsTileContent(props: {
               revive.mutate(variables);
               return;
             }
+            objectRestoreDates.current.set(variables, entry.deletedAt);
             reviveObject.mutate(variables);
           }}
         />
@@ -454,7 +470,8 @@ function DeletedArtifactList(props: {
   readonly loading: boolean;
   readonly failed: boolean;
   readonly canRestore: boolean;
-  readonly restoringArtifactIds: ReadonlySet<string>;
+  readonly restoringObjectIds: ReadonlySet<string>;
+  readonly restoringVersionId: string | null;
   readonly refusals: ReadonlyMap<string, RestoreRefusal>;
   readonly onRetry: () => void;
   readonly onSelect: (artifactId: string) => void;
@@ -491,19 +508,30 @@ function DeletedArtifactList(props: {
         </div>
       ) : null}
       <div className="space-y-2">
-        {props.entries.map((entry) => (
-          <DeletedArtifactListEntry
-            key={entry.artifactId}
-            entry={entry}
-            objectKind={deletedObjectKind(entry, props.namesKinds)}
-            selected={props.selectedArtifactId === entry.artifactId}
-            restoring={props.restoringArtifactIds.has(entry.artifactId)}
-            refusal={props.refusals.get(entry.artifactId) ?? null}
-            canRestore={props.canRestore}
-            onSelect={props.onSelect}
-            onRestore={props.onRestore}
-          />
-        ))}
+        {props.entries.map((entry) => {
+          const objectKind = deletedObjectKind(entry, props.namesKinds);
+          return (
+            <DeletedArtifactListEntry
+              key={entry.artifactId}
+              entry={entry}
+              objectKind={objectKind}
+              selected={props.selectedArtifactId === entry.artifactId}
+              restoring={
+                objectKind === null
+                  ? props.restoringVersionId === entry.artifactId
+                  : props.restoringObjectIds.has(entry.artifactId)
+              }
+              refusal={
+                objectKind === null
+                  ? null
+                  : (props.refusals.get(entry.artifactId) ?? null)
+              }
+              canRestore={props.canRestore}
+              onSelect={props.onSelect}
+              onRestore={props.onRestore}
+            />
+          );
+        })}
       </div>
     </div>
   );
@@ -524,6 +552,8 @@ function DeletedArtifactListEntry(props: {
       ? CANVAS_UNRESTORABLE_COPY
       : deletedArtifactUnavailableCopy(props.entry.unrestorable);
   const title = props.entry.title ?? "Untitled artifact";
+  const canStartRestore =
+    props.canRestore && reason === null && props.refusal?.final !== true;
 
   return (
     <div
@@ -565,14 +595,16 @@ function DeletedArtifactListEntry(props: {
           <Button
             size="sm"
             variant="outline"
-            disabled={
-              !props.canRestore ||
-              reason !== null ||
-              props.restoring ||
-              props.refusal?.final === true
-            }
+            disabled={!canStartRestore || props.restoring}
             onClick={() => props.onRestore(props.entry)}
           >
+            {props.restoring && canStartRestore ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
             Restore artifact
           </Button>
         </div>

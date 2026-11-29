@@ -12,7 +12,6 @@ import {
   parseTileRef,
   serializeTileRef,
 } from "@/stores/epics/canvas/tile-schema";
-import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 import {
   ALPHA,
   ARTIFACT_ID,
@@ -22,7 +21,6 @@ import {
   NO_VERSIONS,
   checkedRowLabels,
   fileVersion,
-  mountTile,
   openVersionMenu,
   rowLabels,
   showOlderVersions,
@@ -33,7 +31,6 @@ import {
 } from "./artifact-version-tile-harness";
 
 const mocks = vi.hoisted(() => ({
-  artifacts: { byId: {}, allIds: [] } as ArtifactsSlice,
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
@@ -43,29 +40,20 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => mocks.client,
 }));
 
-// The open epic's projection, which the tile only reads its artifact from.
-vi.mock("@/lib/epic-selectors", () => ({
-  useArtifactById: (id: string | null) =>
-    id !== null && Object.hasOwn(mocks.artifacts.byId, id)
-      ? mocks.artifacts.byId[id]
-      : null,
-  useEpicArtifactBodyLease: () => undefined,
-  useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
-}));
-vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: <T,>(
-    selector: (state: { artifacts: ArtifactsSlice }) => T,
-  ): T => selector({ artifacts: mocks.artifacts }),
-}));
-
 // jsdom runs no frame; the html cases read only the version button above it.
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: () => <div data-testid="sandbox-frame" />,
 }));
 
 const harness = versionTileHarness(mocks);
-const { setArtifact, addTextFile, setTextFile, startHost, startFileHost } =
-  harness;
+const {
+  setArtifact,
+  writeTextFile,
+  setTextFile,
+  startHost,
+  startFileHost,
+  mountTile,
+} = harness;
 
 beforeEach(harness.prepare);
 afterEach(harness.reset);
@@ -84,12 +72,10 @@ describe("a file tile's version list as it is read again", () => {
     // The history records each state after the file has already changed, so
     // the list asked for the replacement does not hold it yet.
     setTextFile(BETA);
-    tile.reproject();
     await screen.findByText("beta notes, revised");
     await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
     history.push(fileVersion(2, BETA), fileVersion(3, ALPHA));
     setTextFile(ALPHA);
-    tile.reproject();
     await screen.findByText("alpha notes");
 
     await openVersionMenu(tile.user);
@@ -107,14 +93,13 @@ describe("a file tile's version list as it is read again", () => {
     const history = [pinned, fileVersion(2, BETA)];
     setTextFile(BETA);
     startFileHost(() => singlePage(history.toReversed()));
-    const tile = mountTile({ ...tileRef("file"), fileVersion: pinned });
+    mountTile({ ...tileRef("file"), fileVersion: pinned });
     await screen.findByRole("button", {
       name: "File version history: v1 of 2",
     });
 
     history.push(fileVersion(3, GAMMA));
     setTextFile(GAMMA);
-    tile.reproject();
 
     await screen.findByRole("button", {
       name: "File version history: v1 of 3",
@@ -200,7 +185,7 @@ describe("a file tile's version list as it is read again", () => {
     await screen.findByRole("menuitemradio", { name: /Version 1/ });
     await tile.user.keyboard("{Escape}");
 
-    addTextFile(otherId, GAMMA);
+    writeTextFile(otherId, GAMMA);
     tile.reuseFor({
       ...tileRef("file"),
       id: otherId,
@@ -234,7 +219,6 @@ describe("a file tile's version list as it is read again", () => {
 
     replaced = true;
     setTextFile(GAMMA);
-    tile.reproject();
     await screen.findByText("gamma notes, final");
     await openVersionMenu(tile.user);
 
@@ -392,15 +376,8 @@ describe("an html tile's pinned version number", () => {
     currentVersionNumber: 4,
   };
 
-  /** A tile on `pin`, over a page whose live bundle is `LIVE`. */
-  function mountHtmlPin(
-    pin: HtmlArtifactVersionSelection,
-    olderPage: () => Promise<EpicListHtmlArtifactVersionsResponse>,
-  ) {
-    const host = startHost({
-      listFiles: () => NO_VERSIONS,
-      htmlPages: (before) => (before === undefined ? NEWEST_PAGE : olderPage()),
-    });
+  /** The projected artifact, serving `LIVE`. */
+  function setLiveHtml(): void {
     setArtifact({
       kind: "html",
       folderName: "report",
@@ -417,6 +394,18 @@ describe("an html tile's pinned version number", () => {
         capturedAt: 4,
       },
     });
+  }
+
+  /** A tile on `pin`, over a page whose live bundle is `LIVE`. */
+  function mountHtmlPin(
+    pin: HtmlArtifactVersionSelection,
+    olderPage: () => Promise<EpicListHtmlArtifactVersionsResponse>,
+  ) {
+    const host = startHost({
+      listFiles: () => NO_VERSIONS,
+      htmlPages: (before) => (before === undefined ? NEWEST_PAGE : olderPage()),
+    });
+    setLiveHtml();
     const tile = mountTile({ ...tileRef("html"), htmlVersion: pin });
     return { ...tile, fileListRequests: host.fileListRequests };
   }
@@ -448,6 +437,33 @@ describe("an html tile's pinned version number", () => {
     expect(parseTileRef(serializeTileRef(kept))).toEqual(kept);
     // An html tile has no file versions to ask for.
     expect(tile.fileListRequests).toEqual([]);
+  });
+
+  it("keeps a pin on show when the version the host calls current is not the live bundle", async () => {
+    // The history has not recorded the live bundle yet, so it still calls the
+    // pinned capture current.
+    startHost({
+      listFiles: () => NO_VERSIONS,
+      htmlPages: () => ({
+        versions: [htmlVersion(3, PINNED), htmlVersion(2, bundle(2, "b"))],
+        nextCursor: null,
+        currentVersionNumber: 3,
+      }),
+    });
+    setLiveHtml();
+    const tile = mountTile({
+      ...tileRef("html"),
+      htmlVersion: { ...PINNED, versionNumber: 3 },
+    });
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
+
+    await tile.user.click(htmlButton());
+    await screen.findByRole("menuitemradio", { name: /Version 2/ });
+
+    expect(checkedRowLabels()).toEqual(["Version 3"]);
+    expect(rowLabels()).toEqual(["Latest", "Version 3", "Version 2"]);
+    await tile.user.keyboard("{Escape}");
+    expect(htmlButton().textContent).toBe("v3");
   });
 
   it("leaves a pin no page lists on its saved number", async () => {

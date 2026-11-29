@@ -20,6 +20,7 @@ import {
 } from "@/hooks/host/use-host-query";
 import {
   artifactVersionPaging,
+  liveCurrentVersionNumber,
   useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
@@ -122,9 +123,9 @@ export function useHtmlArtifactVersion(props: {
     artifactId: props.artifactId,
     limit: 20,
   };
-  const cacheKeyIdentity = [
-    liveSelection === null ? null : htmlArtifactVersionIdentity(liveSelection),
-  ];
+  const liveIdentity =
+    liveSelection === null ? null : htmlArtifactVersionIdentity(liveSelection);
+  const cacheKeyIdentity = [liveIdentity];
   const placeholderData = useVersionPagePlaceholder(
     useHostQueryEntryHash({
       client,
@@ -165,7 +166,10 @@ export function useHtmlArtifactVersion(props: {
     entryPath: selectedVersion?.entryPath ?? null,
     selectedVersion,
     selectedVersionNumber,
-    currentVersionNumber: history.data?.currentVersionNumber ?? null,
+    currentVersionNumber: liveCurrentVersionNumber(
+      history.data,
+      (version) => htmlArtifactVersionIdentity(version) === liveIdentity,
+    ),
     selectionAvailable: viewTabId !== null,
     selectVersion,
     supported,

@@ -21,6 +21,20 @@ export interface ArtifactVersionPage<Listed extends ListedArtifactVersion> {
   readonly currentVersionNumber: number | null;
 }
 
+/** A page that lists the current version can show its number only for the live bytes. */
+export function liveCurrentVersionNumber<Listed extends ListedArtifactVersion>(
+  page: ArtifactVersionPage<Listed> | undefined,
+  matchesLive: (version: Listed) => boolean,
+): number | null {
+  if (page === undefined || page.currentVersionNumber === null) return null;
+  const current = page.versions.find(
+    (version) => version.versionNumber === page.currentVersionNumber,
+  );
+  return current === undefined || matchesLive(current)
+    ? page.currentVersionNumber
+    : null;
+}
+
 /**
  * A tile's version history around the version it shows. `Selection` is what a
  * pick hands over and the tab keeps; a listed version is one.

@@ -59,7 +59,11 @@ interface UseHostScopedMutationArgs<
    */
   readonly errorMessage:
     | string
-    | ((error: HostRpcError) => string | null)
+    | ((
+        error: HostRpcError,
+        variables: RequestOfMethod<HostRpcRegistry, Method>,
+        captured: Captured | undefined,
+      ) => string | null)
     | null;
   /**
    * Method prefixes to invalidate once the mutation SETTLES. Each entry
@@ -252,11 +256,11 @@ export function useHostScopedMutationForClient<
           });
         }
       },
-      onError: (error) => {
+      onError: (error, variables, ctx) => {
         if (args.silentCodes?.includes(error.code) === true) return;
         const message =
           typeof args.errorMessage === "function"
-            ? args.errorMessage(error)
+            ? args.errorMessage(error, variables, ctx?.captured)
             : args.errorMessage;
         if (message === null) return;
         toastFromHostError(error, message);

@@ -58,6 +58,8 @@ const state = vi.hoisted(() => ({
     readonly params: unknown;
     readonly reject: (error: Error) => void;
   }>,
+  /** Called as each revive reaches the host. */
+  onRevive: () => {},
 }));
 
 const hostClient = vi.hoisted(() => ({
@@ -73,6 +75,7 @@ const hostClient = vi.hoisted(() => ({
   request: (method: string, params: unknown) =>
     new Promise<never>((_resolve, reject) => {
       state.revives.push({ method, params, reject });
+      state.onRevive();
     }),
 }));
 
@@ -340,21 +343,31 @@ function renderTile(epicId: string): {
 /** Presses an entry's Restore and waits for the revive to reach the host. */
 async function pressRestore(title: string): Promise<number> {
   const sent = state.revives.length;
+  const arrived = Promise.withResolvers<void>();
+  state.onRevive = () => arrived.resolve();
   fireEvent.click(restoreButton(title));
-  await waitFor(() => expect(state.revives).toHaveLength(sent + 1));
+  await act(() => arrived.promise);
   return sent;
 }
 
 /** Refuses a sent revive and waits for the mutation to settle, toast included. */
 async function failRevive(index: number, message: string): Promise<void> {
-  await act(async () => {
-    state.revives[index]?.reject(reviveFailure(message));
-    await waitFor(() =>
-      expect(queryClient.getMutationCache().getAll()[index]?.state.status).toBe(
-        "error",
-      ),
-    );
+  const cache = queryClient.getMutationCache();
+  const mutation = cache.getAll()[index];
+  const settled = Promise.withResolvers<void>();
+  const unsubscribe = cache.subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.mutation === mutation &&
+      event.action.type === "error"
+    )
+      settled.resolve();
   });
+  await act(async () => {
+    state.revives[index].reject(reviveFailure(message));
+    await settled.promise;
+  });
+  unsubscribe();
 }
 
 function isDisabled(title: string): boolean {
@@ -376,6 +389,7 @@ describe("<DeletedArtifactsTile />", () => {
     state.reach = new Map();
     state.failingMethod = null;
     state.revives = [];
+    state.onRevive = () => {};
     queryClient = createAppQueryClient();
     state.cachedReads = false;
     state.paneVisible = true;
@@ -948,6 +962,33 @@ describe("<DeletedArtifactsTile />", () => {
     state.entries = [{ ...refused, deletedAt: refused.deletedAt + 1 }];
     tile.refresh();
 
+    expect(rowStatus("Upload")).toBeNull();
+    expect(isDisabled("Upload")).toBe(false);
+  });
+
+  it("frees a later deletion of an artifact whose restore is still pending, and toasts the old restore's refusal", async () => {
+    negotiateKindAwareHost();
+    const first = objectEntry("artifact-file", "Upload", "file");
+    state.entries = [first];
+    const tile = renderTile(EPIC_ID);
+    const sent = await pressRestore("Upload");
+    await waitFor(() => expect(isDisabled("Upload")).toBe(true));
+
+    // Restored elsewhere and deleted again: the same id, a new deletion.
+    state.entries = [{ ...first, deletedAt: first.deletedAt + 1 }];
+    tile.refresh();
+
+    expect(isDisabled("Upload")).toBe(false);
+
+    await failRevive(
+      sent,
+      "Artifact restore precondition failed: artifact-already-live",
+    );
+
+    // No row is left to show it beside, though the tile is on screen.
+    expect(toast.error.mock.calls.map((call): unknown => call[0])).toEqual([
+      "This artifact has already been restored.",
+    ]);
     expect(rowStatus("Upload")).toBeNull();
     expect(isDisabled("Upload")).toBe(false);
   });

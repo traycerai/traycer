@@ -17,6 +17,7 @@ import {
 } from "@/hooks/host/use-host-query";
 import {
   artifactVersionPaging,
+  liveCurrentVersionNumber,
   useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
@@ -69,7 +70,10 @@ export function useEpicFileArtifactVersion(props: {
       placeholderData,
     },
   });
-  const currentVersionNumber = liveCurrentVersionNumber(history.data, live);
+  const currentVersionNumber = liveCurrentVersionNumber(
+    history.data,
+    (version) => version.object.sha256 === live?.sha256,
+  );
   const selectedVersion = selectedFileVersion(
     props.node.fileVersion ?? null,
     currentVersionNumber,
@@ -108,24 +112,6 @@ function liveFileObject(
 ): ArtifactObjectRef | null {
   if (artifact?.kind !== "file") return null;
   return artifact.object ?? null;
-}
-
-/**
- * The list's current version, unless the shown page lists it with other bytes
- * than the live file's: that answer predates the file's latest change, so the
- * live bytes have no number yet and every listed version is an older one.
- */
-function liveCurrentVersionNumber(
-  page: EpicListFileArtifactVersionsResponse | undefined,
-  live: ArtifactObjectRef | null,
-): number | null {
-  if (page === undefined || page.currentVersionNumber === null) return null;
-  const current = page.versions.find(
-    (version) => version.versionNumber === page.currentVersionNumber,
-  );
-  if (current !== undefined && current.object.sha256 !== live?.sha256)
-    return null;
-  return page.currentVersionNumber;
 }
 
 /**

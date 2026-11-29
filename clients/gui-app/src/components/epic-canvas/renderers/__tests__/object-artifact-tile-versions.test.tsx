@@ -5,7 +5,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 import {
   ALPHA,
   ARTIFACT_ID,
@@ -15,8 +14,6 @@ import {
   NO_VERSIONS,
   checkedRowLabels,
   fileVersion,
-  mountTile,
-  mountTileIn,
   openVersionMenu,
   rowLabels,
   singlePage,
@@ -26,7 +23,6 @@ import {
 } from "./artifact-version-tile-harness";
 
 const mocks = vi.hoisted(() => ({
-  artifacts: { byId: {}, allIds: [] } as ArtifactsSlice,
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
@@ -34,21 +30,6 @@ const mocks = vi.hoisted(() => ({
 // host, so the tile's own hooks, queries and byte reads run as shipped.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => mocks.client,
-}));
-
-// The open epic's projection, which the tile only reads its artifact from.
-vi.mock("@/lib/epic-selectors", () => ({
-  useArtifactById: (id: string | null) =>
-    id !== null && Object.hasOwn(mocks.artifacts.byId, id)
-      ? mocks.artifacts.byId[id]
-      : null,
-  useEpicArtifactBodyLease: () => undefined,
-  useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
-}));
-vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: <T,>(
-    selector: (state: { artifacts: ArtifactsSlice }) => T,
-  ): T => selector({ artifacts: mocks.artifacts }),
 }));
 
 const TIME_OF_DAY = /\d{1,2}:\d{2}/;
@@ -59,7 +40,8 @@ async function chooseVersion(user: UserEvent, name: RegExp): Promise<void> {
 }
 
 const harness = versionTileHarness(mocks);
-const { setArtifact, setTextFile, startFileHost } = harness;
+const { setArtifact, setTextFile, startFileHost, mountTile, mountTileIn } =
+  harness;
 
 beforeEach(harness.prepare);
 afterEach(harness.reset);
@@ -81,7 +63,6 @@ describe("a file tile's version history", () => {
     for (const replacement of [v2, v3]) {
       history.push(replacement);
       setTextFile(replacement.object);
-      tile.reproject();
     }
     await screen.findByText("gamma notes, final");
     await openVersionMenu(tile.user);
