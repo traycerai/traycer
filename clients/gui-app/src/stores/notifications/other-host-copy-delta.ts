@@ -1,6 +1,9 @@
 import { useMemo } from "react";
 import type { HostNotificationsCopyDeltaV19 } from "@traycer/protocol/host/notifications/contracts";
-import type { HostCopyDeltaReading } from "@/hooks/notifications/use-host-notification-indicators-query";
+import type {
+  HostCopyDeltaPart,
+  HostCopyDeltaReading,
+} from "@/hooks/notifications/use-host-notification-indicators-query";
 import { isDroppedNotification } from "@/lib/notifications/dropped-notification-kinds";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import {
@@ -19,30 +22,42 @@ import {
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
 
+type IndicatorRows = Partial<Record<string, CloudIndicatorRow>>;
+
 /**
- * One host's rows in the merged set, from its `indicatorState@1.3` answer:
- * the copy's rows from `hostId`'s origin under `delta`, plus every row of
- * `delta`, filed under `hostId` - the merge `host-copy-delta.ts` gives the
- * notification host's feed.
- *
- * Only that origin's copy rows are read: the delta speaks for that host's
- * origin alone, for the entities the read asked about. A delta row keeps its
- * local wire id and is keyed apart from every copy row, so it is never joined
- * to the copy by id; a copy instance of the same notification is already
- * among the ids the delta hides.
+ * One host's rows in the merged set, from one `indicatorState@1.3` answer:
+ * the copy's rows from `hostId`'s origin under `delta`, plus the delta's own
+ * rows (`otherHostDeltaRows`) - the merge `host-copy-delta.ts` gives the
+ * notification host's feed. Only that origin's copy rows are read: the delta
+ * speaks for that host's origin alone, for the entities the read asked about.
  */
-export function otherHostMergedRows(
+function otherHostMergedRows(
   copyRows: CloudCopyRows,
   hostId: string,
   delta: HostNotificationsCopyDeltaV19,
-): Partial<Record<string, CloudIndicatorRow>> {
+): IndicatorRows {
   const origin: Partial<Record<string, CloudCopyRows[string]>> = {};
   for (const [key, row] of Object.entries(copyRows)) {
     if (row !== undefined && row.originHostId === hostId) origin[key] = row;
   }
-  const rows: Partial<Record<string, CloudIndicatorRow>> = {
+  return {
     ...copyRowsUnderDelta(origin, copyDeltaOfWire(delta)),
+    ...otherHostDeltaRows(hostId, delta),
   };
+}
+
+/**
+ * The rows of one delta alone, filed under `hostId`: what that host's answer
+ * holds now, as against the copy rows beside them. A delta row keeps its
+ * local wire id and is keyed apart from every copy row, so it is never joined
+ * to the copy by id; a copy instance of the same notification is already
+ * among the ids the delta hides.
+ */
+function otherHostDeltaRows(
+  hostId: string,
+  delta: HostNotificationsCopyDeltaV19,
+): IndicatorRows {
+  const rows: IndicatorRows = {};
   for (const entry of delta.rows) {
     if (isDroppedNotification(entry, null)) continue;
     rows[otherHostRowKey(hostId, entry.id)] = {
@@ -59,20 +74,47 @@ function otherHostRowKey(hostId: string, localId: string): string {
 }
 
 /**
- * `rows` with `hostId`'s origin replaced by its merged rows
- * (`otherHostMergedRows`), for a surface that projects its indicators from
- * rows itself.
+ * `hostId`'s records for every entity the parts asked about, each read whole
+ * from the first part that asked about it, from the rows `rowsOf` gives that
+ * part. Two parts are two reads of the host, which can fall either side of a
+ * change, so an entity's record never mixes them: a row one read still held
+ * stays out of an entity another read answers for.
  */
-export function rowsWithOtherHostRows(
-  rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
+function otherHostRecords(
+  parts: ReadonlyArray<HostCopyDeltaPart>,
   hostId: string,
-  mergedRows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
-): Partial<Record<string, CloudIndicatorRow>> {
-  const replaced: Partial<Record<string, CloudIndicatorRow>> = {};
-  for (const [key, row] of Object.entries(rows)) {
-    if (row !== undefined && row.originHostId !== hostId) replaced[key] = row;
+  rowsOf: (delta: HostNotificationsCopyDeltaV19) => IndicatorRows,
+): NotificationIndicatorRecords {
+  const epics: NotificationIndicatorRecords["epics"] = {};
+  const chats: NotificationIndicatorRecords["chats"] = {};
+  const answeredEpics = new Set<string>();
+  const answeredChats = new Set<string>();
+  for (const part of parts) {
+    const epicIds = part.epicIds.filter((id) => !answeredEpics.has(id));
+    const chatIds = part.chatIds.filter((id) => !answeredChats.has(id));
+    if (epicIds.length === 0 && chatIds.length === 0) continue;
+    const bucket =
+      selectCloudNotificationIndicatorProjection(
+        rowsOf(part.delta),
+        epicIds,
+        chatIds,
+      ).byOriginHostId[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE;
+    takeRecords(epics, bucket.epics, epicIds, answeredEpics);
+    takeRecords(chats, bucket.chats, chatIds, answeredChats);
   }
-  return { ...replaced, ...mergedRows };
+  return { epics, chats };
+}
+
+function takeRecords(
+  into: NotificationIndicatorRecords["epics"],
+  from: NotificationIndicatorRecords["epics"],
+  ids: ReadonlyArray<string>,
+  answered: Set<string>,
+): void {
+  for (const id of ids) {
+    answered.add(id);
+    if (Object.hasOwn(from, id)) into[id] = from[id];
+  }
 }
 
 /** What a mixed-mode surface reads of one host's answer against the copy. */
@@ -80,11 +122,12 @@ export interface OtherHostCopyDelta {
   /** The read reported the copy's version, so the answer gives
    * `pendingFork` alone, whether or not its delta has arrived. */
   readonly answersForkOnly: boolean;
-  /** That host's merged rows while its delta for the reported version is
-   * applied; `null` otherwise. */
-  readonly mergedRows: Readonly<
-    Partial<Record<string, CloudIndicatorRow>>
-  > | null;
+  /** That host's records from its merged rows, while its delta for the
+   * reported version is applied; `null` otherwise. */
+  readonly records: NotificationIndicatorRecords | null;
+  /** What its fresh answer attests: its delta rows alone, filed under it.
+   * A copy row the delta leaves alone is the copy's word, not the host's. */
+  readonly attested: SurfaceNotificationIndicators | null;
 }
 
 /**
@@ -100,49 +143,54 @@ export function useOtherHostCopyDelta(input: {
 }): OtherHostCopyDelta {
   const copyRows = useCloudNotificationsStore((state) => state.rows);
   const { mixed, hostId, copy } = input;
-  const delta = mixed && copy.kind === "delta" ? copy.delta : null;
-  const mergedRows = useMemo(
+  const parts = mixed && copy.kind === "delta" ? copy.parts : null;
+  const records = useMemo(
     () =>
-      delta === null || hostId === null
+      parts === null || hostId === null
         ? null
-        : otherHostMergedRows(copyRows, hostId, delta),
-    [delta, hostId, copyRows],
+        : otherHostRecords(parts, hostId, (delta) =>
+            otherHostMergedRows(copyRows, hostId, delta),
+          ),
+    [parts, hostId, copyRows],
   );
+  const attested = useMemo(() => {
+    if (parts === null || hostId === null) return null;
+    const attestedRecords = otherHostRecords(parts, hostId, (delta) =>
+      otherHostDeltaRows(hostId, delta),
+    );
+    return {
+      ...attestedRecords,
+      byOriginHostId: { [hostId]: attestedRecords },
+    };
+  }, [parts, hostId]);
   return useMemo(
-    () => ({ answersForkOnly: mixed && copy.kind !== "released", mergedRows }),
-    [mixed, copy.kind, mergedRows],
+    () => ({
+      answersForkOnly: mixed && copy.kind !== "released",
+      records,
+      attested,
+    }),
+    [mixed, copy.kind, records, attested],
   );
 }
 
 /**
- * Folds one host's copy delta into indicators a layer inherited.
- *
- * For the ids the answer was asked about, `hostId`'s bucket becomes the
- * projection of that host's merged rows, replacing whatever the copy alone
- * lit there; the aggregate for those ids is summed again over every origin's
- * bucket, so a row the delta hides lights nothing anywhere. `pendingFork`
- * then comes from the host's answer, its only flag that no row carries. Ids
- * the answer was not asked about keep what they inherited.
+ * `inherited` with `hostId`'s bucket, for the requested ids, replaced by
+ * `records`: whatever the copy alone lit there goes, and the aggregate for
+ * those ids is summed again over every origin's bucket, so a row the delta
+ * hides lights nothing anywhere. Ids not requested keep what they inherited.
  */
-export function mergeOtherHostDeltaIntoIndicators(input: {
+export function withOtherHostRecords(input: {
   readonly inherited: SurfaceNotificationIndicators;
-  readonly mergedRows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
-  readonly hostAnswer: NotificationIndicatorRecords;
+  readonly records: NotificationIndicatorRecords;
   readonly hostId: string;
   readonly requested: RequestedIndicatorIds;
 }): SurfaceNotificationIndicators {
   const { inherited, hostId, requested } = input;
-  const exact =
-    selectCloudNotificationIndicatorProjection(
-      input.mergedRows,
-      requested.epicIds,
-      requested.chatIds,
-    ).byOriginHostId[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE;
   const byOriginHostId: Record<string, NotificationIndicatorRecords> = {
     ...inherited.byOriginHostId,
     [hostId]: withRequestedFrom(
       inherited.byOriginHostId?.[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
-      exact,
+      input.records,
       requested,
     ),
   };
@@ -153,13 +201,22 @@ export function mergeOtherHostDeltaIntoIndicators(input: {
       mergeIndicatorStateResponses(sum, requestedRecords(bucket, requested)),
     EMPTY_INDICATOR_STATE_RESPONSE,
   );
+  return { ...withRequestedFrom(inherited, summed, requested), byOriginHostId };
+}
+
+/** {@link withOtherHostRecords}, then `pendingFork` from the host's answer:
+ * its only flag that no row carries. */
+export function mergeOtherHostDeltaIntoIndicators(input: {
+  readonly inherited: SurfaceNotificationIndicators;
+  readonly records: NotificationIndicatorRecords;
+  readonly hostAnswer: NotificationIndicatorRecords;
+  readonly hostId: string;
+  readonly requested: RequestedIndicatorIds;
+}): SurfaceNotificationIndicators {
   return mergeHostPendingForkIntoCloudIndicators(
-    {
-      ...withRequestedFrom(inherited, summed, requested),
-      byOriginHostId,
-    },
+    withOtherHostRecords(input),
     input.hostAnswer,
-    hostId,
+    input.hostId,
   );
 }
 

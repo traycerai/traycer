@@ -6,7 +6,10 @@ import {
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
-import { useHostNotificationIndicators } from "@/hooks/notifications/use-host-notification-indicators-query";
+import {
+  useHostNotificationIndicators,
+  type HostNotificationIndicatorsQuery,
+} from "@/hooks/notifications/use-host-notification-indicators-query";
 import {
   useNotificationFeedMode,
   useNotificationFeedModeSettling,
@@ -288,96 +291,59 @@ function ChatIndicatorHostLayer(props: {
     hostId: props.hostId,
     copy: host.copy,
   });
-  const deltaRows = otherHost.mergedRows;
+  const otherHostRecords = otherHost.records;
   const forkOnly =
     otherHost.answersForkOnly ||
     cloudFeedLiveElsewhere(cloudFresh, servingHostId, props.hostId) ||
     servesDelta;
-  const merged: SurfaceNotificationIndicators = useMemo(() => {
-    if (!props.isCloud) {
-      return {
-        ...mergeIndicatorStateResponses(inherited, host.data),
-        // This layer read exactly one host, so its rows file under that
-        // host's origin - same rule the single-host hook applies.
-        byOriginHostId: {
-          ...inherited.byOriginHostId,
-          [props.hostId]: mergeIndicatorStateResponses(
-            inherited.byOriginHostId?.[props.hostId] ??
-              EMPTY_INDICATOR_STATE_RESPONSE,
-            host.data,
-          ),
-        },
-      };
-    }
-    if (deltaRows !== null) {
-      return mergeOtherHostDeltaIntoIndicators({
+  const merged: SurfaceNotificationIndicators = useMemo(
+    () =>
+      layerIndicators({
+        isCloud: props.isCloud,
         inherited,
-        mergedRows: deltaRows,
         hostAnswer: host.data,
         hostId: props.hostId,
-        requested: { epicIds: NO_EPIC_IDS, chatIds: props.chatIds },
-      });
-    }
-    return forkOnly
-      ? mergeHostPendingForkIntoCloudIndicators(
-          inherited,
-          host.data,
-          props.hostId,
-        )
-      : mergeLocalPartitionIntoCloudIndicators(
-          inherited,
-          host.data,
-          props.hostId,
-          {
-            epicIds: NO_EPIC_IDS,
-            chatIds: props.chatIds,
-          },
-        );
-  }, [
-    props.isCloud,
-    inherited,
-    host.data,
-    props.hostId,
-    props.chatIds,
-    forkOnly,
-    deltaRows,
-  ]);
-  // Keep the context values stable when their inputs are unchanged.
-  const attested = useMemo(() => {
-    if (!hostFresh) return inheritedAttested;
-    // Under its copy delta a fresh answer attests this host's merged rows
-    // beside `pendingFork`.
-    if (deltaRows !== null) {
-      return mergeOtherHostDeltaIntoIndicators({
-        inherited: inheritedAttested,
-        mergedRows: deltaRows,
-        hostAnswer: host.data,
-        hostId: props.hostId,
-        requested: { epicIds: NO_EPIC_IDS, chatIds: props.chatIds },
-      });
-    }
-    // A fresh answer from the host serving a copy delta also attests that
-    // delta's rows: facts it holds now, beside a copy that is stale.
-    return attestedWithHostAnswer(
-      servesDelta
-        ? withIndicators(inheritedAttested, props.notificationHostDelta)
-        : inheritedAttested,
+        chatIds: props.chatIds,
+        forkOnly,
+        otherHostRecords,
+      }),
+    [
+      props.isCloud,
+      inherited,
       host.data,
       props.hostId,
-      props.isCloud && forkOnly,
-    );
-  }, [
-    hostFresh,
-    servesDelta,
-    props.notificationHostDelta,
-    inheritedAttested,
-    host.data,
-    props.hostId,
-    props.chatIds,
-    props.isCloud,
-    forkOnly,
-    deltaRows,
-  ]);
+      props.chatIds,
+      forkOnly,
+      otherHostRecords,
+    ],
+  );
+  // Keep the context values stable when their inputs are unchanged.
+  const attested = useMemo(
+    () =>
+      layerAttested({
+        hostFresh,
+        inherited: inheritedAttested,
+        // The rows this host's fresh answer attests beside `pendingFork`
+        // while a copy delta stands in for its whole origin: the
+        // notification host's delta rows, or this host's own
+        // (`other-host-copy-delta.ts`).
+        delta: servesDelta ? props.notificationHostDelta : otherHost.attested,
+        hostAnswer: host.data,
+        hostId: props.hostId,
+        forkOnly: props.isCloud && forkOnly,
+      }),
+    [
+      hostFresh,
+      servesDelta,
+      props.notificationHostDelta,
+      otherHost.attested,
+      inheritedAttested,
+      host.data,
+      props.hostId,
+      props.isCloud,
+      forkOnly,
+    ],
+  );
   const freshHosts = useMemo(
     () => ({ ...inheritedFresh, [props.hostId]: fresh }),
     [inheritedFresh, props.hostId, fresh],
@@ -393,11 +359,72 @@ function ChatIndicatorHostLayer(props: {
   );
 }
 
-/**
- * The attested positives with one fresh host answer added. The same authority
- * as the displayed fold: an answer taken while the cloud feed is live through
- * another host attests `pendingFork` alone.
- */
+/** One host layer's answer folded into the indicators it inherited. */
+function layerIndicators(input: {
+  readonly isCloud: boolean;
+  readonly inherited: SurfaceNotificationIndicators;
+  readonly hostAnswer: HostNotificationIndicatorsQuery["data"];
+  readonly hostId: string;
+  readonly chatIds: ReadonlyArray<string>;
+  readonly forkOnly: boolean;
+  readonly otherHostRecords: NotificationIndicatorRecords | null;
+}): SurfaceNotificationIndicators {
+  const { inherited, hostAnswer, hostId } = input;
+  if (!input.isCloud) {
+    return {
+      ...mergeIndicatorStateResponses(inherited, hostAnswer),
+      // This layer read exactly one host, so its rows file under that
+      // host's origin - same rule the single-host hook applies.
+      byOriginHostId: {
+        ...inherited.byOriginHostId,
+        [hostId]: mergeIndicatorStateResponses(
+          inherited.byOriginHostId?.[hostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
+          hostAnswer,
+        ),
+      },
+    };
+  }
+  const requested = { epicIds: NO_EPIC_IDS, chatIds: input.chatIds };
+  if (input.otherHostRecords !== null) {
+    return mergeOtherHostDeltaIntoIndicators({
+      inherited,
+      records: input.otherHostRecords,
+      hostAnswer,
+      hostId,
+      requested,
+    });
+  }
+  return input.forkOnly
+    ? mergeHostPendingForkIntoCloudIndicators(inherited, hostAnswer, hostId)
+    : mergeLocalPartitionIntoCloudIndicators(
+        inherited,
+        hostAnswer,
+        hostId,
+        requested,
+      );
+}
+
+/** The attested positives with this layer's fresh answer, and the delta rows
+ * it attests, added. */
+function layerAttested(input: {
+  readonly hostFresh: boolean;
+  readonly inherited: SurfaceNotificationIndicators;
+  readonly delta: SurfaceNotificationIndicators | null;
+  readonly hostAnswer: NotificationIndicatorRecords;
+  readonly hostId: string;
+  readonly forkOnly: boolean;
+}): SurfaceNotificationIndicators {
+  if (!input.hostFresh) return input.inherited;
+  return attestedWithHostAnswer(
+    input.delta === null
+      ? input.inherited
+      : withIndicators(input.inherited, input.delta),
+    input.hostAnswer,
+    input.hostId,
+    input.forkOnly,
+  );
+}
+
 /** `extra` folded into `base`, aggregate and per-origin buckets alike. */
 function withIndicators(
   base: SurfaceNotificationIndicators,
@@ -417,6 +444,11 @@ function withIndicators(
   return { ...mergeIndicatorStateResponses(base, extra), byOriginHostId };
 }
 
+/**
+ * The attested positives with one fresh host answer added. The same authority
+ * as the displayed fold: an answer taken while the cloud feed is live through
+ * another host attests `pendingFork` alone.
+ */
 function attestedWithHostAnswer(
   inherited: SurfaceNotificationIndicators,
   hostAnswer: NotificationIndicatorRecords,

@@ -85,12 +85,27 @@ export interface UseHostNotificationIndicatorsArgs {
  * - `awaiting`: the request named the copy's version and not every request
  *   has answered with the delta for it yet. None of this host's rows count
  *   until it has; its answer gives `pendingFork` alone.
- * - `delta`: every request answered with the delta for that version, merged.
+ * - `delta`: every request answered with the delta for that version, each
+ *   with the entities it asked about.
  */
 export type HostCopyDeltaReading =
   | { readonly kind: "released" }
   | { readonly kind: "awaiting" }
-  | { readonly kind: "delta"; readonly delta: HostNotificationsCopyDeltaV19 };
+  | {
+      readonly kind: "delta";
+      readonly parts: ReadonlyArray<HostCopyDeltaPart>;
+    };
+
+/**
+ * One request's delta and the entities it asked about. The requests are
+ * separate reads of that host, so two of them can see it either side of a
+ * change; each part holds only for its own entities, read whole from it.
+ */
+export interface HostCopyDeltaPart {
+  readonly epicIds: ReadonlyArray<string>;
+  readonly chatIds: ReadonlyArray<string>;
+  readonly delta: HostNotificationsCopyDeltaV19;
+}
 
 const COPY_RELEASED: HostCopyDeltaReading = { kind: "released" };
 const COPY_AWAITING: HostCopyDeltaReading = { kind: "awaiting" };
@@ -221,7 +236,7 @@ export function useHostNotificationIndicators(
             result.data ?? heldForkAnswer(held, requests[index]),
         ),
       ),
-      copy: combinedCopyReading(results, copyVersion),
+      copy: combinedCopyReading(results, requests, copyVersion),
       answered:
         results.length > 0 &&
         results.every((result) => result.data !== undefined),
@@ -429,55 +444,33 @@ function offersCopyDelta(version: NegotiatedMethodVersion): boolean {
   );
 }
 
-/**
- * Every request answered for `copyVersion`: their deltas, merged. The
- * requests cover the asked entities between them, and each answers its own
- * scope's keys, so the merge is their union: a key two crossed requests both
- * cover is classified alike in both.
- */
+/** Every request answered for `copyVersion`: their deltas, each with its
+ * own request's entities. */
 function combinedCopyReading(
   results: ReadonlyArray<
     UseQueryResult<HostNotificationsIndicatorStateResponseV13, HostRpcError>
   >,
+  requests: ReadonlyArray<HostNotificationsIndicatorStateRequestV13>,
   copyVersion: number | null,
 ): HostCopyDeltaReading {
   if (copyVersion === null || results.length === 0) return COPY_RELEASED;
-  const deltas: HostNotificationsCopyDeltaV19[] = [];
-  for (const result of results) {
+  const parts: HostCopyDeltaPart[] = [];
+  for (const [index, result] of results.entries()) {
     // No answer, or one without the delta for this version, is not an
     // answer for it. A request naming a version reaches only a `@1.3` peer
     // (`indicatorVersionFloor`), which always answers it with a delta.
     const delta = result.data?.copyDelta ?? null;
-    if (delta === null || delta.copyVersion !== copyVersion) {
+    const request = requests.at(index);
+    if (
+      delta === null ||
+      delta.copyVersion !== copyVersion ||
+      request === undefined
+    ) {
       return COPY_AWAITING;
     }
-    deltas.push(delta);
+    parts.push({ epicIds: request.epicIds, chatIds: request.chatIds, delta });
   }
-  return { kind: "delta", delta: mergeCopyDeltas(deltas, copyVersion) };
-}
-
-function mergeCopyDeltas(
-  deltas: ReadonlyArray<HostNotificationsCopyDeltaV19>,
-  copyVersion: number,
-): HostNotificationsCopyDeltaV19 {
-  if (deltas.length === 1) return deltas[0];
-  const rows = new Map<string, HostNotificationsCopyDeltaV19["rows"][number]>();
-  const patches = new Map<
-    string,
-    HostNotificationsCopyDeltaV19["patches"][number]
-  >();
-  const hiddenIds = new Set<string>();
-  for (const delta of deltas) {
-    for (const row of delta.rows) rows.set(row.id, row);
-    for (const patch of delta.patches) patches.set(patch.entryId, patch);
-    for (const id of delta.hiddenIds) hiddenIds.add(id);
-  }
-  return {
-    rows: [...rows.values()],
-    patches: [...patches.values()],
-    hiddenIds: [...hiddenIds],
-    copyVersion,
-  };
+  return { kind: "delta", parts };
 }
 
 export function indicatorRequests({

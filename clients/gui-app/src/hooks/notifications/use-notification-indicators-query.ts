@@ -11,8 +11,8 @@ import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-se
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
 import {
-  rowsWithOtherHostRows,
   useOtherHostCopyDelta,
+  withOtherHostRecords,
 } from "@/stores/notifications/other-host-copy-delta";
 import {
   cloudFeedLiveElsewhere,
@@ -56,10 +56,12 @@ const NO_SURFACE_INDICATORS: SurfaceNotificationIndicators = {
  *
  * Another host is asked with the copy's version while the copy is not served
  * (`indicatorState@1.3`), and answers with its own copy delta for the ids
- * asked about. Its origin's rows here are then the copy's under that delta
- * plus the delta's rows (`other-host-copy-delta.ts`), and its answer gives
- * `pendingFork` alone - also while that delta is still on its way, when its
- * origin counts the copy's rows only. An older host keeps the fold above.
+ * asked about. Its origin's records here are then from the copy's rows under
+ * that delta plus the delta's rows (`other-host-copy-delta.ts`), and its
+ * answer gives `pendingFork` alone - also while that delta is still on its
+ * way, when its origin counts the copy's rows only. Its fresh answer attests
+ * the delta's rows and `pendingFork`, not the copy's rows beside them. An
+ * older host keeps the fold above.
  *
  * The cloud store keeps owning optimistic cloud-row reads, so its visible row
  * and its contribution to the indicator stay coherent while a mark-read
@@ -171,34 +173,35 @@ function useNotificationIndicatorsBase(
     hostId: readHostId,
     copy: hostIndicators.copy,
   });
-  const otherHostRows = otherHost.mergedRows;
+  const otherHostRecords = otherHost.records;
   const cloudIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled) return EMPTY_INDICATOR_STATE_RESPONSE;
-    return projectIndicators(
-      otherHostRows === null || readHostId === null
-        ? cloudRows
-        : rowsWithOtherHostRows(cloudRows, readHostId, otherHostRows),
-      args.epicIds,
-      args.chatIds,
-    );
+    const projected = projectIndicators(cloudRows, args.epicIds, args.chatIds);
+    return otherHostRecords === null || readHostId === null
+      ? projected
+      : withOtherHostRecords({
+          inherited: projected,
+          records: otherHostRecords,
+          hostId: readHostId,
+          requested: { epicIds: args.epicIds, chatIds: args.chatIds },
+        });
   }, [
     isMixed,
     args.enabled,
     cloudRows,
     readHostId,
-    otherHostRows,
+    otherHostRecords,
     args.epicIds,
     args.chatIds,
   ]);
-  // The answering host's own rows under its copy delta, which its fresh
-  // answer attests while the copy beside them is stale (`cloudFresh` is false
-  // through the outage): the notification host's delta rows, or another
-  // host's merged rows (`other-host-copy-delta.ts`).
+  // The answering host's copy-delta rows alone, which its fresh answer
+  // attests while the copy beside them is stale (`cloudFresh` is false
+  // through the outage): the notification host's, or another host's
+  // (`other-host-copy-delta.ts`).
+  const otherHostAttested = otherHost.attested;
   const deltaIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled) return NO_SURFACE_INDICATORS;
-    if (otherHostRows !== null) {
-      return projectIndicators(otherHostRows, args.epicIds, args.chatIds);
-    }
+    if (otherHostAttested !== null) return otherHostAttested;
     if (readHostId !== servingHostId) return NO_SURFACE_INDICATORS;
     return projectIndicators(deltaRows, args.epicIds, args.chatIds);
   }, [
@@ -206,7 +209,7 @@ function useNotificationIndicatorsBase(
     args.enabled,
     readHostId,
     servingHostId,
-    otherHostRows,
+    otherHostAttested,
     deltaRows,
     args.epicIds,
     args.chatIds,
