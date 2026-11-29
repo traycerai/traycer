@@ -3,6 +3,7 @@ import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
+  artifactSubscribeServerFrameSchemaV14,
   type ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
@@ -49,6 +50,24 @@ import {
 
 const ARTIFACT_ID = "artifact-1";
 const AUTHORITY_EPOCH = "epoch-1";
+const SEED_COVERAGE = {
+  docGuid: "producer-guid",
+  snapshotBase64: "AQ==",
+};
+
+function currentDocFrame(seedCoverage: unknown | null) {
+  const parsed = artifactSubscribeServerFrameSchemaV14.parse({
+    kind: "doc",
+    authorityEpoch: AUTHORITY_EPOCH,
+    artifactId: ARTIFACT_ID,
+    docGuid: "guid-1",
+    stateVectorBase64: "sv-1",
+    hasBinaryPayload: true,
+    ...(seedCoverage === null ? {} : { seedCoverage }),
+  });
+  if (parsed.kind !== "doc") throw new Error("fixture drift: doc");
+  return parsed;
+}
 
 // ─── Frame builders (parsed through the real schema) ───────────────────────
 
@@ -364,6 +383,65 @@ describe("createArtifactLaneAdapter - held continuity", () => {
 // ─── seed mode ──────────────────────────────────────────────────────────────
 
 describe("createArtifactLaneAdapter - seed mode", () => {
+  it("forwards the selected revision receipt with the real doc snapshot event", () => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createArtifactLaneAdapter(
+      createSources(factory, undefined, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    const update = new Uint8Array([1, 2, 3]);
+    adapter.attach(host);
+
+    latest().callbacks.onDoc(currentDocFrame(SEED_COVERAGE), update);
+
+    const snapshotEvent = emittedEvents(log).find(
+      (event) => event.kind === "doc-snapshot",
+    );
+    if (snapshotEvent === undefined || snapshotEvent.kind !== "doc-snapshot") {
+      throw new Error("expected a doc-snapshot event");
+    }
+    expect(snapshotEvent).toMatchObject({
+      seedCoverage: SEED_COVERAGE,
+      update,
+      seed: "full",
+    });
+  });
+
+  it.each([
+    { label: "missing", coverage: null },
+    {
+      label: "invalid",
+      coverage: { docGuid: "producer-guid", snapshotBase64: "not-base64" },
+    },
+    {
+      label: "oversized",
+      coverage: {
+        docGuid: "producer-guid",
+        snapshotBase64: "AAAA".repeat(1025),
+      },
+    },
+  ])("keeps the body seed when coverage is $label", ({ coverage }) => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createArtifactLaneAdapter(
+      createSources(factory, undefined, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    const update = new Uint8Array([4, 5, 6]);
+    adapter.attach(host);
+
+    latest().callbacks.onDoc(currentDocFrame(coverage), update);
+
+    const snapshotEvent = emittedEvents(log).find(
+      (event) => event.kind === "doc-snapshot",
+    );
+    if (snapshotEvent === undefined || snapshotEvent.kind !== "doc-snapshot") {
+      throw new Error("expected a doc-snapshot event");
+    }
+    expect(snapshotEvent.seedCoverage).toBeUndefined();
+    expect(snapshotEvent.update).toEqual(update);
+    expect(snapshotEvent.seed).toBe("full");
+  });
+
   it("seededFromOffer:true -> seed:'delta-against-offer'", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createArtifactLaneAdapter(
