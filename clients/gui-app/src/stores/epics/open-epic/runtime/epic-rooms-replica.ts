@@ -194,7 +194,6 @@ export function createEpicRoomsReplica(
    */
   const bodySyncingByRoom = new Set<string>();
   const readOnlyByRoom = new Set<string>();
-  const seedCoverageByRoom = new Map<string, ArtifactSeedCoverage>();
   const reconnectingByRoom = new Set<string>();
   const bodyGenerationByRoom = new Map<string, number>();
   let nextBodyGeneration = 1;
@@ -244,12 +243,6 @@ export function createEpicRoomsReplica(
         reconnectingByArtifactId[artifactId] = true;
       }
     }
-    const seedCoverageByArtifactId: Record<string, ArtifactSeedCoverage> = {};
-    for (const [roomId, receipt] of seedCoverageByRoom) {
-      for (const artifactId of artifactIdsForRoom(roomId)) {
-        seedCoverageByArtifactId[artifactId] = receipt;
-      }
-    }
     return {
       stateByArtifactId,
       bodySyncingByArtifactId,
@@ -259,7 +252,6 @@ export function createEpicRoomsReplica(
       docGuidByArtifactId,
       bodyGenerationByArtifactId,
       reconnectingByArtifactId,
-      seedCoverageByArtifactId,
     };
   }
 
@@ -292,10 +284,6 @@ export function createEpicRoomsReplica(
       sameRecord(
         held.reconnectingByArtifactId ?? {},
         next.reconnectingByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.seedCoverageByArtifactId ?? {},
-        next.seedCoverageByArtifactId ?? {},
       )
     );
   }
@@ -338,7 +326,6 @@ export function createEpicRoomsReplica(
     availabilityByRoom.clear();
     bodySyncingByRoom.clear();
     readOnlyByRoom.clear();
-    seedCoverageByRoom.clear();
     reconnectingByRoom.clear();
     bodyGenerationByRoom.clear();
     for (const seed of takeoverSeeds.values()) seed.latest = null;
@@ -389,11 +376,6 @@ export function createEpicRoomsReplica(
     // it right after this frame, so forgetting it here cannot leave a stale
     // "syncing" over a body that has since synced.
     bodySyncingByRoom.delete(event.artifactRoomId);
-    if (event.seedCoverage === undefined || event.docGuid === null) {
-      seedCoverageByRoom.delete(event.artifactRoomId);
-    } else {
-      seedCoverageByRoom.set(event.artifactRoomId, event.seedCoverage);
-    }
     if (event.readOnly === true) {
       readOnlyByRoom.add(event.artifactRoomId);
     } else {
@@ -480,7 +462,6 @@ export function createEpicRoomsReplica(
       // The sync state describes a served body; there is none now.
       bodySyncingByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);
-      seedCoverageByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);
       if (watch !== undefined) watch.latest = null;
@@ -504,7 +485,6 @@ export function createEpicRoomsReplica(
   ): void {
     const { artifactRoomId, state } = event;
     if (state === "reset" || state === "released") {
-      seedCoverageByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);
       if (watch !== undefined) watch.latest = null;
@@ -662,7 +642,6 @@ export function createEpicRoomsReplica(
       availabilityByRoom.clear();
       bodySyncingByRoom.clear();
       readOnlyByRoom.clear();
-      seedCoverageByRoom.clear();
       reconnectingByRoom.clear();
       bodyGenerationByRoom.clear();
       for (const seed of takeoverSeeds.values()) seed.latest = null;

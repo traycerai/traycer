@@ -1,4 +1,3 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * Projected slices owned by `OpenEpicStore` and produced by
  * `epic-projector.ts` from the per-Epic Y.Doc.
@@ -385,9 +384,6 @@ export type EpicArtifactRoomAvailability = "ready" | "unavailable" | "retrying";
  */
 export interface ArtifactRoomsSlice {
   readonly readOnlyByArtifactId?: Readonly<Record<string, true>>;
-  readonly seedCoverageByArtifactId?: Readonly<
-    Partial<Record<string, ArtifactSeedCoverage>>
-  >;
   readonly stateByArtifactId: Readonly<
     Record<string, EpicArtifactRoomAvailability>
   >;
