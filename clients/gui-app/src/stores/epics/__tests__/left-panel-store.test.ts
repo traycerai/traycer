@@ -223,7 +223,7 @@ describe("useLeftPanelStore", () => {
         chatSortByEpicId: {},
         artifactSortByEpicId: {},
       },
-      version: 3,
+      version: 4,
     });
   });
 
@@ -375,14 +375,23 @@ describe("useLeftPanelStore", () => {
     expect(useLeftPanelStore.getState().isMainCollapsed("tab-b")).toBe(false);
   });
 
-  it("restores a persisted sidebar width", async () => {
-    window.localStorage.setItem(
-      PERSIST_KEY,
-      JSON.stringify({ state: { sidebarWidthPx: 480 }, version: 1 }),
-    );
-    await useLeftPanelStore.persist.rehydrate();
-    expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(480);
-  });
+  // Every record carries a width, so a v3 one at the old 320 default is one
+  // that never chose it; from v4 on, 320 is a width someone dragged to.
+  it.each([
+    { version: 3, stored: 480, restored: 480 },
+    { version: 3, stored: 320, restored: DEFAULT_SIDEBAR_WIDTH_PX },
+    { version: 4, stored: 320, restored: 320 },
+  ])(
+    "opens a v$version record's $stored px sidebar at $restored px",
+    async ({ version, stored, restored }) => {
+      window.localStorage.setItem(
+        PERSIST_KEY,
+        JSON.stringify({ state: { sidebarWidthPx: stored }, version }),
+      );
+      await useLeftPanelStore.persist.rehydrate();
+      expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(restored);
+    },
+  );
 
   it("rehydrates when another window writes the left-panel key", async () => {
     // A legacy-version blob on purpose: the storage listener goes through the

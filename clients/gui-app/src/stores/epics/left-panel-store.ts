@@ -195,7 +195,9 @@ export const DEFAULT_LEFT_PANEL_ID: LeftPanelId = "chats";
 // user layout preference like the rail's own order, not per-tab view chrome.
 // Bounds ported from paseo's panel store; the resize handle additionally caps
 // the live drag at half the layout row so the canvas always keeps space.
-export const DEFAULT_SIDEBAR_WIDTH_PX = 320;
+export const DEFAULT_SIDEBAR_WIDTH_PX = 400;
+/** The default until v4; see `migrateLeftPanelPersistedState`. */
+const V3_DEFAULT_SIDEBAR_WIDTH_PX = 320;
 export const MIN_SIDEBAR_WIDTH_PX = 200;
 export const MAX_SIDEBAR_WIDTH_PX = 600;
 
@@ -385,8 +387,15 @@ function normalizeChatFilter(value: unknown): ChatFilter {
  *
  * v3 adds ownership to each chat filter. Older origin-only filters retain
  * their origin and default ownership to All.
+ *
+ * v4 widens the default. Every record carries a width whether or not its
+ * owner ever dragged the edge, so a record from before v4 still at the old
+ * default never chose it and moves to the new one; any other width is kept.
  */
-export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
+export function migrateLeftPanelPersistedState(
+  persisted: unknown,
+  version: number,
+): unknown {
   if (!isRecord(persisted)) return persisted;
   const chatFilterByEpicId: Record<string, ChatFilter> = {};
   if (isRecord(persisted.chatFilterByEpicId)) {
@@ -422,6 +431,9 @@ export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
   delete migrated.chatShowArchivedByEpicId;
   migrated.chatFilterByEpicId = chatFilterByEpicId;
   migrated.chatArchiveVisibilityByEpicId = archiveVisibilityByEpicId;
+  if (version < 4 && migrated.sidebarWidthPx === V3_DEFAULT_SIDEBAR_WIDTH_PX) {
+    migrated.sidebarWidthPx = DEFAULT_SIDEBAR_WIDTH_PX;
+  }
   return migrated;
 }
 
@@ -1139,7 +1151,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      version: 3,
+      version: 4,
       storage: createJSONStorage(() => window.localStorage),
       partialize: (state) => ({
         activePanelIdByTabId: getPersistedActivePanelIds(
@@ -1175,7 +1187,8 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           isSortModeActive,
         ),
       }),
-      migrate: (persisted) => migrateLeftPanelPersistedState(persisted),
+      migrate: (persisted, version) =>
+        migrateLeftPanelPersistedState(persisted, version),
       merge: mergeLeftPanelPersistedState,
     },
   ),
