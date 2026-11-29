@@ -166,10 +166,11 @@ interface ImportLedger extends WriteStreak {
   blocked: boolean;
 }
 
-/** The part of an accepted clear that belongs to no record: files the routes do not name. */
+/** An accepted clear's sweep: the keys it retires and the files it deletes, fixed at acceptance. */
 interface ClearWork extends WriteStreak {
   owed: boolean;
   keys: readonly string[];
+  files: readonly string[];
 }
 
 type ReadResult =
@@ -187,9 +188,9 @@ type ReadResult =
  * Every operation that changes state runs whole, file work included, as one
  * turn of a single lane, in arrival order; timers and retries take turns of
  * their own. Revisions are minted in the turn that publishes them, so a
- * snapshot's revision is below every later broadcast. An accepted delete or
- * clear is owed work like a write: it is carried to completion by retries
- * and is never rolled back.
+ * snapshot's revision is below that of every change published after it. An
+ * accepted delete or clear is owed work like a write: it is carried to
+ * completion by retries and is never rolled back.
  */
 export class DesktopStateService {
   private readonly options: DesktopStateServiceOptions;
@@ -206,12 +207,15 @@ export class DesktopStateService {
   private readonly clearWork: ClearWork = {
     owed: false,
     keys: [],
+    files: [],
     retry: null,
     retryAttempt: 0,
     failing: false,
   };
   /** The folder could not be listed at start, so account files are unknown. */
   private accountsUndiscovered = false;
+  /** The ledger write failed in the running turn; it is not tried again until the next. */
+  private ledgerFailedThisTurn = false;
   private revisionCounter = 0;
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
@@ -261,27 +265,29 @@ export class DesktopStateService {
   /**
    * The device-wide snapshot of what windows are served, answered within
    * `OPEN_IMPORT_WAIT_MS` of arrival. A complete import report is applied in
-   * a turn of its own, which takes only keys nothing has decided yet; the
-   * answer waits for it and its imports to land until the deadline.
+   * a turn of its own, which takes only keys nothing has decided yet. The
+   * answer waits for that turn and for every import in flight, its own or
+   * another window's, to land until the deadline.
    */
   async open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot> {
     const arrivedAt = this.options.clock.now();
     await this.load();
+    const remaining = (): number =>
+      Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
     const report = request.importReport;
     if (report.kind === "complete") {
-      const remaining = (): number =>
-        Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
       const applied = this.turn(async () => {
         await this.applyScan(report.values, request.requestId);
       });
-      if (await this.settlesWithin(applied, remaining())) {
-        const pending = this.deviceRecords().flatMap((unit) =>
-          unit.importPending === null ? [] : [unit.importPending],
-        );
-        if (pending.length > 0) {
-          await this.waitForImports(pending, remaining());
-        }
+      if (!(await this.settlesWithin(applied, remaining()))) {
+        return this.snapshot(request.requestId);
       }
+    }
+    const pending = this.deviceRecords().flatMap((unit) =>
+      unit.importPending === null ? [] : [unit.importPending],
+    );
+    if (pending.length > 0) {
+      await this.waitForImports(pending, remaining());
     }
     return this.snapshot(request.requestId);
   }
@@ -453,13 +459,27 @@ export class DesktopStateService {
 
   /**
    * The explicit reset: retire every routed key, serve and broadcast the
-   * defaults for every record ("cleared"), and owe the deletion of every
-   * file and set-aside copy, blocked ones included. Answers once all of it
-   * is on disk and rejects if it is not yet; the clear stays owed.
+   * defaults for every record ("cleared"), and owe the deletion of every file
+   * the folder lists now, set-aside and blocked ones included. Answers once
+   * all of it is on disk and rejects if it is not yet; the clear stays owed.
+   *
+   * Refused before anything changes when the retirement cannot be saved (the
+   * ledger is still unreadable) or the folder cannot be listed while account
+   * files are unknown: the files and Local Storage both stay.
    */
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult> {
     return this.turn(async () => {
       this.requireLoaded();
+      if (this.ledger.blocked) {
+        this.ledger.blocked = false;
+        await this.loadLedger();
+        if (this.ledger.blocked) {
+          throw new Error(
+            "desktop state cannot save retired keys; not cleared",
+          );
+        }
+      }
+      const files = await this.listClearedFiles();
       const revision = this.nextRevision();
       const keys: string[] = [];
       for (const route of this.options.routes) {
@@ -473,6 +493,7 @@ export class DesktopStateService {
       this.retireInMemory(keys);
       this.clearWork.owed = true;
       this.clearWork.keys = keys;
+      this.clearWork.files = files;
       this.emit({ kind: "cleared", requestId: request.requestId, revision });
       for (const unit of this.records.values()) await this.writeRecord(unit);
       await this.finishClear();
@@ -492,25 +513,32 @@ export class DesktopStateService {
    */
   flush(): Promise<void> {
     return this.turn(async () => {
+      // The ledger first, once: the unlinks and the sweep depend on it.
+      cancelRetry(this.ledger);
+      await this.flushLedger();
       for (const unit of this.records.values()) {
         cancelTimers(unit);
         await this.writeRecord(unit);
       }
       cancelRetry(this.clearWork);
       await this.finishClear();
-      cancelRetry(this.ledger);
-      await this.flushLedger();
-      const unsaved = [...this.records.values()]
-        .filter((unit) => unit.dirty && !unit.blocked)
-        .map((unit) => unit.route.key);
-      if (this.clearWork.owed) unsaved.push(CLEAR_STORE);
-      if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
+      const unsaved = this.unsavedStores();
       if (unsaved.length > 0) {
         this.options.logger.error("[desktop-state] quit flush failed", {
           stores: unsaved,
         });
       }
     });
+  }
+
+  /** The stores with changes not on disk yet; a quit that stops waiting logs these. */
+  unsavedStores(): readonly string[] {
+    const unsaved = [...this.records.values()]
+      .filter((unit) => unit.dirty && !unit.blocked)
+      .map((unit) => unit.route.key);
+    if (this.clearWork.owed) unsaved.push(CLEAR_STORE);
+    if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
+    return unsaved;
   }
 
   /** Hear every applied change; answers the unsubscribe. */
@@ -794,8 +822,7 @@ export class DesktopStateService {
         this.isRetired(unit) &&
         !this.ledger.retiredOnDisk.has(unit.retireKey)
       ) {
-        // The ledger warned and retries; the unlink waits for it.
-        this.scheduleRetry(unit, () => this.writeRecord(unit));
+        // The ledger's own retry resumes this unlink once it lands.
         return;
       }
       outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
@@ -814,24 +841,40 @@ export class DesktopStateService {
   }
 
   /**
+   * The files a clear deletes: the folder as listed now, less the ledger. If
+   * the folder cannot be listed, the records' own files, unless account files
+   * are unknown too: then the clear is refused before anything changes.
+   */
+  private async listClearedFiles(): Promise<readonly string[]> {
+    let names: readonly string[];
+    try {
+      names = await this.listDirectory();
+    } catch (error) {
+      if (this.accountsUndiscovered) {
+        throw new Error("desktop state cannot list its folder; not cleared", {
+          cause: error,
+        });
+      }
+      names = [...this.records.values()].map((unit) => `${unit.stem}.json`);
+    }
+    return names.filter((name) => name !== IMPORT_FILE_NAME);
+  }
+
+  /**
    * The rest of an accepted clear, once its keys are retired on disk: delete
-   * every file in the folder that no record owns, then fsync the folder.
-   * Records delete their own files, so a write that arrived after the clear
-   * is never undone by it.
+   * the files listed when it was accepted, then fsync the folder. A file a
+   * later write now owns is kept, so that write is never undone; a blocked
+   * placeholder owns nothing.
    */
   private async finishClear(): Promise<void> {
     const work = this.clearWork;
     if (!work.owed) return;
     await this.flushLedger();
-    const retired =
-      this.ledger.blocked ||
-      work.keys.every((key) => this.ledger.retiredOnDisk.has(key));
-    if (!retired) {
-      // The ledger warned and retries; the sweep waits for it.
-      this.scheduleRetry(work, () => this.finishClear());
+    if (!work.keys.every((key) => this.ledger.retiredOnDisk.has(key))) {
+      // The ledger's own retry resumes the sweep once it lands.
       return;
     }
-    const outcome = await this.sweepFolder();
+    const outcome = await this.sweepFiles(work.files);
     this.noteOutcome(work, CLEAR_STORE, outcome, "retry");
     if (outcome.kind !== "committed") {
       this.scheduleRetry(work, () => this.finishClear());
@@ -839,23 +882,29 @@ export class DesktopStateService {
     }
     cancelRetry(work);
     work.owed = false;
-    // The folder was listed and swept, so no unknown bucket file remains.
-    this.accountsUndiscovered = false;
+    work.files = [];
+    if (this.accountsUndiscovered) {
+      this.accountsUndiscovered = false;
+      // A clear unblocks every record it accepts, so a record blocked now is
+      // a bucket first named after it while the folder was unknown; its file,
+      // if any, was swept, so its edit can be written.
+      for (const unit of this.records.values()) {
+        if (!unit.blocked) continue;
+        unit.blocked = false;
+        this.ensureWrite(unit);
+      }
+    }
   }
 
-  private async sweepFolder(): Promise<WriteOutcome> {
+  private async sweepFiles(files: readonly string[]): Promise<WriteOutcome> {
     const owned = new Set(
-      [...this.records.values()].map((unit) => `${unit.stem}.json`),
+      [...this.records.values()]
+        .filter((unit) => !unit.blocked && unit.current.value !== null)
+        .map((unit) => `${unit.stem}.json`),
     );
-    let names: readonly string[];
-    try {
-      names = await this.listDirectory();
-    } catch (error) {
-      return { kind: "failed", error };
-    }
     let failure: unknown = null;
-    for (const name of names) {
-      if (name === IMPORT_FILE_NAME || owned.has(name)) continue;
+    for (const name of files) {
+      if (owned.has(name)) continue;
       try {
         await this.unlinkIfPresent(join(this.options.directory, name));
       } catch (error) {
@@ -926,8 +975,19 @@ export class DesktopStateService {
     }
   }
 
+  /**
+   * Write the ledger if it is owed, at most one failed attempt per turn:
+   * every unlink and sweep waiting on it shares that attempt, and the
+   * ledger's retry resumes them.
+   */
   private async flushLedger(): Promise<void> {
-    if (this.ledger.blocked || !this.ledgerOwed()) return;
+    if (
+      this.ledger.blocked ||
+      this.ledgerFailedThisTurn ||
+      !this.ledgerOwed()
+    ) {
+      return;
+    }
     const written = [...this.ledger.retired].toSorted();
     const outcome = await this.writeStemFile(
       IMPORT_STEM,
@@ -939,7 +999,8 @@ export class DesktopStateService {
     );
     this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
     if (outcome.kind !== "committed") {
-      this.scheduleRetry(this.ledger, () => this.flushLedger());
+      this.ledgerFailedThisTurn = true;
+      this.scheduleRetry(this.ledger, () => this.retryLedger());
       return;
     }
     cancelRetry(this.ledger);
@@ -953,6 +1014,16 @@ export class DesktopStateService {
       return route !== undefined && route.scope === "device";
     });
     if (keys.length > 0) this.emit({ kind: "retired", keys });
+  }
+
+  /** The ledger's retry, then the unlinks and the sweep that waited on it. */
+  private async retryLedger(): Promise<void> {
+    await this.flushLedger();
+    if (this.ledgerOwed()) return;
+    for (const unit of this.records.values()) {
+      if (unit.current.value === null) await this.writeRecord(unit);
+    }
+    await this.finishClear();
   }
 
   private ledgerOwed(): boolean {
@@ -1215,7 +1286,10 @@ export class DesktopStateService {
 
   /** Run `op` as the next turn of the lane; the turn after it starts only once it has ended. */
   private turn<T>(op: () => Promise<T>): Promise<T> {
-    const run = this.lane.then(op);
+    const run = this.lane.then(() => {
+      this.ledgerFailedThisTurn = false;
+      return op();
+    });
     this.lane = run.then(
       () => undefined,
       () => undefined,
