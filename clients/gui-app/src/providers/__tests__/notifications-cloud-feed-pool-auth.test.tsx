@@ -15,7 +15,7 @@ import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testi
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { HostNotificationsIndicatorStateResponseV13 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 
 interface PoolProviderHarness {
@@ -176,8 +176,7 @@ function createHostClient(): HostClient<HostRpcRegistry> {
             epics: {},
             chats: {},
             complete: true,
-            copyDelta: null,
-          }) satisfies HostNotificationsIndicatorStateResponseV13,
+          }) satisfies HostNotificationsIndicatorStateResponse,
       },
     }),
     findHostById: () => mockLocalHostEntry,

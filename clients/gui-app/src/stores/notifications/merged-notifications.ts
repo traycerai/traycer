@@ -5,7 +5,8 @@ import {
   HostRpcError,
   type RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -66,15 +67,17 @@ import {
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
-  appliedCopyDeltaOf,
   copyRowUnderDelta,
   entriesContribution,
-  hostRowsInMergedSet,
   hostPlaneReadingOf,
+  hostRowsInMergedSet,
   mergedCopyDeltaContribution,
+  otherOriginReading,
+  useAppliedCopyDeltaJoin,
   useNotificationHostPlane,
   type NotificationContribution,
   type NotificationHostPlane,
+  type OtherOriginPlane,
 } from "@/stores/notifications/host-copy-delta";
 import { requestCloudEntityRead } from "@/lib/notifications/cloud-entity-read-driver";
 import { noteNotificationFeedConfirmedWrite } from "@/lib/view-replica/notification-feed-replica";
@@ -221,6 +224,9 @@ interface FeedCandidate {
 interface ParsedFeedId {
   readonly source: MergedNotificationSource;
   readonly sourceId: string;
+  /** For a `host` row of another origin's slice, that host; `null` for the
+   * notification host's rows and every other source. */
+  readonly originHostId: string | null;
 }
 
 interface HostNotificationMutationContext {
@@ -264,6 +270,60 @@ interface CloudFeedBulkVariables {
 interface HostFeedBulkVariables {
   readonly beforeUpdatedAt: number;
   readonly feed: NotificationFeedDispatchContext;
+  /**
+   * This client's last report to the host made it a delta reader
+   * (`HostCopyReport.deltaReader`): the host's per-user lane answer no longer
+   * follows this client's lane, so the request names the whole origin, as
+   * the shipped lane-down answer did, rather than `home: "local"`.
+   */
+  readonly wholeOrigin: boolean;
+}
+
+/** A write to another origin's host, against its slice's rows. */
+interface OtherOriginMutationContext {
+  readonly hostId: string;
+  readonly epoch: number;
+}
+
+interface OtherOriginRowVariables {
+  readonly hostId: string;
+  readonly sourceId: string;
+}
+
+interface OtherOriginBulkVariables {
+  readonly hostId: string;
+  readonly beforeUpdatedAt: number;
+  readonly feed: NotificationFeedDispatchContext;
+}
+
+/** The other origins whose delta the merged set takes now: the hosts a bulk
+ * gesture fans out to beside the notification host. */
+function listedOtherOriginIds(): ReadonlyArray<string> {
+  const currentCopyVersion = useCloudNotificationsStore.getState().copyVersion;
+  const { otherOrigins } = useHostNotificationsStore.getState();
+  return Object.keys(otherOrigins).filter(
+    (hostId) =>
+      otherOriginReading(otherOrigins[hostId], currentCopyVersion) === "delta",
+  );
+}
+
+/** Whether another origin's row is in the merged set now. */
+function otherOriginRowListed(hostId: string, id: string): boolean {
+  const { otherOrigins } = useHostNotificationsStore.getState();
+  return (
+    listedOtherOriginIds().includes(hostId) &&
+    Object.hasOwn(otherOrigins[hostId].byId, id)
+  );
+}
+
+function captureOtherOriginContext(hostId: string): OtherOriginMutationContext {
+  const { otherOrigins } = useHostNotificationsStore.getState();
+  return {
+    hostId,
+    epoch: Object.hasOwn(otherOrigins, hostId)
+      ? otherOrigins[hostId].epoch
+      : -1,
+  };
 }
 
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
@@ -287,6 +347,15 @@ class NotificationFeedChangedError extends HostRpcError {
 
 export function hostFeedId(id: string): string {
   return `host:${id}`;
+}
+
+/**
+ * The feed id of a row another origin's copy delta adds (`HostOriginSlice`):
+ * a `host` row, keyed apart from the notification host's by its host, since
+ * two hosts' local wire ids can coincide.
+ */
+export function otherOriginFeedId(hostId: string, id: string): string {
+  return `host:@${encodeURIComponent(hostId)}/${id}`;
 }
 
 export function globalFeedId(id: string): string {
@@ -364,8 +433,13 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
               hostRowsInMergedSet(plane.reading),
           )
           .map((id) =>
-            rowFromHostEntryForOrigin(hostById[id], notificationHostId),
+            rowFromHostEntryForOrigin(
+              hostById[id],
+              notificationHostId,
+              hostFeedId(id),
+            ),
           ),
+        ...plane.otherOrigins.flatMap(otherOriginListedRows),
         ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(plane.copyRows)
@@ -383,7 +457,11 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
       ...hostIds
         .filter((id) => isShownHostEntry(hostById[id]))
         .map((id) =>
-          rowFromHostEntryForOrigin(hostById[id], notificationHostId),
+          rowFromHostEntryForOrigin(
+            hostById[id],
+            notificationHostId,
+            hostFeedId(id),
+          ),
         ),
       ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
       ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
@@ -575,7 +653,16 @@ function rowFromLocalFeedId(input: {
     case "host":
       return input.hostEntry === null || !isShownHostEntry(input.hostEntry)
         ? null
-        : rowFromHostEntryForOrigin(input.hostEntry, input.hostOriginId);
+        : rowFromHostEntryForOrigin(
+            input.hostEntry,
+            input.hostOriginId,
+            input.parsed.originHostId === null
+              ? hostFeedId(input.hostEntry.id)
+              : otherOriginFeedId(
+                  input.parsed.originHostId,
+                  input.hostEntry.id,
+                ),
+          );
     case "app-local":
       return input.appLocalEntry === null
         ? null
@@ -587,6 +674,41 @@ function rowFromLocalFeedId(input: {
     case "cloud":
       return null;
   }
+}
+
+/** Another origin's rows the merged list shows: its accepted delta's, with
+ * that host's identity. */
+function otherOriginListedRows(
+  origin: OtherOriginPlane,
+): ReadonlyArray<MergedNotificationRow> {
+  if (origin.reading !== "delta") return [];
+  return Object.values(origin.byId)
+    .filter(isShownHostEntry)
+    .map((entry) =>
+      rowFromHostEntryForOrigin(
+        entry,
+        origin.hostId,
+        otherOriginFeedId(origin.hostId, entry.id),
+      ),
+    );
+}
+
+/** What the rows of every other origin's accepted delta add to a count. */
+function otherOriginsContribution(
+  origins: ReadonlyArray<OtherOriginPlane>,
+): NotificationContribution {
+  let unread = 0;
+  let attention = 0;
+  for (const origin of origins) {
+    if (origin.reading !== "delta") continue;
+    const counted = entriesContribution(
+      Object.values(origin.byId),
+      isShownHostEntry,
+    );
+    unread += counted.unread;
+    attention += counted.attention;
+  }
+  return { unread, attention };
 }
 
 function rowFromCloudFeedId(input: {
@@ -614,9 +736,10 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
  * What the host plane and the cloud copy add to a cloud-mode count, from the
  * one row set the list shows (`host-copy-delta.ts`).
  *
- * The copy part is the copy's summary moved by every row the accepted delta
- * hides or patches (none while the reading is not `delta`). The host part
- * follows how the host plane reads:
+ * The copy part is the copy's summary moved by every row an accepted delta
+ * hides or patches, the notification host's and every other origin's. Each
+ * other origin adds its accepted delta's rows. The notification host's part
+ * follows how its plane reads:
  *
  * - `delta`: every listed host row - the delta's rows, which the copy cannot
  *   hold;
@@ -638,20 +761,18 @@ function cloudModeContribution(input: {
   const copy = mergedCopyDeltaContribution({
     copyRows: input.cloudRows,
     copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
-    delta: plane.appliedDelta,
+    delta: plane.appliedJoin,
     deltaEntries: [],
     keep: () => true,
   });
-  if (plane.reading !== "released" || input.hostSummary === null) {
-    const host = entriesContribution(hostEntries, listed);
-    return {
-      unread: copy.unread + host.unread,
-      attention: copy.attention + host.attention,
-    };
-  }
+  const others = otherOriginsContribution(plane.otherOrigins);
+  const host =
+    plane.reading !== "released" || input.hostSummary === null
+      ? entriesContribution(hostEntries, listed)
+      : input.hostSummary;
   return {
-    unread: copy.unread + input.hostSummary.unread,
-    attention: copy.attention + input.hostSummary.attention,
+    unread: copy.unread + others.unread + host.unread,
+    attention: copy.attention + others.attention + host.attention,
   };
 }
 
@@ -763,9 +884,7 @@ export function useMergedNotificationRow(
   const feedMode = useNotificationFeedMode();
   const notificationHostId = useNotificationResolveHostId();
   const parsed = parseFeedId(feedId);
-  const hostEntry = useHostNotificationById(
-    parsed?.source === "host" ? parsed.sourceId : "",
-  );
+  const hostEntry = useListedHostEntry(parsed);
   const appLocalEntry = useAppLocalNotificationById(
     parsed?.source === "app-local" ? parsed.sourceId : "",
   );
@@ -773,14 +892,9 @@ export function useMergedNotificationRow(
     parsed?.source === "global" ? parsed.sourceId : "",
   );
   const copyRow = useCloudNotificationsStore((state) => state.rows[feedId]);
-  // Under the accepted copy delta: the row as `useMergedNotificationRows`
+  // Under every accepted copy delta: the row as `useMergedNotificationRows`
   // lists it, hidden or with patched markers.
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
-  );
-  const copyDelta = useHostNotificationsStore((state) =>
-    appliedCopyDeltaOf(state, currentCopyVersion),
-  );
+  const copyDelta = useAppliedCopyDeltaJoin();
   const cloudRow = useMemo(
     () =>
       copyRow === undefined
@@ -798,7 +912,43 @@ export function useMergedNotificationRow(
     hostEntry,
     appLocalEntry,
     globalEntry,
-    hostOriginId: notificationHostId,
+    hostOriginId: parsed.originHostId ?? notificationHostId,
+  });
+}
+
+/** A `host` row's entry from the slice its feed id names: the notification
+ * host's, or another origin's while its delta is accepted. */
+function useListedHostEntry(
+  parsed: ParsedFeedId | null,
+): HostNotificationFeedEntry | null {
+  const host = parsed !== null && parsed.source === "host" ? parsed : null;
+  const notificationHostEntry = useHostNotificationById(
+    host !== null && host.originHostId === null ? host.sourceId : "",
+  );
+  const otherOriginEntry = useOtherOriginListedEntry(
+    host?.originHostId ?? null,
+    host?.sourceId ?? "",
+  );
+  if (host === null) return null;
+  return host.originHostId === null ? notificationHostEntry : otherOriginEntry;
+}
+
+/** Another origin's row while its delta is accepted: what the list shows,
+ * and `null` otherwise. */
+function useOtherOriginListedEntry(
+  hostId: string | null,
+  id: string,
+): HostNotificationFeedEntry | null {
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
+  return useHostNotificationsStore((state) => {
+    if (hostId === null || !Object.hasOwn(state.otherOrigins, hostId)) {
+      return null;
+    }
+    const slice = state.otherOrigins[hostId];
+    if (otherOriginReading(slice, currentCopyVersion) !== "delta") return null;
+    return Object.hasOwn(slice.byId, id) ? slice.byId[id] : null;
   });
 }
 
@@ -954,10 +1104,14 @@ export function useNotificationCenterHostState(): NotificationCenterHostState {
     (state) => state.copyVersion,
   );
   const awaitingCopyDelta = useHostNotificationsStore(
-    (state) => hostPlaneReadingOf(state, currentCopyVersion) === "awaiting",
+    (state) =>
+      hostPlaneReadingOf(state, currentCopyVersion) === "awaiting" ||
+      Object.values(state.otherOrigins).some(
+        (slice) => otherOriginReading(slice, currentCopyVersion) === "awaiting",
+      ),
   );
-  // In cloud mode the host plane can still add rows the cloud copy cannot
-  // hold yet, so a null in either lane - or a host plane whose delta for the
+  // In cloud mode the host planes can still add rows the cloud copy cannot
+  // hold yet, so a null in either lane - or any origin whose delta for the
   // reported copy has not arrived - makes the unified center partial rather
   // than pretending the other lane is complete truth.
   const summary = feedMode === "cloud" ? cloudSummary : localSummary;
@@ -1056,6 +1210,14 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
    * close, reintroduced one layer up.
    */
   const sendsHomeSelector = feedMode === "cloud";
+  /**
+   * The same reading for a bulk write, which also leaves `home` out to a host
+   * this client is a delta reader of (`HostFeedBulkVariables.wholeOrigin`).
+   * `mapVariables` and the dispatch floor both read it, so a frame never
+   * carries a selector no floor was claimed for.
+   */
+  const bulkSendsHome = (variables: HostFeedBulkVariables): boolean =>
+    sendsHomeSelector && !variables.wholeOrigin;
   /**
    * The `list` floor, written ONCE for the three pagination mutations below.
    *
@@ -1445,14 +1607,15 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     method: "host.notifications.markAllRead",
     mapVariables: (variables) => {
       requireCurrentFeed(variables.feed, "host.notifications.markAllRead");
-      if (variables.feed.feedMode !== "cloud" && !hostOriginWriteAuthorized()) {
+      const home = bulkSendsHome(variables);
+      if (!home && !hostOriginWriteAuthorized()) {
         throw new NotificationFeedChangedError(
           "host.notifications.markAllRead",
         );
       }
       return {
         beforeUpdatedAt: variables.beforeUpdatedAt,
-        ...(sendsHomeSelector ? { home: "local" as const } : {}),
+        ...(home ? { home: "local" as const } : {}),
       };
     },
     // Same class as `clearHostAll` below, and for the same structural reason:
@@ -1468,8 +1631,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     // carrying `home`, which is true and irrelevant: a downgrade path bridges
     // MAJORS, and a rollback to `@2.1` never reaches one. Left as written,
     // that sentence would have contradicted the floors two functions away.
-    requiredHostMethodVersion: () =>
-      sendsHomeSelector
+    requiredHostMethodVersion: (variables) =>
+      bulkSendsHome(variables)
         ? {
             method: "host.notifications.markAllRead",
             version: {
@@ -1523,7 +1686,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       }
       return {
         beforeUpdatedAt: variables.beforeUpdatedAt,
-        ...(sendsHomeSelector ? { home: "local" as const } : {}),
+        ...(bulkSendsHome(variables) ? { home: "local" as const } : {}),
       };
     },
     // The floor is owed exactly when the frame CARRIES the selector, so it
@@ -1540,8 +1703,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     // the shape of a partitioned one, and the least recoverable of the four
     // selectors to get wrong. Refusing before send is the only place that
     // answer can still be prevented.
-    requiredHostMethodVersion: () =>
-      sendsHomeSelector
+    requiredHostMethodVersion: (variables) =>
+      bulkSendsHome(variables)
         ? {
             method: "host.notifications.clearAll",
             version: {
@@ -1569,6 +1732,181 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       },
     },
   });
+
+  // Another origin's rows mutate through that origin's own host, never the
+  // notification host: its rows live in that host's store alone. Each write
+  // re-projects that host's stream, whose next delta carries the change; the
+  // local write below only shows it before then.
+  const hostBinding = useHostBinding();
+  const otherOriginMarkRead = useHostMutation<
+    HostRpcRegistry,
+    "host.notifications.markRead",
+    OtherOriginMutationContext,
+    OtherOriginRowVariables
+  >({
+    client: (variables) =>
+      resolveNamedHostClient(hostBinding, variables.hostId),
+    method: "host.notifications.markRead",
+    mapVariables: (variables) => {
+      if (
+        liveFeedMode.current !== "cloud" ||
+        !otherOriginRowListed(variables.hostId, variables.sourceId) ||
+        !hostOriginWriteAuthorized()
+      ) {
+        throw new NotificationFeedChangedError("host.notifications.markRead");
+      }
+      return { kind: "ids", ids: [variables.sourceId] };
+    },
+    options: {
+      mutationKey: notificationsMutationKeys.markRead(),
+      onMutate: (variables) => captureOtherOriginContext(variables.hostId),
+      onSuccess: (_data, variables, context) => {
+        useHostNotificationsStore
+          .getState()
+          .markOriginReadLocally(
+            context.hostId,
+            [variables.sourceId],
+            Date.now(),
+            context.epoch,
+          );
+      },
+      onError: (error) => {
+        if (error instanceof NotificationFeedChangedError) return;
+        toastFromHostError(error, "Couldn't mark the notification as read.");
+      },
+    },
+  });
+  const otherOriginMarkAllRead = useHostMutation<
+    HostRpcRegistry,
+    "host.notifications.markAllRead",
+    OtherOriginMutationContext,
+    OtherOriginBulkVariables
+  >({
+    client: (variables) =>
+      resolveNamedHostClient(hostBinding, variables.hostId),
+    method: "host.notifications.markAllRead",
+    mapVariables: (variables) => {
+      requireCurrentFeed(variables.feed, "host.notifications.markAllRead");
+      if (liveFeedMode.current !== "cloud" || !hostOriginWriteAuthorized()) {
+        throw new NotificationFeedChangedError(
+          "host.notifications.markAllRead",
+        );
+      }
+      return { beforeUpdatedAt: variables.beforeUpdatedAt };
+    },
+    options: {
+      mutationKey: notificationsMutationKeys.markAllRead(),
+      onMutate: (variables) => captureOtherOriginContext(variables.hostId),
+      onSuccess: (_data, variables, context) => {
+        useHostNotificationsStore
+          .getState()
+          .markOriginReadLocally(
+            context.hostId,
+            { beforeUpdatedAt: variables.beforeUpdatedAt },
+            Date.now(),
+            context.epoch,
+          );
+      },
+      onError: (error) => {
+        if (error instanceof NotificationFeedChangedError) return;
+        toastFromHostError(error, "Couldn't mark notifications as read.");
+      },
+    },
+  });
+  const otherOriginClearAll = useHostMutation<
+    HostRpcRegistry,
+    "host.notifications.clearAll",
+    OtherOriginMutationContext,
+    OtherOriginBulkVariables
+  >({
+    client: (variables) =>
+      resolveNamedHostClient(hostBinding, variables.hostId),
+    method: "host.notifications.clearAll",
+    mapVariables: (variables) => {
+      requireCurrentFeed(variables.feed, "host.notifications.clearAll");
+      if (liveFeedMode.current !== "cloud" || !hostOriginWriteAuthorized()) {
+        throw new NotificationFeedChangedError("host.notifications.clearAll");
+      }
+      return { beforeUpdatedAt: variables.beforeUpdatedAt };
+    },
+    options: {
+      mutationKey: notificationsMutationKeys.clearAll(),
+      onMutate: (variables) => captureOtherOriginContext(variables.hostId),
+      onError: (error) => {
+        if (error instanceof NotificationFeedChangedError) return;
+        toastFromHostError(error, "Couldn't clear notifications.");
+      },
+    },
+  });
+
+  // Another origin's row, through its own host. Whole-origin, as every
+  // `markRead` is, so it takes the verdict gate.
+  const otherOriginMarkReadMutate = otherOriginMarkRead.mutate;
+  const markOtherOriginRowRead = useCallback(
+    (hostId: string, sourceId: string): void => {
+      if (
+        liveFeedMode.current !== "cloud" ||
+        !otherOriginRowListed(hostId, sourceId) ||
+        !hostOriginWriteAuthorized()
+      ) {
+        return;
+      }
+      otherOriginMarkReadMutate({ hostId, sourceId });
+    },
+    [otherOriginMarkReadMutate],
+  );
+  // Every other origin whose delta the list shows, through its own host: its
+  // rows count, so a bulk gesture must reach them too. Whole origin, as a
+  // delta reader's own calls are.
+  const otherOriginMarkAllReadMutate = otherOriginMarkAllRead.mutate;
+  const markOtherOriginsAllRead = useCallback(
+    (beforeUpdatedAt: number, feed: NotificationFeedDispatchContext): void => {
+      for (const hostId of listedOtherOriginIds()) {
+        otherOriginMarkAllReadMutate({ hostId, beforeUpdatedAt, feed });
+      }
+    },
+    [otherOriginMarkAllReadMutate],
+  );
+  const otherOriginClearAllMutate = otherOriginClearAll.mutate;
+  const clearOtherOriginsAll = useCallback(
+    (beforeUpdatedAt: number, feed: NotificationFeedDispatchContext): void => {
+      if (!hostOriginWriteAuthorized()) return;
+      for (const hostId of listedOtherOriginIds()) {
+        otherOriginClearAllMutate({ hostId, beforeUpdatedAt, feed });
+      }
+    },
+    [otherOriginClearAllMutate],
+  );
+
+  const markHostReadMutate = markHostRead.mutate;
+  const markHostRowRead = useCallback(
+    (feedId: string, parsed: ParsedFeedId): void => {
+      if (parsed.originHostId !== null) {
+        markOtherOriginRowRead(parsed.originHostId, parsed.sourceId);
+        return;
+      }
+      if (
+        !Object.hasOwn(
+          useHostNotificationsStore.getState().byId,
+          parsed.sourceId,
+        )
+      )
+        return;
+      // Both halves, matching `markAllAsRead` / `clearAll`. A retained
+      // `host:` row outlives the host that minted it, and after that
+      // disconnect the client can still be non-null while
+      // `notificationHostId` is already null - dispatching then sends an
+      // unbound mutation whose only visible effect is an error toast on a
+      // row that was never going to update.
+      if (client === null || notificationHostId === null) return;
+      // Whole-origin in EVERY mode: `markRead` has no `home` selector, and
+      // a retained `host:` row in cloud mode can name an epic that is
+      // cloud-homed by the time the click lands.
+      if (!hostOriginWriteAuthorized()) return;
+      markHostReadMutate({ feedId, sourceId: parsed.sourceId });
+    },
+    [markOtherOriginRowRead, client, notificationHostId, markHostReadMutate],
+  );
 
   const loadMoreHost = useHostMutation<
     HostRpcRegistry,
@@ -1788,28 +2126,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           return;
         }
         if (parsed.source === "host") {
-          if (
-            !Object.hasOwn(
-              useHostNotificationsStore.getState().byId,
-              parsed.sourceId,
-            )
-          )
-            return;
-          // Both halves, matching `markAllAsRead` / `clearAll`. A retained
-          // `host:` row outlives the host that minted it, and after that
-          // disconnect the client can still be non-null while
-          // `notificationHostId` is already null - dispatching then sends an
-          // unbound mutation whose only visible effect is an error toast on a
-          // row that was never going to update.
-          if (client === null || notificationHostId === null) return;
-          // Whole-origin in EVERY mode: `markRead` has no `home` selector, and
-          // a retained `host:` row in cloud mode can name an epic that is
-          // cloud-homed by the time the click lands.
-          if (!hostOriginWriteAuthorized()) return;
-          markHostRead.mutate({
-            feedId,
-            sourceId: parsed.sourceId,
-          });
+          markHostRowRead(feedId, parsed);
           return;
         }
         // Only `global` remains once the three cases above return.
@@ -1849,12 +2166,15 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           // the live host's `home: local` partition, or those rows stay
           // unread behind an enabled button. Marking read never resolves the
           // underlying question or permission request.
+          const beforeUpdatedAt = Date.now();
           if (client !== null && notificationHostId !== null) {
             markHostAllRead.mutate({
-              beforeUpdatedAt: Date.now(),
+              beforeUpdatedAt,
               feed: renderedFeed,
+              wholeOrigin: useHostNotificationsStore.getState().deltaReader,
             });
           }
+          markOtherOriginsAllRead(beforeUpdatedAt, renderedFeed);
           // The cloud leg, and only it, is gated on the live verdict: the
           // lanes above are local state and the host plane.
           if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
@@ -1939,6 +2259,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           markHostAllRead.mutate({
             beforeUpdatedAt: Date.now(),
             feed: renderedFeed,
+            wholeOrigin: false,
           });
         }
       },
@@ -2046,15 +2367,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // (`hostOriginWriteAuthorized`). The renderer-local lanes above have
         // already cleared, so the button's promise is kept for what this
         // session may speak for.
+        const beforeUpdatedAt = Date.now();
         if (
           client !== null &&
           notificationHostId !== null &&
           hostOriginWriteAuthorized()
         ) {
           clearHostAll.mutate({
-            beforeUpdatedAt: Date.now(),
+            beforeUpdatedAt,
             feed: renderedFeed,
+            wholeOrigin:
+              feedMode === "cloud" &&
+              useHostNotificationsStore.getState().deltaReader,
           });
+        }
+        if (feedMode === "cloud") {
+          clearOtherOriginsAll(beforeUpdatedAt, renderedFeed);
         }
         if (feedMode !== "cloud" || cloudVersion === null) return;
         if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
@@ -2131,9 +2459,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       appLocalMarkAllAsRead,
       globalClearAll,
       appLocalClearAll,
-      markHostRead,
       markHostAllRead,
       clearHostAll,
+      markHostRowRead,
+      markOtherOriginsAllRead,
+      clearOtherOriginsAll,
       loadMoreHost,
       hostNextCursor,
       hasHostLoadError,
@@ -2218,7 +2548,7 @@ function trackNotificationPageLoadedFailure(
 export function rowFromHostEntry(
   entry: HostNotificationFeedEntry,
 ): MergedNotificationRow {
-  return rowFromHostEntryForOrigin(entry, null);
+  return rowFromHostEntryForOrigin(entry, null, hostFeedId(entry.id));
 }
 
 /** The v1 host store is scoped to the connected host. Preserve that source
@@ -2228,10 +2558,11 @@ export function rowFromHostEntry(
 function rowFromHostEntryForOrigin(
   entry: HostNotificationFeedEntry,
   originHostId: string | null,
+  feedId: string,
 ): MergedNotificationRow {
   const presentation = formatHostNotificationPresentation(entry);
   return {
-    feedId: hostFeedId(entry.id),
+    feedId,
     source: "host",
     sourceId: entry.id,
     createdAt: entry.updatedAt,
@@ -2356,15 +2687,35 @@ function parseFeedId(feedId: string): ParsedFeedId | null {
   const source = feedId.slice(0, delimiterIndex);
   const sourceId = feedId.slice(delimiterIndex + 1);
   if (sourceId.length === 0) return null;
+  if (source === "host" && sourceId.startsWith("@")) {
+    return parseOtherOriginSourceId(sourceId);
+  }
   if (
     source === "host" ||
     source === "app-local" ||
     source === "global" ||
     source === "cloud"
   ) {
-    return { source, sourceId };
+    return { source, sourceId, originHostId: null };
   }
   return null;
+}
+
+/** `@<host>/<id>` of an {@link otherOriginFeedId}. */
+function parseOtherOriginSourceId(sourceId: string): ParsedFeedId | null {
+  const slash = sourceId.indexOf("/");
+  if (slash <= 1 || slash === sourceId.length - 1) return null;
+  let originHostId: string;
+  try {
+    originHostId = decodeURIComponent(sourceId.slice(1, slash));
+  } catch {
+    return null;
+  }
+  return {
+    source: "host",
+    sourceId: sourceId.slice(slash + 1),
+    originHostId,
+  };
 }
 
 /** Entity-scoped indicator invalidation for one acknowledged host row. A row

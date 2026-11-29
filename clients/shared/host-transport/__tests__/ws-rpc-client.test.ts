@@ -18,7 +18,6 @@ import {
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
@@ -1248,76 +1247,6 @@ describe("WsRpcClient", () => {
 
     await expect(pending).resolves.toEqual({ echoed: "HI" });
     expect(stub.closed).toEqual({ code: 1000, reason: "ok" });
-  });
-
-  it("strips indicator copyVersion for a 1.2 peer and upgrades its answer with a null copyDelta", async () => {
-    const { factory, sockets, nextSocket } = makeFactory();
-    const client = new WsRpcClient<HostRpcRegistry>({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      registry: hostRpcRegistry,
-      requestId: () => "indicator-v12",
-      webSocketFactory: factory,
-      dialTimeoutMs: 1000,
-      frameTimeoutMs: 1000,
-      hostAttestationWindowMs: 0,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
-    const socketCreated = nextSocket();
-    const pending = client.request(
-      "host.notifications.indicatorState",
-      {
-        epicIds: [],
-        chatIds: ["chat-1"],
-        home: "local",
-        copyVersion: 99,
-      },
-      {
-        replayMustBeKeyed: false,
-        requiredHostMethodVersion: null,
-        idempotencyKey: null,
-        authority: authorityForToken("token-abc"),
-      },
-    );
-    await socketCreated;
-    const stub = sockets[0].socket;
-    const openSent = stub.nextSend();
-    stub.fireOpen();
-    await openSent;
-    const openFrame = expectOpenFrame(sockets[0].sent[0]);
-    const requestSent = stub.nextSend();
-    stub.fireMessage({
-      kind: "openAck",
-      manifest: openFrame.manifest,
-      optionalManifest: {
-        ...openFrame.optionalManifest,
-        "host.notifications.indicatorState": { major: 1, minor: 2 },
-      },
-    });
-    await requestSent;
-
-    const requestFrame = expectRequestFrame(sockets[0].sent[1]);
-    expect(requestFrame.method).toBe("host.notifications.indicatorState");
-    expect(requestFrame.schemaVersion).toEqual({ major: 1, minor: 2 });
-    expect(requestFrame.params).toEqual({
-      epicIds: [],
-      chatIds: ["chat-1"],
-      home: "local",
-    });
-    stub.fireMessage({
-      kind: "response",
-      requestId: "indicator-v12",
-      method: "host.notifications.indicatorState",
-      schemaVersion: { major: 1, minor: 2 },
-      result: { epics: {}, chats: {}, complete: true },
-      error: null,
-    });
-
-    await expect(pending).resolves.toEqual({
-      epics: {},
-      chats: {},
-      complete: true,
-      copyDelta: null,
-    });
   });
 
   // G4: a recovery sweep no longer re-issues a read whose attempt is still in

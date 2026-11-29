@@ -45,9 +45,9 @@ describe("released floor production module", () => {
       "host.notifications.clearAll": { major: 1, minor: 1 },
       "host.notifications.getConfig": { major: 1, minor: 0 },
       "host.notifications.setConfig": { major: 1, minor: 0 },
-      // `@1.3`: the request's `copyVersion` and the answer's `copyDelta`,
-      // over `@1.2`'s `unreadCount` and `complete`.
-      "host.notifications.indicatorState": { major: 1, minor: 3 },
+      // `@1.2`: each entity's `unreadCount`, and whether the answer is the
+      // host's whole origin.
+      "host.notifications.indicatorState": { major: 1, minor: 2 },
     });
     expect(
       hostRpcRegistry["host.notifications.list"][1].versions[0],

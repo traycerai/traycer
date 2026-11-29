@@ -111,11 +111,9 @@ vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => "host-notifications",
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", async () =>
-  (
-    await import("@/components/bots/__tests__/bot-activity-page-mocks")
-  ).hostClientForHostIdMock(),
-);
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) => ({ hostId }),
+}));
 // The host holds no unread result for any task: every indicator read answers
 // complete and empty. Title reads (`epic.getTaskContexts`) run for real.
 vi.mock("@/hooks/host/use-host-queries", async (importOriginal) => {

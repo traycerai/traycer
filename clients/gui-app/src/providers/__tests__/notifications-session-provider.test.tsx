@@ -49,7 +49,6 @@ import {
   type HostNotificationsCloudFeedRow,
   type HostNotificationsCloudFeedRowV17,
   type HostNotificationsIndicatorStateResponse,
-  type HostNotificationsIndicatorStateResponseV13,
   type HostNotificationsMarkReadRequest,
   type HostNotificationsSubscribeClientFrame,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -840,9 +839,7 @@ function createHostClient(
         // coordinator releasing the read, which is exactly the effect the
         // canceller-binding case below measures.
         "host.notifications.indicatorState": () =>
-          new Promise<HostNotificationsIndicatorStateResponseV13>(
-            () => undefined,
-          ),
+          new Promise<HostNotificationsIndicatorStateResponse>(() => undefined),
       },
     }),
     findHostById: (hostId) =>
@@ -1041,9 +1038,7 @@ function createBotHostClient(
           answers.requests.push(params);
           const held = answers.held;
           answers.held = null;
-          return held === null
-            ? { ...answers.response, copyDelta: null }
-            : held.then((response) => ({ ...response, copyDelta: null }));
+          return held ?? answers.response;
         },
       },
     }),
@@ -1126,17 +1121,14 @@ function indicatorKey(
   {
     readonly epicIds: ReadonlyArray<string>;
     readonly chatIds: ReadonlyArray<string>;
-    readonly copyVersion: null;
   },
   string,
 ] {
-  // The request the hook sends, whole: an active read is released by the
-  // exact request it carries.
   return [
     "host",
     mockLocalHostEntry.hostId,
     "host.notifications.indicatorState",
-    { epicIds: [epicId], chatIds: [chatId], copyVersion: null },
+    { epicIds: [epicId], chatIds: [chatId] },
     "notifications:indicator-state:alice@example.com",
   ];
 }
@@ -3945,7 +3937,7 @@ describe("<NotificationsSessionProvider />", () => {
           // before the canceller was ever consulted - measuring nothing.
           const read = notificationClient.request(
             "host.notifications.indicatorState",
-            { epicIds: ["epic-a"], chatIds: ["chat-a"], copyVersion: null },
+            { epicIds: ["epic-a"], chatIds: ["chat-a"] },
           );
           void read.then(
             () => {
