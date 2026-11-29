@@ -1193,6 +1193,7 @@ export interface RuntimeWorkerCallMap {
       readonly artifactId: string;
       readonly docGuid: string;
       readonly update: Uint8Array | null;
+      readonly seedSnapshot: Uint8Array;
     };
     readonly response: { readonly covered: boolean };
   };

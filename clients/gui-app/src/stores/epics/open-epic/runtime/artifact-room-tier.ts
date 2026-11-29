@@ -461,6 +461,7 @@ export interface ArtifactRoomTier {
     artifactRoomId: string,
     docGuid: string,
     update: Uint8Array | null,
+    seedSnapshot: Uint8Array,
   ): Promise<boolean>;
   settleReplay(
     artifactRoomId: string,
@@ -1836,10 +1837,16 @@ export function createArtifactRoomTier(
       return { bodies, complete };
     },
 
-    acceptExternalCarry(artifactRoomId, docGuid, update) {
+    acceptExternalCarry(artifactRoomId, docGuid, update, seedSnapshot) {
       const target = writableReplayTarget(artifactRoomId, docGuid);
       if (target === undefined) return Promise.resolve(false);
-      if (update === null) return Promise.resolve(true);
+      if (update === null) {
+        const covered = target.coveredDoc ?? target.doc;
+        return Promise.resolve(
+          (target.coveredDoc !== null || !hasLocalWork(target)) &&
+            Y.equalSnapshots(Y.snapshot(covered), Y.decodeSnapshot(seedSnapshot)),
+        );
+      }
       return new Promise((resolve, reject) => {
         target.carryWaiters.add(resolve);
         try {

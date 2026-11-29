@@ -2208,6 +2208,7 @@ export function createOpenEpicStore(
   ): (() => void) | undefined {
     const carries = incomingBodyCarries.get(artifactId);
     if (carries === undefined) return undefined;
+    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(freshDoc));
     const updates: Uint8Array[] = [];
     for (const carry of carries) {
       const placed = stageArtifactBodyReplay(
@@ -2226,7 +2227,7 @@ export function createOpenEpicStore(
       void callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
-          { artifactId, docGuid, update },
+          { artifactId, docGuid, update, seedSnapshot },
           NO_TRANSFER,
         ),
       )

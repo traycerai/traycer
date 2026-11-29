@@ -507,6 +507,7 @@ export interface EpicReplicaRuntime {
     artifactId: string,
     docGuid: string,
     update: Uint8Array | null,
+    seedSnapshot: Uint8Array,
   ): Promise<boolean>;
   readArtifactBodyCarryManifest(): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
@@ -2323,19 +2324,19 @@ export function createEpicReplicaRuntime(
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
-    acceptArtifactBodyCarry: (artifactId, docGuid, update) => {
+    acceptArtifactBodyCarry: (artifactId, docGuid, update, seedSnapshot) => {
       const rooms = roomsSink.read().artifactRooms;
       if (
         disposed ||
         transportDetached ||
         installedArm !== "lanes" ||
         rooms.docGuidByArtifactId?.[artifactId] !== docGuid ||
-        rooms.reconnectingByArtifactId?.[artifactId] === true ||
+        (update === null && rooms.reconnectingByArtifactId?.[artifactId] === true) ||
         rooms.readOnlyByArtifactId?.[artifactId] === true
       ) {
         return Promise.resolve(false);
       }
-      return tier.acceptExternalCarry(artifactId, docGuid, update);
+      return tier.acceptExternalCarry(artifactId, docGuid, update, seedSnapshot);
     },
     readArtifactBodyCarryManifest: () => {
       const manifest = tier.readCarryManifest();
