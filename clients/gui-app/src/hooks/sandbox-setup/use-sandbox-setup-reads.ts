@@ -39,7 +39,11 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
           ? null
           : readSandboxSetupSettings(auth.environmentCloud(), target),
       enabled: reads && auth !== null && userId !== null && target !== null,
-      refetchInterval: (query) => (query.state.data === null ? false : 5_000),
+      // Only an answer that setup is on polls. Before one, or after "off" or
+      // "no such route", the read goes out again on mount and on focus.
+      refetchInterval: (query) =>
+        query.state.data?.setup.enabled === true ? 5_000 : false,
+      refetchOnWindowFocus: true,
     }),
   );
 }
@@ -90,16 +94,17 @@ export function useSandboxSetupData(
     settings?.setup.enabled === true,
   );
   return useMemo(() => {
-    // The last answer said there is no setup here (no such route, or setup
-    // off): a failed poll after it does not make a setup surface appear.
+    // Setup appears, and its read failures show, only once an answer said it
+    // is on: a failure with no answer yet, or after "no such route" or "off",
+    // cannot tell a person without setup from one with it.
     if (
       target === null ||
+      settings === undefined ||
       settings === null ||
-      settings?.setup.enabled === false
+      !settings.setup.enabled
     )
       return { kind: "idle" };
     if (settingsFailed) return { kind: "error" };
-    if (settings === undefined) return { kind: "idle" };
     if (buildsFailed) return { kind: "error" };
     if (!Array.isArray(builds)) return { kind: "idle" };
     return { kind: "active", target, settings, builds };
@@ -130,13 +135,13 @@ export function useSandboxSetupVersion(
       enabled: reads && auth !== null && userId !== null && versionId !== null,
       refetchInterval: (query) => {
         const read = query.state.data;
-        if (read === undefined || read === null) return false;
-        return !read.setup.enabled ||
-          read.version.state === "ready" ||
-          read.version.state === "sent"
+        if (read === undefined || read === null || !read.setup.enabled)
+          return false;
+        return read.version.state === "ready" || read.version.state === "sent"
           ? 5_000
           : false;
       },
+      refetchOnWindowFocus: true,
     }),
   );
 }

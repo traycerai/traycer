@@ -48,6 +48,9 @@ export function SandboxSetupProposalCard(props: SandboxSetupProposalCardProps) {
   const read = query.data;
   // An answer of "no setup here" stands through a failed poll after it.
   if (read === null || read?.setup.enabled === false) return null;
+  // A stamped card has no setup answer until this read lands, so a failure
+  // before it shows nothing; a review is opened from settings that said on.
+  if (read === undefined && source.kind === "transcript") return null;
   if (query.isError) return <SandboxSetupError operation="load" />;
   if (read === undefined) return null;
   if (source.kind === "transcript")

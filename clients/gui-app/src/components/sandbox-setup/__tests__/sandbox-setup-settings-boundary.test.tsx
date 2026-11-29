@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import {
   defaultScheduler,
+  focusManager,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -39,6 +40,7 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { createAppQueryClient } from "@/lib/query-client";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
@@ -1048,15 +1050,173 @@ describe("sandbox setup Settings boundary", () => {
     ["500", { status: 500, body: { statusCode: 500 } }],
     ["offline", null],
   ] as const)(
-    "shows a Settings service error for %s",
+    "shows a Settings service error for %s only once setup has answered on",
     async (_label, response) => {
-      if (response !== null) state.accountResponses.set("settings", response);
-      state.offline = response === null;
-      renderSettings(queryClient());
+      const failChecks = () => {
+        if (response !== null) state.accountResponses.set("settings", response);
+        state.offline = response === null;
+      };
+      failChecks();
+      const client = queryClient();
+      renderSettings(client);
+      const linuxSettings = sandboxSetupQueryKeys.settings(
+        state.auth,
+        "setup-user",
+        { environmentId, os: "linux" },
+      );
+      await waitFor(() =>
+        expect(client.getQueryState(linuxSettings)?.status).toBe("error"),
+      );
+      const environment = {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          environmentId,
+        ),
+        type: "active",
+      } as const;
+      await refetchAndRender(client, environment);
 
-      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+
+      state.offline = false;
+      state.accountResponses.delete("settings");
+      await refetchAndRender(client, environment);
+      expect(
+        await screen.findByRole("heading", { name: "Setup" }),
+      ).toBeTruthy();
+
+      failChecks();
+      await refetchAndRender(client, environment);
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
     },
   );
+
+  it("shows nothing for a stamped proposal whose first version read fails, and the error once it has answered on", async () => {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(versionKey)?.status).toBe("error"),
+    );
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
+      "version",
+      "version",
+    ]);
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(await screen.findByText("Building")).toBeTruthy();
+
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it.each([
+    [
+      "off",
+      {
+        status: 200,
+        body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+      },
+    ],
+    [
+      "no such route",
+      {
+        status: 404,
+        body: {
+          statusCode: 404,
+          error: "Not Found",
+          message: "Route POST:/api/v3/sandbox-setup/settings not found",
+        },
+      },
+    ],
+  ] as const)(
+    "reads Settings again on focus but never on an interval after an answer of %s",
+    async (_label, response) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        focusManager.setFocused(undefined);
+        vi.useRealTimers();
+      });
+      state.accountResponses.set("settings", response);
+      const client = createAppQueryClient();
+      renderSettings(client);
+      const settingsReads = () =>
+        state.accountCalls.filter(({ operation }) => operation === "settings")
+          .length;
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(settingsReads()).toBe(2);
+
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(settingsReads()).toBe(2);
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(settingsReads()).toBe(4);
+      expect(state.buildListCalls).toEqual([]);
+      client.clear();
+    },
+  );
+
+  it("reads a switched-off stamped proposal again on focus but never on an interval", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...approvedVersionRead(),
+        setup: { enabled: false, turnOnCount: 4 },
+      },
+    });
+    const client = createAppQueryClient();
+    renderStampedProposal(client);
+    const operations = () =>
+      state.accountCalls.map(({ operation }) => operation);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(operations()).toEqual(["version"]);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(operations()).toEqual(["version"]);
+
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(operations()).toEqual(["version", "version"]);
+    client.clear();
+  });
 
   it("keeps an uncoded Settings route 404 hidden when the builds read has a cached error", async () => {
     const auth = makeAuth(makeCloud());

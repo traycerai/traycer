@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import "fake-indexeddb/auto";
 import {
   act,
@@ -10,7 +18,14 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+  type RefetchQueryFilters,
+} from "@tanstack/react-query";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -86,6 +101,7 @@ const state = vi.hoisted(() => ({
     readonly params: unknown;
   }>,
   setupAccountReads: [] as string[],
+  settingsStatus: 200,
   buildListReads: [] as string[],
   builds: [] as SandboxSetupBuild[],
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
@@ -373,10 +389,14 @@ function makeSetupAuth() {
       const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
       state.setupAccountReads.push(operation);
       if (operation === "settings")
-        return Promise.resolve({
-          status: 200,
-          text: JSON.stringify(setupSettingsReply()),
-        });
+        return Promise.resolve(
+          state.settingsStatus === 200
+            ? { status: 200, text: JSON.stringify(setupSettingsReply()) }
+            : {
+                status: state.settingsStatus,
+                text: JSON.stringify({ statusCode: state.settingsStatus }),
+              },
+        );
       if (operation === "read-decline")
         return Promise.resolve({
           status: 200,
@@ -489,6 +509,7 @@ beforeEach(() => {
   state.sessionWaiters.length = 0;
   state.openRequests.length = 0;
   state.setupAccountReads.length = 0;
+  state.settingsStatus = 200;
   state.buildListReads.length = 0;
   state.builds = [];
   state.approved = null;
@@ -946,7 +967,51 @@ describe("sandbox setup task transcript projection", () => {
     ]);
     client.clear();
   });
+
+  it("shows nothing for a setup check that fails before any answer, and the error once setup has answered on", async () => {
+    state.settingsStatus = 500;
+    const sessionReady = nextSession();
+    const client = makeQueryClient();
+    render(transcriptTree(true, "creator-chat", client));
+    const session = await sessionReady;
+    act(() => session.emit(sandboxSetupTaskFrames.offer));
+    const environment = {
+      queryKey: sandboxSetupQueryKeys.environment(
+        "viewer-creator",
+        sandboxSetupEnvironmentId,
+      ),
+      type: "active",
+    } as const;
+    await waitFor(() => expect(state.setupAccountReads).toContain("settings"));
+    await refetchAndRender(client, environment);
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+
+    state.settingsStatus = 200;
+    await refetchAndRender(client, environment);
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+
+    state.settingsStatus = 500;
+    await refetchAndRender(client, environment);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
 });
+
+/** Refetches with the observer notify inline, so the render is part of it. */
+async function refetchAndRender(
+  client: QueryClient,
+  filters: RefetchQueryFilters,
+): Promise<void> {
+  notifyManager.setScheduler((callback) => callback());
+  onTestFinished(() => {
+    notifyManager.setScheduler(defaultScheduler);
+  });
+  await act(async () => {
+    await client.refetchQueries(filters);
+  });
+}
 
 function outOfDateProposalRead(): SandboxSetupProposalRead {
   const repositories = sandboxSetupProposalStamp.repositories;
