@@ -117,12 +117,9 @@ export function CommentSidebar(props: CommentSidebarProps) {
         laneThreads,
         laneDroppedAt,
         pollThreads: query.data === undefined ? null : query.data.threads,
-        // `0` is TanStack's "never resolved" sentinel, and it is also a real
-        // epoch instant - so it has to become `null` here or a cold cache
-        // would read as an answer from 1970 and lose every comparison.
-        pollUpdatedAt: query.dataUpdatedAt === 0 ? null : query.dataUpdatedAt,
+        pollRequestedAt: query.data?.requestedAt ?? null,
       }),
-    [laneDroppedAt, laneThreads, query.data, query.dataUpdatedAt],
+    [laneDroppedAt, laneThreads, query.data],
   );
 
   const sorted = useMemo(() => {
