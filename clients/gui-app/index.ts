@@ -22,3 +22,4 @@ export {
   installTitleBarOverlayThemeSync,
   type TitleBarOverlaySink,
 } from "@/lib/title-bar-overlay-theme";
+export { installWindowReloadDirtyPublisher } from "@/lib/windows/window-reload-dirty-publisher";

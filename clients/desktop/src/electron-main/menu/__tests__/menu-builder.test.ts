@@ -23,10 +23,6 @@ vi.mock("electron", () => ({
   },
 }));
 
-const reloadFocusedPage = vi.hoisted(() => vi.fn());
-
-vi.mock("../reload-focused-page", () => ({ reloadFocusedPage }));
-
 import { buildApplicationMenu } from "../menu-builder";
 import {
   TRAYCER_DOCUMENTATION_URL,
@@ -588,13 +584,13 @@ describe("buildApplicationMenu", () => {
     expect(menuByLabel(viewMenu, "Reload").registerAccelerator).toBe(true);
   });
 
-  it("routes View Reload and Force Reload to the focused page instead of native roles", () => {
-    reloadFocusedPage.mockClear();
+  it("routes View Reload and Force Reload to the owning renderer instead of native roles", () => {
     const senderWindow = { id: 7 };
     for (const platform of ["darwin", "win32", "linux"] as const) {
+      const command = vi.fn();
       const items = template(
         buildApplicationMenu(buildState(platform), {
-          command: () => undefined,
+          command,
           focusWindow: () => undefined,
           openExternal: () => undefined,
           toggleAppDevTools: () => undefined,
@@ -609,18 +605,17 @@ describe("buildApplicationMenu", () => {
       expect(reload.accelerator).toBe("CmdOrCtrl+R");
       expect(forceReload.accelerator).toBe("Shift+CmdOrCtrl+R");
 
-      reloadFocusedPage.mockClear();
       reload.click?.(null, senderWindow);
-      expect(reloadFocusedPage).toHaveBeenCalledExactlyOnceWith(
+      expect(command).toHaveBeenCalledExactlyOnceWith(
+        "view.reload",
         senderWindow,
-        false,
       );
 
-      reloadFocusedPage.mockClear();
+      command.mockClear();
       forceReload.click?.(null, senderWindow);
-      expect(reloadFocusedPage).toHaveBeenCalledExactlyOnceWith(
+      expect(command).toHaveBeenCalledExactlyOnceWith(
+        "view.forceReload",
         senderWindow,
-        true,
       );
     }
   });

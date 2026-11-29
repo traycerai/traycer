@@ -30,8 +30,8 @@ export function useFrameCommentThreads(
         laneThreads,
         laneDroppedAt,
         pollThreads: query.data?.threads ?? null,
-        pollUpdatedAt: query.dataUpdatedAt === 0 ? null : query.dataUpdatedAt,
+        pollRequestedAt: query.data?.requestedAt ?? null,
       }).threads,
-    [laneThreads, laneDroppedAt, query.data, query.dataUpdatedAt],
+    [laneThreads, laneDroppedAt, query.data],
   );
 }

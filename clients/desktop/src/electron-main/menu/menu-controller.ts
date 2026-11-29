@@ -1,3 +1,5 @@
+import { requestWindowReload } from "./window-reload-controller";
+import { reloadFocusedPage } from "./reload-focused-page";
 import { BrowserWindow, Menu, app, type BaseWindow } from "electron";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import { canOpenDevTools, isDevBuild } from "../../config";
@@ -379,6 +381,25 @@ export class MenuController {
       void this.options.windowRegistry.minimizeById(windowId).catch((err) => {
         log.warn("[menu] window.minimizeWindow failed", err);
       });
+      return;
+    }
+    if (command === "view.reload" || command === "view.forceReload") {
+      reloadFocusedPage(
+        senderWindow ?? undefined,
+        command === "view.forceReload",
+        (window) => {
+          const record = this.options.windowRegistry
+            .records()
+            .find((candidate) => candidate.window === window);
+          if (record === undefined) return false;
+          requestWindowReload(
+            window,
+            record.windowId,
+            command === "view.forceReload",
+          );
+          return true;
+        },
+      );
       return;
     }
     if (command === "view.zoomIn") {

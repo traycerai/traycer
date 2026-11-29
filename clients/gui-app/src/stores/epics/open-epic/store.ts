@@ -35,7 +35,10 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
-import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CommentThreadWire,
+  PermissionRole,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
   EpicCloudSyncStatus,
@@ -553,6 +556,15 @@ export interface OpenEpicState {
    * artifact, which is not the same as "no threads"; see `CommentThreadsSlice`.
    */
   readonly commentThreads: CommentThreadsSlice;
+  readonly acknowledgeCommentThreadDeletion: (
+    artifactId: string,
+    threadId: string,
+    bindingVersion: number,
+  ) => void;
+  readonly filterAcknowledgedCommentThreads: (
+    artifactId: string,
+    threads: CommentThreadWire[],
+  ) => CommentThreadWire[];
   readonly tree: TreeSlice;
   /**
    * Per-artifact-room availability mirrored from `epic.subscribe@1.0` `artifactRoomState`
@@ -1430,6 +1442,7 @@ export function createOpenEpicStore(
   nextIngestFenceIdentity += 1;
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
+  const acknowledgedCommentDeletions = new Map<string, Map<string, boolean>>();
   const mainProjectionAccount = createMainProjectionAccount();
   /**
    * The worker's own dirty verdict, before main-only body refusals are folded
@@ -1951,6 +1964,47 @@ export function createOpenEpicStore(
 
   const isDisposed = (): boolean => disposed;
 
+  type StoreProjection = Omit<EpicRuntimeProjection, "bindingEpoch">;
+
+  function applyAcknowledgedCommentDeletions(
+    patch: Partial<StoreProjection>,
+    bindingChanged: boolean,
+  ): Partial<StoreProjection> {
+    if (bindingChanged) acknowledgedCommentDeletions.clear();
+    if (acknowledgedCommentDeletions.size === 0) return patch;
+    const byArtifactId =
+      patch.commentThreads === undefined
+        ? null
+        : { ...patch.commentThreads.byArtifactId };
+    const deletedArtifacts = patch.deletedArtifacts?.byId;
+    for (const [artifactId, deletedIds] of acknowledgedCommentDeletions) {
+      if (
+        deletedArtifacts !== undefined &&
+        Object.hasOwn(deletedArtifacts, artifactId)
+      ) {
+        acknowledgedCommentDeletions.delete(artifactId);
+        continue;
+      }
+      if (byArtifactId === null || !Object.hasOwn(byArtifactId, artifactId))
+        continue;
+      // Absence can retire an acknowledgement once this room served that ID.
+      const retained = new Map<string, boolean>();
+      for (const [threadId, seenInRecords] of deletedIds) {
+        if (!seenInRecords) retained.set(threadId, false);
+      }
+      byArtifactId[artifactId] = byArtifactId[artifactId].filter((thread) => {
+        if (!deletedIds.has(thread.threadId)) return true;
+        retained.set(thread.threadId, true);
+        return false;
+      });
+      if (retained.size === 0) acknowledgedCommentDeletions.delete(artifactId);
+      else acknowledgedCommentDeletions.set(artifactId, retained);
+    }
+    return byArtifactId === null
+      ? patch
+      : { ...patch, commentThreads: { byArtifactId } };
+  }
+
   /**
    * The one write into zustand, and now the PROJECTION HANDLER's apply.
    *
@@ -1994,19 +2048,22 @@ export function createOpenEpicStore(
       );
     }
     const { bindingEpoch, ...workerProjected } = patch;
-    const projected = workerProjected;
-    if (projected.occupiedWriteFields !== undefined) {
-      projectedWriteFields = projected.occupiedWriteFields;
+    const current = api.getState();
+    const acknowledged = applyAcknowledgedCommentDeletions(
+      workerProjected,
+      bindingEpoch !== undefined && bindingEpoch !== current.bindingVersion,
+    );
+    if (acknowledged.occupiedWriteFields !== undefined) {
+      projectedWriteFields = acknowledged.occupiedWriteFields;
     }
-    if (projected.writeCommands !== undefined) {
-      acknowledgeProjectedCommands(projected.writeCommands);
+    if (acknowledged.writeCommands !== undefined) {
+      acknowledgeProjectedCommands(acknowledged.writeCommands);
     }
-    if (
-      projected.occupiedWriteFields !== undefined ||
-      projected.writeCommands !== undefined
-    ) {
-      projected.occupiedWriteFields = occupiedWriteFields();
-    }
+    const projected =
+      acknowledged.occupiedWriteFields !== undefined ||
+      acknowledged.writeCommands !== undefined
+        ? { ...acknowledged, occupiedWriteFields: occupiedWriteFields() }
+        : acknowledged;
     if (projected.isDirty !== undefined) {
       workerReplicaIsDirty = projected.isDirty;
     }
@@ -2024,7 +2081,6 @@ export function createOpenEpicStore(
     //
     // Per delivered key only - the wire diff already omits keys whose
     // reference never moved, so this walks what actually crossed.
-    const current = api.getState();
     // Read BEFORE the per-key pass, because that pass is what destroys them.
     const aliasGroups = aliasGroupsOf(projected);
     for (const key of Object.keys(projected) as ReadonlyArray<
@@ -2081,11 +2137,9 @@ export function createOpenEpicStore(
    * `null` per the repo's no-optionals rule - so it only ever means the key
    * was absent and there is nothing to stabilise.
    */
-  function stabilizeProjectionKey<
-    K extends keyof Omit<EpicRuntimeProjection, "bindingEpoch">,
-  >(
+  function stabilizeProjectionKey<K extends keyof StoreProjection>(
     current: OpenEpicState,
-    projected: Partial<Omit<EpicRuntimeProjection, "bindingEpoch">>,
+    projected: Partial<StoreProjection>,
     key: K,
   ): void {
     const incoming = projected[key];
@@ -2779,6 +2833,49 @@ export function createOpenEpicStore(
           ...EMPTY_RECORDS_PROJECTION,
           retainedUnsyncedEdits: null,
           writeSessionEnded: false,
+          acknowledgeCommentThreadDeletion: (artifactId, threadId, version) => {
+            const { bindingVersion, commentThreads, installedArm } = get();
+            if (
+              disposed ||
+              version !== bindingVersion ||
+              installedArm === "legacy"
+            )
+              return;
+            // Records can outlive any observer or unary cache for this artifact.
+            const deletedIds =
+              acknowledgedCommentDeletions.get(artifactId) ??
+              new Map<string, boolean>();
+            const threads = Object.hasOwn(
+              commentThreads.byArtifactId,
+              artifactId,
+            )
+              ? commentThreads.byArtifactId[artifactId]
+              : [];
+            const remaining = threads.filter(
+              (thread) => thread.threadId !== threadId,
+            );
+            const seenInRecords = remaining.length !== threads.length;
+            deletedIds.set(
+              threadId,
+              seenInRecords || deletedIds.get(threadId) === true,
+            );
+            acknowledgedCommentDeletions.set(artifactId, deletedIds);
+            if (!seenInRecords) return;
+            set({
+              commentThreads: {
+                byArtifactId: {
+                  ...commentThreads.byArtifactId,
+                  [artifactId]: remaining,
+                },
+              },
+            });
+          },
+          filterAcknowledgedCommentThreads: (artifactId, threads) => {
+            const deletedIds = acknowledgedCommentDeletions.get(artifactId);
+            return deletedIds === undefined
+              ? threads
+              : threads.filter((thread) => !deletedIds.has(thread.threadId));
+          },
           artifactRooms: EMPTY_ROOMS_PROJECTION.artifactRooms,
           ...INITIAL_CONTROL_PROJECTION,
           // Its own key now, so its own seed - see the projection's comment on
@@ -3283,6 +3380,7 @@ export function createOpenEpicStore(
             unsubscribeAuthUserId?.();
             unsubscribeAuthUserId = null;
             disposed = true;
+            acknowledgedCommentDeletions.clear();
             endSession("disposed");
             // BEFORE dropping the docs, and before the worker goes away: a
             // linger is a bet that the user is coming back to this body, and

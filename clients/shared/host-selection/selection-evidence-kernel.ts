@@ -133,6 +133,8 @@ export interface SelectionEvidenceKernelOptions {
 interface KernelSessionRecord {
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
+  /** {@link SelectionEvidenceKernel.sleeps} when this session opened. */
+  readonly sleepsBeforeOpen: number;
 }
 
 /**
@@ -170,6 +172,34 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       readonly at: number;
     }
   >();
+
+  /**
+   * Whether this window is asleep (the app left the foreground, the machine
+   * slept). A frozen window's sockets die with the freeze, and its timers
+   * keep counting: neither says anything about a host.
+   */
+  private asleep = false;
+  /**
+   * How many times this window has gone to sleep. A count rather than a
+   * time, so a clock change cannot reorder a session and a sleep.
+   */
+  private sleeps = 0;
+  /**
+   * Session losses seen while asleep, reported when the window wakes so the
+   * engine's no-session deadline counts from the wake, not from the freeze.
+   */
+  private readonly lossesWhileSuspended: {
+    readonly hostId: string;
+    readonly sessionId: string;
+    readonly transportKind: SelectionTransportKind;
+  }[] = [];
+  /**
+   * Per host, how many sessions opened before the last sleep were lost after
+   * the wake and have not yet had their failure reported. A transport
+   * retracts a lost session before it reports the failure that follows it,
+   * so the failure cannot be matched to its session any other way.
+   */
+  private readonly sleptSessionFailures = new Map<string, number>();
 
   private current: SelectionKernelSnapshot = DETACHED_SNAPSHOT;
   /**
@@ -270,6 +300,46 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     return count;
   }
 
+  // ----------------------------------------------------------- suspension
+
+  /** The window went to sleep: see {@link asleep}. */
+  noteSuspended(): void {
+    if (this.asleep) return;
+    this.asleep = true;
+    this.sleeps += 1;
+  }
+
+  /**
+   * The window woke. Losses held while asleep are reported now; from here on
+   * only what the transports find after the wake can count against a host.
+   */
+  noteResumed(): void {
+    if (!this.asleep) return;
+    this.asleep = false;
+    const losses = this.lossesWhileSuspended.splice(0);
+    for (const loss of losses) {
+      this.reportSessionLost(loss.hostId, loss.sessionId, loss.transportKind);
+    }
+  }
+
+  /**
+   * Whether a failure reported now describes the sleep rather than the host:
+   * the window is asleep, or it is the failure that follows the loss of a
+   * session opened before the window last slept. Answering true for the
+   * latter uses it up.
+   */
+  private takeSleepFailure(hostId: string): boolean {
+    if (this.asleep) return true;
+    const pending = this.sleptSessionFailures.get(hostId) ?? 0;
+    if (pending === 0) return false;
+    if (pending === 1) {
+      this.sleptSessionFailures.delete(hostId);
+    } else {
+      this.sleptSessionFailures.set(hostId, pending - 1);
+    }
+    return true;
+  }
+
   // -------------------------------------------------------------- sessions
 
   sessionEstablished(
@@ -277,13 +347,21 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.sessions.set(sessionId, { hostId, transportKind });
+    // A session opening is the window awake, whether or not the wake signal
+    // arrived: a missed one must not leave every later failure inert.
+    this.noteResumed();
+    this.sessions.set(sessionId, {
+      hostId,
+      transportKind,
+      sleepsBeforeOpen: this.sleeps,
+    });
     // The host is back, so the restart it announced is over - the same rule
     // the relay applies, and it agrees with the engine by construction, since
     // this very evidence drives `onHostProvedAlive` there. Flushing a stale
     // intent after the host proved itself alive would hold a HEALTHY host out
     // of selection for a full episode.
     this.retainedRestartIntents.delete(hostId);
+    this.sleptSessionFailures.delete(hostId);
     void this.options.client.reportEvidence({
       kind: "session",
       hostId,
@@ -299,7 +377,26 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
+    if (this.asleep) {
+      this.lossesWhileSuspended.push({ hostId, sessionId, transportKind });
+      return;
+    }
+    if (session !== undefined && session.sleepsBeforeOpen < this.sleeps) {
+      this.sleptSessionFailures.set(
+        hostId,
+        (this.sleptSessionFailures.get(hostId) ?? 0) + 1,
+      );
+    }
+    this.reportSessionLost(hostId, sessionId, transportKind);
+  }
+
+  private reportSessionLost(
+    hostId: string,
+    sessionId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
     void this.options.client.reportEvidence({
       kind: "session",
       hostId,
@@ -321,12 +418,19 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     this.reportDial(hostId, attemptId, transportKind, "success");
   }
 
-  /** A dial the TRANSPORT terminally refused. */
+  /**
+   * A dial the TRANSPORT terminally refused. One that describes the window's
+   * sleep instead (see {@link takeSleepFailure}) is inert.
+   */
   reportDialRefusal(
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    if (this.takeSleepFailure(hostId)) {
+      this.reportDial(hostId, attemptId, transportKind, "indeterminate");
+      return;
+    }
     void this.options.client.reportEvidence({
       kind: "dial",
       hostId,
@@ -337,13 +441,21 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     });
   }
 
-  /** A dial that ran out of time without an answer. Death evidence. */
+  /**
+   * A dial that ran out of time without an answer. Death evidence, unless it
+   * describes the window's sleep (see {@link takeSleepFailure}).
+   */
   reportDialTimeout(
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.reportDial(hostId, attemptId, transportKind, "timeout");
+    this.reportDial(
+      hostId,
+      attemptId,
+      transportKind,
+      this.takeSleepFailure(hostId) ? "indeterminate" : "timeout",
+    );
   }
 
   /**

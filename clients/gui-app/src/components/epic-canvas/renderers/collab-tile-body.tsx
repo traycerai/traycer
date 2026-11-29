@@ -16,9 +16,11 @@ import {
   type CollabUser,
 } from "@/editor-core";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
-import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
+import {
+  useCommentThreadsReadScope,
+  useEpicCommentThreadsForClient,
+} from "@/hooks/comments/use-epic-comment-threads";
 import {
   resolveArtifactCommentThreads,
   useEpicLaneCommentThreads,
@@ -712,10 +714,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         laneDroppedAt,
         pollThreads:
           threadsQuery.data === undefined ? null : threadsQuery.data.threads,
-        pollUpdatedAt:
-          threadsQuery.dataUpdatedAt === 0 ? null : threadsQuery.dataUpdatedAt,
+        pollRequestedAt: threadsQuery.data?.requestedAt ?? null,
       }),
-    [laneDroppedAt, laneThreads, threadsQuery.data, threadsQuery.dataUpdatedAt],
+    [laneDroppedAt, laneThreads, threadsQuery.data],
   );
   const resolvedThreadIds = useMemo(
     () =>
@@ -793,12 +794,15 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     commentsUnavailable,
   });
   const bodySyncing = useEpicArtifactBodySyncing(node.id);
-  const viewerUserId = useCloudChatViewerId();
+  const { cacheKeyIdentity } = useCommentThreadsReadScope(
+    sessionHostClient,
+    epicId,
+  );
   const commentThreadReadHash = useHostQueryEntryHash({
     client: sessionHostClient,
     method: "epic.listCommentThreads",
     params: commentThreadAddress,
-    cacheKeyIdentity: [viewerUserId],
+    cacheKeyIdentity,
   });
   const repairReadScope = useMemo(
     () => ({ sessionHostClient, commentThreadReadHash }),
