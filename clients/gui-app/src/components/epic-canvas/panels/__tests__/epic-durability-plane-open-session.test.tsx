@@ -315,7 +315,10 @@ interface CapturedArtifactLane {
   readonly artifactId: string;
   readonly authorityEpoch: string;
   readonly callbacks: ArtifactStreamCallbacks;
-  readonly updates: Array<{ readonly docGuid: string; readonly update: Uint8Array }>;
+  readonly updates: Array<{
+    readonly docGuid: string;
+    readonly update: Uint8Array;
+  }>;
 }
 
 interface StatusRig {
@@ -940,7 +943,8 @@ describe("open-session durability status in the connection pill", () => {
         });
         await waitFor(() => expect(lane.updates).toHaveLength(2));
         const resent = lane.updates.at(1);
-        if (resent === undefined) throw new Error("expected the resent body batch");
+        if (resent === undefined)
+          throw new Error("expected the resent body batch");
 
         expect(pill().getAttribute("aria-label")).toBe("Saving changes");
         expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);

@@ -631,8 +631,9 @@ function currentEditor(): Editor {
 }
 
 function editorParagraphTexts(editor: Editor): string[] {
-  return Array.from({ length: editor.state.doc.childCount }, (_, index) =>
-    editor.state.doc.child(index).textContent,
+  return Array.from(
+    { length: editor.state.doc.childCount },
+    (_, index) => editor.state.doc.child(index).textContent,
   );
 }
 
