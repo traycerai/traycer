@@ -36,7 +36,10 @@ export interface HostOverviewNoticesProps {
    * failed status read is why Settings shows the host from its row alone.
    */
   readonly offlineRetry: (() => void) | null;
-  /** That status read is in flight: the retry waits for it. */
+  /**
+   * That status read is in flight. The retry stays pressable: a press joins
+   * the read and wakes the host's waiting session.
+   */
   readonly offlineRetryPending: boolean;
   /**
    * The update operation the host reports, or `null` for none. A QUIET view
@@ -71,7 +74,6 @@ export function HostOverviewNotices(
         variant="outline"
         size="sm"
         onClick={props.offlineRetry}
-        disabled={props.offlineRetryPending}
         data-testid="host-overview-offline-retry"
       >
         {props.offlineRetryPending ? (

@@ -6841,7 +6841,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
        and re-reads that host's `environment.status` (`offlineRetry`); a
        successful read lets the entry place the host as usual. While that
        read is in flight (`useHostStatusReading`, from the cache) the button
-       is disabled with the inline spinner, label unchanged. The button stands alone
+       shows the inline spinner, label unchanged, and stays pressable: a press
+       joins that read rather than starting a second one, and wakes the
+       host's waiting session. The button stands alone
        in the strip while a restart withholds the notice.
     2. **The update card** (`HostOverviewOperationCard`), the host's own
        report: progress with measured bytes, the restart phases, a wait on

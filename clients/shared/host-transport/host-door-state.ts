@@ -202,6 +202,12 @@ export const HOST_DOOR_STATE_POLICY: Readonly<
   },
 };
 
+/** The state blocks and its cover offers no Retry: the host refuses this app for good. */
+export function doorStateRefusesForGood(kind: HostDoorStateKind): boolean {
+  const policy = HOST_DOOR_STATE_POLICY[kind];
+  return policy.blocks && policy.retry === "none";
+}
+
 /** `detail` is the refusal's code and reason as sent; `null` for a state the app raised. */
 export interface HostDoorState {
   readonly hostId: string;

@@ -2,9 +2,8 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { readDoorReason } from "@traycer/protocol/framework/door-reason";
 import {
-  HOST_DOOR_STATE_POLICY,
+  doorStateRefusesForGood,
   hostRefusalOf,
-  type HostDoorState,
 } from "@traycer-clients/shared/host-transport/host-door-state";
 import type {
   HostRpcError,
@@ -49,7 +48,7 @@ export interface HostReadRefusal {
  */
 export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
   const door = useHostDoorState(hostId);
-  const doorRefused = door !== null && doorStateRefusesForGood(door);
+  const doorRefused = door !== null && doorStateRefusesForGood(door.kind);
   const queryClient = useQueryClient();
   const subscribe = useCallback(
     (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
@@ -93,11 +92,6 @@ export function useHostStatusReading(hostId: string | null): boolean {
     [queryClient, hostId],
   );
   return useSyncExternalStore(subscribe, readFetching);
-}
-
-function doorStateRefusesForGood(state: HostDoorState): boolean {
-  const policy = HOST_DOOR_STATE_POLICY[state.kind];
-  return policy.blocks && policy.retry === "none";
 }
 
 function statusQueryKey(hostId: string) {

@@ -1,6 +1,7 @@
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   HOST_DOOR_STATE_POLICY,
+  doorStateRefusesForGood,
   hostDoorStateOfRefusal,
   type DoorAdmissionRelease,
   type HostDoorObserver,
@@ -63,8 +64,7 @@ function admit(instance: HostInstance): DoorAdmissionRelease {
     HOST_DOOR_STATE_POLICY[state.kind].clears !== "renewal-succeeded"
   ) {
     clearHostDoorState(hostId);
-    const policy = HOST_DOOR_STATE_POLICY[state.kind];
-    if (policy.blocks && policy.retry === "none") {
+    if (doorStateRefusesForGood(state.kind)) {
       // After the transport's admission returns: a listener may send on this
       // host. A refusal noted since then is the host's state again, and the
       // admission that clears it next tells the listeners.

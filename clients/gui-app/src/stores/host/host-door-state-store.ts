@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { HostDoorState } from "@traycer-clients/shared/host-transport/host-door-state";
+import {
+  doorStateRefusesForGood,
+  type HostDoorState,
+} from "@traycer-clients/shared/host-transport/host-door-state";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface HostDoorStateStore {
@@ -64,6 +67,12 @@ export function clearHostDoorStateOfKind(
 
 export function hostDoorStateFor(hostId: string): HostDoorState | null {
   return useHostDoorStateStore.getState().byHost.get(hostId) ?? null;
+}
+
+/** `hostId` has a state whose cover offers no Retry: its door refuses this app for good. */
+export function hostDoorRefusesForGood(hostId: string): boolean {
+  const state = hostDoorStateFor(hostId);
+  return state !== null && doorStateRefusesForGood(state.kind);
 }
 
 export function useHostDoorState(hostId: string | null): HostDoorState | null {
