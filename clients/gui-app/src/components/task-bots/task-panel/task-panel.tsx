@@ -194,6 +194,18 @@ export function TaskPanel(props: {
                     value={tab}
                     aria-label={TAB_LABELS[tab]}
                     data-testid={`task-panel-tab-${tab}`}
+                    // Radix focuses a trigger from script on mouse down, and
+                    // Chromium shows script focus as keyboard focus: every
+                    // click drew the focus ring over the underline. A click
+                    // still lands focus on the tab, so the arrow keys carry
+                    // on from it, but without the ring: the ring is the
+                    // keyboard's alone and the underline the one active mark.
+                    onMouseDown={(event) => {
+                      if (event.button !== 0 || event.ctrlKey) return;
+                      event.preventDefault();
+                      event.currentTarget.focus({ focusVisible: false });
+                      showView(tabId, tab);
+                    }}
                   >
                     <Icon />
                     {view === tab ? (
