@@ -4,6 +4,7 @@ import {
   assistantRowTurnKey,
   chatTranscriptEventRowId,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatMessage,
   InterviewSegment,
@@ -436,14 +437,17 @@ function projectToolSegment(
   if (send?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
     return finishedCleanly(segment)
       ? [
-          timed(
-            {
-              id: segment.id,
-              kind: "text",
-              markdown: send.message,
-              isStreaming: false,
-            },
-            segment.startedAt,
+          quoting(
+            timed(
+              {
+                id: segment.id,
+                kind: "text",
+                markdown: send.message,
+                isStreaming: false,
+              },
+              segment.startedAt,
+            ),
+            segment.quotedPersonMessage,
           ),
         ]
       : [];
@@ -466,6 +470,27 @@ export function courierSegmentTime(segment: MessageSegment): number | null {
 
 function timed<T extends MessageSegment>(segment: T, at: number): T {
   if (Number.isFinite(at)) segmentTimes.set(segment, at);
+  return segment;
+}
+
+/** The person's message each projected send to them answers, where it names one. */
+const segmentQuotes = new WeakMap<
+  MessageSegment,
+  ToolCallQuotedPersonMessage
+>();
+
+/** The person's message a projected send to them answers, or `null` when it names none. */
+export function courierSegmentQuote(
+  segment: MessageSegment,
+): ToolCallQuotedPersonMessage | null {
+  return segmentQuotes.get(segment) ?? null;
+}
+
+function quoting<T extends MessageSegment>(
+  segment: T,
+  quote: ToolCallQuotedPersonMessage | undefined,
+): T {
+  if (quote !== undefined) segmentQuotes.set(segment, quote);
   return segment;
 }
 

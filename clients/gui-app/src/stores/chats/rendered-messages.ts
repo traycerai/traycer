@@ -5438,6 +5438,9 @@ const BLOCK_HANDLERS: {
     artifact: toolCallArtifactStamp(block),
     mcpApp: toolCallMcpAppStamp(block),
     feedbackDraft: toolCallFeedbackDraftStamp(block),
+    ...(block.quotedPersonMessage === undefined
+      ? {}
+      : { quotedPersonMessage: block.quotedPersonMessage }),
   }),
   file_change: (block) => ({
     kind: "file_change",

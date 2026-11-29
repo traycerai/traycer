@@ -54,6 +54,7 @@ import type {
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
   ToolCallArtifactStamp,
+  ToolCallQuotedPersonMessage,
   ToolInputDetail,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -217,6 +218,10 @@ export interface ToolSegment {
   // Feedback the call drafted for the reader to send or skip (null for every
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  // The person's message a send to them answers, as the host read it from the
+  // conversation when it accepted the send (`chat.subscribe@1.48`). Absent for
+  // every other call and from an older host.
+  quotedPersonMessage?: ToolCallQuotedPersonMessage;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent

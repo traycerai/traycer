@@ -72,7 +72,11 @@ import {
   useCourierThreadMarks,
 } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
-import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
+import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
+import {
+  courierSegmentQuote,
+  courierSegmentTime,
+} from "@/components/courier/courier-transcript-projection";
 import {
   CourierBubbleActions,
   CourierBubbleLine,
@@ -628,6 +632,7 @@ function CourierTextItem({
   const key = courierSegmentKey(messageId, segment.id);
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
+  const quote = courierSegmentQuote(segment);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
@@ -646,6 +651,7 @@ function CourierTextItem({
       <div className="flex w-full min-w-0 flex-col items-start gap-2">
         <ChatBlockNavigationAnchor blockId={id}>
           <CourierBotBubble focusable={actions !== null}>
+            {quote === null ? null : <CourierBubbleQuote quote={quote} />}
             <TextSegment
               findUnitId={chatFindSegmentUnitId(id)}
               markdown={segment.markdown}
