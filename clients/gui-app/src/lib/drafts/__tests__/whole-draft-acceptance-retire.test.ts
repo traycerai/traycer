@@ -13,10 +13,8 @@ import {
   draftComposerHeadSchemaV11,
   type DraftComposerHeadV11,
 } from "@traycer/protocol/persistence/draft/schemas";
-import {
-  acquireDraftMirrorSession,
-  resetDraftMirrorCoordinatorForTests,
-} from "@/lib/drafts/draft-mirror-coordinator";
+import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import { drainPoolDraftEdits } from "@/lib/drafts/pool-drafts";
 import {
   pendingWholeDraftAcceptances,
   recordWholeDraftAcceptance,
@@ -36,12 +34,11 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { fakeDraftStreamClient } from "./draft-mirror-test-stream";
 
 /**
  * The pool is the only thing faked: its request surface. The accepted send
- * hands its source row to the real retirement receipt, and the real mirror's
- * bootstrap is what retries a delete the pool refused.
+ * hands its source row to the retirement receipt. The named Drafts drain
+ * retries a delete the pool refused.
  */
 
 const pool = vi.hoisted(() => ({
@@ -57,7 +54,10 @@ vi.mock(
     readProcessHostRpcTierPlan: () => ({ pool: {} }),
   }),
 );
-vi.mock("@/lib/host/runtime", () => ({ getAppHostClientSnapshot: () => ({}) }));
+vi.mock("@/lib/host/runtime", async (load) => ({
+  ...(await load<typeof import("@/lib/host/runtime")>()),
+  getAppHostClientSnapshot: () => ({}),
+}));
 vi.mock("@/lib/host/binding-host-client", () => ({
   resolvePoolTierHostClient: () => ({ request: pool.request }),
 }));
@@ -194,16 +194,7 @@ afterEach(() => {
 });
 
 describe("an accepted send's whole source draft", () => {
-  function mountPoolMirror(): void {
-    acquireDraftMirrorSession({
-      hostId: POOL_HOST_ID,
-      client: { request: pool.request } as never,
-      streamClient: fakeDraftStreamClient(),
-      timing: undefined,
-    });
-  }
-
-  it("suppresses the accepted head and a fresh mirror re-reads it before retrying a refused delete", async () => {
+  it("suppresses the accepted head and a fresh pool drain re-reads it before retrying a refused delete", async () => {
     await mockCloudHead(FIRST_HEAD, true);
     expect(await installSource(FIRST_HEAD)).toBe(true);
     expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
@@ -214,10 +205,8 @@ describe("an accepted send's whole source draft", () => {
     expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toHaveLength(1);
 
     resetDraftMirrorCoordinatorForTests();
-    mountPoolMirror();
-    await vi.waitFor(() =>
-      expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(true),
-    );
+    await drainPoolDraftEdits(USER);
+    expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(true);
     expect(deleteRequests()).toEqual([
       { kind: "delete", draftId: SOURCE_ID },
       { kind: "delete", draftId: SOURCE_ID },

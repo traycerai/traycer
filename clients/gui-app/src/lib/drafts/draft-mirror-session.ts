@@ -1,8 +1,3 @@
-import {
-  composeRequestAbort,
-  untilAborted,
-} from "@traycer-clients/shared/auth/request-abort";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import {
@@ -18,16 +13,12 @@ import {
   type DraftsUpsertResponse,
 } from "@traycer/protocol/host";
 import { appLogger, describeLogError } from "@/lib/logger";
-import {
-  isDraftsCapabilityMissing,
-  isDraftUpdateRequired,
-} from "./draft-capability";
+import { isDraftsCapabilityMissing } from "./draft-capability";
 import {
   currentDraftBlobOwnerId,
   forgetBlobUnsupportedHost,
   forgetConfirmedDraftBlobs,
 } from "./draft-blob-transport";
-import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "./draft-blob-transport-budget";
 import { forgetCloudDraftPayloadUnsupportedHost } from "./cloud-draft-image-recovery";
 import { clientDraftSubscribeFrameApplies } from "./draft-subscribe-apply";
 import {
@@ -64,37 +55,9 @@ export interface DraftMirrorSink {
     draftId: string,
     outcome: Exclude<DraftDeleteOutcome, "failed">,
   ): void;
-  applyUpsert(document: DraftDocument, servingHostId: string): Promise<void>;
-  applyDelete(
-    draftId: string,
-    servingHostId: string,
-    ownerUserId: string | null,
-    scopeId: string | null,
-  ): void;
-  readonly retainComposerEditAfterDelete?: (draftId: string) => boolean;
+  applyUpsert(document: DraftDocument): Promise<void>;
+  applyDelete(draftId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
-  readonly resolveComposerSave?: (
-    draftId: string,
-  ) => RoutedComposerSave | null | undefined;
-  readonly dialogWriteActive?: (draftId: string) => boolean;
-  readonly waitForReleasedDraftOperations?: (
-    draftId: string,
-  ) => Promise<void> | undefined;
-  readonly trackReleasedDraftOperation?: (
-    account: string | null,
-    draftId: string,
-    operation: Promise<unknown>,
-    cancelPreparation: () => void,
-  ) => void;
-  readonly dialogDraftDrained?: (draftId: string) => void;
-  readonly retryRoutedDraft?: (draftId: string) => void;
-  readonly acknowledgeComposerSave?: (
-    document: DraftDocument,
-    servingHostId: string,
-  ) => void;
-  readonly flushWholeDrafts?: (
-    wanted: ReadonlySet<string> | null,
-  ) => Promise<readonly string[]>;
   /**
    * `ownerHostId` is the host that OWNS this row, which is what makes the
    * revision meaningful: a revision numbers a row on ONE host, so a store
@@ -115,17 +78,11 @@ export interface DraftMirrorSink {
     draftId: string,
     hostRevision: number,
     collectedGeneration: number,
-    route: {
-      readonly ownerHostId: string | null;
-      readonly servingHostId: string;
-    },
+    ownerHostId: string | null,
   ): void;
-  prepareWrite(
-    hostId: string,
-    write: DraftWrite,
-    signal: AbortSignal | undefined,
-  ): Promise<DraftWrite | null>;
+  prepareWrite(hostId: string, write: DraftWrite): Promise<DraftWrite>;
   dropAbsentFromList(hostId: string, listedIds: ReadonlySet<string>): void;
+  readonly onDraftRowPresenceChanged?: () => void;
   /**
    * Adopt dirty unadopted landing drafts onto this host before collecting
    * writes. `wanted` is the upsert filter (`null` = every dirty id).
@@ -140,7 +97,6 @@ export interface DraftMirrorSink {
    * Not a store mutation — do not merge against snapshotSeq.
    */
   applyCloudScope(hostId: string, scopeId: string): void;
-  readonly applyListedScope?: (hostId: string, scopeId: string | null) => void;
 }
 
 export interface DraftsHostRpc {
@@ -164,7 +120,6 @@ export interface DraftMirrorSessionOptions {
   readonly sink: DraftMirrorSink;
   readonly timing: Partial<DraftMirrorTiming> | undefined;
   readonly now: (() => number) | undefined;
-  readonly composerSends?: DraftSendChain;
 }
 
 type PendingFlush = {
@@ -178,19 +133,16 @@ type PendingFlush = {
 type PendingSend = {
   promise: Promise<void>;
   highestGeneration: number;
-  next: ((pending: PendingSend) => Promise<void>) | null;
-  preparation: AbortController | null;
+  next: DraftDirtyWrite | null;
 };
 
-export type DraftSendChain = Map<string, PendingSend>;
-
-export interface RoutedComposerSave {
-  readonly session: DraftMirrorSession;
-  readonly entry: DraftDirtyWrite;
-  readonly isCurrent: () => boolean;
-  readonly canAcknowledge: () => boolean;
-  readonly stampRefusal: () => () => boolean;
-}
+type SessionDraftRevision =
+  | Exclude<DraftHeldRevisionState, { kind: "row" }>
+  | {
+      readonly kind: "row";
+      readonly revision: number;
+      readonly ownerHostId: string;
+    };
 
 /**
  * How a `drafts.delete` ended: `deleted` (the host removed its row),
@@ -231,16 +183,13 @@ export class DraftMirrorSession {
    * generation bookkeeping survives a drained chain - a store that later
    * restarts its own generation counter (a re-created row) is unaffected.
    */
-  private readonly sendChain: DraftSendChain = new Map();
-  private readonly composerSends: DraftSendChain | undefined;
-  private readonly dialogPreparations = new Set<AbortController>();
-  private readonly listedOwnDrafts = new Set<string>();
+  private readonly sendChain = new Map<string, PendingSend>();
   private readonly deleteChain = new Map<string, Promise<DraftDeleteOutcome>>();
   private readonly retiredDraftIds = new Set<string>();
 
   private snapshotSeq = 0;
   private listedScopeId: string | null = null;
-  private readonly held = new Map<string, DraftHeldRevisionState>();
+  private readonly held = new Map<string, SessionDraftRevision>();
   private readonly pending = new Map<string, PendingFlush>();
   private streamSession: IStreamSession | null = null;
   private closed = false;
@@ -253,7 +202,6 @@ export class DraftMirrorSession {
 
   constructor(options: DraftMirrorSessionOptions) {
     this.hostId = options.hostId;
-    this.composerSends = options.composerSends;
     this.rpc = options.rpc;
     this.streamClient = options.streamClient;
     this.sink = options.sink;
@@ -288,7 +236,6 @@ export class DraftMirrorSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const pending of this.dialogPreparations) pending.abort();
     // Fence the blob memo too, not just the bootstrap generation. An upload
     // already on the wire when this mirror closes can be acknowledged
     // afterwards, and without this that late ACK re-confirmed a digest for a
@@ -319,7 +266,7 @@ export class DraftMirrorSession {
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
-    if (ids.length === 0 || this.hostId === POOL_HOST_ID) return;
+    if (ids.length === 0) return;
     this.sendFlushFrame(ids);
   }
 
@@ -332,6 +279,29 @@ export class DraftMirrorSession {
     return this.listedScopeId;
   }
 
+  isLiveForAccount(accountId: string | null): boolean {
+    return !this.isAbandoned() && this.sessionOwner === accountId;
+  }
+
+  hasLiveDraftRow(draftId: string): boolean {
+    const held = this.held.get(draftId);
+    return (
+      !this.isAbandoned() &&
+      !this.sessionOwnerChanged() &&
+      !this.hasRetiredDraftRow(draftId) &&
+      held?.kind === "row" &&
+      held.ownerHostId === this.hostId
+    );
+  }
+
+  hasRetiredDraftRow(draftId: string): boolean {
+    return (
+      !this.sessionOwnerChanged() &&
+      (this.retiredDraftIds.has(draftId) ||
+        this.held.get(draftId)?.kind === "tombstone")
+    );
+  }
+
   /**
    * Stash entries are immutable: upsert once, never edit.
    * A second call for an id already held as a live row is a no-op.
@@ -341,23 +311,19 @@ export class DraftMirrorSession {
     const held = this.held.get(write.draftId);
     if (held !== undefined && held.kind === "row") return;
     try {
-      const prepared = await this.sink.prepareWrite(
-        this.hostId,
-        write,
-        undefined,
-      );
-      if (prepared === null) return;
+      const prepared = await this.sink.prepareWrite(this.hostId, write);
       const response = await this.rpc.upsert(prepared);
       this.held.set(response.draft.draftId, {
         kind: "row",
         revision: response.draft.revision,
+        ownerHostId: response.draft.ownerHostId,
       });
-      await this.sink.applyUpsert(response.draft, this.hostId);
+      await this.sink.applyUpsert(response.draft);
       this.sink.rememberSynced(
         response.draft.draftId,
         response.draft.revision,
         Number.POSITIVE_INFINITY,
-        { ownerHostId: response.draft.ownerHostId, servingHostId: this.hostId },
+        response.draft.ownerHostId,
       );
     } catch (error: unknown) {
       if (isDraftsCapabilityMissing(error)) {
@@ -405,11 +371,12 @@ export class DraftMirrorSession {
     draftId: string,
     run: () => Promise<DraftDeleteOutcome>,
   ): Promise<DraftDeleteOutcome> {
-    this.retiredDraftIds.add(draftId);
+    if (!this.retiredDraftIds.has(draftId)) {
+      this.retiredDraftIds.add(draftId);
+      this.sink.onDraftRowPresenceChanged?.();
+    }
     this.clearTimer(draftId);
-    const shared = this.composerSends?.get(this.composerSendKey(draftId));
-    if (shared !== undefined) shared.preparation?.abort();
-    const pending = shared ?? this.sendChain.get(draftId);
+    const pending = this.sendChain.get(draftId);
     if (pending !== undefined) pending.next = null;
     const outstanding = this.deleteChain.get(draftId);
     if (outstanding !== undefined) return outstanding;
@@ -419,20 +386,12 @@ export class DraftMirrorSession {
       }
     });
     this.deleteChain.set(draftId, removing);
-    this.sink.trackReleasedDraftOperation?.(
-      this.sessionOwner,
-      draftId,
-      removing,
-      () => undefined,
-    );
     return removing;
   }
 
   private async runRetractOnHost(draftId: string): Promise<DraftDeleteOutcome> {
     this.clearTimer(draftId);
-    const handover = this.sink.waitForReleasedDraftOperations?.(draftId);
-    if (handover !== undefined) await handover;
-    await this.pendingSend(draftId)?.promise;
+    await this.sendChain.get(draftId)?.promise;
     if (this.closed) return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
@@ -451,9 +410,7 @@ export class DraftMirrorSession {
     this.clearTimer(draftId);
     // An upsert may already have passed its send-time fence. Serialize the
     // tombstone behind it so the host can never observe create-after-delete.
-    const handover = this.sink.waitForReleasedDraftOperations?.(draftId);
-    if (handover !== undefined) await handover;
-    await this.pendingSend(draftId)?.promise;
+    await this.sendChain.get(draftId)?.promise;
     if (this.closed) return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
@@ -464,10 +421,7 @@ export class DraftMirrorSession {
         revision: this.revisionOfHeld(draftId) + 1,
         storeSeq: this.snapshotSeq,
       });
-      this.sink.rememberSynced(draftId, 0, Number.POSITIVE_INFINITY, {
-        ownerHostId: null,
-        servingHostId: this.hostId,
-      });
+      this.sink.rememberSynced(draftId, 0, Number.POSITIVE_INFINITY, null);
       return "deleted";
     } catch (error: unknown) {
       if (isDraftsCapabilityMissing(error)) {
@@ -502,11 +456,10 @@ export class DraftMirrorSession {
     forgetBlobUnsupportedHost(this.hostId);
     forgetCloudDraftPayloadUnsupportedHost(this.hostId);
     const generation = this.bootGeneration;
-    const bootstrap = this.runBootstrap(generation).finally(() => {
-      if (this.bootPromise === bootstrap) this.bootPromise = null;
+    this.bootPromise = this.runBootstrap(generation).finally(() => {
+      if (this.bootGeneration === generation) this.bootPromise = null;
     });
-    this.bootPromise = bootstrap;
-    return bootstrap;
+    return this.bootPromise;
   }
 
   private async runBootstrap(generation: number): Promise<void> {
@@ -526,8 +479,6 @@ export class DraftMirrorSession {
       if (this.isSupersededBoot(generation, bootOwner)) return;
       this.snapshotSeq = listed.snapshotSeq;
       this.listedScopeId = listed.scopeId ?? null;
-      this.sink.applyListedScope?.(this.hostId, this.listedScopeId);
-      this.listedOwnDrafts.clear();
       this.held.clear();
       const listedIds = new Set<string>();
       if (
@@ -555,6 +506,7 @@ export class DraftMirrorSession {
       // Absence from live rows is a mirror drop, not a content delete.
       // Tombstone ids are in `listedIds` so they are not also dropped.
       this.sink.dropAbsentFromList(this.hostId, listedIds);
+      this.sink.onDraftRowPresenceChanged?.();
       if (this.streamSession === null) this.openSubscribe();
       await this.retryPendingDeletes();
       await this.upsertDirty(null);
@@ -595,7 +547,7 @@ export class DraftMirrorSession {
     readonly hasBinaryPayload: boolean;
     readonly [key: string]: unknown;
   }): Promise<void> {
-    if (this.isAbandoned() || this.sessionOwnerChanged()) return;
+    if (this.closed || this.capabilityMissing) return;
     const parsed = draftsSubscribeServerFrameSchemaV11.safeParse(envelope);
     if (!parsed.success) {
       // A shape this client version does not accept stops convergence with
@@ -612,15 +564,6 @@ export class DraftMirrorSession {
     const frame = parsed.data;
     if (frame.kind === "pong") return;
     if (frame.kind === "scope") {
-      if (
-        this.hostId === POOL_HOST_ID &&
-        this.listedScopeId !== frame.scopeId
-      ) {
-        this.bootGeneration += 1;
-        this.held.clear();
-        this.listedOwnDrafts.clear();
-        this.snapshotSeq = 0;
-      }
       this.listedScopeId = frame.scopeId;
       this.sink.applyCloudScope(this.hostId, frame.scopeId);
       return;
@@ -636,13 +579,7 @@ export class DraftMirrorSession {
     // stream was opened for, and if that account is gone the frame is not this
     // window's to apply. `closed` cannot answer it - the close is on its way.
     if (this.sessionOwnerChanged()) return;
-    const localDirty =
-      this.sink.isDirty(frame.draftId) &&
-      !(
-        frame.kind === "delete" &&
-        (this.hostId === POOL_HOST_ID ||
-          this.sink.retainComposerEditAfterDelete?.(frame.draftId))
-      );
+    const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
       held,
@@ -655,12 +592,15 @@ export class DraftMirrorSession {
       this.held.set(frame.draftId, {
         kind: "row",
         revision: frame.revision,
+        ownerHostId: frame.draft.ownerHostId,
       });
-      await this.sink.applyUpsert(frame.draft, this.hostId);
+      await this.sink.applyUpsert(frame.draft);
       // Re-checked on the far side of the apply's own awaits, like the
       // bootstrap's row loop: the switch can land inside the blob read.
       if (this.sessionOwnerChanged()) return;
       this.rememberIncomingSynced(frame.draft);
+      if (held.kind !== "row" || held.ownerHostId !== frame.draft.ownerHostId)
+        this.sink.onDraftRowPresenceChanged?.();
       return;
     }
     this.held.set(frame.draftId, {
@@ -668,22 +608,13 @@ export class DraftMirrorSession {
       revision: frame.revision,
       storeSeq: frame.storeSeq,
     });
-    this.listedOwnDrafts.delete(frame.draftId);
-    this.applyTombstone(frame.draftId);
+    this.sink.applyDelete(frame.draftId);
+    if (held.kind !== "tombstone") this.sink.onDraftRowPresenceChanged?.();
     this.sink.rememberSynced(
       frame.draftId,
       frame.revision,
       Number.POSITIVE_INFINITY,
-      { ownerHostId: null, servingHostId: this.hostId },
-    );
-  }
-
-  private applyTombstone(draftId: string): void {
-    this.sink.applyDelete(
-      draftId,
-      this.hostId,
-      this.sessionOwner,
-      this.listedScopeId,
+      null,
     );
   }
 
@@ -721,7 +652,7 @@ export class DraftMirrorSession {
       document.draftId,
       document.revision,
       Number.POSITIVE_INFINITY,
-      { ownerHostId: document.ownerHostId, servingHostId: this.hostId },
+      document.ownerHostId,
     );
   }
 
@@ -745,14 +676,6 @@ export class DraftMirrorSession {
     if (this.isAbandoned()) return;
     const wanted = draftIds === null ? null : new Set(draftIds);
     // Adopt lazily on the first debounced sync, not on mount.
-    if (
-      this.hostId === POOL_HOST_ID &&
-      this.sink.flushWholeDrafts !== undefined
-    ) {
-      const retryIds = await this.sink.flushWholeDrafts(wanted);
-      if (this.isAbandoned()) return;
-      for (const draftId of retryIds) this.scheduleRetry(draftId);
-    }
     await this.sink.adoptUnadoptedLandingDrafts(this.hostId, wanted);
     const writes = await this.sink.collectDirtyWrites(this.hostId);
     for (const entry of writes) {
@@ -760,34 +683,6 @@ export class DraftMirrorSession {
       if (this.isAbandoned()) return;
       await this.sendUpsert(entry);
     }
-  }
-
-  recheckCloudScope(): void {
-    if (!this.isAbandoned() && !this.sessionOwnerChanged())
-      void this.bootstrap();
-  }
-
-  retryRoutedDraft(draftId: string): void {
-    if (this.acceptsDraftWrites()) this.scheduleRetry(draftId);
-  }
-
-  acceptsDraftWrites(): boolean {
-    return !this.isAbandoned() && !this.sessionOwnerChanged();
-  }
-
-  hasListedOwnDraft(draftId: string): boolean {
-    return this.acceptsDraftWrites() && this.listedOwnDrafts.has(draftId);
-  }
-
-  private composerSendKey(draftId: string): string {
-    return JSON.stringify([this.sessionOwner, draftId]);
-  }
-
-  private pendingSend(draftId: string): PendingSend | undefined {
-    return (
-      this.composerSends?.get(this.composerSendKey(draftId)) ??
-      this.sendChain.get(draftId)
-    );
   }
 
   /**
@@ -799,237 +694,95 @@ export class DraftMirrorSession {
   private sendUpsert(entry: DraftDirtyWrite): Promise<void> {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return Promise.resolve();
-    const shared =
-      entry.write.kind === "chat-composer" &&
-      this.sink.dialogWriteActive?.(draftId) === true
-        ? this.composerSends
-        : undefined;
-    const queue = shared ?? this.sendChain;
-    const key = shared === undefined ? draftId : this.composerSendKey(draftId);
-    const run = async (pending: PendingSend) => {
-      if (shared === undefined) {
-        await this.runUpsert(entry, undefined, pending);
-        return;
-      }
-      await this.runQueuedDialogUpsert(draftId, pending);
-    };
-    const outstanding = queue.get(key);
+    const outstanding = this.sendChain.get(draftId);
+    if (
+      outstanding !== undefined &&
+      outstanding.highestGeneration >= entry.generation
+    ) {
+      return outstanding.promise;
+    }
     if (outstanding !== undefined) {
-      if (
-        outstanding.highestGeneration < entry.generation ||
-        (shared !== undefined &&
-          outstanding.highestGeneration === entry.generation)
-      ) {
-        outstanding.highestGeneration = entry.generation;
-        outstanding.next = run;
-      }
+      outstanding.highestGeneration = entry.generation;
+      outstanding.next = entry;
       return outstanding.promise;
     }
     const pending: PendingSend = {
       promise: Promise.resolve(),
       highestGeneration: entry.generation,
-      next: run,
-      preparation: null,
-    };
-    const release = () => {
-      if (queue.get(key) !== pending) return;
-      queue.delete(key);
-      if (shared !== undefined && !this.sessionOwnerChanged())
-        this.sink.dialogDraftDrained?.(draftId);
+      next: entry,
     };
     pending.promise = Promise.resolve()
       .then(async () => {
         while (pending.next !== null) {
           const next = pending.next;
           pending.next = null;
-          await next(pending);
+          await this.runUpsert(next);
         }
-        release();
+        // Retire the worker before its promise settles: a collector resumed
+        // in the following microtask must start a new worker, not append to
+        // one whose loop has already finished.
+        if (this.sendChain.get(draftId) === pending) {
+          this.sendChain.delete(draftId);
+        }
       })
-      .finally(release);
-    queue.set(key, pending);
-    if (shared === undefined && entry.write.kind === "chat-composer")
-      this.sink.trackReleasedDraftOperation?.(
-        this.sessionOwner,
-        draftId,
-        pending.promise,
-        () => pending.preparation?.abort(),
-      );
+      .finally(() => {
+        if (this.sendChain.get(draftId) === pending) {
+          this.sendChain.delete(draftId);
+        }
+      });
+    this.sendChain.set(draftId, pending);
     return pending.promise;
   }
 
-  private async runQueuedDialogUpsert(
-    draftId: string,
-    pending: PendingSend,
-  ): Promise<void> {
-    await this.sink.waitForReleasedDraftOperations?.(draftId);
-    while (!this.sessionOwnerChanged() && !this.writeIsRetired(draftId)) {
-      const route = this.sink.resolveComposerSave?.(draftId);
-      if (route === undefined || route === null) {
-        if (route === null && !this.isAbandoned() && this.sink.isDirty(draftId))
-          this.scheduleRetry(draftId);
+  private async runUpsert(entry: DraftDirtyWrite): Promise<void> {
+    if (this.isAbandoned()) return;
+    const draftId = entry.write.draftId;
+    if (this.writeIsRetired(draftId)) return;
+    try {
+      const prepared = await this.sink.prepareWrite(this.hostId, entry.write);
+      // Blob preparation is asynchronous. Submission can fence the row while
+      // this write is waiting there, so gate again at actual RPC dispatch.
+      if (this.isAbandoned() || this.writeIsRetired(draftId)) return;
+      const response = await this.rpc.upsert(prepared);
+      if (this.isAbandoned()) return;
+      // A committed write still advances the host frontier after retirement.
+      // Deletion derives its tombstone from this frontier, and another stream
+      // may already have delivered a newer row or tombstone while RPC awaited.
+      if (response.draft.revision > this.revisionOfHeld(draftId)) {
+        this.held.set(draftId, {
+          kind: "row",
+          revision: response.draft.revision,
+          ownerHostId: response.draft.ownerHostId,
+        });
+      }
+      if (this.writeIsRetired(draftId)) return;
+      this.sink.rememberSynced(
+        response.draft.draftId,
+        response.draft.revision,
+        entry.generation,
+        response.draft.ownerHostId,
+      );
+      // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
+      // this draft while the upsert was in flight, and a bare map delete
+      // leaves that handle out of `clearAllTimers()`'s reach - it would then
+      // fire after `close()`.
+      this.clearTimer(draftId);
+      if (this.sink.isDirty(response.draft.draftId)) {
+        this.schedule(response.draft.draftId);
+      }
+    } catch (error: unknown) {
+      if (isDraftsCapabilityMissing(error)) {
+        this.markUnsupported();
         return;
       }
-      if (await route.session.runUpsert(route.entry, route, pending)) return;
-    }
-  }
-
-  private async prepareUpsert(
-    entry: DraftDirtyWrite,
-    pending: PendingSend,
-    routed: boolean,
-  ): Promise<DraftWrite | null> {
-    const controller = new AbortController();
-    pending.preparation = controller;
-    if (routed) this.dialogPreparations.add(controller);
-    const deadline = routed
-      ? composeRequestAbort(
-          controller.signal,
-          DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS + 15_000,
-        )
-      : undefined;
-    const signal = deadline?.signal ?? controller.signal;
-    try {
-      return await untilAborted(
-        this.sink.prepareWrite(this.hostId, entry.write, signal),
-        signal,
-      );
-    } catch (error: unknown) {
-      if (signal.aborted) return null;
-      throw error;
-    } finally {
-      deadline?.clear();
-      pending.preparation = null;
-      this.dialogPreparations.delete(controller);
-    }
-  }
-
-  private upsertDisposition(
-    write: DraftWrite,
-    route: RoutedComposerSave | undefined,
-  ): boolean | undefined {
-    if (this.writeIsRetired(write.draftId)) return true;
-    if (route !== undefined) {
-      if (!route.isCurrent() || this.isAbandoned()) return false;
-      return undefined;
-    }
-    if (this.isAbandoned()) return true;
-    return write.kind === "chat-composer" &&
-      this.sink.dialogWriteActive?.(write.draftId) === true
-      ? true
-      : undefined;
-  }
-
-  private async runUpsert(
-    entry: DraftDirtyWrite,
-    route: RoutedComposerSave | undefined,
-    pending: PendingSend,
-  ): Promise<boolean> {
-    const draftId = entry.write.draftId;
-    const before = this.upsertDisposition(entry.write, route);
-    if (before !== undefined) return before;
-    let refuse: (() => boolean) | undefined;
-    let dispatched = false;
-    try {
-      const prepared = await this.prepareUpsert(
-        entry,
-        pending,
-        route !== undefined,
-      );
-      const after = this.upsertDisposition(entry.write, route);
-      if (after !== undefined) return after;
-      if (prepared === null) {
-        if (route !== undefined && this.sink.isDirty(draftId))
-          this.scheduleRetry(draftId);
-        return true;
-      }
-      refuse = route?.stampRefusal();
-      dispatched = true;
-      const response = await this.rpc.upsert(prepared);
-      if (route?.canAcknowledge() !== false) {
-        await this.acknowledgeUpsert(entry, prepared, response.draft, route);
-      } else if (this.sink.isDirty(draftId)) {
-        this.sink.retryRoutedDraft?.(draftId);
-      }
-    } catch (error: unknown) {
-      this.handleUpsertFailure(draftId, error, route, refuse);
-    } finally {
-      if (
-        dispatched &&
-        route !== undefined &&
-        pending.highestGeneration <= entry.generation
-      )
-        pending.next = null;
-    }
-    return true;
-  }
-
-  private handleUpsertFailure(
-    draftId: string,
-    error: unknown,
-    route: RoutedComposerSave | undefined,
-    refuse: (() => boolean) | undefined,
-  ): void {
-    if (isDraftsCapabilityMissing(error)) {
-      this.markUnsupported();
-      return;
-    }
-    if (isDraftUpdateRequired(error) && refuse?.()) {
-      this.clearTimer(draftId);
-      return;
-    }
-    appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
-      error: describeLogError(error),
-    });
-    if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
-      if (route === undefined) this.scheduleRetry(draftId);
-      else this.sink.retryRoutedDraft?.(draftId);
-    }
-  }
-
-  private async acknowledgeUpsert(
-    entry: DraftDirtyWrite,
-    prepared: DraftWrite,
-    document: DraftDocument,
-    route: RoutedComposerSave | undefined,
-  ): Promise<void> {
-    const draftId = entry.write.draftId;
-    if (route === undefined && this.isAbandoned()) return;
-    // A committed write still advances the host frontier after retirement.
-    // Deletion derives its tombstone from this frontier, and another stream
-    // may already have delivered a newer row or tombstone while RPC awaited.
-    if (document.revision > this.revisionOfHeld(draftId)) {
-      this.held.set(draftId, {
-        kind: "row",
-        revision: document.revision,
+      appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
+        error: describeLogError(error),
       });
-    }
-    if (this.writeIsRetired(draftId)) return;
-    this.sink.acknowledgeComposerSave?.(document, this.hostId);
-    this.sink.rememberSynced(
-      document.draftId,
-      document.revision,
-      entry.generation,
-      { ownerHostId: document.ownerHostId, servingHostId: this.hostId },
-    );
-    if (
-      this.hostId === POOL_HOST_ID &&
-      document.kind === "chat-composer" &&
-      prepared.kind === "chat-composer" &&
-      (prepared.lastTouchedAt !== document.lastTouchedAt ||
-        JSON.stringify(prepared.portable.content) !==
-          JSON.stringify(document.portable.content))
-    ) {
-      await this.sink.applyUpsert(document, this.hostId);
-    }
-    // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
-    // this draft while the upsert was in flight, and a bare map delete
-    // leaves that handle out of `clearAllTimers()`'s reach - it would then
-    // fire after `close()`.
-    this.clearTimer(draftId);
-    if (this.sink.isDirty(document.draftId)) {
-      if (route === undefined) this.schedule(document.draftId);
-      else this.sink.retryRoutedDraft?.(document.draftId);
+      // Dirty gate is correct (keep suppressing host frames) but it must
+      // have a live retry behind it — re-arm with bounded backoff.
+      if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
+        this.scheduleRetry(draftId);
+      }
     }
   }
 
@@ -1141,14 +894,13 @@ export class DraftMirrorSession {
   ): Promise<boolean> {
     for (const document of drafts) {
       listedIds.add(document.draftId);
-      if (document.ownerHostId === this.hostId)
-        this.listedOwnDrafts.add(document.draftId);
       this.held.set(document.draftId, {
         kind: "row",
         revision: document.revision,
+        ownerHostId: document.ownerHostId,
       });
       if (this.sink.isDirty(document.draftId)) continue;
-      await this.sink.applyUpsert(document, this.hostId);
+      await this.sink.applyUpsert(document);
       if (this.isSupersededBoot(generation, bootOwner)) return false;
       this.rememberIncomingSynced(document);
     }
@@ -1171,18 +923,13 @@ export class DraftMirrorSession {
         revision: tombstone.revision,
         storeSeq: snapshotSeq,
       });
-      if (
-        this.sink.isDirty(tombstone.draftId) &&
-        this.hostId !== POOL_HOST_ID &&
-        !this.sink.retainComposerEditAfterDelete?.(tombstone.draftId)
-      )
-        continue;
-      this.applyTombstone(tombstone.draftId);
+      if (this.sink.isDirty(tombstone.draftId)) continue;
+      this.sink.applyDelete(tombstone.draftId);
       this.sink.rememberSynced(
         tombstone.draftId,
         tombstone.revision,
         Number.POSITIVE_INFINITY,
-        { ownerHostId: null, servingHostId: this.hostId },
+        null,
       );
     }
   }

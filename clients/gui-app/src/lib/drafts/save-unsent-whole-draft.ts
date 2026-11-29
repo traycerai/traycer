@@ -2,8 +2,10 @@ import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
 import { readCloudWholeDraftDigest } from "./cloud-draft-reader";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
+import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 import { ContextType } from "@traycer/protocol/common/json-content-serializer";
 import {
   mentionPlainTextFromAttrs,
@@ -40,7 +42,6 @@ import {
   type DraftImageByteTarget,
 } from "@/lib/drafts/resolve-draft-image-bytes";
 import { materializeInlineImages } from "@/lib/drafts/unrecorded-prompt-handoff";
-import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { getAppHostClientSnapshot } from "@/lib/host/runtime";
 import { readProviderProfiles } from "@/lib/commands/actions/resolve-cloned-chat-settings";
@@ -50,6 +51,7 @@ import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
+  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
@@ -76,6 +78,12 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 
+import {
+  capturePoolDraftViewer,
+  getPoolDraftClient,
+  poolDraftBlobClient,
+} from "./pool-draft-client";
+
 const freshRead = {
   retry: false,
   gcTime: 0,
@@ -84,15 +92,9 @@ const freshRead = {
 } as const;
 
 export function wholeDraftSaveClient() {
-  if (readProcessHostRpcTierPlan().pool === null) return null;
-  const client = getAppHostClientSnapshot();
-  if (
-    client === null ||
-    !authorizesCloudCapability(useAuthStore.getState().status) ||
-    !readNegotiatedMethodVersion(POOL_HOST_ID, "drafts.mutateWhole")
-  )
-    return null;
-  return resolvePoolTierHostClient(client);
+  return readNegotiatedMethodVersion(POOL_HOST_ID, "drafts.mutateWhole")
+    ? getPoolDraftClient()
+    : null;
 }
 
 export function wholeLandingDraft(draftId: string | null | undefined) {
@@ -160,8 +162,10 @@ export async function flushAcceptedWholeDraftDeletes(
   listedScopeId: string | null | undefined,
 ): Promise<void> {
   const userId = currentDraftBlobOwnerId();
-  const client = wholeDraftSaveClient();
-  if (userId === null || client === null) return;
+  if (userId === null || wholeDraftSaveClient() === null) return;
+  const viewer = capturePoolDraftViewer(userId);
+  if (viewer === null) return;
+  const { client } = viewer;
   let scopeId = listedScopeId;
   for (const proof of pendingWholeDraftAcceptances(userId, draftId)) {
     const expectedHeadSha256 = acceptedWholeDraftHead(proof.witness);
@@ -172,11 +176,7 @@ export async function flushAcceptedWholeDraftDeletes(
         .build(queryClient, {
           scope: { id: proof.key },
           mutationFn: async () => {
-            if (
-              currentDraftBlobOwnerId() !== userId ||
-              !mayRetireAcceptedHead(proof)
-            )
-              return;
+            if (!viewer.current() || !mayRetireAcceptedHead(proof)) return;
             if (scopeId === undefined) {
               scopeId = null;
               const listed = await client.request("drafts.list", {});
@@ -191,15 +191,13 @@ export async function flushAcceptedWholeDraftDeletes(
               },
               port: createHostCloudChatReadPort(
                 client,
-                () =>
-                  currentDraftBlobOwnerId() === userId &&
-                  authorizesCloudCapability(useAuthStore.getState().status),
+                viewer.current,
                 undefined,
               ),
               sha256Hex: webCryptoSha256Hex,
             });
             if (
-              currentDraftBlobOwnerId() !== userId ||
+              !viewer.current() ||
               !mayRetireAcceptedHead(proof) ||
               digest === null
             )
@@ -212,7 +210,11 @@ export async function flushAcceptedWholeDraftDeletes(
               kind: "delete",
               draftId: proof.draftId,
             });
-            if (result.kind === "deleted" && result.draftId === proof.draftId)
+            if (
+              viewer.current() &&
+              result.kind === "deleted" &&
+              result.draftId === proof.draftId
+            )
               settleWholeDraftAcceptance(proof, "deleted");
           },
         })
@@ -459,29 +461,63 @@ export async function prepareUnsentWholeDraft(
   return stillCurrent() ? head : null;
 }
 
+function keepWholeDraftProjection(
+  draft: LandingDraftTab,
+  head: DraftComposerHeadV11,
+  sha256: string,
+): boolean {
+  return (
+    draft.generation > draft.syncedGeneration ||
+    draft.lastTouchedAt > head.lastTouchedAt ||
+    (draft.lastTouchedAt === head.lastTouchedAt &&
+      draft.wholeDraftHeadSha256 !== undefined &&
+      draft.wholeDraftHeadSha256 >= sha256)
+  );
+}
+
 export function installAcknowledgedWholeDraft(
   draftId: string,
   head: DraftComposerHeadV11,
   projection: {
     readonly sha256: string;
     readonly settings: ChatRunSettings | null;
-    readonly scopeId: string | undefined;
+    readonly scopeId: string | null | undefined;
   },
 ): boolean {
   const { sha256, settings, scopeId } = projection;
   const landing = useLandingDraftStore.getState();
   const current = landing.drafts.find((draft) => draft.id === draftId);
-  // The acknowledged revision can refresh an older projection, never a local edit.
   if (
     current !== undefined &&
     (current.wholeDraftAnnotations === undefined ||
-      current.generation > current.syncedGeneration ||
-      current.lastTouchedAt > head.lastTouchedAt ||
-      (current.lastTouchedAt === head.lastTouchedAt &&
-        current.wholeDraftHeadSha256 !== undefined &&
-        current.wholeDraftHeadSha256 >= sha256))
+      current.wholeDraftOwnerUserId !== currentDraftBlobOwnerId())
   )
+    return false;
+  const changedScope =
+    current?.wholeDraftScopeId !== undefined &&
+    scopeId !== undefined &&
+    current.wholeDraftScopeId !== scopeId;
+  // A replacement scope can reuse the id, but cannot acquire an unsaved edit.
+  if (changedScope && current.generation > current.syncedGeneration)
+    return false;
+  // The acknowledged revision can refresh an older projection, never a local edit.
+  if (
+    current !== undefined &&
+    !changedScope &&
+    keepWholeDraftProjection(current, head, sha256)
+  ) {
+    if (
+      scopeId !== undefined &&
+      current.wholeDraftHeadSha256 === sha256 &&
+      current.wholeDraftScopeId !== scopeId
+    )
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft === current ? { ...draft, wholeDraftScopeId: scopeId } : draft,
+        ),
+      }));
     return true;
+  }
   return landing.installLandingDraft({
     id: draftId,
     replaceWholeDraft: current,
@@ -489,7 +525,7 @@ export function installAcknowledgedWholeDraft(
     wholeDraftHeadSha256: sha256,
     wholeDraftScopeId: scopeId,
     content: head.portable.content,
-    selection: null,
+    selection: head.portable.selection,
     lastTouchedAt: head.lastTouchedAt,
     settings,
     composerMode: head.portable.composerMode,
@@ -506,6 +542,38 @@ export interface WholeDraftSaveResult {
   readonly head: DraftComposerHeadV11;
 }
 
+/**
+ * A whole save also returns NOT_FOUND for missing image custody. Only the
+ * exact head reader can establish absence, and only in the viewer's live scope.
+ */
+async function confirmWholeDraftMissing(
+  client: HostRequester<HostRpcRegistry>,
+  identity: CloudChatIdentity,
+  stillCurrent: () => boolean,
+): Promise<boolean> {
+  const mayVerify = () =>
+    stillCurrent() &&
+    currentDraftBlobOwnerId() === identity.ownerUserId &&
+    authorizesCloudCapability(useAuthStore.getState().status);
+  try {
+    const port = createHostCloudChatReadPort(client, mayVerify, undefined);
+    const reply = await port.resolveHead(identity);
+    if (
+      reply.outcome.status !== "missing" ||
+      reply.chat !== null ||
+      !mayVerify()
+    )
+      return false;
+
+    // A missing answer in a retired personal scope says nothing about the
+    // current scope. Recheck scope after the read before retiring the edit.
+    const scope = await client.request("drafts.list", {});
+    return scope.scopeId === identity.taskId && mayVerify();
+  } catch {
+    return false;
+  }
+}
+
 export async function saveUnsentWholeDraft(
   save: {
     readonly draftId: string;
@@ -520,8 +588,11 @@ export async function saveUnsentWholeDraft(
   userId: string | null,
   stillCurrent: () => boolean,
 ): Promise<WholeDraftSaveResult | null> {
-  const client = wholeDraftSaveClient();
-  if (client === null || userId === null || !stillCurrent()) return null;
+  if (userId === null || wholeDraftSaveClient() === null) return null;
+  const viewer = capturePoolDraftViewer(userId);
+  if (viewer === null || !stillCurrent()) return null;
+  const current = () => viewer.current() && stillCurrent();
+  const { client } = viewer;
   const { draftId, head } = save;
   const hashes = head.portable.blobHashes.filter(
     (hash) => save.publishedHashes?.has(hash) !== true,
@@ -531,10 +602,22 @@ export async function saveUnsentWholeDraft(
     .build(queryClient, {
       mutationFn: async () => {
         const stored = new Set(
-          await putDraftBlobs(POOL_HOST_ID, client, hashes, userId),
+          await putDraftBlobs(
+            POOL_HOST_ID,
+            poolDraftBlobClient(viewer),
+            hashes,
+            userId,
+          ),
         );
-        if (!stillCurrent() || hashes.some((hash) => !stored.has(hash)))
-          return null;
+        if (!current() || hashes.some((hash) => !stored.has(hash))) return null;
+        if (save.edit !== undefined) {
+          const scope = await client.request("drafts.list", {});
+          if (!current()) return null;
+          if (scope.scopeId !== save.edit.scopeId) {
+            if (scope.scopeId !== undefined) save.edit.onStaleScope();
+            return null;
+          }
+        }
         const receipt = await client
           .request("drafts.mutateWhole", {
             kind: "save",
@@ -544,21 +627,37 @@ export async function saveUnsentWholeDraft(
               ? {}
               : { editScopeId: save.edit.scopeId }),
           })
-          .catch((error: unknown) => {
+          .catch(async (error: unknown) => {
             if (!(error instanceof HostRpcError)) return null;
-            if (
-              error.code === "CHAT_PUBLICATION_STALE_AUTHORITY" ||
-              error.code === "NOT_FOUND"
-            )
+            if (error.code === "CHAT_PUBLICATION_STALE_AUTHORITY") {
               invalidateDraftBlobConfirmations(POOL_HOST_ID, hashes);
-            if (save.edit !== undefined && stillCurrent()) {
-              if (error.code === "NOT_FOUND") save.edit.onDeleted();
-              if (error.code === "CHAT_PUBLICATION_STALE_AUTHORITY")
+              if (save.edit !== undefined && current())
                 save.edit.onStaleScope();
+            } else if (error.code === "NOT_FOUND") {
+              invalidateDraftBlobConfirmations(POOL_HOST_ID, hashes);
+              if (
+                save.edit !== undefined &&
+                current() &&
+                (await confirmWholeDraftMissing(
+                  client,
+                  {
+                    taskId: save.edit.scopeId,
+                    chatId: draftId,
+                    ownerUserId: userId,
+                  },
+                  current,
+                )) &&
+                current()
+              )
+                save.edit.onDeleted();
             }
             return null;
           });
-        if (receipt?.kind !== "saved" || receipt.draftId !== draftId)
+        if (
+          !current() ||
+          receipt?.kind !== "saved" ||
+          receipt.draftId !== draftId
+        )
           return null;
         return {
           outcome: receipt.outcome,

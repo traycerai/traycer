@@ -246,10 +246,10 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       client as never,
     );
 
-    expect(outcome).toEqual({ deleted: true, undo: null });
-    await vi.waitFor(() => {
-      expect(log.retracts).toEqual([draftId]);
-    });
+    if (!outcome.deleted) throw new Error("expected the local draft to retire");
+    expect(outcome.undo).toBeNull();
+    await expect(outcome.computerAcknowledged).resolves.toBe(true);
+    expect(log.retracts).toEqual([draftId]);
     expect(log.deletes).toEqual([]);
   });
 

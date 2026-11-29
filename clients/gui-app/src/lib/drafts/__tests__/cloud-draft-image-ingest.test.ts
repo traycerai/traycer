@@ -4,8 +4,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_SCHEMA_VERSION } from "@traycer/protocol/persistence/draft/version";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -16,16 +15,12 @@ import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   acquireDraftMirrorSession,
-  beginDraftsDialogEditing,
-  draftsCloudScopeId,
-  isPoolDraftEditRefused,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetStashMigrationForTests } from "@/lib/drafts/stash-migration";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -1140,116 +1135,4 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     // admitted to the landing image partition as a persistent root.
     expect(await getImageBytes(hash)).toBeUndefined();
   });
-});
-
-it("saves an offline chat's existing draft through the pool and keeps a missing image reference", async () => {
-  const listing = summary();
-  const hash = "fa".repeat(32);
-  const chatId = "offline-pool-chat";
-  const content = stashContent([hash], "image/png", 8);
-  const writes: DraftWrite[] = [];
-  let refusal = false;
-  const draft: DraftDocument = {
-    ...newChatDocument(listing, [hash]),
-    kind: "chat-composer",
-    target: { epicId: "offline-epic", chatId, blockId: null },
-    portable: {
-      content,
-      selection: null,
-      runSettings: null,
-      composerMode: "chat",
-      blobHashes: [hash],
-      closed: false,
-    },
-  };
-  const request: FakeRequest = ((method, params) => {
-    if (method === "drafts.list") {
-      return Promise.resolve({
-        drafts: [],
-        tombstones: [],
-        snapshotSeq: 0,
-        scopeId: listing.identity.taskId,
-      });
-    }
-    if (method === "drafts.readBlob") {
-      return Promise.resolve({ ok: false, reason: "missing" });
-    }
-    if (method === "drafts.upsert") {
-      const { draft: write } = params as { draft: DraftWrite };
-      writes.push(write);
-      if (refusal) {
-        return Promise.reject(
-          new HostRpcError({
-            code: "update-required",
-            message: "Host update needed",
-            method,
-            requestId: "pool-write",
-            fatalDetails: null,
-          }),
-        );
-      }
-      return Promise.resolve({ draft: { ...draft, ...write, revision: 500 } });
-    }
-    throw new Error(`unexpected ${method}`);
-  }) as FakeRequest;
-  const session = acquireDraftMirrorSession({
-    hostId: POOL_HOST_ID,
-    client: { request } as never,
-    streamClient: fakeDraftStreamClient(),
-    timing: undefined,
-  });
-  await vi.waitFor(() =>
-    expect(draftsCloudScopeId(POOL_HOST_ID)).toBe(listing.identity.taskId),
-  );
-  await ingestCloudDraftSummary({
-    hostId: POOL_HOST_ID,
-    summary: listing,
-    document: draft,
-    readOwner: OWNER,
-  });
-
-  beginDraftsDialogEditing(listing.identity.chatId, OWNER_HOST);
-  const edited = {
-    ...content,
-    content: [
-      ...(content.content ?? []),
-      { type: "paragraph", content: [{ type: "text", text: "typed offline" }] },
-    ],
-  };
-  useComposerDraftStore
-    .getState()
-    .setSnapshot(chatId, edited, { from: 1, to: 1 });
-  await session.flush([listing.identity.chatId]);
-  expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({
-    draftId: listing.identity.chatId,
-    target: draft.target,
-    portable: { content: edited, blobHashes: [hash] },
-  });
-  expect(useComposerDraftStore.getState().drafts[chatId]?.hostRevision).toBe(0);
-
-  refusal = true;
-  const typedAfter = {
-    ...edited,
-    content: [
-      ...edited.content,
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: "kept for copying" }],
-      },
-    ],
-  };
-  useComposerDraftStore
-    .getState()
-    .setSnapshot(chatId, typedAfter, { from: 1, to: 1 });
-  await session.flush([listing.identity.chatId]);
-  expect(isPoolDraftEditRefused(listing.identity.chatId, OWNER_HOST)).toBe(
-    true,
-  );
-  expect(useComposerDraftStore.getState().drafts[chatId]?.content).toEqual(
-    typedAfter,
-  );
-  await session.flush([listing.identity.chatId]);
-  expect(writes).toHaveLength(2);
-  useComposerDraftStore.setState({ drafts: {} });
 });

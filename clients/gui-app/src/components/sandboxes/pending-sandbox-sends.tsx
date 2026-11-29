@@ -30,6 +30,8 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { v5 as uuidv5 } from "uuid";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isAnnotatedCreateFloorRefusal } from "@/lib/epic-create-admission";
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import { wholeDraftHeadDigest } from "@/lib/drafts/cloud-draft-reader";
 import { settleAcceptedWholeDraftHandoff } from "@/lib/drafts/save-unsent-whole-draft";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -183,7 +185,8 @@ import {
 } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys } from "@/lib/query-keys";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { readReturnedLandingDraft } from "@/lib/drafts/open-landing-draft";
+import { readPoolWholeDraftById } from "@/lib/drafts/pool-drafts";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
@@ -196,7 +199,10 @@ import {
   stagedRunActive,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useAuthStore,
+  type AuthContextMetadata,
+} from "@/stores/auth/auth-store";
 import {
   holdHandoffOwner,
   readStagedSandbox,
@@ -219,6 +225,7 @@ import { useEpicSessionHostIdForEpic } from "@/lib/registries/epic-session-regis
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
+  type PendingSandboxReturnIntent,
   type PendingSandboxSend,
   type PendingSandboxReturnReceipt,
   type PendingSandboxSendDispatch,
@@ -245,7 +252,12 @@ import {
 const READINESS_POLL_MS = 2_000;
 const STOP_INTENT_CODE = "pending-send-stop";
 const STOP_FAILED_CODE = "stop";
-const stopsInFlight = new Map<string, { returned: boolean }>();
+interface StopAttempt {
+  readonly context: AuthContextMetadata | null;
+  returned: boolean;
+  sealedReturn: PendingSandboxReturnIntent["save"];
+}
+const stopsInFlight = new Map<string, StopAttempt>();
 interface StopAttention {
   readonly userId: string | null;
   readonly giveBack: (
@@ -2936,17 +2948,27 @@ async function stopPendingSend(
     }
     return;
   }
-  const boundary =
-    usePendingSandboxSendStore.getState().sends[id]?.stopRequestedAt ?? null;
   const originalSend = usePendingSandboxSendStore.getState().sends[id];
+  const boundary = originalSend.stopRequestedAt ?? null;
   const originalStage =
     readStagedSandbox(pendingSendSurfaceKey(id)) ?? originalSend.stopStage;
-  requested();
-  void refresh();
-  stopsInFlight.set(id, { returned: false });
+  const attempt: StopAttempt = {
+    context: useAuthStore.getState().contextMetadata,
+    returned: false,
+    sealedReturn: originalSend.returnRequested?.save,
+  };
+  stopsInFlight.set(id, attempt);
+  const stopTracking = trackStopReturn(originalSend, attempt);
   try {
+    requested();
+    void refresh();
     const outcome = await stop();
-    observePendingStopResult(originalSend, originalStage, boundary, outcome);
+    await observePendingStopResult(
+      originalSend,
+      originalStage,
+      attempt,
+      outcome,
+    );
   } catch {
     const failed = pendingStopDecision(id, "stop-failed", "unknown", boundary);
     if (failed?.outcome === "applied") {
@@ -2956,47 +2978,140 @@ async function stopPendingSend(
       });
     }
   } finally {
-    stopsInFlight.delete(id);
+    stopTracking();
+    if (stopsInFlight.get(id) === attempt) stopsInFlight.delete(id);
   }
 }
 
+/** Track the sealed destination, including a rekey, until the Stop settles. */
+function trackStopReturn(send: PendingSandboxSend, attempt: StopAttempt) {
+  return usePendingSandboxSendStore.subscribe(({ sends }) => {
+    if (!Object.hasOwn(sends, send.id)) return;
+    const current = sends[send.id];
+    if (
+      current.createdAt === send.createdAt &&
+      current.epicId === send.epicId &&
+      current.userId === send.userId &&
+      current.stopRequestedAt === send.stopRequestedAt &&
+      useAuthStore.getState().contextMetadata === attempt.context
+    )
+      attempt.sealedReturn = current.returnRequested?.save;
+  });
+}
+
 /** A stop completion either gives back the held copy or points at task-loss recovery. */
-function observePendingStopResult(
+async function observePendingStopResult(
   originalSend: PendingSandboxSend,
   originalStage: StagedSandbox | undefined,
-  boundary: number | null,
+  attempt: StopAttempt,
   outcome: SandboxVerbOutcome,
-): void {
+): Promise<void> {
   const id = originalSend.id;
   const host = stoppedHostObservation(outcome);
   const rowState = outcome.kind === "settled" ? outcome.state : null;
-  const settled = pendingStopDecision(id, "stop-result", host, boundary);
+  const settled = pendingStopDecision(
+    id,
+    "stop-result",
+    host,
+    originalSend.stopRequestedAt ?? null,
+  );
   if (settled?.effects.includes("remove"))
     returnStoppedPendingSend(id, rowState);
   else if (
     settled === null &&
-    stopsInFlight.get(id)?.returned !== true &&
+    stopReturnStillCurrent(originalSend, attempt) &&
     host === "resting" &&
-    originalStage !== undefined &&
-    originalSend.userId === (useAuthStore.getState().profile?.userId ?? null)
+    originalStage !== undefined
   ) {
-    // Task deletion may already have recovered and removed the pending send.
-    // Point at that saved draft; never recreate or return its message twice.
-    const draftId = pendingSandboxRecoveryDraftId(id);
-    if (
-      useLandingDraftStore
-        .getState()
-        .drafts.some((draft) => draft.id === draftId)
-    ) {
-      const receipt = stoppedReceipt(originalSend, originalStage, rowState);
-      if (receipt)
-        recordReturnedSandboxSend(
-          originalSend,
-          { kind: "landing-draft", draftId },
-          receipt,
-        );
-    }
+    const receipt = stoppedReceipt(originalSend, originalStage, rowState);
+    if (receipt !== null)
+      await recordTaskLossStopReceipt(originalSend, receipt, attempt);
   }
+}
+
+function stopReturnStillCurrent(
+  send: PendingSandboxSend,
+  attempt: StopAttempt,
+): boolean {
+  const auth = useAuthStore.getState();
+  return (
+    stopsInFlight.get(send.id) === attempt &&
+    !attempt.returned &&
+    auth.contextMetadata === attempt.context &&
+    (auth.profile?.userId ?? null) === send.userId &&
+    !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
+  );
+}
+
+/** Task loss may already have recovered the message while Stop was settling. */
+async function recordTaskLossStopReceipt(
+  send: PendingSandboxSend,
+  receipt: ReceiptOutcome,
+  attempt: StopAttempt,
+): Promise<void> {
+  const { id, userId } = send;
+  const recoveryId = pendingSandboxRecoveryDraftId(id);
+  if (readReturnedLandingDraft(recoveryId, userId) !== undefined) {
+    recordReturnedSandboxSend(
+      send,
+      { kind: "landing-draft", draftId: recoveryId },
+      receipt,
+    );
+    return;
+  }
+  if (userId === null) return;
+
+  const destination = await stopReturnDestination(recoveryId, attempt);
+  if (destination === null || !stopReturnStillCurrent(send, attempt)) return;
+  const { draftId, expectedDigest } = destination;
+  const returned = { kind: "landing-draft", draftId } as const;
+  const local = readReturnedLandingDraft(draftId, userId);
+  if (
+    expectedDigest !== null &&
+    local?.wholeDraftHeadSha256 === expectedDigest
+  ) {
+    recordReturnedSandboxSend(send, returned, {
+      ...receipt,
+      verifiedWholeDraft: {
+        scopeId: local.wholeDraftScopeId ?? null,
+        sha256: expectedDigest,
+      },
+    });
+    return;
+  }
+  const opened = await readPoolWholeDraftById(userId, draftId).catch(
+    () => null,
+  );
+  if (
+    opened?.row.identity.accountId !== userId ||
+    opened.row.identity.draftId !== draftId ||
+    (expectedDigest !== null && opened.sha256 !== expectedDigest) ||
+    !stopReturnStillCurrent(send, attempt)
+  )
+    return;
+  recordReturnedSandboxSend(send, returned, {
+    ...receipt,
+    verifiedWholeDraft: {
+      scopeId: opened.row.identity.scopeId,
+      sha256: opened.sha256,
+    },
+  });
+}
+
+async function stopReturnDestination(
+  recoveryId: string,
+  attempt: StopAttempt,
+): Promise<{ draftId: string; expectedDigest: string | null } | null> {
+  const sealed = attempt.sealedReturn;
+  if (sealed === undefined || sealed.draftId === recoveryId)
+    return { draftId: recoveryId, expectedDigest: null };
+  const expectedDigest = await wholeDraftHeadDigest(
+    sealed.head,
+    webCryptoSha256Hex,
+  );
+  return expectedDigest === null
+    ? null
+    : { draftId: sealed.draftId, expectedDigest };
 }
 
 /** A moving or non-resting verb answer proves no completed Stop. */

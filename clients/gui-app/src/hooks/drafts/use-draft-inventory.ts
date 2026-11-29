@@ -1,16 +1,27 @@
-import { useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 
 import {
   draftInventoryOwnerHostIds,
   listDraftInventory,
   type DraftInventoryFilter,
+  type DraftInventoryInput,
   type DraftInventoryRow,
   type DraftInventoryScope,
 } from "@/lib/drafts/draft-inventory";
 import {
-  hasDraftMirrorSession,
+  computerListsOwnDraft,
+  computerRetiredDraft,
+  hasCurrentAccountDraftMirrorSession,
   subscribeDraftMirrorSessions,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { usePoolDraftList, type PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import {
   admitsLocalPlane,
   useAuthStore,
@@ -19,14 +30,11 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useOpenChatIds } from "@/stores/epics/canvas/canvas-selectors";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  isOpenLandingDraft,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 
-/**
- * Session registry ticks. `hasDraftMirrorSession` reads a live Map, so the
- * memo below needs something that CHANGES when a session is acquired or
- * released; the coordinator's subscription is the notification and this is
- * its snapshot.
- */
 let sessionEpoch = 0;
 
 function subscribeSessionEpoch(onStoreChange: () => void): () => void {
@@ -40,33 +48,95 @@ function readSessionEpoch(): number {
   return sessionEpoch;
 }
 
-/**
- * `epoch` is deliberately unread: the answer comes from the coordinator's
- * live registry, and the epoch is only what ties the caller's memo to it.
- */
-function hostIdsWithSession(
-  candidates: ReadonlyArray<string>,
-  _epoch: number,
-): ReadonlySet<string> {
-  return new Set(candidates.filter((hostId) => hasDraftMirrorSession(hostId)));
-}
-
-function draftInventoryAccount(state: AuthState): string | null {
+export function draftInventoryAccount(state: AuthState): string | null {
   return admitsLocalPlane(state.status)
     ? (state.contextMetadata?.userId ?? null)
     : null;
 }
 
-/**
- * The drafts for the start-page picker or avatar dialog, newest first. Keep the
- * consumer SMALL - the picker or dialog, not the whole page: the landing and
- * composer store slices are replaced on every keystroke anywhere in the app, so anything
- * that reads this hook re-renders with them.
- */
+function sameInventoryRow(left: DraftInventoryRow, right: DraftInventoryRow) {
+  return (
+    left.id === right.id &&
+    left.kind === right.kind &&
+    left.ownerHostId === right.ownerHostId &&
+    (right.kind !== "chat" ||
+      (left.kind === "chat" && left.chatId === right.chatId)) &&
+    (right.kind !== "new-chat" ||
+      (left.kind === "new-chat" && left.epicId === right.epicId))
+  );
+}
+
+function poolRowIsRetired(pool: PoolDraftRow): boolean {
+  const { draftId, ownerHostId } = pool.identity;
+  return (
+    (pool.row.kind === "landing" && landingDraftIsRetired(draftId)) ||
+    (pool.kind === "ordinary" && computerRetiredDraft(draftId, ownerHostId))
+  );
+}
+
+function prefersComputer(pool: PoolDraftRow): boolean {
+  return (
+    pool.kind === "ordinary" &&
+    computerListsOwnDraft(pool.identity.draftId, pool.identity.ownerHostId)
+  );
+}
+
+function poolRowWithOpenState(
+  pool: PoolDraftRow,
+  landing: DraftInventoryInput["landing"],
+  openChatIds: DraftInventoryInput["openChatIds"],
+): DraftInventoryRow {
+  const { row, identity } = pool;
+  const open =
+    row.kind === "chat"
+      ? openChatIds.has(row.chatId)
+      : row.kind === "landing" &&
+        landing.some(
+          (draft) =>
+            draft.id === row.id &&
+            draft.wholeDraftOwnerUserId === identity.accountId &&
+            isOpenLandingDraft(draft),
+        );
+  return row.open === open ? row : { ...row, open };
+}
+
+function localDraftSessionHosts(
+  composer: DraftInventoryInput["composer"],
+  newChat: DraftInventoryInput["newChat"],
+  _epoch: number,
+): ReadonlySet<string> {
+  return new Set(
+    draftInventoryOwnerHostIds(composer, newChat).filter(
+      hasCurrentAccountDraftMirrorSession,
+    ),
+  );
+}
+
+function listLocalDrafts(input: DraftInventoryInput) {
+  return listDraftInventory({
+    ...input,
+    landing: input.landing.filter(
+      (draft) => draft.wholeDraftAnnotations === undefined,
+    ),
+  });
+}
+
+export interface DraftInventory {
+  readonly rows: ReadonlyArray<DraftInventoryRow>;
+  readonly readCurrentRow: (seen: DraftInventoryRow) => {
+    readonly row: DraftInventoryRow;
+    readonly pool: PoolDraftRow | null;
+    readonly poolDuplicate?: PoolDraftRow;
+  } | null;
+  readonly refresh: () => Promise<void>;
+}
+
+/** Keep keystroke subscriptions in the picker and dialog, outside app chrome. */
 export function useDraftInventory(
   scope: DraftInventoryScope,
   filter: DraftInventoryFilter,
-): ReadonlyArray<DraftInventoryRow> {
+  shown: boolean,
+): DraftInventory {
   const account = useAuthStore(draftInventoryAccount);
   const landing = useLandingDraftStore((state) => state.drafts);
   const composer = useComposerDraftStore((state) => state.drafts);
@@ -79,65 +149,112 @@ export function useDraftInventory(
     readSessionEpoch,
     readSessionEpoch,
   );
-  const liveSessionHostIds = useMemo(
-    () =>
-      hostIdsWithSession(draftInventoryOwnerHostIds(composer, newChat), epoch),
-    [composer, newChat, epoch],
-  );
-  // Keyed on the scope's FIELDS, not its identity: every call site builds the
-  // scope inline, and an object that is new each render makes the memo a no-op.
+  const { rows: poolRows, refresh } = usePoolDraftList(account, shown);
   const activeDraftId = scope.activeDraftId;
-  return useMemo(
+  const visiblePoolRows = useMemo(
     () =>
-      listDraftInventory({
-        scope: { surface: "landing", activeDraftId },
-        filter,
-        landing,
-        composer,
-        composerAccountId: account,
-        newChat,
-        openChatIds,
-        liveSessionHostIds,
-      }),
-    [
-      activeDraftId,
-      account,
+      poolRows.filter(
+        ({ row, identity }) =>
+          identity.accountId === account &&
+          row.id !== activeDraftId &&
+          (filter === "all" || row.kind === "landing"),
+      ),
+    [poolRows, account, activeDraftId, filter],
+  );
+  const rows = useMemo(() => {
+    const local = listLocalDrafts({
+      scope: { surface: "landing", activeDraftId },
       filter,
       landing,
       composer,
+      composerAccountId: account,
       newChat,
       openChatIds,
-      liveSessionHostIds,
-    ],
-  );
-}
-
-/** Re-read identity and eligibility for a list action after the row rendered. */
-export function readCurrentDraftInventoryRow(
-  row: DraftInventoryRow,
-): DraftInventoryRow | undefined {
-  const composer = useComposerDraftStore.getState().drafts;
-  const newChat = useNewConversationModalStore.getState().draftPatchesByEpicId;
-  return listDraftInventory({
-    scope: { surface: "landing", activeDraftId: null },
-    filter: "all",
-    landing: useLandingDraftStore.getState().drafts,
+      liveSessionHostIds: localDraftSessionHosts(composer, newChat, epoch),
+    });
+    const availablePoolRows = visiblePoolRows.filter(
+      (pool) =>
+        !poolRowIsRetired(pool) &&
+        (!prefersComputer(pool) ||
+          !local.some((owned) => sameInventoryRow(owned, pool.row))),
+    );
+    return [
+      ...local.filter(
+        (owned) =>
+          !availablePoolRows.some(({ row }) => sameInventoryRow(owned, row)),
+      ),
+      ...availablePoolRows.map((pool) =>
+        poolRowWithOpenState(pool, landing, openChatIds),
+      ),
+    ].sort(
+      (left, right) =>
+        right.lastTouchedAt - left.lastTouchedAt ||
+        left.id.localeCompare(right.id),
+    );
+  }, [
+    account,
+    activeDraftId,
     composer,
-    composerAccountId: draftInventoryAccount(useAuthStore.getState()),
+    epoch,
+    filter,
+    landing,
     newChat,
-    openChatIds: new Set(row.kind === "chat" && row.open ? [row.chatId] : []),
-    liveSessionHostIds: hostIdsWithSession(
-      draftInventoryOwnerHostIds(composer, newChat),
-      readSessionEpoch(),
-    ),
-  }).find(
-    (live) =>
-      live.id === row.id &&
-      live.kind === row.kind &&
-      live.ownerHostId === row.ownerHostId &&
-      (row.kind !== "chat" ||
-        (live.kind === "chat" && live.chatId === row.chatId)) &&
-      (row.kind !== "new-chat" ||
-        (live.kind === "new-chat" && live.epicId === row.epicId)),
+    openChatIds,
+    visiblePoolRows,
+  ]);
+
+  const readCurrentRow = useCallback<DraftInventory["readCurrentRow"]>(
+    (seen) => {
+      if (draftInventoryAccount(useAuthStore.getState()) !== account)
+        return null;
+      const latestComposer = useComposerDraftStore.getState().drafts;
+      const latestNewChat =
+        useNewConversationModalStore.getState().draftPatchesByEpicId;
+      const latestLanding = useLandingDraftStore.getState().drafts;
+      const local = listLocalDrafts({
+        scope: { surface: "landing", activeDraftId },
+        filter,
+        landing: latestLanding,
+        composer: latestComposer,
+        composerAccountId: account,
+        newChat: latestNewChat,
+        openChatIds,
+        liveSessionHostIds: localDraftSessionHosts(
+          latestComposer,
+          latestNewChat,
+          readSessionEpoch(),
+        ),
+      }).find((row) => sameInventoryRow(row, seen));
+      const pool = visiblePoolRows.find(
+        (candidate) =>
+          sameInventoryRow(candidate.row, seen) && !poolRowIsRetired(candidate),
+      );
+      if (pool !== undefined && (local === undefined || !prefersComputer(pool)))
+        return {
+          row: poolRowWithOpenState(pool, latestLanding, openChatIds),
+          pool,
+        };
+      if (local === undefined) return null;
+      return {
+        row: local,
+        pool: null,
+        ...(pool === undefined ? {} : { poolDuplicate: pool }),
+      };
+    },
+    [account, activeDraftId, filter, openChatIds, visiblePoolRows],
   );
+  const reader = useRef(readCurrentRow);
+  useLayoutEffect(() => {
+    reader.current = readCurrentRow;
+  }, [readCurrentRow]);
+
+  const readLatestRow = useCallback<DraftInventory["readCurrentRow"]>(
+    (seen) => reader.current(seen),
+    [],
+  );
+  return {
+    rows,
+    readCurrentRow: readLatestRow,
+    refresh,
+  };
 }

@@ -138,6 +138,7 @@ it("round-trips retained whole edits separately from ordinary drafts", async () 
     {
       id: "whole-1",
       wholeDraftOwnerUserId: "account-a",
+      wholeDraftScopeId: null,
       wholeDraftDeleted: true,
       content: {
         type: "doc",

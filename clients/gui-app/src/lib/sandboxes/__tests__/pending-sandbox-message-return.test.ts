@@ -8,7 +8,10 @@ import {
   vi,
 } from "vitest";
 import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
-import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import {
+  utf8Bytes,
+  webCryptoSha256Hex,
+} from "@traycer-clients/shared/cloud-chat/bytes";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
@@ -20,6 +23,10 @@ import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { setMobileApp } from "@/lib/mobile-app";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { serializeDraftHeadDocumentV11 } from "@traycer/protocol/persistence/draft/document";
+import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
+import { DRAFT_HEAD_SCHEMA_VERSION_V11 } from "@traycer/protocol/persistence/draft/version";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { putImage } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -35,6 +42,7 @@ import {
   returnPendingSandboxMessage,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
+import { drainWholeLandingDraftEdits } from "@/lib/drafts/whole-landing-draft-mirror";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -62,7 +70,11 @@ vi.mock("@/lib/drafts/unrecorded-prompt-handoff", async (importOriginal) => ({
 
 const pool = vi.hoisted(() => ({
   method: true,
+  scopeId: "scope-return-original" as string | null,
+  scopeReads: [] as Array<string | null>,
+  calls: [] as Array<"drafts.list" | "drafts.mutateWhole">,
   mutate: vi.fn<(payload: unknown) => Promise<WholeDraftMutationResult>>(),
+  resolveHead: vi.fn<(payload: unknown) => Promise<unknown>>(),
   upload: vi.fn<(payload: unknown) => Promise<{ ok: boolean }>>(),
   read: vi.fn<
     (payload: unknown) => Promise<{ ok: true; bytesBase64: string }>
@@ -90,8 +102,16 @@ vi.mock("@/lib/host/binding-host-client", async (load) => ({
   ...(await load<typeof import("@/lib/host/binding-host-client")>()),
   resolvePoolTierHostClient: () => ({
     request: (method: string, payload: unknown) => {
+      if (method === "drafts.list") {
+        pool.calls.push("drafts.list");
+        pool.scopeReads.push(pool.scopeId);
+        return Promise.resolve({ scopeId: pool.scopeId });
+      }
+      if (method === "epic.resolveCloudChatHead")
+        return pool.resolveHead(payload);
       if (method === "drafts.readBlob") return pool.read(payload);
       if (method !== "drafts.mutateWhole") throw new Error(method);
+      pool.calls.push("drafts.mutateWhole");
       return pool.mutate(payload);
     },
     requestWithOptions: (method: string, payload: unknown) => {
@@ -224,6 +244,10 @@ beforeEach(() => {
   handoff.mockReset();
   setMobileApp(true);
   pool.method = true;
+  pool.scopeId = "scope-return-original";
+  pool.scopeReads = [];
+  pool.calls = [];
+  pool.resolveHead.mockReset();
   pool.upload.mockReset().mockResolvedValue({ ok: true });
   pool.read.mockReset();
   pool.mutate.mockReset().mockImplementation((payload) => {
@@ -1058,6 +1082,115 @@ describe("where a new agent's returned message goes", () => {
     expect(pool.mutate).toHaveBeenCalledTimes(2);
     expect(handoff).not.toHaveBeenCalled();
     release();
+  });
+
+  it("keeps an offline edit bound to the scope proven by Return when the same id exists in a replacement scope", async () => {
+    setMobileApp(false);
+    const originalScope = "scope-return-original";
+    const replacementScope = "scope-return-replaced";
+    pool.scopeId = originalScope;
+    const release = await ownedMessageSend({
+      kind: "chat",
+      parentId: null,
+      placement: null,
+    });
+    try {
+      const returned = await returnPendingSandboxMessage(
+        SEND_ID,
+        false,
+        true,
+        undefined,
+      );
+      expect(returned.kind).toBe("landing-draft");
+      if (returned.kind !== "landing-draft")
+        throw new Error("whole Return did not install a landing draft");
+      const draftId = returned.draftId;
+      expect(pool.scopeReads.slice(0, 2)).toEqual([
+        originalScope,
+        originalScope,
+      ]);
+      expect(pool.calls.slice(0, 3)).toEqual([
+        "drafts.list",
+        "drafts.mutateWhole",
+        "drafts.list",
+      ]);
+      const operation = wholeDraftMutationSchema.parse(
+        pool.mutate.mock.calls[0][0],
+      );
+      expect(operation).toMatchObject({ kind: "save", draftId });
+      expect(operation).not.toHaveProperty("editScopeId");
+
+      const returnedDraft = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect(returnedDraft?.wholeDraftScopeId).toBe(originalScope);
+      useLandingDraftStore.getState().openDraft(draftId);
+      pool.scopeId = replacementScope;
+
+      const replacementHead: DraftComposerHeadV11 = {
+        dialect: "draft/v1",
+        schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
+        kind: "draft",
+        surfaceKind: "landing",
+        lastTouchedAt: 90,
+        target: { epicId: null, chatId: null, blockId: null },
+        hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+        portable: {
+          content: MESSAGE_CONTENT,
+          selection: null,
+          runSettings: null,
+          composerMode: "chat",
+          blobHashes: [],
+          annotations: [],
+          closed: true,
+        },
+      };
+      const serialized = serializeDraftHeadDocumentV11({
+        ...replacementHead,
+        operationId: "76fe561a-0422-49c2-958e-018bd3dc1e58",
+        requestSha256: "ab".repeat(32),
+      });
+      const digest = await webCryptoSha256Hex(utf8Bytes(serialized));
+      pool.resolveHead.mockResolvedValue({
+        chat: {
+          identity: {
+            taskId: replacementScope,
+            chatId: draftId,
+            ownerUserId: "user-1",
+          },
+          ownerHostId: POOL_HOST_ID,
+          createdAt: 1,
+          visibility: "private",
+          title: null,
+          isTitleEditedByUser: false,
+          parentChatId: null,
+          isArchived: false,
+          runSettingsSummary: null,
+          metadataUpdatedAt: 1,
+          headSha256: digest,
+          publishedAt: 1,
+          throughRecordSeq: 1,
+          isOwnedByViewer: true,
+        },
+        outcome: { status: "ok", head: serialized, headSha256: digest },
+      });
+
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, OCCUPIED_DOC, { from: 1, to: 5 });
+      await drainWholeLandingDraftEdits("user-1");
+
+      const afterDrain = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect(afterDrain?.content).toEqual(OCCUPIED_DOC);
+      expect(afterDrain?.wholeDraftScopeId).toBe(originalScope);
+      expect(pool.mutate).toHaveBeenCalledTimes(1);
+      expect(pool.resolveHead).not.toHaveBeenCalled();
+      expect(pool.scopeId).toBe(replacementScope);
+    } finally {
+      release();
+    }
   });
 
   it("returns a staged whole draft under its own identity when the real landing handoff carried it, not a recovery draft", async () => {

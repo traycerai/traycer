@@ -82,6 +82,12 @@ import {
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { putImage } from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import { wholeDraftHeadDigest } from "@/lib/drafts/cloud-draft-reader";
+import {
+  installAcknowledgedWholeDraft,
+  saveUnsentWholeDraft,
+} from "@/lib/drafts/save-unsent-whole-draft";
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -114,6 +120,8 @@ import {
   requestPendingStageRetry,
 } from "@/lib/sandboxes/pending-stage-storage";
 import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
+import type { PoolDraftOpen } from "@/lib/drafts/pool-drafts";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
@@ -171,6 +179,7 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { toast as sonnerToast } from "sonner";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
@@ -234,6 +243,32 @@ const wholeDraftSaveTransport = vi.hoisted(() => ({
   }>,
 }));
 
+const poolWholeDraftReads = vi.hoisted(() => ({
+  read: vi.fn<
+    (
+      account: string,
+      draftId: string,
+    ) => Promise<Extract<PoolDraftOpen, { kind: "whole" }> | null>
+  >(),
+}));
+
+vi.mock("@/lib/drafts/pool-drafts", async (load) => ({
+  ...(await load<typeof import("@/lib/drafts/pool-drafts")>()),
+  readPoolWholeDraftById: (account: string, draftId: string) =>
+    poolWholeDraftReads.read(account, draftId),
+}));
+
+vi.mock("@/lib/drafts/pool-draft-client", async (load) => ({
+  ...(await load<typeof import("@/lib/drafts/pool-draft-client")>()),
+  capturePoolDraftViewer: (account: string) => {
+    const context = useAuthStore.getState().contextMetadata;
+    return context?.userId !== account
+      ? null
+      : { current: () => useAuthStore.getState().contextMetadata === context };
+  },
+  readPoolDraftScope: () => Promise.resolve("scope-returned"),
+}));
+
 // Keep the lifecycle stores and mounted consumer real; this is the pool save boundary.
 vi.mock("@/lib/drafts/save-unsent-whole-draft", async (load) => ({
   ...(await load<typeof import("@/lib/drafts/save-unsent-whole-draft")>()),
@@ -275,6 +310,7 @@ const LOCAL_FILE_MESSAGE: JsonContent = {
 beforeEach(() => {
   setMobileApp(true);
   wholeDraftSaveTransport.queued.length = 0;
+  poolWholeDraftReads.read.mockReset();
 });
 afterEach(() => setMobileApp(false));
 
@@ -2426,6 +2462,64 @@ describe("a send recovered without its message going back to a task", () => {
     );
 
     expect(useLandingDraftStore.getState().activeDraftId).toBe(draft.id);
+    expect(poolWholeDraftReads.read).not.toHaveBeenCalled();
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toBeUndefined();
+  });
+
+  it("opens a returned whole draft by id when the local editor row is absent, and keeps the receipt until the pool confirms it", async () => {
+    seed({
+      ...SEEDED,
+      send: { epicConfirmed: false },
+      phase: "creating",
+      created: false,
+    });
+    await reloadPendingSandboxStores();
+    mountDriverWithReceipts();
+    const toastId = `sandbox-stopped:${SEND_ID}`;
+    await expectPendingSandboxSendsReturned();
+    await waitFor(() => {
+      expect(toastSpies.activeReceiptToasts.has(toastId)).toBe(true);
+    });
+    const { receipts } = useStoppedSandboxSendReceiptStore.getState();
+    expect(Object.hasOwn(receipts, SEND_ID)).toBe(true);
+    const receipt = receipts[SEND_ID];
+    if (receipt.returned.kind !== "landing-draft")
+      throw new Error("expected the returned whole-draft receipt");
+    expect(receipt.returned.wholeDraft).toBe(true);
+    const draftId = receipt.returned.draftId;
+
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const toast = toastSpies.activeReceiptToasts.get(toastId);
+    if (toast === undefined)
+      throw new Error("expected the returned receipt toast");
+    const view = render(toast.content);
+    poolWholeDraftReads.read.mockResolvedValueOnce(null);
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Open draft" }),
+    );
+    await waitFor(() => {
+      expect(poolWholeDraftReads.read).toHaveBeenCalledWith("user-1", draftId);
+    });
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toBeDefined();
+    expect(toastSpies.activeReceiptToasts.has(toastId)).toBe(true);
+
+    poolWholeDraftReads.read.mockResolvedValueOnce(
+      returnedWholeOpen(draftId, MESSAGE_CONTENT),
+    );
+    fireEvent.click(
+      within(view.container).getByRole("button", { name: "Open draft" }),
+    );
+    await waitFor(() => {
+      expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
+    });
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: draftId, content: MESSAGE_CONTENT, closed: false },
+    ]);
+    expect(poolWholeDraftReads.read).toHaveBeenCalledTimes(2);
     expect(
       useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
     ).toBeUndefined();
@@ -2594,6 +2688,81 @@ describe("a send recovered without its message going back to a task", () => {
     expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual({});
   });
 });
+
+function returnedWholeOpen(
+  draftId: string,
+  content: JsonContent,
+): Extract<PoolDraftOpen, { readonly kind: "whole" }> {
+  return returnedWholeOpenAtScope(
+    draftId,
+    content,
+    "scope-returned",
+    "ab".repeat(32),
+  );
+}
+
+function returnedWholeOpenAtScope(
+  draftId: string,
+  content: JsonContent,
+  scopeId: string,
+  sha256: string,
+): Extract<PoolDraftOpen, { readonly kind: "whole" }> {
+  const ownerHostId = POOL_HOST_ID;
+  return {
+    kind: "whole",
+    row: {
+      identity: {
+        accountId: "user-1",
+        scopeId,
+        draftId,
+        ownerHostId,
+      },
+      row: {
+        kind: "landing",
+        id: draftId,
+        preview: "returned message",
+        content,
+        lastTouchedAt: 1,
+        open: false,
+        foreign: true,
+        ownerHostId,
+      },
+      kind: "whole",
+    },
+    settings: null,
+    head: {
+      dialect: "draft/v1",
+      schemaVersion: { major: 1, minor: 1 },
+      kind: "draft",
+      surfaceKind: "landing",
+      lastTouchedAt: 1,
+      target: { epicId: null, chatId: null, blockId: null },
+      hostLocal: { hostId: ownerHostId, workspace: null },
+      portable: {
+        content,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        annotations: [],
+        closed: true,
+      },
+    },
+    sha256,
+  };
+}
+
+function wholeDraftOpenForHead(
+  draftId: string,
+  head: DraftComposerHeadV11,
+  sha256: string,
+): Extract<PoolDraftOpen, { readonly kind: "whole" }> {
+  return {
+    ...returnedWholeOpen(draftId, head.portable.content),
+    head,
+    sha256,
+  };
+}
 
 describe("a send whose sandbox rests while it waits for the agent", () => {
   const FRESH = Date.now() + 60_000;
@@ -7746,6 +7915,7 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
 });
 
 describe("a task deleted while its message waits on a sandbox", () => {
+  const SOURCE_WHOLE_DRAFT_ID = "source-whole-draft";
   const KINDS = ["chat", "fork"] as const;
   const STATES = ["waiting", "sending", "uncertain"] as const;
   type Kind = (typeof KINDS)[number];
@@ -7953,6 +8123,238 @@ describe("a task deleted while its message waits on a sandbox", () => {
     );
     expect(useLandingDraftStore.getState().activeDraftId).toBe(recoveryDraftId);
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+  });
+
+  async function stopAfterTaskLossAcknowledgesSourceWholeDraft(
+    poolDigest: "exact" | "mismatched",
+  ): Promise<void> {
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(restoreLocks);
+    const answer = deferred<SandboxVerbOutcome>();
+    onTestFinished(() => {
+      answer.resolve({ kind: "gone" });
+    });
+    mocks.verbAnswer = answer.promise;
+    seed({
+      ...SEEDED,
+      elapsedSeconds: 120,
+      send: {
+        request: {
+          kind: "chat",
+          parentId: null,
+          placement: null,
+          sourceWholeDraftId: SOURCE_WHOLE_DRAFT_ID,
+          sourceWholeDraftWitness: "submitted-whole-draft-witness",
+        },
+      },
+    });
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    mount();
+    await screen.findByTestId("sandbox-setup-line");
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "settings", code: "SBX-0520" },
+      });
+    });
+    fireEvent.click(await screen.findByTestId("sandbox-setup-stop"));
+    await waitFor(() => {
+      expect(mocks.stopSandbox).toHaveBeenCalledWith("stop");
+    });
+    expect(screen.getByTestId("sandbox-setup-line")).toBeTruthy();
+
+    const { sends } = usePendingSandboxSendStore.getState();
+    expect(Object.hasOwn(sends, SEND_ID)).toBe(true);
+    const pending = sends[SEND_ID];
+    const head = returnedWholeOpen(SOURCE_WHOLE_DRAFT_ID, pending.content).head;
+    const save = { draftId: SOURCE_WHOLE_DRAFT_ID, head };
+    const returnIntent = {
+      saveInDrafts: true,
+      wholeDraft: true,
+      destination: null,
+      receipt: null,
+      requestedAt: Date.now(),
+      save,
+    };
+    expect(
+      usePendingSandboxSendStore
+        .getState()
+        .beginReturn(SEND_ID, returnIntent, undefined),
+    ).toBe(true);
+    const heldSave = holdWholeDraftSave();
+    const saveRequest = saveUnsentWholeDraft(save, "user-1", () => true);
+    const started = await heldSave.started.promise;
+    expect(started).toEqual({ save, userId: "user-1" });
+    await act(async () => {
+      heldSave.answer.resolve(head);
+      await heldSave.answer.promise;
+    });
+    const acknowledged = await saveRequest;
+    expect(acknowledged?.head).toBe(head);
+    if (acknowledged === null)
+      throw new Error("Expected the exact whole-head ACK");
+    const expectedDigest = await wholeDraftHeadDigest(
+      acknowledged.head,
+      webCryptoSha256Hex,
+    );
+    if (expectedDigest === null)
+      throw new Error("Expected a whole-draft digest");
+    expect(
+      installAcknowledgedWholeDraft(SOURCE_WHOLE_DRAFT_ID, acknowledged.head, {
+        sha256: expectedDigest,
+        settings: null,
+        scopeId: "scope-returned",
+      }),
+    ).toBe(true);
+    usePendingSandboxSendStore.getState().remove(SEND_ID);
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID],
+    ).toBeUndefined();
+    const [acknowledgedDraft] = useLandingDraftStore.getState().drafts;
+    expect(acknowledgedDraft).toMatchObject({
+      id: SOURCE_WHOLE_DRAFT_ID,
+      closed: true,
+      wholeDraftOwnerUserId: "user-1",
+    });
+    expect(acknowledgedDraft.wholeDraftHeadSha256).toBe(expectedDigest);
+    expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual({});
+
+    // Stop must prove the acknowledged source after its volatile projection is gone.
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    cleanup();
+    answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>,
+    );
+    answerSandboxRows(
+      [
+        sandboxSummaryFixture({
+          id: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          state: "stopped",
+        }),
+      ],
+      Date.now() + 60_000,
+    );
+    const poolRead = deferred<PoolDraftOpen | null>();
+    const readStarted = deferred<readonly [string, string]>();
+    poolWholeDraftReads.read.mockImplementationOnce((account, draftId) => {
+      readStarted.resolve([account, draftId]);
+      return poolRead.promise;
+    });
+
+    await act(async () => {
+      answer.resolve({ kind: "settled", state: "stopped" });
+      await answer.promise;
+      await expect(readStarted.promise).resolves.toEqual([
+        "user-1",
+        SOURCE_WHOLE_DRAFT_ID,
+      ]);
+      const mismatchedDigest =
+        expectedDigest === "00".repeat(32) ? "11".repeat(32) : "00".repeat(32);
+      poolRead.resolve(
+        wholeDraftOpenForHead(
+          SOURCE_WHOLE_DRAFT_ID,
+          acknowledged.head,
+          poolDigest === "exact" ? expectedDigest : mismatchedDigest,
+        ),
+      );
+      await poolRead.promise;
+    });
+  }
+
+  it("keeps the exact task-loss Stop receipt for a different scope and opens a later head in its proved scope", async () => {
+    await stopAfterTaskLossAcknowledgesSourceWholeDraft("exact");
+
+    const toastId = `sandbox-stopped:${SEND_ID}`;
+    await waitFor(() => {
+      expect(toastSpies.activeReceiptToasts.has(toastId)).toBe(true);
+    });
+    const { receipts } = useStoppedSandboxSendReceiptStore.getState();
+    expect(Object.hasOwn(receipts, SEND_ID)).toBe(true);
+    const { returned } = receipts[SEND_ID];
+    if (
+      returned.kind !== "landing-draft" ||
+      returned.verifiedWholeDraft === undefined
+    )
+      throw new Error("expected the exact task-loss return proof");
+    expect(returned.draftId).toBe(SOURCE_WHOLE_DRAFT_ID);
+    expect(returned.verifiedWholeDraft.scopeId).toBe("scope-returned");
+    const shown = toastSpies.activeReceiptToasts.get(toastId);
+    if (shown === undefined) throw new Error("expected the Stop receipt toast");
+    const view = render(shown.content);
+    const open = within(view.container).getByRole("button", {
+      name: "Open draft",
+    });
+    const errorSpy = vi.spyOn(sonnerToast, "error");
+    onTestFinished(() => errorSpy.mockRestore());
+
+    poolWholeDraftReads.read.mockResolvedValueOnce(
+      returnedWholeOpenAtScope(
+        returned.draftId,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "different scope text" }],
+            },
+          ],
+        },
+        "scope-other",
+        "cd".repeat(32),
+      ),
+    );
+    fireEvent.click(open);
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith("Could not open draft");
+    });
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toBeDefined();
+    expect(toastSpies.activeReceiptToasts.has(toastId)).toBe(true);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
+
+    const laterContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "same-scope later edit" }],
+        },
+      ],
+    };
+    const laterOpen = returnedWholeOpenAtScope(
+      returned.draftId,
+      laterContent,
+      "scope-returned",
+      "de".repeat(32),
+    );
+    expect(laterOpen.sha256).not.toBe(returned.verifiedWholeDraft.sha256);
+    poolWholeDraftReads.read.mockResolvedValueOnce(laterOpen);
+    fireEvent.click(open);
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().activeDraftId).toBe(
+        returned.draftId,
+      ),
+    );
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: returned.draftId, content: laterContent, closed: false },
+    ]);
+    expect(
+      useStoppedSandboxSendReceiptStore.getState().receipts[SEND_ID],
+    ).toBeUndefined();
+  });
+
+  it("does not receipt-link a task-loss Stop when the source digest differs", async () => {
+    await stopAfterTaskLossAcknowledgesSourceWholeDraft("mismatched");
+
+    expect(useStoppedSandboxSendReceiptStore.getState().receipts).toEqual({});
   });
 
   it.each(cases)(

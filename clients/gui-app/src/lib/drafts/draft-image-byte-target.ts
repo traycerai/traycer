@@ -17,11 +17,16 @@
  * coordinator - and every consumer of the resolver would otherwise drag the
  * coordinator into its import graph.
  */
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { getPoolDraftClient } from "./pool-draft-client";
 import { draftMirrorClientForHost } from "./draft-mirror-coordinator";
 import type { DraftImageByteTarget } from "./resolve-draft-image-bytes";
 
 export function draftImageByteTargetForHost(
   hostId: string | null,
 ): DraftImageByteTarget {
-  return { hostId, client: draftMirrorClientForHost(hostId) };
+  return {
+    hostId,
+    client: hostId === POOL_HOST_ID ? getPoolDraftClient() : draftMirrorClientForHost(hostId),
+  };
 }

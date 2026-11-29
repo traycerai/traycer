@@ -21,47 +21,19 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useState, type ComponentProps, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import {
-  POOL_HOST_ID,
-  poolHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry } from "@traycer/protocol/host";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { MIN_HOST_VERSION_FOR_ORDINARY_DRAFT_POOL_EDIT } from "@traycer/protocol/host/drafts/index";
 import type { LandingComposerSubmitArgs } from "@/components/home/hooks/use-landing-composer-actions";
-import {
-  acquireDraftMirrorSession,
-  cloudDraftIngestSeq,
-  cloudDraftServingHostId,
-  draftsCloudScopeId,
-  ingestCloudDraftSummary,
-  ingestCloudWholeDraftSummary,
-  releaseDraftMirrorSession,
-  sweepAbsentCloudDraftMirrors,
-} from "@/lib/drafts/draft-mirror-coordinator";
-import {
-  controllableDraftStreamClient,
-  type ControllableDraftTestStream,
-} from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { ingestCloudDraftSummary } from "@/lib/drafts/draft-mirror-coordinator";
+import { installAcknowledgedWholeDraft } from "@/lib/drafts/save-unsent-whole-draft";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
@@ -85,6 +57,7 @@ import {
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
+  applyWholeDraftHostTombstone,
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
   LANDING_DRAFT_PERSIST_KEY,
@@ -876,14 +849,12 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
     const userId = "draft-owner";
     const scopeId = "scp_realdrafts000000000001";
-    const stream = await startDraftTestPool(userId, scopeId);
+    signInDraftTestAccount(userId);
     const draftId = "whole-draft-removed";
-    await ingestCloudWholeDraftSummary({
-      summary: testPublishedDraft(draftId, POOL_HOST_ID, userId, scopeId),
-      readOwner: userId,
-      whole: {
-        sha256: "ab".repeat(32),
-        head: {
+    expect(
+      installAcknowledgedWholeDraft(
+        draftId,
+        {
           dialect: "draft/v1",
           schemaVersion: { major: 1, minor: 1 },
           kind: "draft",
@@ -901,9 +872,9 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
             annotations: [],
           },
         },
-      },
-    });
-    expect(cloudDraftServingHostId(draftId, POOL_HOST_ID)).toBe(POOL_HOST_ID);
+        { sha256: "ab".repeat(32), settings: null, scopeId },
+      ),
+    ).toBe(true);
     useLandingDraftStore.getState().openDraft(draftId);
     const view = render(<KeyedLandingComposerHarness />);
     await waitForEditorReady();
@@ -927,16 +898,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     expect(useLandingDraftStore.getState().activeDraftId).not.toBe(draftId);
     act(() => signInDraftTestAccount(userId));
     await waitForEditorReady();
-    expect(screen.getByTestId("composer-editor").textContent).toBe(
-      "unsent offline text",
-    );
-    act(() => {
-      sweepAbsentCloudDraftMirrors(
-        POOL_HOST_ID,
-        new Map(),
-        cloudDraftIngestSeq(),
-      );
-    });
     expect(screen.getByTestId("composer-editor").textContent).toBe(
       "unsent offline text",
     );
@@ -975,15 +936,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     await waitForEditorReady();
     const editor = screen.getByTestId("composer-editor");
     expect(editor.textContent).toBe("unsent offline text");
-    act(() => {
-      stream.emit({
-        kind: "delete",
-        hasBinaryPayload: false,
-        draftId,
-        revision: 2,
-        storeSeq: 2,
-      });
-    });
+    act(() => applyWholeDraftHostTombstone(draftId, userId, scopeId));
     expect(editor.textContent).toBe("unsent offline text");
     await userEvent.type(editor, " still editable");
     const restored = useLandingDraftStore.getState().drafts[0];
@@ -1011,9 +964,9 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       savedPick: "host-test",
       readyComputers: ["host-test"],
     });
-    await startDraftTestPool(userId, scopeId);
+    signInDraftTestAccount(userId);
     await ingestCloudDraftSummary({
-      hostId: POOL_HOST_ID,
+      hostId: "host-test",
       summary: testPublishedDraft(sourceId, ownerHostId, userId, scopeId),
       readOwner: userId,
       document: {
@@ -1051,7 +1004,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
         },
       },
     });
-    expect(cloudDraftServingHostId(sourceId, ownerHostId)).toBe(POOL_HOST_ID);
     useLandingDraftStore.getState().openDraft(sourceId);
     render(<KeyedLandingComposerHarness />);
     await waitForEditorReady();
@@ -2067,48 +2019,6 @@ function signInDraftTestAccount(userId: string): void {
       { userId, username: "owner" },
       [],
     );
-}
-
-async function startDraftTestPool(
-  userId: string,
-  scopeId: string,
-): Promise<ControllableDraftTestStream> {
-  signInDraftTestAccount(userId);
-  const pool = poolHostDirectoryEntry("wss://pool.test/rpc");
-  if (pool === null) throw new Error("pool endpoint was not created");
-  const spine = new HostClient({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(new QueryClient()),
-    findHostById: (hostId) => (hostId === POOL_HOST_ID ? pool : null),
-    messenger: new MockHostMessenger({
-      registry: hostRpcRegistry,
-      requestId: () => "draft-test-list",
-      handlers: {
-        "drafts.list": () => ({
-          drafts: [],
-          tombstones: [],
-          snapshotSeq: 1,
-          scopeId,
-        }),
-      },
-    }),
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({
-      identity: { userId, username: "owner", providerHandle: null },
-      origin: "renderer",
-    }),
-  );
-  const stream = controllableDraftStreamClient();
-  acquireDraftMirrorSession({
-    hostId: POOL_HOST_ID,
-    client: spine.createRequester(pool),
-    streamClient: stream.client,
-    timing: undefined,
-  });
-  onTestFinished(() => releaseDraftMirrorSession(POOL_HOST_ID));
-  await waitFor(() => expect(draftsCloudScopeId(POOL_HOST_ID)).toBe(scopeId));
-  return stream;
 }
 
 function testPublishedDraft(

@@ -78,7 +78,20 @@ function writeRetirement(
   }
 }
 
-export function wholeDraftSourceWitness(row: LandingDraftTab): string {
+type WholeDraftWitnessRow = Pick<
+  LandingDraftTab,
+  | "id"
+  | "content"
+  | "wholeDraftAnnotations"
+  | "settings"
+  | "composerMode"
+  | "workspace"
+  | "generation"
+  | "syncedGeneration"
+  | "wholeDraftHeadSha256"
+>;
+
+export function wholeDraftSourceWitness(row: WholeDraftWitnessRow): string {
   const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
     row;
   return uuidv5(
@@ -149,7 +162,7 @@ export function acceptedWholeDraftHead(witness: string): string | undefined {
 }
 
 export function wholeDraftMatchesAcceptance(
-  draft: LandingDraftTab,
+  draft: WholeDraftWitnessRow,
   witness: string,
 ): boolean {
   const digest = acceptedWholeDraftHead(witness);
@@ -274,7 +287,7 @@ export function isAcceptedWholeDraftWitness(
 
 /** A consumed submission suppresses just its own head, including stale projections. */
 export function admitWholeDraftProjection(
-  draft: LandingDraftTab,
+  draft: WholeDraftWitnessRow,
   userId: string,
 ): "admitted" | "suppressed" | "unreadable" {
   try {

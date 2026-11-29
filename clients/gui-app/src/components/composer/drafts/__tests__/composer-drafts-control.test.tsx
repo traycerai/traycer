@@ -4,6 +4,8 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RefObject } from "react";
@@ -18,6 +20,8 @@ import {
   type AnalyticsDraftInput,
 } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import type { DraftInventory } from "@/hooks/drafts/use-draft-inventory";
+import type { PoolDraftOpen, PoolDraftRow } from "@/lib/drafts/pool-drafts";
 import {
   acquireDraftMirrorSession,
   releaseDraftMirrorSession,
@@ -33,15 +37,9 @@ import {
   type LandingDraftTab,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
-/**
- * The row actions are exercised end to end by
- * `draft-inventory-actions.test.ts` against real stores and a fake host. Here
- * they are a boundary: this file is about which rows the control lists and
- * which gesture reaches which action, not about what an action then does to a
- * host. Mocking them also keeps the control out of the router and host-binding
- * providers it would otherwise need only to render a list.
- */
+/** Local gesture rows stay at the action boundary; pool rows use real actions. */
 const actions = {
   openRow:
     vi.fn<(row: DraftInventoryRow, input: AnalyticsDraftInput) => void>(),
@@ -50,9 +48,107 @@ const actions = {
   deleteRow:
     vi.fn<(row: DraftInventoryRow, input: AnalyticsDraftInput) => void>(),
 };
-vi.mock("@/hooks/drafts/use-draft-inventory-actions", () => ({
-  useDraftInventoryActions: () => actions,
+
+const poolDrafts = vi.hoisted(() => ({
+  rows: [] as PoolDraftRow[],
+  listeners: new Set<() => void>(),
+  refresh: vi.fn<() => Promise<void>>(),
+  read: vi.fn<(identity: PoolDraftRow["identity"], signal: AbortSignal) => Promise<PoolDraftOpen | null>>(),
+  deleteRow: vi.fn<(row: PoolDraftRow) => Promise<boolean>>(),
 }));
+const clipboardWrites = vi.fn<(value: string) => Promise<void>>();
+const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(
+  navigator,
+  "clipboard",
+);
+type SurfaceOpenCallbacks = {
+  readonly beforeNavigate: () => void;
+  readonly showDetail: ((opened: Extract<PoolDraftOpen, { kind: "ordinary" }>) => void) | null;
+};
+
+vi.mock("@/lib/drafts/pool-drafts", async (load) => {
+  const actual = await load<typeof import("@/lib/drafts/pool-drafts")>();
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    poolDrafts.listeners.add(listener);
+    return () => {
+      poolDrafts.listeners.delete(listener);
+    };
+  };
+  const snapshot = () => poolDrafts.rows;
+  return {
+    ...actual,
+    usePoolDraftList: () => ({
+      rows: useSyncExternalStore(subscribe, snapshot, snapshot),
+      refresh: poolDrafts.refresh,
+    }),
+    readPoolDraft: (identity: PoolDraftRow["identity"], signal: AbortSignal) =>
+      poolDrafts.read(identity, signal),
+    deletePoolDraft: async (row: PoolDraftRow) => {
+      const deleted = await poolDrafts.deleteRow(row);
+      if (deleted) {
+        poolDrafts.rows = poolDrafts.rows.filter(
+          ({ identity }) => identity.draftId !== row.identity.draftId,
+        );
+        for (const listener of poolDrafts.listeners) listener();
+      }
+      return deleted;
+    },
+  };
+});
+
+vi.mock("@tanstack/react-router", async (load) => ({
+  ...(await load<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+}));
+
+vi.mock("@/hooks/drafts/use-draft-inventory-actions", async (load) => {
+  const actual = await load<
+    typeof import("@/hooks/drafts/use-draft-inventory-actions")
+  >();
+  return {
+    ...actual,
+    useDraftInventoryActions: () => actions,
+    useDraftSurfaceActions: (
+      ...args: Parameters<typeof actual.useDraftSurfaceActions>
+    ) => {
+      const surfaceActions = actual.useDraftSurfaceActions(...args);
+      const inventory: DraftInventory = args[3];
+      const usesPoolAction = (row: DraftInventoryRow) => {
+        const current = inventory.readCurrentRow(row);
+        return current !== null && current.pool !== null;
+      };
+      return {
+        ...surfaceActions,
+        openRow: (
+          row: DraftInventoryRow,
+          input: AnalyticsDraftInput,
+          usedSearch: boolean,
+          callbacks: SurfaceOpenCallbacks,
+        ) => {
+          if (usesPoolAction(row)) {
+            surfaceActions.openRow(row, input, usedSearch, callbacks);
+            return;
+          }
+          callbacks.beforeNavigate();
+          actions.openRow(row, input, usedSearch);
+        },
+        copyRow: (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+          if (usesPoolAction(row)) {
+            surfaceActions.copyRow(row, input);
+            return;
+          }
+          actions.copyRow(row, input);
+        },
+        deleteRow: (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+          if (usesPoolAction(row))
+            return surfaceActions.deleteRow(row, input);
+          return actions.deleteRow(row, input);
+        },
+      };
+    },
+  };
+});
 
 const HOST_ID = "host-drafts";
 
@@ -94,6 +190,37 @@ function landingTab(
     namedHostId: null,
     ...overrides,
   };
+}
+
+function poolLandingRow(
+  id: string,
+  preview: string,
+  ownerHostId: string,
+): PoolDraftRow {
+  return {
+    identity: {
+      accountId: "user-1",
+      scopeId: "scope-pool",
+      draftId: id,
+      ownerHostId,
+    },
+    row: {
+      kind: "landing",
+      id,
+      preview,
+      content: typed(preview),
+      lastTouchedAt: 4_000,
+      open: false,
+      foreign: true,
+      ownerHostId,
+    },
+    kind: "whole",
+  };
+}
+
+function setPoolRows(rows: ReadonlyArray<PoolDraftRow>): void {
+  poolDrafts.rows = [...rows];
+  for (const listener of poolDrafts.listeners) listener();
 }
 
 const fakeHostClient = {
@@ -173,6 +300,25 @@ function listedRowIds(): ReadonlyArray<string> {
 
 describe("ComposerDraftsControl", () => {
   beforeEach(() => {
+    clipboardWrites.mockReset();
+    clipboardWrites.mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: clipboardWrites },
+    });
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "user-1" },
+        [],
+      );
+    setPoolRows([]);
+    poolDrafts.refresh.mockReset();
+    poolDrafts.refresh.mockResolvedValue(undefined);
+    poolDrafts.read.mockReset();
+    poolDrafts.deleteRow.mockReset();
+    poolDrafts.deleteRow.mockResolvedValue(false);
     window.innerWidth = 1024;
     useLandingDraftStore.setState({
       drafts: [
@@ -198,6 +344,11 @@ describe("ComposerDraftsControl", () => {
     resetDraftMirrorCoordinatorForTests();
     resetActiveDraftsControlForTests();
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useAuthStore.getState().setSignedOut();
+    if (originalClipboardDescriptor === undefined)
+      Reflect.deleteProperty(navigator, "clipboard");
+    else
+      Object.defineProperty(navigator, "clipboard", originalClipboardDescriptor);
     actions.openRow.mockReset();
     actions.copyRow.mockReset();
     actions.deleteRow.mockReset();
@@ -214,6 +365,39 @@ describe("ComposerDraftsControl", () => {
     expect(
       screen.getAllByText("Ship the release notes").length,
     ).toBeGreaterThan(0);
+  });
+
+  it("shows a whole pool draft in the composer picker, then copies that exact row", () => {
+    const whole = poolLandingRow("pool-whole", "the pool whole draft", "pool-owner");
+    setPoolRows([whole]);
+    renderLandingControl("landing-active");
+    openList();
+
+    expect(listedRowIds()).toEqual(["pool-whole", "landing-a"]);
+    pressKey("C");
+
+    expect(clipboardWrites).toHaveBeenCalledWith("the pool whole draft");
+  });
+
+  it("keeps a pool row until Delete is acknowledged, then removes it", async () => {
+    const whole = poolLandingRow("pool-delete", "delete after ACK", "pool-owner");
+    setPoolRows([whole]);
+    renderLandingControl("landing-active");
+    openList();
+
+    poolDrafts.deleteRow.mockResolvedValueOnce(false);
+    const row = document.querySelector<HTMLElement>(
+      '[data-draft-row-id="pool-delete"]',
+    );
+    if (row === null) throw new Error("expected the pool delete row");
+    fireEvent.click(within(row).getByRole("button", { name: "Delete draft" }));
+    await waitFor(() => expect(poolDrafts.deleteRow).toHaveBeenCalledTimes(1));
+    expect(listedRowIds()).toContain("pool-delete");
+
+    poolDrafts.deleteRow.mockResolvedValueOnce(true);
+    fireEvent.click(within(row).getByRole("button", { name: "Delete draft" }));
+    await waitFor(() => expect(poolDrafts.deleteRow).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listedRowIds()).not.toContain("pool-delete"));
   });
 
   // H02: the start-page control has no filter any more - always `current`,
