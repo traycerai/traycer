@@ -7,6 +7,7 @@ import {
   canvasLayoutNotesKey,
   canvasLayoutPagesKey,
   canvasLayoutRootKey,
+  type CanvasJsonV1,
   openCanvasLayout,
   projectCanvasJson,
   readCanvasLayout,
@@ -74,8 +75,10 @@ export function stageArtifactBodyReplay(
           readCanvasLayout(openCanvasLayout(local, artifactId)),
         );
         const destination = openCanvasLayout(fresh, artifactId);
+        const seed = projectCanvasJson(readCanvasLayout(destination));
+        const merged = mergeCanvasReplayOrder(previous, edited, seed);
         fresh.transact(() => {
-          applyCanvasJson(destination, edited, {
+          applyCanvasJson(destination, merged, {
             baseline: previous,
             protectedBoardPaths: [],
           });
@@ -92,6 +95,133 @@ export function stageArtifactBodyReplay(
     base.destroy();
     local.destroy();
   }
+}
+
+function mergeCanvasReplayOrder(
+  base: CanvasJsonV1,
+  local: CanvasJsonV1,
+  seed: CanvasJsonV1,
+): CanvasJsonV1 {
+  const pageOrder = replayOrder(pageIds(base), pageIds(local), pageIds(seed));
+  const boardOrder = replayOrder(
+    base.order ?? [],
+    local.order ?? [],
+    seed.order ?? [],
+  );
+  if (pageOrder === undefined && boardOrder === undefined) return local;
+
+  const pagesById = new Map(
+    [...(seed.pages ?? []), ...(local.pages ?? [])].map((page) => [
+      page.id,
+      page,
+    ]),
+  );
+  return {
+    ...local,
+    pages:
+      pageOrder === undefined
+        ? local.pages
+        : pageOrder.flatMap((id) => {
+            const page = pagesById.get(id);
+            return page === undefined ? [] : [page];
+          }),
+    order: boardOrder ?? local.order,
+  };
+}
+
+function pageIds(canvas: CanvasJsonV1): string[] {
+  return (canvas.pages ?? []).flatMap(({ id }) =>
+    id === undefined ? [] : [id],
+  );
+}
+
+function replayOrder(
+  base: readonly string[],
+  local: readonly string[],
+  seed: readonly string[],
+): string[] | undefined {
+  if (
+    local.length === base.length &&
+    local.every((id, index) => id === base[index])
+  ) {
+    return undefined;
+  }
+
+  const baseIds = new Set(base);
+  const localIds = new Set(local);
+  const current = seed.filter((id) => !baseIds.has(id) || localIds.has(id));
+  const seeded = new Set(current);
+  const shared = base.filter((id) => localIds.has(id) && seeded.has(id));
+  const ranks = new Map(shared.map((id, index) => [id, index]));
+  const order = sharedSeedOrder(
+    shared,
+    local.filter((id) => ranks.has(id)),
+    current.filter((id) => ranks.has(id)),
+    ranks,
+  );
+  let next = 0;
+  const placed = current.map((id) => (ranks.has(id) ? order[next++] : id));
+  return insertAlongsideLocalAnchors(local, placed, seeded);
+}
+
+function insertAlongsideLocalAnchors(
+  local: readonly string[],
+  placed: readonly string[],
+  seeded: ReadonlySet<string>,
+): string[] {
+  const after = new Map<string, string[]>();
+  const leading: string[] = [];
+  let additions = leading;
+  for (const id of local) {
+    if (seeded.has(id)) {
+      additions = [];
+      after.set(id, additions);
+    } else {
+      // Include seed-deleted IDs as candidates. Field reconciliation decides
+      // whether a locally changed record earns restoration.
+      additions.push(id);
+    }
+  }
+
+  const firstAnchor = local.find((id) => seeded.has(id));
+  const order = firstAnchor === undefined ? [...leading] : [];
+  for (const id of placed) {
+    if (id === firstAnchor) {
+      for (const addition of leading) order.push(addition);
+    }
+    order.push(id);
+    for (const addition of after.get(id) ?? []) order.push(addition);
+  }
+  return order;
+}
+
+function sharedSeedOrder(
+  base: readonly string[],
+  local: readonly string[],
+  seed: readonly string[],
+  ranks: ReadonlyMap<string, number>,
+): string[] {
+  const order: string[] = [];
+  let start = 0;
+  let localEnd = -1;
+  let seedEnd = -1;
+  let localChanged = false;
+
+  // A common boundary closes a span once both orders have emitted all IDs
+  // through that base position. Overlapping reorder spans therefore close
+  // together and take the later local order. Seed-only spans keep seed order.
+  for (let index = 0; index < base.length; index++) {
+    localEnd = Math.max(localEnd, ranks.get(local[index]) ?? index);
+    seedEnd = Math.max(seedEnd, ranks.get(seed[index]) ?? index);
+    localChanged ||= local[index] !== base[index];
+    if (localEnd !== index || seedEnd !== index) continue;
+    const chosen = localChanged ? local : seed;
+    for (let offset = start; offset <= index; offset++)
+      order.push(chosen[offset]);
+    start = index + 1;
+    localChanged = false;
+  }
+  return order;
 }
 
 function placeMarkdownBody(

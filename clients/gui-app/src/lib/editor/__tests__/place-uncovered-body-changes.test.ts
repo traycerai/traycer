@@ -7,6 +7,13 @@ const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
     paragraph: { group: "block", content: "inline*", toDOM: () => ["p", 0] },
+    heading: {
+      group: "block",
+      content: "inline*",
+      attrs: { level: { default: 1 } },
+    },
+    title: { group: "block", content: "inline*" },
+    blockquote: { group: "block", content: "paragraph+" },
     text: { group: "inline" },
   },
   marks: {
@@ -23,6 +30,14 @@ function paragraph(...parts: readonly TextPart[]): ProseMirrorNode {
       schema.text(text, strong ? [schema.marks.strong.create()] : undefined),
     ),
   );
+}
+
+function heading(level: number, text: string): ProseMirrorNode {
+  return schema.nodes.heading.create({ level }, schema.text(text));
+}
+
+function blockquote(...paragraphs: readonly ProseMirrorNode[]): ProseMirrorNode {
+  return schema.nodes.blockquote.create(null, paragraphs);
 }
 
 function doc(...paragraphs: readonly ProseMirrorNode[]): ProseMirrorNode {
@@ -43,6 +58,152 @@ function replay(
 }
 
 describe("placeUncoveredBodyChanges", () => {
+  it("preserves the matching local block once when the seed also adds another block in that gap", () => {
+    const base = doc(paragraph({ text: "A" }), paragraph({ text: "D" }));
+    const local = doc(
+      paragraph({ text: "A" }),
+      paragraph({ text: "B" }),
+      paragraph({ text: "D" }),
+    );
+    const seed = doc(
+      paragraph({ text: "A" }),
+      paragraph({ text: "B" }),
+      paragraph({ text: "C" }),
+      paragraph({ text: "D" }),
+    );
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(merged.childCount).toBe(4);
+    expect(textOf(merged)).toBe("A\nB\nC\nD");
+  });
+
+  it("does not duplicate an inline whole-word insertion already present beside seed-only text", () => {
+    const base = doc(paragraph({ text: "red blue" }));
+    const local = doc(paragraph({ text: "red word blue" }));
+    const seed = doc(paragraph({ text: "red word remote blue" }));
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(textOf(merged)).toBe("red word remote blue");
+    expect(textOf(merged).match(/\bword\b/g)).toHaveLength(1);
+  });
+
+  it("lets a nonmatching later local insertion replace the seed insertion", () => {
+    const base = doc(paragraph({ text: "red blue" }));
+    const local = doc(paragraph({ text: "red mine blue" }));
+    const seed = doc(paragraph({ text: "red theirs blue" }));
+
+    const placement = placeUncoveredBodyChanges(base, local, seed);
+
+    expect(textOf(replay(seed, placement.steps))).toBe("red mine blue");
+    expect(placement.unplaced).toEqual([]);
+  });
+
+  it("keeps only the seed heading when local and seed block wrappers carry identical text", () => {
+    const base = doc(blockquote(paragraph({ text: "draft title" })));
+    const local = doc(blockquote(paragraph({ text: "final title" })));
+    const seed = doc(heading(1, "final title"));
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(merged.childCount).toBe(1);
+    expect(merged.child(0).type.name).toBe("heading");
+    expect(textOf(merged)).toBe("final title");
+  });
+
+  it("restores a distinct local blockquote beside a seed heading with different text", () => {
+    const base = doc(blockquote(paragraph({ text: "draft title" })));
+    const local = doc(blockquote(paragraph({ text: "final title" })));
+    const seed = doc(heading(1, "remote heading"));
+
+    const placement = placeUncoveredBodyChanges(base, local, seed);
+    const merged = replay(seed, placement.steps);
+    const topLevelTypes = Array.from({ length: merged.childCount }, (_, index) =>
+      merged.child(index).type.name,
+    );
+    const topLevelText = Array.from({ length: merged.childCount }, (_, index) =>
+      merged.child(index).textContent,
+    );
+
+    expect(merged.childCount).toBe(2);
+    expect(topLevelTypes).toEqual(
+      expect.arrayContaining(["heading", "blockquote"]),
+    );
+    expect(topLevelText).toEqual(
+      expect.arrayContaining(["remote heading", "final title"]),
+    );
+    expect(placement.unplaced).toEqual([]);
+  });
+
+  it("keeps seed heading markup while placing disjoint local paragraph text", () => {
+    const base = doc(paragraph({ text: "red cat" }));
+    const local = doc(paragraph({ text: "blue cat" }));
+    const seed = doc(heading(1, "red dog"));
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(merged.child(0).type.name).toBe("heading");
+    expect(textOf(merged)).toBe("blue dog");
+  });
+
+  it("keeps local heading markup while placing disjoint seed paragraph text", () => {
+    const base = doc(paragraph({ text: "red cat" }));
+    const local = doc(heading(2, "blue cat"));
+    const seed = doc(paragraph({ text: "red dog" }));
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(merged.child(0).type.name).toBe("heading");
+    expect(merged.child(0).attrs.level).toBe(2);
+    expect(textOf(merged)).toBe("blue dog");
+  });
+
+  it("uses the later local heading level while preserving disjoint seed text", () => {
+    const base = doc(heading(1, "red cat"));
+    const local = doc(heading(2, "blue cat"));
+    const seed = doc(heading(3, "red dog"));
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(merged.child(0).type.name).toBe("heading");
+    expect(merged.child(0).attrs.level).toBe(2);
+    expect(textOf(merged)).toBe("blue dog");
+  });
+
+  it("keeps local heading over a competing seed title type while combining disjoint text", () => {
+    const base = doc(paragraph({ text: "red cat" }));
+    const local = doc(heading(2, "blue cat"));
+    const seed = doc(schema.nodes.title.create(null, schema.text("red dog")));
+
+    const merged = replay(
+      seed,
+      placeUncoveredBodyChanges(base, local, seed).steps,
+    );
+
+    expect(merged.child(0).type.name).toBe("heading");
+    expect(merged.child(0).attrs.level).toBe(2);
+    expect(textOf(merged)).toBe("blue dog");
+  });
+
   it("places disjoint local edits around interleaved remote edits in one paragraph", () => {
     const base = doc(paragraph({ text: "alpha beta gamma delta epsilon" }));
     const local = doc(paragraph({ text: "ALPHA beta gamma DELTA epsilon" }));
