@@ -309,7 +309,7 @@ function TaskArtifactRowView(props: {
     }),
   );
   const kindLabel = EPIC_NODE_LABELS[artifact.kind];
-  const inFront = useInFrontOnCanvas(artifact.id);
+  const inFront = useInFrontOnCanvas([artifact.id]);
   return (
     <PanelRow
       testId="task-panel-artifact-row"

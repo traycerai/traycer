@@ -271,130 +271,43 @@ function TaskBotBlock(props: {
   // With no hover in the phone's drawer, the gear and + are always drawn.
   const revealed = useTaskPanelDrawerClose() !== null;
   const line = botStateLine(bot.state, bot.chat, readState, now);
+  const threadInFront = useInFrontOnCanvas(
+    threads.map((thread) => thread.chat.id),
+  );
+  // A bot with threads, the bot or one of them in front, is one filled
+  // block, and the row in front draws its own fill over it, a shade brighter.
+  // With no threads the bot's row is the block, so its own fill is all.
+  const grouped = threads.length > 0 && (props.front || threadInFront);
   return (
-    <div className="flex flex-col">
+    <div className="mb-px flex flex-col">
       <div
-        data-testid="task-panel-bot-row"
-        data-chat-id={bot.chat.id}
-        data-sidebar-node-id={bot.chat.id}
-        className={cn(
-          "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
-          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-          props.front && "bg-foreground/6",
-        )}
+        className={cn("flex flex-col rounded-lg", grouped && "bg-foreground/6")}
       >
-        <BotMascot
-          chatId={bot.chat.id}
-          appearance={bot.chat.appearance ?? null}
-          size="sm"
+        <TaskBotRow
+          epicId={epicId}
+          sessionHostId={props.sessionHostId}
+          bot={bot}
+          front={props.front}
+          contact={props.contact}
+          line={line}
+          startsThreads={startsThreads}
+          revealed={revealed}
         />
-        <div
-          className={cn(
-            "flex min-w-0 flex-1 flex-col gap-px",
-            botControlsInset(startsThreads, revealed),
-          )}
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
-            <button
-              type="button"
-              className="min-w-0 truncate rounded-sm text-start text-ui-sm text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              onClick={() => {
-                openBotTab(epicId, bot.chat, props.sessionHostId);
-              }}
-            >
-              {displayTitle(bot.chat.title, "bot")}
-            </button>
-            {props.contact ? <FactoryPocMarker /> : null}
+        {threads.length === 0 ? null : (
+          <div className="ms-5.5 me-1.5 mb-1 flex flex-col gap-px">
+            {threads.map((thread) => (
+              <TaskThreadRow
+                key={thread.chat.id}
+                epicId={epicId}
+                sessionHostId={props.sessionHostId}
+                bot={bot.chat}
+                thread={thread}
+                unread={threadUnread(readState, thread)}
+              />
+            ))}
           </div>
-          {bot.state.kind === "working" ? (
-            <TooltipWrapper
-              label="Show these agents"
-              side="top"
-              sideOffset={undefined}
-              align={undefined}
-            >
-              <button
-                type="button"
-                aria-label={`${line}: show these agents`}
-                className="-mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                onClick={() => {
-                  openBotAgents(epicId, bot.chat, props.sessionHostId);
-                }}
-              >
-                <WorkingDots />
-                <span className="truncate">{line}</span>
-              </button>
-            </TooltipWrapper>
-          ) : (
-            <span
-              className={cn(
-                "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
-                bot.state.kind === "needs-you" && "text-warning-foreground",
-                bot.state.kind === "stopped" && "text-destructive",
-                bot.state.kind === "idle" && "text-muted-foreground",
-              )}
-            >
-              {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
-              <span className="truncate">{line}</span>
-            </span>
-          )}
-        </div>
-        {/* Shown by opacity, never by display: the dialog the gear opens
-            gives focus back to the gear on close, which a hidden gear cannot
-            take. */}
-        <span
-          className={cn(
-            "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5",
-            revealed
-              ? "opacity-100"
-              : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100",
-          )}
-        >
-          <PanelIconButton
-            label="Bot settings"
-            onClick={() => {
-              openBotSettings(epicId, bot.chat.id);
-            }}
-          >
-            <Settings />
-          </PanelIconButton>
-          {startsThreads && bot.settled ? (
-            <TooltipWrapper
-              label="New thread"
-              side="top"
-              sideOffset={undefined}
-              align={undefined}
-            >
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon-xs"
-                aria-label="New thread"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  startFreshThread(epicId, bot.chat.id);
-                }}
-              >
-                <Plus />
-              </Button>
-            </TooltipWrapper>
-          ) : null}
-        </span>
+        )}
       </div>
-      {threads.length === 0 ? null : (
-        <div className="ms-5.5 mb-1 flex flex-col">
-          {threads.map((thread) => (
-            <TaskThreadRow
-              key={thread.chat.id}
-              epicId={epicId}
-              sessionHostId={props.sessionHostId}
-              bot={bot.chat}
-              thread={thread}
-              unread={threadUnread(readState, thread)}
-            />
-          ))}
-        </div>
-      )}
       {props.showArchived && bot.archivedThreadIds.length > 0 ? (
         <ArchivedThreadsRow
           epicId={epicId}
@@ -402,6 +315,130 @@ function TaskBotBlock(props: {
           bot={bot}
         />
       ) : null}
+    </div>
+  );
+}
+
+/** The bot's own row: its mascot, name and state, with the gear and + at the end. */
+function TaskBotRow(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bot: TaskBotSummary;
+  readonly front: boolean;
+  readonly contact: boolean;
+  readonly line: string;
+  readonly startsThreads: boolean;
+  readonly revealed: boolean;
+}): ReactNode {
+  const { epicId, bot, line, startsThreads, revealed } = props;
+  return (
+    <div
+      data-testid="task-panel-bot-row"
+      data-chat-id={bot.chat.id}
+      data-sidebar-node-id={bot.chat.id}
+      className={cn(
+        "group/bot relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-foreground/6",
+        SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+        props.front && "bg-foreground/6",
+      )}
+    >
+      <BotMascot
+        chatId={bot.chat.id}
+        appearance={bot.chat.appearance ?? null}
+        size="sm"
+      />
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-px",
+          botControlsInset(startsThreads, revealed),
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            className="min-w-0 truncate rounded-sm text-start text-ui-sm text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            onClick={() => {
+              openBotTab(epicId, bot.chat, props.sessionHostId);
+            }}
+          >
+            {displayTitle(bot.chat.title, "bot")}
+          </button>
+          {props.contact ? <FactoryPocMarker /> : null}
+        </div>
+        {bot.state.kind === "working" ? (
+          <TooltipWrapper
+            label="Show these agents"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <button
+              type="button"
+              aria-label={`${line}: show these agents`}
+              className="-mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              onClick={() => {
+                openBotAgents(epicId, bot.chat, props.sessionHostId);
+              }}
+            >
+              <WorkingDots />
+              <span className="truncate">{line}</span>
+            </button>
+          </TooltipWrapper>
+        ) : (
+          <span
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
+              bot.state.kind === "needs-you" && "text-warning-foreground",
+              bot.state.kind === "stopped" && "text-destructive",
+              bot.state.kind === "idle" && "text-muted-foreground",
+            )}
+          >
+            {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
+            <span className="truncate">{line}</span>
+          </span>
+        )}
+      </div>
+      {/* Shown by opacity, never by display: the dialog the gear opens
+            gives focus back to the gear on close, which a hidden gear cannot
+            take. */}
+      <span
+        className={cn(
+          "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5",
+          revealed
+            ? "opacity-100"
+            : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100",
+        )}
+      >
+        <PanelIconButton
+          label="Bot settings"
+          onClick={() => {
+            openBotSettings(epicId, bot.chat.id);
+          }}
+        >
+          <Settings />
+        </PanelIconButton>
+        {startsThreads && bot.settled ? (
+          <TooltipWrapper
+            label="New thread"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon-xs"
+              aria-label="New thread"
+              onClick={(event) => {
+                event.stopPropagation();
+                startFreshThread(epicId, bot.chat.id);
+              }}
+            >
+              <Plus />
+            </Button>
+          </TooltipWrapper>
+        ) : null}
+      </span>
     </div>
   );
 }
@@ -480,13 +517,13 @@ function TaskThreadRow(props: {
     bot: props.bot,
     sessionHostId: props.sessionHostId,
   });
-  const inFront = useInFrontOnCanvas(thread.chat.id);
+  const inFront = useInFrontOnCanvas([thread.chat.id]);
   return (
     <button
       type="button"
       data-testid="task-panel-thread-row"
       className={cn(
-        "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-sm outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+        "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
         // The elbow from the bot down to this thread: the first one starts
         // at the bot's row, each later one runs on from the thread above.
         "before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]",

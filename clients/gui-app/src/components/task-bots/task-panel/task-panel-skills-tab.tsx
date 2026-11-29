@@ -121,7 +121,7 @@ function TaskSkillRowView(props: {
   readonly summary: SkillSummary;
 }): ReactNode {
   const { skill } = props;
-  const inFront = useInFrontOnCanvas(skill.artifact.id);
+  const inFront = useInFrontOnCanvas([skill.artifact.id]);
   return (
     <PanelRow
       testId="task-panel-skill-row"
