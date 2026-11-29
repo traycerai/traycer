@@ -479,7 +479,8 @@ export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
       // only the second may later be withdrawn by a control frame - so the parse
       // boundary keeps them apart instead of collapsing them.
       cloudAuthorized: z.boolean().optional(),
-      windowLineageId: windowLineageIdSchema.optional(),
+      // Lineage conveys no privilege, so an invalid value must not refuse the session.
+      windowLineageId: windowLineageIdSchema.optional().catch(undefined),
     }),
   );
 
