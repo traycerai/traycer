@@ -173,6 +173,7 @@ function ReadProposalCard(
         canEdit={settings.canEdit}
         expectedState={version.state}
         turnOnCount={setup.turnOnCount}
+        decidable={setup.turnOnCount === settings.setup.turnOnCount}
       />
       {failure}
     </>
@@ -271,7 +272,15 @@ function SandboxSetupProposalDecision(
     readonly evidence: SandboxSetupVersion | null;
     readonly canEdit: boolean;
     readonly expectedState: "ready" | "sent";
+    /** The version read's generation, the one a decision is submitted at. */
     readonly turnOnCount: number;
+    /**
+     * Whether the Settings read is at that generation too. Each read polls on
+     * its own, so after setup is turned off and on they can disagree for a
+     * poll; a decision is offered only once they agree, whichever answered
+     * first, and the pill never reads the Settings generation.
+     */
+    readonly decidable: boolean;
   },
 ) {
   const {
@@ -329,6 +338,7 @@ function SandboxSetupProposalDecision(
           editable: props.canEdit,
           ready: expectedState === "ready",
           mayDiscard,
+          decidable: props.decidable,
           changed,
           pending: action.isPending,
           pendingAction: action.pendingAction,
@@ -365,6 +375,7 @@ function proposalActions(input: {
   readonly editable: boolean;
   readonly ready: boolean;
   readonly mayDiscard: boolean;
+  readonly decidable: boolean;
   readonly changed: boolean;
   readonly pending: boolean;
   readonly pendingAction: SandboxSetupVersionIntent | undefined;
@@ -375,18 +386,20 @@ function proposalActions(input: {
     editable,
     ready,
     mayDiscard,
+    decidable,
     changed,
     pending,
     pendingAction,
     decide,
     update,
   } = input;
+  const offered = decidable && !changed;
   return {
     pending,
     pendingAction,
-    onSave: editable && !changed ? () => decide("approve") : undefined,
-    onSend: !editable && ready && !changed ? () => decide("send") : undefined,
-    onDiscard: mayDiscard ? () => decide("discard") : undefined,
+    onSave: editable && offered ? () => decide("approve") : undefined,
+    onSend: !editable && ready && offered ? () => decide("send") : undefined,
+    onDiscard: mayDiscard && decidable ? () => decide("discard") : undefined,
     onUpdate: changed ? update : undefined,
   };
 }
