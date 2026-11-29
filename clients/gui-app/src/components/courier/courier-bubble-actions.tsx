@@ -10,13 +10,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
   createBotThread,
+  viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { cn } from "@/lib/utils";
+import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
 
 const COPIED_RESET_MS = 1600;
@@ -81,7 +84,7 @@ export function CourierBubbleLine(props: {
 
 /**
  * The actions on a bot's bubble, for the line under it: reply with a quote,
- * open a thread from it, and copy its text.
+ * start a thread from it or open the one it has, and copy its text.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
@@ -93,6 +96,10 @@ export function CourierBubbleActions(props: {
     onSuccess: null,
     onError: reportCopyError,
   });
+  const hasThread = useEpicStore(
+    (s) =>
+      viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
+  );
   return (
     <>
       <BubbleActionButton
@@ -102,13 +109,14 @@ export function CourierBubbleActions(props: {
             { hostId: scope.hostId, chatId: scope.chatId },
             { author: scope.botName, text: anchor.text },
           );
+          focusIntroComposer(scope.chatId);
         }}
       >
         <Reply className="size-3.5" aria-hidden />
       </BubbleActionButton>
       {scope.canCreateThread ? (
         <BubbleActionButton
-          label="Create thread"
+          label={hasThread ? "Open thread" : "Create thread"}
           onClick={() => {
             createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
