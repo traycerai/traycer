@@ -64,7 +64,12 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
+import {
   handoffOwnerLive,
+  holdHandoffOwner,
   onHandoffOwnerGone,
   readStagedSandbox,
   useStagedSandboxStore,
@@ -533,7 +538,10 @@ async function startTarget(
   };
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(request, deps);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return null;
+  if (!stillCurrent(surfaceKey, clientRequestId)) {
+    if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
+    return null;
+  }
   if (result.kind !== "ok") {
     fail(
       surfaceKey,
@@ -708,6 +716,29 @@ interface SandboxSettlement {
   readonly clientRequestId: string;
   readonly started: StartedSandbox;
   readonly deps: StagedSandboxRunDeps;
+}
+
+/**
+ * A Cancel pressed while the create was on its way leaves the stage `staged`
+ * under the same key: it keeps the sandbox the server accepted, as a Cancel
+ * after the answer does, so the next send names it again and a release
+ * stops it.
+ */
+function keepCancelledCreate(
+  run: StagedRun,
+  accepted: { readonly sandboxId: string; readonly hostId: string },
+): void {
+  const stage = readStagedSandbox(run.surfaceKey);
+  if (
+    stage === null ||
+    stage.phase !== "staged" ||
+    stage.clientRequestId !== run.clientRequestId
+  )
+    return;
+  useStagedSandboxStore.getState().report(run.surfaceKey, {
+    createdSandboxId: accepted.sandboxId,
+    createdHostId: accepted.hostId,
+  });
 }
 
 /**
@@ -955,7 +986,7 @@ const releasingOwnStages = new Set<string>();
  */
 async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
-  if (draftId === null || handoffOwnerLive(surfaceKey, draftId)) return;
+  if (draftId === null || ownStageDraftOpen(surfaceKey, draftId)) return;
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null) {
     ownStageDeps.delete(surfaceKey);
@@ -979,7 +1010,7 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
         current !== null &&
         current.clientRequestId === clientRequestId &&
         ownStageReleasable(current) &&
-        !handoffOwnerLive(surfaceKey, draftId)
+        !ownStageDraftOpen(surfaceKey, draftId)
       );
     };
     await stopOrphanedSandbox(createdSandboxId, orphaned, deps);
@@ -990,6 +1021,19 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   } finally {
     releasingOwnStages.delete(surfaceKey);
   }
+}
+
+/**
+ * Whether the release stands down: the draft's tab is open in this window,
+ * its composer mounted or not. An open draft no composer holds is held here
+ * with no mount, so its later close still reaches the release, and a later
+ * mount draws the same entry.
+ */
+function ownStageDraftOpen(surfaceKey: string, draftId: string): boolean {
+  if (!landingDraftOpen(draftId)) return false;
+  if (!handoffOwnerLive(surfaceKey, draftId))
+    holdHandoffOwner(surfaceKey, draftId, watchLandingDraftOpen(draftId))();
+  return true;
 }
 
 /** Whether no run is on its way for the stage: it is staged, or it failed. */

@@ -38,7 +38,10 @@ import {
   useLandingDraftStore,
   type InstallLandingDraftInput,
 } from "@/stores/home/landing-draft-store";
-import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
+import {
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
 import {
   installSetupOriginDraft,
   SETUP_ORIGIN,
@@ -1945,7 +1948,20 @@ describe("a setup draft's own stage once its draft is gone", () => {
     useStagedSandboxStore
       .getState()
       .report(OWN_KEY, { sendTaken: true, ownerId: DRAFT_ID });
-    return holdHandoffOwner(OWN_KEY, DRAFT_ID, watchLandingDraftOpen(DRAFT_ID));
+    const release = holdHandoffOwner(
+      OWN_KEY,
+      DRAFT_ID,
+      watchLandingDraftOpen(DRAFT_ID),
+    );
+    let mounted = true;
+    const unmount = (): void => {
+      if (!mounted) return;
+      mounted = false;
+      release();
+    };
+    // A test that fails before its close must not leave the hold to the next.
+    onTestFinished(unmount);
+    return unmount;
   }
 
   function stageRemoved(): Promise<void> {
@@ -1987,6 +2003,16 @@ describe("a setup draft's own stage once its draft is gone", () => {
       kind: "draft",
       id: DRAFT_ID,
     });
+  }
+
+  /** A bulk reopen: the draft's tab comes back open but is not activated, so no composer mounts. */
+  function reopenDraftTabUnmounted(): void {
+    withoutTabRecovery(() =>
+      tabCommandCoordinator.restoreClosedHeaderTabs(
+        [{ kind: "draft", draftId: DRAFT_ID, hostId: null, index: 0 }],
+        null,
+      ),
+    );
   }
 
   function runOwnStage(deps: StagedSandboxRunDeps): Promise<void> {
@@ -2144,6 +2170,87 @@ describe("a setup draft's own stage once its draft is gone", () => {
     await removed;
 
     expect(reads).toBe(3);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+  });
+
+  it("stands down while the draft's tab is back open with no composer mounted, and releases the stage when that tab closes again", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps, clock } = harness(
+      {
+        createSandbox: () => {
+          closeDraftTab(unmount);
+          return created;
+        },
+      },
+      true,
+    );
+    const comesUpAt = clock.now + STAGED_CREATE_BUDGET_MS + 30_000;
+    let reads = 0;
+    // Each read after the failure is the release's: the draft's tab must be
+    // closed again before it reads.
+    const releaseReads: Array<{ readonly draftOpen: boolean }> = [];
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      reads += 1;
+      if (reads === 1) reopenDraftTabUnmounted();
+      if ((readStagedSandbox(OWN_KEY)?.failure ?? null) !== null)
+        releaseReads.push({ draftOpen: landingDraftOpen(DRAFT_ID) });
+      return Promise.resolve(
+        listOf(
+          row(
+            clock.now < comesUpAt
+              ? { state: "creating" }
+              : { state: "awake", guestConfigured: true },
+          ),
+        ),
+      );
+    });
+    const removed = stageRemoved();
+
+    await runOwnStage(deps);
+    clock.now = comesUpAt;
+
+    expect(landingDraftOpen(DRAFT_ID)).toBe(true);
+    expect(readStagedSandbox(OWN_KEY)?.failure).toMatchObject({
+      kind: "timed-out",
+    });
+    expect(releaseReads).toEqual([]);
+    expect(auth.verbs).toEqual([]);
+
+    tabCommandCoordinator.closeRefAfterConfirmed({
+      kind: "draft",
+      id: DRAFT_ID,
+    });
+    await removed;
+
+    expect(releaseReads).toEqual([{ draftOpen: false }]);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+  });
+
+  it("keeps the sandbox a create accepted after Cancel was pressed during its request, and stops it once awake when the draft's tab closes", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          useStagedSandboxStore.getState().cancel(OWN_KEY);
+          return created;
+        },
+      },
+      true,
+    );
+
+    await runOwnStage(deps);
+
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "staged",
+      createdSandboxId: SANDBOX_ID,
+      createdHostId: NEW_HOST_ID,
+    });
+    expect(auth.verbs).toEqual([]);
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
   });
 
