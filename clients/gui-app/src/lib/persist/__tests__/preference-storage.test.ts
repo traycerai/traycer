@@ -83,15 +83,6 @@ class ScriptedBridge implements DesktopPreferenceBridge {
   constructor(private readonly opened: PreferenceSnapshot) {}
 
   open: DesktopPreferenceBridge["open"] = () => {
-    if (this.holdOpen) {
-      let deliver: (snapshot: PreferenceSnapshot) => void = () => undefined;
-      const opened = new Promise<PreferenceSnapshot>((resolve) => {
-        deliver = resolve;
-      });
-      this.pendingOpen = deliver;
-      this.lastOpen = opened;
-      return opened;
-    }
     const opened = Promise.resolve(this.opened);
     this.lastOpen = opened;
     return opened;
@@ -181,23 +172,8 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     return result.then(() => undefined);
   }
 
-  /** The next `open` stays unanswered until `finishOpen`. */
-  holdOpen = false;
   lastOpen: Promise<PreferenceSnapshot> | null = null;
   lastRemoval: Promise<unknown> | null = null;
-  private pendingOpen: ((snapshot: PreferenceSnapshot) => void) | null = null;
-
-  finishOpen(snapshot: PreferenceSnapshot): Promise<void> {
-    const deliver = this.pendingOpen;
-    const opened = this.lastOpen;
-    if (deliver === null || opened === null) {
-      throw new Error("no open is held");
-    }
-    this.pendingOpen = null;
-    deliver(snapshot);
-    // preferenceStorage settles on this promise, the one open returned.
-    return opened.then(() => undefined);
-  }
 }
 
 function parsed(raw: string | null): unknown {
@@ -390,15 +366,13 @@ describe("preference storage ordering", () => {
       clearedAt: 10,
     });
     preferenceStorage.removeItem(LAYOUT_KEY);
-    const removal = bridge.lastRemoval;
-    if (removal === null) throw new Error("the remove was not sent");
-    await removal.then(() => undefined);
     expect(saved).toBe(true);
     expect(bridge.setItems).toEqual([]);
     expect(bridge.saves).toEqual([]);
     expect(bridge.marks).toEqual([]);
     expect(bridge.clears).toEqual([]);
-    expect(bridge.removes).toEqual([LAYOUT_KEY]);
+    expect(bridge.removes).toEqual([]);
+    expect(preferenceStorage.servesFromLocalStorage(LAYOUT_KEY)).toBe(true);
     expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
   });
 
@@ -476,60 +450,31 @@ describe("preference storage ordering", () => {
     expect(preferenceStorage.getItem(HISTORY_KEY)).toContain("sent");
   });
 
-  it("sends edits made while a retired key is read back to main", async () => {
-    const local = JSON.stringify(stateRecord("local-copy"));
+  it("ignores a record for a key this window serves from local storage", async () => {
+    const local = JSON.stringify({ state: { theme: "dark" }, version: 1 });
     window.localStorage.setItem(SETTINGS_KEY, local);
     const bridge = new ScriptedBridge(snapshotWithLocal({}, 3, [SETTINGS_KEY]));
     await openDesktopPreferences(bridge);
-    bridge.holdOpen = true;
-    let heard = 0;
-    const unsubscribe = preferenceStorage.subscribe(SETTINGS_KEY, () => {
-      heard += 1;
+    const settings = await import("@/stores/settings/settings-store");
+    await settings.useSettingsStore.persist.rehydrate();
+    expect(settings.useSettingsStore.getState().theme).toBe("dark");
+    // A null record resets only once a copy is already held, and getItem keeps
+    // reading Local Storage while the key is local. Both have to be ignored:
+    // applying them resets this window to the default.
+    bridge.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: SETTINGS_KEY, accountId: null },
+      record: record({ state: { theme: "light" }, version: 1 }, 6),
     });
-    bridge.emit({ kind: "retired", keys: [SETTINGS_KEY] });
-    preferenceStorage.setItem(
-      SETTINGS_KEY,
-      JSON.stringify(stateRecord("during-read")),
-    );
-    expect(bridge.setItems).toEqual([]);
-    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(local);
-
-    await bridge.finishOpen({
-      requestId: "handover",
-      revision: 4,
-      records: { [SETTINGS_KEY]: record(stateRecord("from-main"), 6) },
-      localStorageKeys: [],
-      retiredKeys: [SETTINGS_KEY],
+    bridge.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: SETTINGS_KEY, accountId: null },
+      record: record(null, 7),
     });
-    unsubscribe();
-    expect(heard).toBe(2);
-    expect(bridge.setItems.map((item) => item.key)).toEqual([SETTINGS_KEY]);
-    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(false);
-    expect(preferenceStorage.getItem(SETTINGS_KEY)).toContain("during-read");
-  });
-
-  it("drops edits waiting on a retired read when a clear arrives during it", async () => {
-    const local = JSON.stringify(stateRecord("local-copy"));
-    window.localStorage.setItem(SETTINGS_KEY, local);
-    const bridge = new ScriptedBridge(snapshotWithLocal({}, 3, [SETTINGS_KEY]));
-    await openDesktopPreferences(bridge);
-    bridge.holdOpen = true;
-    bridge.emit({ kind: "retired", keys: [SETTINGS_KEY] });
-    preferenceStorage.setItem(
-      SETTINGS_KEY,
-      JSON.stringify(stateRecord("during-read")),
-    );
-    bridge.emit({ kind: "cleared", requestId: "clear", revision: 4 });
-    await bridge.finishOpen({
-      requestId: "handover",
-      revision: 4,
-      records: { [SETTINGS_KEY]: record(stateRecord("from-main"), 6) },
-      localStorageKeys: [],
-      retiredKeys: [SETTINGS_KEY],
-    });
-    expect(bridge.setItems).toEqual([]);
-    expect(preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(settings.useSettingsStore.getState().theme).toBe("dark");
+    expect(preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(true);
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(local);
   });
 });

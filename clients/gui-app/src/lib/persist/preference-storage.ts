@@ -129,9 +129,8 @@ export interface PreferenceClearTime {
  *
  * On the desktop it reads the window's snapshot of the main process's files
  * and sends every change there; a key the snapshot leaves in Local Storage
- * (its scan failed) reads and writes Local Storage as before, until another
- * window's import, write or delete shows the main process owns it. On the
- * web and the phone every key is Local Storage.
+ * (a scan failed this launch) reads and writes Local Storage as before, for
+ * the window's life. On the web and the phone every key is Local Storage.
  */
 export interface PreferenceStorage {
   getItem(key: string): string | null;
@@ -224,6 +223,8 @@ const localStorageBackend: PreferenceBackend = {
 let backend: PreferenceBackend = localStorageBackend;
 const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
 let storageEventsHeard = false;
+/** Another window's removal is being heard: writes made now are dropped. */
+let hearingRemoval = false;
 
 function notify(key: string, notice: PreferenceNotice): void {
   const keyListeners = listeners.get(key);
@@ -237,9 +238,22 @@ function hearStorageEvents(): void {
   window.addEventListener("storage", (event) => {
     // A `null` key is `localStorage.clear()`, which is every key at once.
     const keys = event.key === null ? DEVICE_PREFERENCE_KEYS : [event.key];
+    // A removed record puts its store back on its defaults, and the store's
+    // own write of them is dropped, as for any reset: a rehydrate would keep
+    // what this window holds, and its next write would bring the record back.
     for (const key of keys) {
-      if (DEVICE_KEYS.has(key) && backend.servesFromLocalStorage(key)) {
+      if (!DEVICE_KEYS.has(key) || !backend.servesFromLocalStorage(key)) {
+        continue;
+      }
+      if (backend.getItem(key) !== null) {
         notify(key, "changed");
+        continue;
+      }
+      hearingRemoval = true;
+      try {
+        notify(key, "reset");
+      } finally {
+        hearingRemoval = false;
       }
     }
   });
@@ -252,24 +266,29 @@ export const preferenceStorage: PreferenceStorage = {
   },
   setItem: (key, value) => {
     requireRouted(key);
+    if (hearingRemoval) return;
     backend.setItem(key, value);
   },
   removeItem: (key) => {
     requireRouted(key);
+    if (hearingRemoval) return;
     backend.removeItem(key);
   },
   keys: () =>
     DEVICE_PREFERENCE_KEYS.filter((key) => backend.getItem(key) !== null),
   markSeen: (mark) => {
     requireRouted(mark.key);
+    if (hearingRemoval) return;
     backend.markSeen(mark);
   },
   setClearTime: (time) => {
     requireRouted(time.key);
+    if (hearingRemoval) return;
     backend.setClearTime(time);
   },
   saveConfirmed: (key, value) => {
     requireRouted(key);
+    if (hearingRemoval) return Promise.resolve(false);
     return backend.saveConfirmed(key, value);
   },
   subscribe: (key, listener) => {
@@ -330,15 +349,11 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly snapshotRevision: number;
   private readonly copies = new Map<string, PreferenceCopy>();
   /**
-   * Keys the snapshot left in Local Storage (its scan failed): read and
-   * written there until the main process is heard owning one.
+   * Keys the snapshot left in Local Storage (a scan failed this launch): read
+   * and written there for the window's life, like on the web. Only a clear,
+   * which empties both places, moves them to the main process.
    */
   private readonly localKeys = new Set<string>();
-  /**
-   * Local Storage keys whose record is being read from the main process; the
-   * writes made meanwhile wait and are sent to it after the handover.
-   */
-  private readonly handovers = new Map<string, Array<() => void>>();
   /** A reset is being heard: writes made now are a store resetting itself. */
   private resetting = false;
 
@@ -365,7 +380,6 @@ class DesktopPreferences implements PreferenceBackend {
 
   setItem = (key: string, value: string): void => {
     if (this.resetting) return;
-    if (this.deferred(key, () => this.setItem(key, value))) return;
     if (this.localKeys.has(key)) {
       window.localStorage.setItem(key, value);
       return;
@@ -385,11 +399,13 @@ class DesktopPreferences implements PreferenceBackend {
 
   removeItem = (key: string): void => {
     if (this.resetting) return;
-    if (this.deferred(key, () => this.removeItem(key))) return;
-    // The delete retires the key wherever it lives, so its Local Storage copy
-    // goes now, whatever the main process answers: a refused answer means
-    // the delete has not finished, never that it was undone.
-    this.localKeys.delete(key);
+    if (this.localKeys.has(key)) {
+      removeFromLocalStorage(key);
+      return;
+    }
+    // The Local Storage copy goes now, whatever the main process answers: a
+    // refused answer means the delete has not finished, never that it was
+    // undone.
     removeFromLocalStorage(key);
     const copy = this.copyOf(key);
     copy.value = null;
@@ -402,7 +418,6 @@ class DesktopPreferences implements PreferenceBackend {
 
   markSeen = (mark: PreferenceSeenMark): void => {
     if (this.resetting) return;
-    if (this.deferred(mark.key, () => this.markSeen(mark))) return;
     if (this.localKeys.has(mark.key)) {
       localStorageBackend.markSeen(mark);
       return;
@@ -426,7 +441,6 @@ class DesktopPreferences implements PreferenceBackend {
 
   setClearTime = (time: PreferenceClearTime): void => {
     if (this.resetting) return;
-    if (this.deferred(time.key, () => this.setClearTime(time))) return;
     if (this.localKeys.has(time.key)) {
       localStorageBackend.setClearTime(time);
       return;
@@ -450,14 +464,6 @@ class DesktopPreferences implements PreferenceBackend {
 
   saveConfirmed = (key: string, value: string): Promise<boolean> => {
     if (this.resetting) return Promise.resolve(false);
-    const queue = this.handovers.get(key);
-    if (queue !== undefined) {
-      return new Promise((resolve) => {
-        queue.push(() => {
-          resolve(this.saveConfirmed(key, value));
-        });
-      });
-    }
     if (this.localKeys.has(key))
       return localStorageBackend.saveConfirmed(key, value);
     const parsed = parseRecordValue(value);
@@ -493,11 +499,9 @@ class DesktopPreferences implements PreferenceBackend {
   receive(change: PreferenceChange): void {
     switch (change.kind) {
       case "retired":
+        // A key this window serves from Local Storage keeps its copy there.
         for (const key of change.keys) {
-          if (!DEVICE_KEYS.has(key)) continue;
-          if (this.localKeys.has(key)) {
-            this.readForHandover(key);
-          } else {
+          if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
             removeFromLocalStorage(key);
           }
         }
@@ -526,13 +530,10 @@ class DesktopPreferences implements PreferenceBackend {
     if (revision <= this.snapshotRevision) return;
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
-      // Writes waiting on a handover were made before the clear: dropped.
-      const queued = this.handovers.get(key) ?? [];
-      this.handovers.delete(key);
-      this.whileResetting(() => {
-        for (const write of queued) write();
-      });
-      this.localKeys.delete(key);
+      // The clear retired every key: one this window served from Local
+      // Storage is emptied there, edits made before this notice included, and
+      // is the main process's from now on, so later edits outlive the sweep.
+      if (this.localKeys.delete(key)) removeFromLocalStorage(key);
       const copy = this.copyOf(key);
       if (copy.held !== null && copy.held.revision <= revision) {
         copy.held = null;
@@ -553,12 +554,9 @@ class DesktopPreferences implements PreferenceBackend {
     if (record.revision <= this.snapshotRevision) return;
     const key = id.key;
     if (id.accountId !== null || !DEVICE_KEYS.has(key)) return;
-    // The main process owns the key now (another window imported, wrote or
-    // deleted it): no later launch reads this window's Local Storage copy.
-    if (this.localKeys.has(key)) {
-      this.handOver(key, record);
-      return;
-    }
+    // Served from Local Storage for this window's life: a failed scan froze
+    // the import, so the main process takes no such key over this launch.
+    if (this.localKeys.has(key)) return;
     const copy = this.copyOf(key);
     if (copy.inFlight.size > 0) {
       hold(copy, record);
@@ -567,81 +565,12 @@ class DesktopPreferences implements PreferenceBackend {
     this.applyIfNewer(key, copy, record);
   }
 
-  /**
-   * A retired key carries no record, so a key this window serves from Local
-   * Storage reads it from the main process: `open` with no scan imports
-   * nothing and answers what windows are served.
-   */
-  private readForHandover(key: string): void {
-    if (this.handovers.has(key)) return;
-    this.handovers.set(key, []);
-    this.bridge
-      .open({ requestId: newRequestId(), importReport: { kind: "failed" } })
-      .then(
-        (snapshot) => {
-          const record = Object.hasOwn(snapshot.records, key)
-            ? snapshot.records[key]
-            : undefined;
-          if (record === undefined || !this.localKeys.has(key)) {
-            this.releaseHandover(key);
-            return;
-          }
-          this.handOver(key, record);
-          if (snapshot.retiredKeys.includes(key)) removeFromLocalStorage(key);
-        },
-        (error: unknown) => {
-          console.warn("[preferences] could not read a retired key", {
-            key,
-            error,
-          });
-          this.releaseHandover(key);
-        },
-      );
-  }
-
-  /**
-   * Serve `key` from the main process's `record` from now on and tell its
-   * store, then send the writes made while the record was read.
-   */
-  private handOver(key: string, record: PreferenceRecord): void {
-    this.localKeys.delete(key);
-    const copy = newCopy(readLocalStorage(key), 0);
-    this.copies.set(key, copy);
-    this.apply(key, copy, record);
-    const queued = this.handovers.get(key) ?? [];
-    this.handovers.delete(key);
-    for (const write of queued) write();
-    // The store showed the record, then its own waiting edits were sent.
-    if (queued.length > 0) notify(key, "changed");
-  }
-
-  /** Send the writes that waited on a handover that did not happen. */
-  private releaseHandover(key: string): void {
-    const queued = this.handovers.get(key) ?? [];
-    this.handovers.delete(key);
-    for (const write of queued) write();
-  }
-
-  /** Hold `write` while `key` is handed over; answers whether it was held. */
-  private deferred(key: string, write: () => void): boolean {
-    const queue = this.handovers.get(key);
-    if (queue === undefined) return false;
-    queue.push(write);
-    return true;
-  }
-
   /** Every store of `keys` resets; nothing it writes meanwhile is kept. */
   private heardReset(keys: readonly string[]): void {
-    this.whileResetting(() => {
-      for (const key of keys) notify(key, "reset");
-    });
-  }
-
-  private whileResetting(work: () => void): void {
     const outer = this.resetting;
     this.resetting = true;
     try {
-      work();
+      for (const key of keys) notify(key, "reset");
     } finally {
       this.resetting = outer;
     }
@@ -740,14 +669,6 @@ function serialize(value: PreferenceJson | null): string | null {
 
 function parseCopy(copy: PreferenceCopy): PreferenceJson | null {
   return copy.value === null ? null : (parsePreferenceJson(copy.value) ?? null);
-}
-
-function readLocalStorage(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
 }
 
 function removeFromLocalStorage(key: string): void {

@@ -214,6 +214,12 @@ export class DesktopStateService {
   };
   /** The folder could not be listed at start, so account files are unknown. */
   private accountsUndiscovered = false;
+  /**
+   * A window's scan failed this launch, so it serves its undecided keys
+   * from Local Storage for life: no later scan takes one over, or the two
+   * windows would serve one key from two places. The next launch imports.
+   */
+  private importFrozen = false;
   /** Turns queued or running. */
   private pendingTurns = 0;
   private revisionCounter = 0;
@@ -268,18 +274,30 @@ export class DesktopStateService {
    * a turn of its own, which takes only keys nothing has decided yet. The
    * answer waits for that turn and for every import in flight, its own or
    * another window's, to land until the deadline.
+   *
+   * The import freezes, synchronously, wherever a window will serve a key
+   * nothing has decided from Local Storage: a failed report, and a complete
+   * one whose scan has not started by the deadline. What its snapshot leaves
+   * in Local Storage then stays there for every window this launch; a key a
+   * scan already took stays this process's and lands within the bound.
    */
   async open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot> {
     const arrivedAt = this.options.clock.now();
+    const report = request.importReport;
+    if (report.kind === "failed") this.importFrozen = true;
     await this.load();
     const remaining = (): number =>
       Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
-    const report = request.importReport;
     if (report.kind === "complete") {
       const applied = this.turn(async () => {
         await this.applyScan(report.values, request.requestId);
       });
       if (!(await this.settlesWithin(applied, remaining()))) {
+        if (
+          this.deviceRecords().some((unit) => this.servedFromLocalStorage(unit))
+        ) {
+          this.importFrozen = true;
+        }
         return this.snapshot(request.requestId);
       }
     }
@@ -741,18 +759,13 @@ export class DesktopStateService {
   /**
    * Import the scanned values of keys nothing has decided yet: no file, no
    * retirement, no earlier scan, delete or clear. Each is served at once and
-   * written in this turn.
-   *
-   * A key the scan settles with nothing to import is broadcast too, as the
-   * defaults at a new revision: a window whose own scan failed still serves
-   * it from Local Storage, and hands it over on hearing that this process
-   * decides it now. `scanned` makes that once per key.
+   * written in this turn. Nothing once a failed scan froze the import.
    */
   private async applyScan(
     values: Readonly<Record<string, string>>,
     requestId: string,
   ): Promise<void> {
-    if (this.ledger.blocked) return;
+    if (this.ledger.blocked || this.importFrozen) return;
     const imported: RecordUnit[] = [];
     for (const unit of this.deviceRecords()) {
       if (
@@ -766,11 +779,7 @@ export class DesktopStateService {
       unit.scanned = true;
       const raw = values[unit.route.key];
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
-      if (value === null) {
-        unit.current = { value: null, revision: this.nextRevision() };
-        this.emitRecord(requestId, unit);
-        continue;
-      }
+      if (value === null) continue;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;

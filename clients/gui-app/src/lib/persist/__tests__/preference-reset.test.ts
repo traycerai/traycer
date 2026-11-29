@@ -122,7 +122,7 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     for (const listener of this.listeners) listener(change);
   }
 
-  /** Counts opens so a handover read does not replay `duringOpen`. */
+  /** Replays `duringOpen` on the first open only. */
   opens = 0;
   lastRemoval: Promise<unknown> | null = null;
 }
@@ -249,7 +249,7 @@ describe("preference reset", () => {
     expect(settings.useSettingsStore.getState().theme).toBe("light");
   });
 
-  it("accepts a retired change just before a clear while opening, and keeps local copies of keys this window serves from local storage", async () => {
+  it("accepts a retired change just before a clear while opening, and the clear removes local copies", async () => {
     const settingsCopy = JSON.stringify(envelope({ theme: "dark" }));
     const layoutCopy = JSON.stringify(envelope({ name: "layout-copy" }));
     window.localStorage.setItem(SETTINGS_KEY, settingsCopy);
@@ -269,8 +269,8 @@ describe("preference reset", () => {
     const settings = await import("@/stores/settings/settings-store");
     await untilHydrated(() => settings.useSettingsStore.persist.hasHydrated());
     expect(settings.useSettingsStore.getState().theme).toBe("system");
+    expect(window.localStorage.getItem(LAYOUT_KEY)).toBeNull();
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(window.localStorage.getItem(LAYOUT_KEY)).toBe(layoutCopy);
   });
 
   it("removes the local storage copy before a refused remove answer", async () => {
