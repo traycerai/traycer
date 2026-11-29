@@ -17,7 +17,9 @@ import { TaskCardDialogsHost } from "./task-card-status";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { stoppedAtByChat } from "@/components/task-bots/task-panel/task-bots-model";
 import {
+  botsForPane,
   censusOf,
   classifiableChat,
   classifyTaskChat,
@@ -30,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import type {
+  ChatProjection,
   ChatsSlice,
   TerminalAgentsSlice,
 } from "@/stores/epics/open-epic/types";
@@ -46,15 +49,13 @@ import {
   type TaskListCategoryId,
 } from "@/stores/layout/side-tab-strip-store";
 import {
-  groupNeedsYouByEpic,
-  needsYouItemChatId,
-  useNeedsYouItems,
-  type NeedsYouItem,
-} from "@/stores/notifications/needs-you-items";
-import {
-  useMergedNotificationRows,
+  useTurnOutcomeRows,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import {
+  useNeedsYouPrompts,
+  type NeedsYouPrompt,
+} from "@/stores/task-bots/needs-you-prompts";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
@@ -211,20 +212,36 @@ export function TaskList(props: {
     environments,
     tickedIds,
   });
-  const needsYouItems = useNeedsYouItems();
+  const needsYouPrompts = useNeedsYouPrompts();
   const activeEpicId = useActiveEpicId();
   const selectedAncestry = useTaskAncestry(activeEpicId);
   const needsYouByEpic = useMemo(
-    () => needsYouConversationsByEpic(needsYouItems, selectedAncestry),
-    [needsYouItems, selectedAncestry],
+    () => needsYouConversationsByEpic(needsYouPrompts, selectedAncestry),
+    [needsYouPrompts, selectedAncestry],
   );
-  const notificationRows = useMergedNotificationRows();
+  const turnOutcomeRows = useTurnOutcomeRows();
   const stoppedAtByEpic = useMemo(
     () =>
-      lastTurnFailedAtByEpic(notificationRows, openEpicIds, selectedAncestry),
-    [notificationRows, openEpicIds, selectedAncestry],
+      lastTurnFailedAtByEpic(turnOutcomeRows, openEpicIds, selectedAncestry),
+    [turnOutcomeRows, openEpicIds, selectedAncestry],
   );
-  const workingCounts = useEpicsWorkingCounts(openEpicIds);
+  const workingLookups = useMemo(
+    () =>
+      new Map(
+        openEpicIds.map((epicId) => [
+          epicId,
+          conversationLookupOf(epicId, selectedAncestry),
+        ]),
+      ),
+    [openEpicIds, selectedAncestry],
+  );
+  const workingCounts = useEpicsWorkingCounts(
+    openEpicIds,
+    (epicId, agentId) => {
+      const lookup = workingLookups.get(epicId);
+      return lookup === undefined || placeOf(agentId, lookup).kind !== "hidden";
+    },
+  );
   const workingById = useMemo(() => {
     const map = new Map<string, number>();
     openEpicIds.forEach((id, index) => {
@@ -685,6 +702,8 @@ interface TaskAncestry {
   readonly epicId: string;
   readonly chats: ChatsSlice;
   readonly terminalAgents: TerminalAgentsSlice;
+  /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
+  readonly chatsListed: boolean;
 }
 
 /** The selected task's ancestry, kept current as its chats and agents change. */
@@ -705,36 +724,50 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
     () => handle?.store.getState().tuiAgents ?? null,
     () => null,
   );
+  const chatsListed = useSyncExternalStore(
+    subscribe,
+    () => handle?.store.getState().chatRecordListAuthoritative ?? false,
+    () => false,
+  );
   return useMemo(
     () =>
       epicId === null || chats === null || terminalAgents === null
         ? null
-        : { epicId, chats, terminalAgents },
-    [chats, epicId, terminalAgents],
+        : { epicId, chats, terminalAgents, chatsListed },
+    [chats, chatsListed, epicId, terminalAgents],
   );
 }
 
 /**
  * How many conversations wait on the person in each task: a bot or a thread
  * counts once however many requests it holds. In an open task a request from
- * an agent a bot or thread started counts as that conversation's; a task
- * whose session is not loaded counts each of its chats on its own.
+ * an agent a bot or thread started counts as that conversation's, and one the
+ * panel lists no conversation for (an archived bot's) counts for nothing.
+ * Requests from chats the task has not placed yet, as while it loads, count
+ * as one conversation together: any of them may be another's agent.
  */
 function needsYouConversationsByEpic(
-  items: ReadonlyArray<NeedsYouItem>,
+  prompts: ReadonlyArray<NeedsYouPrompt>,
   selected: TaskAncestry | null,
 ): ReadonlyMap<string, number> {
+  const byEpic = new Map<string, NeedsYouPrompt[]>();
+  for (const prompt of prompts) {
+    const group = byEpic.get(prompt.epicId);
+    if (group === undefined) byEpic.set(prompt.epicId, [prompt]);
+    else group.push(prompt);
+  }
   const counts = new Map<string, number>();
-  for (const [epicId, group] of groupNeedsYouByEpic(items)) {
-    const { ancestry, census } = conversationLookupOf(epicId, selected);
+  for (const [epicId, group] of byEpic) {
+    const lookup = conversationLookupOf(epicId, selected);
     const conversations = new Set<string>();
-    group.forEach((item, index) => {
-      const chatId = needsYouItemChatId(item);
-      conversations.add(
-        chatId === null
-          ? `request:${String(index)}`
-          : conversationOf(chatId, ancestry, census),
-      );
+    group.forEach((prompt, index) => {
+      if (prompt.chatId === null) {
+        conversations.add(`request:${String(index)}`);
+        return;
+      }
+      const place = placeOf(prompt.chatId, lookup);
+      if (place.kind === "conversation") conversations.add(place.id);
+      if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
     });
     counts.set(epicId, conversations.size);
   }
@@ -742,52 +775,85 @@ function needsYouConversationsByEpic(
 }
 
 /**
- * When each task's last finished conversation turn failed, for the tasks
- * whose last one did: what its row's Stopped stands for. A chat's newest
- * agent-stopped row is the outcome of its last turn, as the panel reads it.
- * Where the task is open, only a bot's or a thread's own turns count, as in
- * the panel's bot state: an agent's turn ends inside the turn that started it.
+ * When each task's row reads Stopped: the latest failure among its chats whose
+ * last turn failed, as the panel shows each such bot Stopped. Where the task
+ * is open, only a listed bot's or thread's own turns count, as in the panel's
+ * bot state: an agent's turn ends inside the turn that started it.
  */
 function lastTurnFailedAtByEpic(
   rows: ReadonlyArray<MergedNotificationRow>,
   epicIds: ReadonlyArray<string>,
   selected: TaskAncestry | null,
 ): ReadonlyMap<string, number> {
-  const listed = new Set(epicIds);
-  const lookups = new Map<string, ConversationLookup>();
-  const newest = new Map<string, MergedNotificationRow>();
-  for (const row of rows) {
-    if (row.hostKind !== "agent.stopped") continue;
-    const payload = row.payload;
-    if (payload?.kind !== "chat" || !listed.has(payload.epicId)) continue;
-    const { epicId, chatId } = payload;
-    if (chatId === undefined) continue;
-    const seen = newest.get(epicId);
-    if (seen !== undefined && seen.createdAt >= row.createdAt) continue;
-    const lookup =
-      lookups.get(epicId) ?? conversationLookupOf(epicId, selected);
-    lookups.set(epicId, lookup);
-    if (!isConversationTurn(chatId, lookup)) continue;
-    newest.set(epicId, row);
-  }
   const failedAt = new Map<string, number>();
-  for (const [epicId, row] of newest) {
-    if (row.outcome === "errored") failedAt.set(epicId, row.createdAt);
+  for (const epicId of epicIds) {
+    const lookup = conversationLookupOf(epicId, selected);
+    for (const [chatId, at] of stoppedAtByChat(rows, epicId)) {
+      if (!isConversationTurn(chatId, lookup)) continue;
+      failedAt.set(epicId, Math.max(failedAt.get(epicId) ?? at, at));
+    }
   }
   return failedAt;
 }
 
-/** Whether a chat's turn is a bot's or a thread's own; any chat, where the task is not open. */
+/** Whether a chat's turn is a listed bot's or thread's own; any chat, where the task is not open. */
 function isConversationTurn(
   chatId: string,
   lookup: ConversationLookup,
 ): boolean {
+  if (lookup.ancestry === null) return true;
+  const place = placeOf(chatId, lookup);
+  return place.kind === "conversation" && place.id === chatId;
+}
+
+/** Where a chat of a task stands in its panel. */
+type ChatPlace =
+  /** It counts toward `id`, a bot or thread the panel lists. */
+  | { readonly kind: "conversation"; readonly id: string }
+  /** The panel lists no conversation it counts toward. */
+  | { readonly kind: "hidden" }
+  /** The task's chats do not say where it belongs yet. */
+  | { readonly kind: "unplaced" };
+
+const HIDDEN: ChatPlace = { kind: "hidden" };
+const UNPLACED: ChatPlace = { kind: "unplaced" };
+
+/** The conversation every unplaced request counts toward, in one task. */
+const UNPLACED_CONVERSATION = "unplaced";
+
+function placeOf(chatId: string, lookup: ConversationLookup): ChatPlace {
   const { ancestry, census } = lookup;
-  if (ancestry === null) return true;
-  return (
-    Object.hasOwn(ancestry.chats.byId, chatId) &&
-    conversationOf(chatId, ancestry, census) === chatId
-  );
+  if (ancestry === null || census === null) return UNPLACED;
+  const id = conversationOf(chatId, ancestry, census);
+  const chats = ancestry.chats.byId;
+  if (Object.hasOwn(chats, id)) {
+    return isListedConversation(chats[id], chats, census)
+      ? { kind: "conversation", id }
+      : HIDDEN;
+  }
+  if (Object.hasOwn(ancestry.terminalAgents.byId, id)) return HIDDEN;
+  return ancestry.chatsListed ? HIDDEN : UNPLACED;
+}
+
+/**
+ * Whether the panel lists a chat as a conversation: one of its bots, or an
+ * active thread of one.
+ */
+function isListedConversation(
+  chat: ChatProjection,
+  chats: ChatsSlice["byId"],
+  census: TaskChatCensus,
+): boolean {
+  if (isListedBot(chat, census)) return true;
+  const record = classifiableChat(chat);
+  if (record.archivedAt !== null || record.threadOf === null) return false;
+  if (classifyTaskChat(record, census) !== "thread") return false;
+  const botId = record.threadOf;
+  return Object.hasOwn(chats, botId) && isListedBot(chats[botId], census);
+}
+
+function isListedBot(chat: ChatProjection, census: TaskChatCensus): boolean {
+  return botsForPane([classifiableChat(chat)], census).length > 0;
 }
 
 /** What finds a chat's conversation in a task: nothing where the task is not open. */
@@ -819,7 +885,12 @@ function openTaskAncestry(epicId: string): TaskAncestry | null {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
-  return { epicId, chats: state.chats, terminalAgents: state.tuiAgents };
+  return {
+    epicId,
+    chats: state.chats,
+    terminalAgents: state.tuiAgents,
+    chatsListed: state.chatRecordListAuthoritative,
+  };
 }
 
 /**

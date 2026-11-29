@@ -146,7 +146,7 @@ function ThreadRow(props: {
       hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
-  const inFront = useInFrontOnCanvas(thread.chat.id);
+  const inFront = useInFrontOnCanvas([thread.chat.id]);
   return (
     <PanelRow
       testId="task-panel-threads-row"

@@ -8,6 +8,8 @@ import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-em
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useTabsStore } from "@/stores/tabs/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useSurfaceSyncStore } from "@/stores/sync/surface-sync-store";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
@@ -191,6 +193,17 @@ vi.mock("@/components/epic-canvas/mobile/switcher-comments-list", () => ({
 vi.mock("@/components/epic-canvas/mobile/switcher-panel-embed", () => ({
   SwitcherPanelEmbed: () => null,
 }));
+// The panel drawer's contents read the task; whether the drawer is drawn does not.
+vi.mock(
+  "@/components/task-bots/task-panel/task-panel",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/task-panel/task-panel")
+    >()),
+    TaskPanel: () => <div data-testid="task-panel" />,
+    TaskPanelLoading: () => null,
+  }),
+);
 
 // File Tree is off in the shipped layout, so the switcher does not list it.
 const CATEGORY_TABS = [
@@ -316,6 +329,8 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     cleanup();
     shell.dispose();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useMobileTaskPanelStore.setState({ openTabId: null });
     useMobileSwitcherStore.setState({ openTabId: null, mountCountByTabId: {} });
     useLeftPanelStore.setState({
       activePanelIdByTabId: {},
@@ -491,6 +506,32 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
       act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
       expect(categoryTabs(document.body)).toEqual(CATEGORY_TABS);
+    });
+
+    it("closes the task's panel once another task is on screen, and opens none over it", () => {
+      const otherTabId = "other-task-tab";
+      const tabItem = (tabId: string) => ({
+        kind: "tab" as const,
+        id: `tab:epic:${tabId}`,
+        ref: { kind: "epic" as const, id: tabId },
+      });
+      useTabsStore.setState({
+        items: [tabItem(TAB_ID), tabItem(otherTabId)],
+        activeItemId: tabItem(TAB_ID).id,
+        stripOrder: [tabItem(TAB_ID).ref, tabItem(otherTabId).ref],
+      });
+      shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
+      renderEmpty();
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+
+      // A task kept mounted behind the one on screen keeps its empty view.
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItem(otherTabId).id });
+      });
+
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+      expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
     });
   });
 });

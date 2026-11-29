@@ -1,13 +1,24 @@
 import { useEffect, useMemo } from "react";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+  type MobileTileSelection,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { useInstalledAppTileForm } from "@/hooks/ui/use-installed-app-level2-form";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
-import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
-import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
-import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import {
+  isPublishedChatTileRef,
+  type EpicCanvasState,
+  type MobileSecondaryTile,
+} from "@/stores/epics/canvas/types";
+import { useTurnOutcomeRows } from "@/stores/notifications/merged-notifications";
+import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
@@ -46,7 +57,7 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 
 /** {@link stoppedAtByChat} of a task, from the notifications this window holds. */
 export function useTaskStoppedAt(taskId: string): ReadonlyMap<string, number> {
-  const rows = useMergedNotificationRows();
+  const rows = useTurnOutcomeRows();
   return useMemo(() => stoppedAtByChat(rows, taskId), [rows, taskId]);
 }
 
@@ -58,7 +69,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
-  const needsYouItems = useNeedsYouItems();
+  const needsYouPrompts = useNeedsYouPrompts();
   const stoppedAt = useTaskStoppedAt(epicId);
   const bots = useMemo(() => {
     const links: TaskAgentLink[] = [];
@@ -79,7 +90,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       terminalAgents: links,
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       activity,
-      needsYou: needsYouByChat(needsYouItems, epicId),
+      needsYou: needsYouByChat(needsYouPrompts, epicId),
       stoppedAt,
     });
     return writtenThreadsOnly(summaries, anchoredIds);
@@ -89,7 +100,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
     chats,
     deletedArtifacts,
     epicId,
-    needsYouItems,
+    needsYouPrompts,
     rows,
     stoppedAt,
     terminalAgents,
@@ -116,33 +127,76 @@ export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
 }
 
 /**
- * Whether `nodeId` is the tab in front of one of the task canvas's panes, as
- * the bots pane's front tab is for its bot. A chat shown as its published copy
- * counts as that chat.
+ * How the task canvas is drawn: every pane with its front tab, or the phone
+ * layout's one tile, with a second beside it when two fit.
  */
-export function useInFrontOnCanvas(nodeId: string): boolean {
+type CanvasScreen = "panes" | "one-tile" | "two-tiles";
+
+function useCanvasScreen(): CanvasScreen {
+  const phone = useIsMobileViewport();
+  const twoTilesFit = useInstalledAppTileForm(2)?.tiles === 2;
+  if (!phone) return "panes";
+  return twoTilesFit ? "two-tiles" : "one-tile";
+}
+
+/** The tiles on screen when `screen` draws `canvas`, each with its pane. */
+function tilesInFront(
+  canvas: EpicCanvasState,
+  secondarySlot: MobileSecondaryTile | undefined,
+  screen: CanvasScreen,
+): ReadonlyArray<MobileTileSelection> {
+  if (screen === "panes") {
+    return collectPanes(canvas.root).flatMap((pane) => {
+      const ref =
+        pane.activeTabId === null
+          ? undefined
+          : canvas.tilesByInstanceId[pane.activeTabId];
+      return ref === undefined ? [] : [{ paneId: pane.id, ref }];
+    });
+  }
+  const primary = selectMobileTile(canvas);
+  const secondary =
+    screen === "two-tiles"
+      ? selectMobileSecondaryTile(canvas, secondarySlot, primary)
+      : null;
+  return [primary, secondary].flatMap((tile) => (tile === null ? [] : [tile]));
+}
+
+/**
+ * Whether any of `nodeIds` is a tile on screen in the task canvas: the tab in
+ * front of one of its panes, or on the phone layout a tile the phone shows. A
+ * chat shown as its published copy counts as that chat.
+ */
+export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
   const tabId = useEpicViewTabId();
+  const screen = useCanvasScreen();
   return useEpicCanvasStore((state) => {
-    if (tabId === null) return false;
+    if (tabId === null || nodeIds.length === 0) return false;
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined) return false;
-    return collectPanes(canvas.root).some((pane) => {
-      if (pane.activeTabId === null) return false;
-      const tile = canvas.tilesByInstanceId[pane.activeTabId];
-      if (tile === undefined) return false;
-      return (isPublishedChatTileRef(tile) ? tile.chatId : tile.id) === nodeId;
-    });
+    return tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).some(({ ref }) =>
+      nodeIds.includes(isPublishedChatTileRef(ref) ? ref.chatId : ref.id),
+    );
   });
 }
 
-/** The chat whose tab is showing in the task's bots pane, if any. */
+/** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
+  const screen = useCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined) return null;
     const pane = findPaneByRole(canvas.root, "bots");
-    if (pane === null || pane.activeTabId === null) return null;
-    const tile = canvas.tilesByInstanceId[pane.activeTabId];
-    return tile?.type === "chat" ? tile.id : null;
+    if (pane === null) return null;
+    const front = tilesInFront(
+      canvas,
+      state.mobileSecondaryTileByTabId[tabId],
+      screen,
+    ).find((tile) => tile.paneId === pane.id);
+    return front?.ref.type === "chat" ? front.ref.id : null;
   });
 }

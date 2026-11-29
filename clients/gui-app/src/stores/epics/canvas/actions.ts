@@ -89,10 +89,25 @@ function createEmptyPane(): TilePane {
   };
 }
 
+/** Give a canvas with no layout its empty opener pane, marked seeded. */
 export function ensureEmptyCanvasPane(state: EpicCanvasState): EpicCanvasState {
   if (state.root !== null) return state;
-  const root = createEmptyPane();
+  const root: TilePane = { ...createEmptyPane(), seededOpener: true };
   return { ...state, root, activePaneId: root.id };
+}
+
+/** Take the seeded mark off the canvas's opener pane, wherever it now is. */
+export function withoutSeededOpener(state: EpicCanvasState): EpicCanvasState {
+  if (state.root === null) return state;
+  const seeded = collectPanes(state.root).find(
+    (pane) => pane.seededOpener === true,
+  );
+  if (seeded === undefined) return state;
+  const root = replacePane(state.root, seeded.id, (current) => {
+    const { seededOpener: _retired, ...pane } = current;
+    return pane;
+  });
+  return { ...state, root };
 }
 
 function createPaneWithTab(
@@ -673,13 +688,32 @@ function withPaneRole(
 }
 
 /**
+ * `node` in the canvas's one pane, stamped `role`, when that pane is empty:
+ * a first visit's opener, or what a closed last tab leaves. `null` when the
+ * canvas holds a tab or more than one pane.
+ */
+function fillEmptyRootPane(
+  state: EpicCanvasState,
+  root: TileLayoutNode,
+  node: EpicCanvasTileRef,
+  role: TilePaneRole,
+): EpicCanvasState | null {
+  if (root.kind !== "pane" || root.tabInstanceIds.length > 0) return null;
+  return withPaneRole(
+    insertTileInPane(state, root, node, false),
+    root.id,
+    role,
+  );
+}
+
+/**
  * Open `node` in the pane whose role is `threads`.
  *
  * An id already open in any pane is focused there and not moved. Otherwise
  * the tile joins the threads pane, or a new one split to the right of the
  * bots pane (or of the first pane, when the canvas has no bots pane). An
- * empty canvas becomes a threads pane, which is the full width. A split the
- * depth cap refuses leaves the canvas unchanged.
+ * empty canvas, or its one empty pane, becomes a threads pane, which is the
+ * full width. A split the depth cap refuses leaves the canvas unchanged.
  */
 export function openTileInSidePane(
   state: EpicCanvasState,
@@ -693,6 +727,8 @@ export function openTileInSidePane(
     if (seeded.activePaneId === null) return seeded;
     return withPaneRole(seeded, seeded.activePaneId, "threads");
   }
+  const filled = fillEmptyRootPane(state, state.root, node, "threads");
+  if (filled !== null) return filled;
   const threadsPane = findPaneByRole(state.root, "threads");
   if (threadsPane !== null) {
     return insertTileInPane(state, threadsPane, node, false);
@@ -712,9 +748,9 @@ export function openTileInSidePane(
  *
  * An id already open in any pane is focused there and not moved. Otherwise
  * the tile joins the bots pane, or a new one split to the left of the first
- * pane, so the bot comes back on the left. An empty canvas becomes a bots
- * pane, which is the full width. A split the depth cap refuses leaves the
- * canvas unchanged.
+ * pane, so the bot comes back on the left. An empty canvas, or its one empty
+ * pane, becomes a bots pane, which is the full width. A split the depth cap
+ * refuses leaves the canvas unchanged.
  */
 export function openTileInBotsPane(
   state: EpicCanvasState,
@@ -728,6 +764,8 @@ export function openTileInBotsPane(
     if (seeded.activePaneId === null) return seeded;
     return withPaneRole(seeded, seeded.activePaneId, "bots");
   }
+  const filled = fillEmptyRootPane(state, state.root, node, "bots");
+  if (filled !== null) return filled;
   const botsPane = findPaneByRole(state.root, "bots");
   if (botsPane !== null) {
     return insertTileInPane(state, botsPane, node, false);
