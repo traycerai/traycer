@@ -11,7 +11,10 @@ import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { registerLeaderScope } from "@/lib/keybindings/leader-scope";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  SCREENCAST_ARMED_TILE_ATTRIBUTE,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 import type { TabStripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -88,6 +91,22 @@ function dispatchTargetKey(
   return event;
 }
 
+/** The attribute is the store's. A hand-written name would miss a rename. */
+function markArmedTile(tile: HTMLElement): void {
+  for (const [name, value] of Object.entries(SCREENCAST_ARMED_TILE_ATTRIBUTE)) {
+    tile.setAttribute(name, value);
+    return;
+  }
+  throw new Error("expected armed tile attribute");
+}
+
+function armedTileElement(): HTMLDivElement {
+  const tile = document.createElement("div");
+  markArmedTile(tile);
+  document.body.append(tile);
+  return tile;
+}
+
 function seedHistoryModal(openHistory: () => void): void {
   setSystemTabModalApi({
     active: null,
@@ -134,8 +153,9 @@ describe("KeybindingProvider screencast armed flag", () => {
     };
 
     const { releasePageKeys } = armWithReleaseSpy();
+    const tile = armedTileElement();
     act(() => {
-      dispatchWindowKey("keydown", chordInit);
+      dispatchTargetKey(tile, "keydown", chordInit);
     });
 
     expect(openHistory).not.toHaveBeenCalled();
@@ -171,6 +191,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     // Stands in for the armed tile's own listener, at the same phase and below
     // the window the provider listens on.
     const tile = document.createElement("div");
+    markArmedTile(tile);
     document.body.append(tile);
     const tileCaptureHits: string[] = [];
     tile.addEventListener(
@@ -233,9 +254,10 @@ describe("KeybindingProvider screencast armed flag", () => {
       ...platformModKeys(),
     };
     armWithReleaseSpy();
+    const tile = armedTileElement();
 
     act(() => {
-      dispatchWindowKey("keydown", chordInit);
+      dispatchTargetKey(tile, "keydown", chordInit);
     });
     expect(toggleTerminal).toHaveBeenCalledTimes(1);
 
@@ -244,7 +266,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     });
     let consumed = true;
     act(() => {
-      consumed = dispatchWindowKey("keydown", chordInit).defaultPrevented;
+      consumed = dispatchTargetKey(tile, "keydown", chordInit).defaultPrevented;
     });
 
     expect(toggleTerminal).toHaveBeenCalledTimes(1);
@@ -286,8 +308,9 @@ describe("KeybindingProvider screencast armed flag", () => {
 
     expect(getDefaultBindings()["tab.switch.byDigit"]).toBe("mod");
     const { releasePageKeys } = armWithReleaseSpy();
+    const tile = armedTileElement();
     act(() => {
-      dispatchWindowKey("keydown", {
+      dispatchTargetKey(tile, "keydown", {
         code: "Digit2",
         key: "2",
         ...platformModKeys(),
@@ -303,7 +326,7 @@ describe("KeybindingProvider screencast armed flag", () => {
       useTabsStore.setState({ items: [EPIC_TAB], activeItemId: EPIC_TAB.id });
     });
     act(() => {
-      dispatchWindowKey("keydown", {
+      dispatchTargetKey(tile, "keydown", {
         code: "Digit2",
         key: "2",
         ...platformModKeys(),
@@ -323,9 +346,10 @@ describe("KeybindingProvider screencast armed flag", () => {
     render(createElement(KeybindingProvider, { router, children: null }));
 
     const { releasePageKeys } = armWithReleaseSpy();
+    const tile = armedTileElement();
     let consumed = true;
     act(() => {
-      consumed = dispatchWindowKey("keydown", {
+      consumed = dispatchTargetKey(tile, "keydown", {
         code: "KeyT",
         key: "t",
         ...platformModKeys(),
@@ -357,9 +381,10 @@ describe("KeybindingProvider screencast armed flag", () => {
     render(createElement(KeybindingProvider, { router, children: null }));
 
     const { releasePageKeys } = armWithReleaseSpy();
+    const tile = armedTileElement();
     let consumed = true;
     act(() => {
-      consumed = dispatchWindowKey("keydown", {
+      consumed = dispatchTargetKey(tile, "keydown", {
         code: "KeyZ",
         key: "z",
         ...platformModKeys(),
@@ -516,6 +541,7 @@ describe("KeybindingProvider screencast armed flag", () => {
 
       const { releasePageKeys } = armWithReleaseSpy();
       const tile = document.createElement("div");
+      markArmedTile(tile);
       document.body.append(tile);
       const pageKeyCodes: string[] = [];
       tile.addEventListener(
@@ -578,6 +604,7 @@ describe("KeybindingProvider screencast armed flag", () => {
         render(createElement(KeybindingProvider, { router, children: null }));
         const { releasePageKeys } = armWithReleaseSpy();
         const tile = document.createElement("div");
+        markArmedTile(tile);
         document.body.append(tile);
         const pageKeyCodes: string[] = [];
         tile.addEventListener(
@@ -633,4 +660,30 @@ describe("KeybindingProvider screencast armed flag", () => {
       }
     },
   );
+
+  it("fires an app chord outside an armed tile and skips the same chord inside it", () => {
+    const router = buildProviderRouterSource("/");
+    const openHistory = vi.fn();
+    seedHistoryModal(openHistory);
+    render(createElement(KeybindingProvider, { router, children: null }));
+    armWithReleaseSpy();
+    const chordInit: KeyboardEventInit = {
+      code: "KeyY",
+      key: "y",
+      ...platformModKeys(),
+    };
+    const outside = document.createElement("button");
+    outside.type = "button";
+    document.body.append(outside);
+
+    act(() => {
+      dispatchTargetKey(outside, "keydown", chordInit);
+    });
+    expect(openHistory).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      dispatchTargetKey(armedTileElement(), "keydown", chordInit);
+    });
+    expect(openHistory).toHaveBeenCalledTimes(1);
+  });
 });

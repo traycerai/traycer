@@ -1,6 +1,7 @@
 import type {
   ClipboardEvent as ReactClipboardEvent,
   CompositionEvent as ReactCompositionEvent,
+  FocusEvent as ReactFocusEvent,
   InputEvent as ReactInputEvent,
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
@@ -12,6 +13,7 @@ import type {
   BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { createScreencastArmBuffer } from "@/components/epic-canvas/renderers/screencast-arm-buffer";
 import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadlines";
 import { VIEWER_CONTROL_PLANE_DEADLINES } from "@/lib/browser-view/sessions/control-plane-deadlines";
@@ -62,7 +64,7 @@ export interface ScreencastSessionRefs {
 }
 
 export interface ScreencastOverlayHandlers {
-  readonly onFocus: () => void;
+  readonly onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => void;
   /** Hover pre-arms, so the click that follows costs no arm round trip. */
   readonly onPointerEnter: () => void;
   /**
@@ -80,7 +82,7 @@ export interface ScreencastOverlayHandlers {
 }
 
 export interface ScreencastImeHandlers {
-  readonly onFocus: () => void;
+  readonly onFocus: (event: ReactFocusEvent<HTMLInputElement>) => void;
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onPaste: (event: ReactClipboardEvent<HTMLInputElement>) => void;
@@ -282,7 +284,7 @@ export function createScreencastController(options: {
    * `reserved-chords-registration.ts`. A native tile gets that chord from
    * main, which claims the keystroke and names the command back to the tile;
    * a streamed tile has no main in its path at all - the app's own keybinding
-   * registry is out of the chain while a tile is armed
+   * registry is out of the chain for a key pressed inside an armed tile
    * (`keybinding-provider.tsx` skips every app action then), and everything
    * this handler does not claim is forwarded to the remote page as input. So
    * the chord has to be claimed HERE or it is not claimed anywhere.
@@ -1330,7 +1332,8 @@ export function createScreencastController(options: {
       wheelInput.schedule(frame);
     },
     overlayHandlers: {
-      onFocus: () => {
+      onFocus: (event) => {
+        if (isWindowFocusRestore(event.target)) return;
         refs.imeInputRef.current?.focus();
       },
       onPointerEnter: preArm,
@@ -1379,7 +1382,12 @@ export function createScreencastController(options: {
       },
     },
     imeHandlers: {
-      onFocus: armForGesture,
+      onFocus: (event) => {
+        // The window handing focus back after an unlock or app switch is not
+        // the person reaching for the tab again.
+        if (isWindowFocusRestore(event.target)) return;
+        armForGesture();
+      },
       onKeyDown: onImeKeyDown,
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
@@ -1403,7 +1411,17 @@ export function createScreencastController(options: {
         }
       },
       onInput: (event) => {
-        if (!composing) event.currentTarget.value = "";
+        if (composing) return;
+        event.currentTarget.value = "";
+        // A soft keyboard commits some text outside any composition: a space
+        // or punctuation after a word, an emoji, a suggestion. Its keydown is
+        // `Unidentified`, so `onImeKeyDown` sent no char for it. A key that
+        // did send one cancelled its keydown, which suppresses this event.
+        const native = event.nativeEvent;
+        if (!(native instanceof InputEvent)) return;
+        if (native.inputType !== "insertText") return;
+        if (native.data === null || native.data === "") return;
+        sendInput({ kind: "insertText", text: native.data });
       },
     },
   };

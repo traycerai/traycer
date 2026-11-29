@@ -31,6 +31,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
   browserPeekFrameKey,
@@ -45,7 +46,10 @@ import {
 } from "@/lib/browser-view/sessions/use-screencast-session";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { cn } from "@/lib/utils";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  SCREENCAST_ARMED_TILE_ATTRIBUTE,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { toast } from "sonner";
 import {
@@ -274,8 +278,12 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       ref={tileRef}
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
-      onFocusCapture={viewport.onInteraction}
+      onFocusCapture={(event) => {
+        if (isWindowFocusRestore(event.target)) return;
+        viewport.onInteraction(event);
+      }}
       onKeyDownCapture={viewport.onInteraction}
+      {...(inputOwnerId === null ? {} : SCREENCAST_ARMED_TILE_ATTRIBUTE)}
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
       {coarsePointer ? (

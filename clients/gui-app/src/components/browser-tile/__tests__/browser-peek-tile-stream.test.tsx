@@ -137,6 +137,25 @@ function armPeekTile(stream: FakeStreamSession): void {
   });
 }
 
+/** jsdom's `InputEvent` honors `inputType` and `data`. `fireEvent.input` does not: it builds a plain `Event`. */
+function imeInsertEvent(
+  inputType: "insertText" | "insertReplacementText",
+  data: string,
+): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType,
+    data,
+  });
+}
+
+function insertTextFrames(
+  stream: FakeStreamSession,
+): Array<Record<string, unknown>> {
+  return stream.sentFrames.filter((frame) => frame.kind === "insertText");
+}
+
 describe("BrowserPeekTile", () => {
   beforeEach(() => {
     hookState.visible = true;
@@ -919,6 +938,109 @@ describe("BrowserPeekTile", () => {
         text: "日本語",
       }),
     ]);
+  });
+
+  it("sends one insertText for a soft-keyboard commit that never composed", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    fireEvent(input, imeInsertEvent("insertText", " "));
+
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        text: " ",
+      }),
+    ]);
+  });
+
+  it("does not send insertText for an input event during a composition", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    fireEvent.compositionStart(input);
+    fireEvent(input, imeInsertEvent("insertText", " "));
+
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("does not send insertText when the input type is not insertText", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    fireEvent(input, imeInsertEvent("insertReplacementText", "x"));
+
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("sends a char for a printable key and no insertText when no input event follows", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+
+    fireEvent.keyDown(
+      screen.getByRole("textbox", { name: "Browser IME input" }),
+      {
+        key: "a",
+        code: "KeyA",
+      },
+    );
+
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "keyboard"),
+    ).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
   });
 
   it("does not keep a screencast subscription while the tile is hidden", () => {

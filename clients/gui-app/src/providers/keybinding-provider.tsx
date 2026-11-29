@@ -33,7 +33,10 @@ import {
   isDiffsEditorEvent,
   isEditableEventTarget,
 } from "@/lib/keybindings/editable-target";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  isInsideArmedScreencastTile,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 import {
   isNativeOnlyBrowserAction,
   streamedBrowserChordsFor,
@@ -373,7 +376,9 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         event.stopPropagation();
         return true;
       }
-      if (!armedRef.current) return false;
+      if (!armedRef.current || !isInsideArmedScreencastTile(event.target)) {
+        return false;
+      }
       // The one exemption, and it is the streamed half of the reserved-chord
       // policy rather than a new rule: a native tile's app-forwarded chords
       // reach these handlers because main replays them into this renderer,

@@ -24,6 +24,26 @@ interface ScreencastArmedState {
   readonly release: (ownerId: string) => void;
 }
 
+/**
+ * Marks the armed tile's root. The app skips its own actions only for a key
+ * pressed inside it, because only there does the tile forward what it does not
+ * claim to the page. A key pressed anywhere else reaches no page, so the app
+ * keeps it, while the tile stays armed.
+ */
+export const SCREENCAST_ARMED_TILE_ATTRIBUTE = {
+  "data-screencast-armed": "",
+} as const;
+
+/** Whether a key event started inside the armed streamed tile. */
+export function isInsideArmedScreencastTile(
+  target: EventTarget | null,
+): boolean {
+  return (
+    target instanceof Element &&
+    target.closest("[data-screencast-armed]") !== null
+  );
+}
+
 export const useScreencastArmedStore = create<ScreencastArmedState>((set) => ({
   ownerId: null,
   releasePageKeys: null,

@@ -15,7 +15,10 @@ import {
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  SCREENCAST_ARMED_TILE_ATTRIBUTE,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 
 const toast = vi.hoisted(() => vi.fn());
 
@@ -119,6 +122,13 @@ async function flushMacrotask(): Promise<void> {
   });
 }
 
+function armedTileAttributeName(): string {
+  for (const name of Object.keys(SCREENCAST_ARMED_TILE_ATTRIBUTE)) {
+    return name;
+  }
+  throw new Error("expected armed tile attribute");
+}
+
 function armPeekTile(stream: FakeStreamSession): void {
   fireEvent.focus(overlayButton());
   act(() => {
@@ -153,15 +163,21 @@ describe("BrowserPeekTile toolbar chrome", () => {
       />,
     );
     const stream = liveStream();
+    const tile = screen.getByTestId(
+      `browser-peek-tile-${PEEK_NODE.instanceId}`,
+    );
+    const armedAttribute = armedTileAttributeName();
 
     expect(screen.queryByText("Controlling")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Release control" }),
     ).toBeNull();
+    expect(tile.hasAttribute(armedAttribute)).toBe(false);
 
     armPeekTile(stream);
     await flushMacrotask();
 
+    expect(tile.hasAttribute(armedAttribute)).toBe(true);
     expect(screen.getByText("Controlling")).not.toBeNull();
     const release = screen.getByRole("button", { name: "Release control" });
     expect(release.textContent).toBe("Release");
@@ -173,6 +189,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(
       screen.queryByRole("button", { name: "Release control" }),
     ).toBeNull();
+    expect(tile.hasAttribute(armedAttribute)).toBe(false);
     expect(framesOfKind(stream, "disarm")).toEqual([
       {
         kind: "disarm",

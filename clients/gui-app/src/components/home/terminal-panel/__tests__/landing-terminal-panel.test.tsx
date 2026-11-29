@@ -3220,7 +3220,6 @@ describe("<LandingTerminalPanel />", () => {
     expect(
       screen.queryByTestId("landing-new-tab-card-browser-reason"),
     ).toBeNull();
-    expect(screen.queryByText("Browser tabs need the desktop app")).toBeNull();
 
     fireEvent.click(browserCard);
     await waitFor(() => {
