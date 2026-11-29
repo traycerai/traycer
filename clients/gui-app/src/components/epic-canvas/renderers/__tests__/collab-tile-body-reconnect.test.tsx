@@ -95,7 +95,6 @@ import type {
   EpicStatusStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
-import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
   EpicStateSnapshotFrame,
   EpicStateStreamCallbacks,
@@ -104,7 +103,6 @@ import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV13,
@@ -124,6 +122,7 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import {
@@ -745,6 +744,12 @@ const TWO_PANE_NODE_B: EpicNodeRef = {
   ...TWO_PANE_NODE_A,
   instanceId: "instance-pane-b",
 };
+
+function SyncPillStateProbe(): ReactElement {
+  return (
+    <div data-testid="sync-pill-state" data-state={useEpicSyncPillState()} />
+  );
+}
 
 function tileElement(
   handle: OpenedStoreForTest,
