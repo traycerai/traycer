@@ -2413,7 +2413,9 @@ export function createArtifactRoomTier(
 
     abandonPendingReceipt(artifactRoomId): void {
       const entry = replicas.get(artifactRoomId);
-      if (entry === undefined || entry.inFlightUpdate === null) return;
+      if (entry === undefined) return;
+      cancelCarryWaiters(entry);
+      if (entry.inFlightUpdate === null) return;
       // A reconnect snapshot will compute a single reconcile from the full
       // room. Retain the old batch through the gap even if its vector matches.
       const pending = [entry.inFlightUpdate, ...takePendingRoomUpdates(entry)];

@@ -2165,6 +2165,7 @@ export function createOpenEpicStore(
   };
 
   let nextBodyLocalSequence = 1;
+  const pendingBodyDispatches = new Set<Promise<void>>();
   let bodyCarryBarrier: Promise<void> | null = null;
   const incomingBodyCarries = new Map<
     string,
@@ -2201,6 +2202,8 @@ export function createOpenEpicStore(
     const manifest = waitForBodyWriters(signal).then(async () => {
       if (signal.aborted || isDisposed()) return { bodies: [], complete: false };
       cutoff = nextBodyLocalSequence;
+      await Promise.all(pendingBodyDispatches);
+      if (signal.aborted || isDisposed()) return { bodies: [], complete: false };
       const captured = await runtime.port.call("body/read-carry", {}, NO_TRANSFER);
       return {
         ...captured,
@@ -2407,7 +2410,7 @@ export function createOpenEpicStore(
     // below.
     notePendingBodyUpdate(dispatchedGeneration);
     publishDirtyState();
-    void runtime.port
+    const pending = runtime.port
       .call(
         "body/update",
         {
@@ -2453,8 +2456,10 @@ export function createOpenEpicStore(
         );
       })
       .finally(() => {
+        pendingBodyDispatches.delete(pending);
         clearPendingBodyUpdate(dispatchedGeneration);
       });
+    pendingBodyDispatches.add(pending);
   }
 
   const bodyDocs = createMainThreadBodyDocStore({
