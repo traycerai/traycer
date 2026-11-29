@@ -6,6 +6,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
 import {
   memberWrittenPreferenceStorage,
   preferenceStorage,
@@ -32,6 +33,11 @@ export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
       markCleared: (userId, hostId, clearedAt) => {
         const key = localSnapshotClearScopeKey(userId, hostId);
         if ((get().clearedAtByScope[key] ?? null) === clearedAt) return;
+        // The marker is in memory before the write, so a write that throws
+        // (a full Local Storage) still hides the cleared snapshots here.
+        set((state) => ({
+          clearedAtByScope: { ...state.clearedAtByScope, [key]: clearedAt },
+        }));
         // Only this scope's time is written, so another window's clear of
         // another scope is never overwritten or brought back.
         preferenceStorage.setClearTime({
@@ -40,9 +46,6 @@ export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
           scopeKey: key,
           clearedAt,
         });
-        set((state) => ({
-          clearedAtByScope: { ...state.clearedAtByScope, [key]: clearedAt },
-        }));
       },
     }),
     {
@@ -53,6 +56,11 @@ export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
       }),
     },
   ),
+);
+
+installCrossWindowRehydrate(
+  useLocalSnapshotClearStore,
+  LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY,
 );
 
 export function localSnapshotClearScopeKey(

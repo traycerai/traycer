@@ -180,6 +180,10 @@ const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
  * the store's first read, at this launch's hydration: a record gone later
  * (a reset, a delete) is gone, and rebuilding it from the legacy records
  * this launch captured would bring back what was cleared.
+ *
+ * On the desktop the migrated result is not written back either: zustand
+ * writes it in the same task as the read, and that write would replace a
+ * record another window saved meanwhile. The first real edit writes.
  */
 const MISSING_LAYOUT_RECORD = JSON.stringify({
   state: {},
@@ -187,15 +191,29 @@ const MISSING_LAYOUT_RECORD = JSON.stringify({
 });
 
 let layoutRecordRead = false;
+let migratedWriteDropped = false;
 
 const layoutStorage = {
   getItem: (key: string): string | null => {
     const record = preferenceStorage.getItem(key);
     const first = !layoutRecordRead;
     layoutRecordRead = true;
-    return record ?? (first ? MISSING_LAYOUT_RECORD : null);
+    if (record !== null || !first) return record;
+    if (!preferenceStorage.servesFromLocalStorage(key)) {
+      // Hydration reads, migrates and writes synchronously; a write in a
+      // later task is an edit.
+      migratedWriteDropped = true;
+      queueMicrotask(() => {
+        migratedWriteDropped = false;
+      });
+    }
+    return MISSING_LAYOUT_RECORD;
   },
   setItem: (key: string, value: string): void => {
+    if (migratedWriteDropped) {
+      migratedWriteDropped = false;
+      return;
+    }
     preferenceStorage.setItem(key, value);
   },
   removeItem: (key: string): void => {
