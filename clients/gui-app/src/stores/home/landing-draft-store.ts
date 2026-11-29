@@ -2389,8 +2389,8 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
  * staged under the draft's own key. A draft holding any of it stays on this
  * device, so it never becomes foreign and no fork, re-mint or rebuild from a
  * host document can drop that state. None of it outlives its session except
- * the fix file, and a draft whose stage clears with no origin left adopts as
- * an ordinary one.
+ * the fix file, and a draft whose stage clears with no origin or fix file left
+ * adopts as an ordinary one.
  */
 function landingDraftHoldsSetupState(draft: LandingDraftTab): boolean {
   return (

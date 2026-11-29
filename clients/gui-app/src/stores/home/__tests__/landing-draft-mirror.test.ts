@@ -71,6 +71,8 @@ import {
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import { tabSourceRefs } from "@/stores/tabs/source-refs";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { SETUP_ORIGIN } from "@/hooks/sandbox-setup/__tests__/sandbox-setup-origin-fixture";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -338,22 +340,6 @@ describe("landing draft host-mirror bookkeeping", () => {
   });
 
   describe("a draft holding setup state keyed by its own id", () => {
-    const STAGE_TARGET = {
-      kind: "new" as const,
-      configuration: { kind: "personal" as const },
-      shape: {
-        os: "linux" as const,
-        cpus: 2,
-        memoryMb: 4096,
-        diskMb: null,
-        region: "us-east",
-        idleMinutes: 30,
-        destroyAfterRestingMinutes: null,
-      },
-      name: "",
-      wakeString: null,
-    };
-
     /** A typed draft: dirty, so only the setup state decides its adoption. */
     function typedDraft(
       setup: Pick<
@@ -376,7 +362,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     function stageOwnSandbox(id: string): void {
       useStagedSandboxStore
         .getState()
-        .stage(landingDraftOwnSurfaceKey(id), STAGE_TARGET);
+        .stage(landingDraftOwnSurfaceKey(id), STAGED_NEW_TARGET);
     }
 
     it("is never offered to the mirror while it holds a fix file, an origin or an own-key stage", () => {
@@ -389,14 +375,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           nodeId: "node-1",
         },
       });
-      typedDraft({
-        sandboxSetupOrigin: {
-          hostId: "origin-host",
-          epicId: "origin-task",
-          environmentId: "env-1",
-          repository: { owner: "acme", repo: "api" },
-        },
-      });
+      typedDraft({ sandboxSetupOrigin: SETUP_ORIGIN });
       stageOwnSandbox(typedDraft({}));
       const cleared = typedDraft({});
       stageOwnSandbox(cleared);
