@@ -90,6 +90,30 @@ function createDraftOwner(): DraftOwner {
   };
 }
 
+/**
+ * The host runtime one report draft reads through: the first one up while the
+ * draft is open, kept for the draft's life. An app starts one runtime and
+ * keeps it until its window closes, so a draft never has a second to follow;
+ * holding the first is what makes that true of a draft wherever it is
+ * mounted, and leaves no read to carry from one runtime to another.
+ */
+interface DraftRuntime {
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Null until a runtime is up. */
+  readonly binding: () => HostRuntimeBinding<HostRpcRegistry> | null;
+}
+
+function createDraftRuntime(): DraftRuntime {
+  let first: HostRuntimeBinding<HostRpcRegistry> | null = null;
+  return {
+    subscribe: subscribeHostBindingSnapshot,
+    binding: () => {
+      first ??= getHostBindingSnapshot();
+      return first;
+    },
+  };
+}
+
 /** One other computer's frozen host log tail, as the report ships it. */
 export interface SupportOtherHostLog {
   readonly hostId: string;
@@ -282,10 +306,10 @@ function supportOtherHostLogsQueryOptions(args: {
         throw new Error("The signed-in person changed");
       }
       // A freeze is kept for the life of the report, so reads cut short by
-      // the host runtime going away are not frozen as computers that did not
-      // answer: the read runs again on the runtime that replaces it.
+      // the draft's host runtime going away are not frozen as computers that
+      // did not answer: the report goes without these tails.
       if (getHostBindingSnapshot() !== binding) {
-        throw new Error("The host runtime restarted");
+        throw new Error("The host runtime went away");
       }
       const frozen = await support.freezeOtherHostLogs({
         draftId,
@@ -301,13 +325,12 @@ function supportOtherHostLogsQueryOptions(args: {
         lines: frozenLinesByHostId.get(computer.hostId) ?? null,
       }));
     },
-    // Read only through a runtime that is up and has found its computers:
-    // one that is still starting can reach none of them.
+    // Listed computers come from the draft's runtime, so it is up. Its
+    // discovery is withdrawn when the sign-in goes, and nothing is read then.
     enabled:
       support !== null &&
       reportId !== null &&
       computers.length > 0 &&
-      binding !== null &&
       args.discoveryConcluded,
     staleTime: Infinity,
     retry: false,
@@ -365,12 +388,10 @@ export function useSupportOtherHostLogs(args: {
 }): SupportOtherHostLogs {
   // The report dialog renders above `HostRuntimeProvider`, so that it
   // survives a crash of everything below it; the binding's context does not
-  // reach it. Read from the provider's own snapshot, and followed, so a
-  // dialog opened while the app is still starting sees the binding arrive.
-  const binding = useSyncExternalStore(
-    subscribeHostBindingSnapshot,
-    getHostBindingSnapshot,
-  );
+  // reach it. Read from the provider's own snapshot, and followed until one
+  // is up, so a dialog opened while the app is still starting sees it arrive.
+  const [runtime] = useState(createDraftRuntime);
+  const binding = useSyncExternalStore(runtime.subscribe, runtime.binding);
   const [owner] = useState(createDraftOwner);
   const ownerUserId = useSyncExternalStore(owner.subscribe, owner.userId);
   const discoveryConcluded = useDirectoryDiscoveryConcluded(
@@ -409,9 +430,7 @@ export function useSupportOtherHostLogs(args: {
     }),
   );
   const hasRow = computers.length > 0;
-  // Listed computers are waited for even while the host runtime is away, as
-  // it is for a moment when it restarts; with none listed yet, only a runtime
-  // that is up can still list them.
+  // With none listed yet, only a runtime that is up can still list them.
   const outstanding = hasRow
     ? query.isPending || query.isFetching
     : binding !== null && roster.isPending;
