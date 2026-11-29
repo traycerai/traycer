@@ -146,6 +146,17 @@ vi.mock("@/lib/epic-selectors", () => {
   };
 });
 
+// A thread's tab reads its name from the task's records; these tests render
+// outside an Epic session and open no thread, so the task holds no chats.
+vi.mock(import("@/hooks/use-epic-store"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEpicStore: <T,>(
+    selector: (state: {
+      readonly chats: { readonly byId: Record<string, never> };
+    }) => T,
+  ): T => selector({ chats: { byId: {} } }),
+}));
+
 // TabItem resolves the tab's bound-host client for terminal renames; these
 // tests render outside a <HostRuntimeProvider>, so stub the host seam.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

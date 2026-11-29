@@ -10,7 +10,8 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 
-const THREAD_TILE_NAME = "Thread";
+/** What a thread is called until a message names it. */
+export const NEW_THREAD_TITLE = "New thread";
 
 /** A task's bot or thread, as a tab is opened for it. */
 export interface TaskChatOpen {
@@ -24,9 +25,8 @@ export interface TaskChatOpen {
 }
 
 /**
- * Open `chatId` as a tab in the task's side pane, creating that pane when
- * the task has none. The id does not have to be a thread: a child agent opens
- * here too.
+ * Open the thread `chatId` as a tab in the task's side pane, creating that
+ * pane when the task has none.
  *
  * No-op when the task has no open header tab, or its session is not live.
  * Does not activate a different header tab.
@@ -43,7 +43,7 @@ export function openThread(taskId: string, chatId: string): void {
       chatId,
       name:
         chat === undefined || chat.title.length === 0
-          ? THREAD_TILE_NAME
+          ? NEW_THREAD_TITLE
           : chat.title,
       ownerHostId: chat === undefined ? null : chat.hostId,
       ownerUserId: chat === undefined ? null : chat.userId,
@@ -63,7 +63,7 @@ export function openCreatedThread(created: TaskChatOpen): void {
     created.taskId,
     taskChatTileRef({
       ...created,
-      name: created.name.length === 0 ? THREAD_TILE_NAME : created.name,
+      name: created.name.length === 0 ? NEW_THREAD_TITLE : created.name,
     }),
   );
 }
