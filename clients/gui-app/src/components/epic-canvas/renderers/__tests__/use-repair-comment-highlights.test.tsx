@@ -1,4 +1,5 @@
 import { Editor } from "@tiptap/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -260,6 +261,32 @@ function makeDocumentWithFragment(
   return { doc, awareness };
 }
 
+function makeMermaidDocument(quote: string): CollaborationDocument {
+  const doc = new Y.Doc();
+  const awareness = new Awareness(doc);
+  const fragment = doc.getXmlFragment("default");
+  const seeder = new Editor({
+    extensions: buildArtifactExtensions({
+      doc,
+      fragment,
+      awareness,
+      user: USER,
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  seeder.commands.setContent({
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: quote }] },
+      { type: "mermaidBlock", attrs: { code: "" } },
+    ],
+  });
+  seeder.destroy();
+  return { doc, awareness };
+}
+
 function seedThreadAnchor(
   collaboration: CollaborationDocument,
   threadId: string,
@@ -502,6 +529,19 @@ function markedRanges(
   return ranges;
 }
 
+function mermaidCode(editor: Editor): string | undefined {
+  let code: string | undefined;
+  editor.state.doc.descendants((node) => {
+    if (
+      node.type.name === "mermaidBlock" &&
+      typeof node.attrs.code === "string"
+    ) {
+      code = node.attrs.code;
+    }
+  });
+  return code;
+}
+
 afterEach(() => {
   cleanup();
   useAnchorPositionsStore.getState().clearForArtifact(EPIC_ID, ARTIFACT_ID);
@@ -584,10 +624,69 @@ describe("repairing saved comment highlights", () => {
         expect(editor.commands.undo()).toBe(true);
       });
       expect(screen.queryByText("Anchor missing")).toBeNull();
+      expect(editor.getText()).not.toContain("!");
       expect(markedRanges(editor, item.threadId)).toHaveLength(1);
     } finally {
       unmountBody?.();
       card.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("ignores empty Mermaid initialization until a person edits the body", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeMermaidDocument(QUOTE);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    const queryClient = new QueryClient();
+    let unmountBody: (() => void) | undefined;
+    vi.useFakeTimers();
+
+    try {
+      const body = render(
+        <QueryClientProvider client={queryClient}>
+          <CollabTileBody
+            node={NODE}
+            viewTabId="view-mermaid-auto-edit"
+            tileId="tile-mermaid-auto-edit"
+            isActive
+            testId="collab-mermaid-auto-edit"
+          />
+        </QueryClientProvider>,
+      );
+      unmountBody = body.unmount;
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(mermaidCode(editor)).toBe("graph TD\n  A --> B");
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => {
+        editor.commands.insertContentAt(1 + QUOTE.length, "!");
+      });
+      expect(screen.queryByText("Anchor missing")).toBeNull();
+      expect(markedRanges(editor, item.threadId)).toHaveLength(1);
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      queryClient.clear();
+      vi.useRealTimers();
       collaboration.awareness.destroy();
       collaboration.doc.destroy();
       bodyFixture.fragment = null;
@@ -845,6 +944,35 @@ describe("repairing saved comment highlights", () => {
     }
   });
 
+  it("keeps an existing mark on different words instead of adding the quote", async () => {
+    const existingWords = "existing words";
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([`${QUOTE} ${existingWords}`]);
+    const from = QUOTE.length + 2;
+    seedThreadAnchor(
+      collaboration,
+      item.threadId,
+      from,
+      from + existingWords.length,
+    );
+    const mounted = mountEditor(collaboration, true, [item], true);
+
+    try {
+      await waitFor(() => expect(mounted.result.current).not.toBeNull());
+      const editor = mounted.result.current;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, "!"));
+      expect(markedRanges(editor, item.threadId)).toEqual([
+        [from, from + existingWords.length],
+      ]);
+    } finally {
+      mounted.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+    }
+  });
+
   it.each([
     {
       label: "two overlapping occurrences",
@@ -852,7 +980,6 @@ describe("repairing saved comment highlights", () => {
       quote: "a".repeat(16),
       resolved: false,
       editable: true,
-      existingAnchorAt: undefined,
     },
     {
       label: "two separate occurrences",
@@ -860,7 +987,6 @@ describe("repairing saved comment highlights", () => {
       quote: QUOTE,
       resolved: false,
       editable: true,
-      existingAnchorAt: undefined,
     },
     {
       label: "a quote shorter than sixteen characters",
@@ -868,7 +994,6 @@ describe("repairing saved comment highlights", () => {
       quote: "short quote 123",
       resolved: false,
       editable: true,
-      existingAnchorAt: undefined,
     },
     {
       label: "text changed since the comment was saved",
@@ -876,15 +1001,6 @@ describe("repairing saved comment highlights", () => {
       quote: QUOTE,
       resolved: false,
       editable: true,
-      existingAnchorAt: undefined,
-    },
-    {
-      label: "a thread already anchored elsewhere in the document",
-      paragraphs: [`${QUOTE} and ${QUOTE}`],
-      quote: QUOTE,
-      resolved: false,
-      editable: true,
-      existingAnchorAt: 1,
     },
     {
       label: "a resolved thread",
@@ -892,7 +1008,6 @@ describe("repairing saved comment highlights", () => {
       quote: QUOTE,
       resolved: true,
       editable: true,
-      existingAnchorAt: undefined,
     },
     {
       label: "a read-only editor",
@@ -900,7 +1015,6 @@ describe("repairing saved comment highlights", () => {
       quote: QUOTE,
       resolved: false,
       editable: false,
-      existingAnchorAt: undefined,
     },
     {
       label: "a quote split across paragraphs",
@@ -908,19 +1022,10 @@ describe("repairing saved comment highlights", () => {
       quote: "a saved comment quote with enough length",
       resolved: false,
       editable: true,
-      existingAnchorAt: undefined,
     },
   ])("does not repair $label", async (scenario) => {
     const item = thread(scenario.quote, scenario.resolved, "thread-repair");
     const collaboration = makeDocument(scenario.paragraphs);
-    if (scenario.existingAnchorAt !== undefined) {
-      seedThreadAnchor(
-        collaboration,
-        item.threadId,
-        scenario.existingAnchorAt,
-        scenario.existingAnchorAt + scenario.quote.length,
-      );
-    }
     const mounted = mountEditor(collaboration, scenario.editable, [item], true);
 
     try {
@@ -928,21 +1033,18 @@ describe("repairing saved comment highlights", () => {
       const editor = mounted.result.current;
       if (editor === null)
         throw new Error("collaboration editor did not mount");
-      if (scenario.editable) act(() => appendUserText(editor, "!"));
-      if (scenario.existingAnchorAt === undefined) {
-        expect(
-          scanThreadAnchorsFromDoc(editor.state.doc).positions.has(
-            item.threadId,
-          ),
-        ).toBe(false);
+      if (scenario.editable) {
+        act(() => appendUserText(editor, "!"));
       } else {
-        expect(markedRanges(editor, item.threadId)).toEqual([
-          [
-            scenario.existingAnchorAt,
-            scenario.existingAnchorAt + scenario.quote.length,
-          ],
-        ]);
+        act(() =>
+          editor.view.dispatch(
+            editor.state.tr.insertText("!", editor.state.doc.content.size - 1),
+          ),
+        );
       }
+      expect(
+        scanThreadAnchorsFromDoc(editor.state.doc).positions.has(item.threadId),
+      ).toBe(false);
     } finally {
       mounted.unmount();
       collaboration.awareness.destroy();
