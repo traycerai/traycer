@@ -640,6 +640,74 @@ describe("<MachineSetupSettingsPanel /> runs on this host", () => {
     expect(rig.retries).toEqual([]);
   });
 
+  it("lists only the machine setup script's runs, not sandbox setup runs", async () => {
+    renderPage({
+      ...DEFAULT_RIG,
+      attempts: [
+        attempt({ attemptId: "script", startedAt: 1_000 }),
+        attempt({
+          attemptId: "sandbox",
+          startedAt: 2_000,
+          result: "failed",
+          exitStatus: 1,
+          sandboxSetup: { trigger: "start", startNumber: 1 },
+        }),
+      ],
+    });
+
+    const rows = await screen.findAllByTestId("setup-attempt");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Succeeded"),
+    ]);
+  });
+
+  it("keeps Retry for the script while a sandbox setup run is in progress", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      attempts: [
+        attempt({ attemptId: "script", startedAt: 1_000 }),
+        attempt({
+          attemptId: "sandbox-running",
+          startedAt: 2_000,
+          endedAt: null,
+          result: null,
+          sandboxSetup: { trigger: "approval", startNumber: 2 },
+        }),
+      ],
+    });
+
+    await screen.findAllByTestId("setup-attempt");
+    expect(screen.queryByText("Running")).toBeNull();
+    fireEvent.click(retryButton());
+    await settle();
+    expect(rig.retries).toHaveLength(1);
+  });
+
+  it("has nothing to retry when the host's only runs are sandbox setup runs", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      attempts: [
+        attempt({
+          attemptId: "sandbox",
+          sandboxSetup: { trigger: "checkout", startNumber: 1 },
+        }),
+      ],
+    });
+
+    // The empty line also shows while the read is pending, so the read must
+    // have been answered before it can say the filtered list is empty.
+    await waitFor(() => {
+      expect(rig.attemptReads()).toBe(1);
+    });
+    await settle();
+    expect(screen.getByText("No runs on this host yet.")).toBeTruthy();
+    expect(screen.queryAllByTestId("setup-attempt")).toEqual([]);
+    expect(retryButton().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(retryButton());
+    await settle();
+    expect(rig.retries).toEqual([]);
+  });
+
   it("says the runs could not be read instead of claiming there were none", async () => {
     renderPage({ ...DEFAULT_RIG, failAttempts: true });
 
