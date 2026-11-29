@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -70,6 +71,22 @@ export function PanelIconButton(props: {
   );
 }
 
+/** A thread row's needs-you dot, which names itself on hover. */
+export function PanelNeedsYouDot(): ReactNode {
+  return (
+    <TooltipWrapper
+      label="Needs you"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="flex shrink-0">
+        <NeedsYouDot />
+      </span>
+    </TooltipWrapper>
+  );
+}
+
 /** A two-line list row: lead, title over a quieter line, and a right column. */
 export function PanelRow(props: {
   readonly lead: ReactNode;
@@ -125,18 +142,35 @@ export function PanelRow(props: {
 }
 
 /**
+ * The panel's last line, under the shown tab. A list with no rows says what it
+ * holds under its own heading (`PanelEmpty`), so the footer steps aside while
+ * one shows.
+ */
+export function PanelFooter(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground group-has-[[data-panel-empty]]/task-panel:hidden">
+      {props.children}
+    </p>
+  );
+}
+
+/**
  * What a list says, directly under its heading, while it has no rows: what
  * the list holds, and the action that adds to it when there is one. Until the
  * task's records answer, it cannot say the list is empty, so it draws rows on
  * their way instead. Either way it marks itself so the panel's footer, which
- * explains a list that has rows, steps aside while it shows.
+ * explains a list that has rows, steps aside while it shows. A list with no
+ * `text` says nothing once its records answer: its heading's count is enough.
  */
 export function PanelEmpty(props: {
-  readonly text: string;
+  readonly text: string | null;
   readonly action: ReactNode;
 }): ReactNode {
   const loaded = useEpicSnapshotLoaded();
   if (!loaded) return <PanelLoadingRows />;
+  if (props.text === null) return null;
   return (
     <div
       className="flex flex-col items-start gap-2 px-2 py-3"

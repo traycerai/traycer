@@ -40,6 +40,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicChatMemory } from "@/hooks/epic/use-epic-chat-memory-query";
@@ -133,7 +134,7 @@ function BotSettingsDialog(props: {
     >
       <DialogContent
         layout="padded"
-        className="sm:max-w-lg"
+        className="sm:max-w-130"
         aria-describedby={undefined}
       >
         {/* Every read and write here goes to the host that owns the chat. */}
@@ -896,17 +897,29 @@ function ArchiveBotButton(props: {
 }): ReactNode {
   const supported = useArchiveSupported(props.hostId);
   const last = useTaskBots(botsForPane).length < 2;
-  return (
+  const button = (
     <Button
       type="button"
       variant="destructive-ghost"
       size="sm"
-      className="sm:mr-auto"
+      className={last ? undefined : "sm:mr-auto"}
       disabled={last || !supported || props.disabled}
       onClick={props.onArchive}
     >
       Archive bot
     </Button>
+  );
+  if (!last) return button;
+  // A disabled button takes no pointer, so the reason hangs on its wrapper.
+  return (
+    <TooltipWrapper
+      label="A task needs at least one bot."
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span className="flex sm:mr-auto">{button}</span>
+    </TooltipWrapper>
   );
 }
 

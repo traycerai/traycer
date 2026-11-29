@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import { BookOpen, Plus } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
@@ -65,22 +64,7 @@ export function TaskPanelSkillsTab(props: {
         }
       />
       {skills.length === 0 ? (
-        <PanelEmpty
-          text="Skills every bot in this task can use show here."
-          action={
-            askToAddSkill === null ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={askToAddSkill}
-              >
-                <Plus />
-                {ADD_SKILL_LABEL}
-              </Button>
-            )
-          }
-        />
+        <PanelEmpty text="No skills yet." action={null} />
       ) : (
         skills.map((skill) => (
           <TaskSkillRow

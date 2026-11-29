@@ -42,10 +42,10 @@ export function FactoryBadge(props: {
   );
 }
 
-/** Marks the bot a factory's people talk to, after that bot's name. */
+/** Marks the bot a factory's people talk to, after that bot's name: a chip tinted in the accent. */
 export function FactoryPocMarker(): ReactNode {
   return (
-    <span className="shrink-0 rounded-sm border border-border px-1 text-ui-xs font-medium text-muted-foreground">
+    <span className="shrink-0 rounded-sm bg-primary/15 px-1.5 text-ui-xs font-semibold tracking-wider text-primary">
       POC
     </span>
   );

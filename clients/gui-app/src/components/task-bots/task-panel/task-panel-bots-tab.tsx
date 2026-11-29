@@ -44,6 +44,7 @@ import {
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
+  PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
   botStateLine,
@@ -91,7 +92,7 @@ export function TaskPanelBotsTab(props: {
         }
       />
       {props.bots.length === 0 ? (
-        <PanelEmpty text="No bots in this task yet." action={null} />
+        <PanelEmpty text={null} action={null} />
       ) : (
         props.bots.map((bot) => (
           <TaskBotBlock
@@ -329,7 +330,10 @@ function TaskBotBlock(props: {
             </span>
           )}
         </div>
-        <span className="absolute end-1.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
+        {/* Shown by opacity, never by display: the dialog the gear opens
+            gives focus back to the gear on close, which a hidden gear cannot
+            take. */}
+        <span className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100">
           <PanelIconButton
             label="Bot settings"
             onClick={() => {
@@ -479,7 +483,7 @@ function TaskThreadRow(props: {
     >
       <span className="min-w-0 flex-1 truncate">{title}</span>
       {thread.working ? <WorkingDots /> : null}
-      {thread.needsYou ? <NeedsYouDot /> : null}
+      {thread.needsYou ? <PanelNeedsYouDot /> : null}
     </button>
   );
 }
