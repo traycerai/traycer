@@ -11,7 +11,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { createStore } from "zustand/vanilla";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
@@ -24,6 +29,14 @@ import {
 import { useCollabTileEditor } from "../use-collab-tile-editor";
 import { useRepairCommentHighlights } from "../use-repair-comment-highlights";
 import { CollabTileBody } from "../collab-tile-body";
+import {
+  createOpenEpicStore,
+  type EpicRuntimeBinding,
+  type OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
+import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
+import { appLogger } from "@/lib/logger";
 import { seedArtifactTitleHeading } from "../artifact-editor-seed";
 
 interface BodyStoreState {
@@ -38,6 +51,7 @@ const bodyFixture = vi.hoisted(() => ({
   threads: null as CommentThreadWire[] | null,
   store: null as import("zustand/vanilla").StoreApi<BodyStoreState> | null,
   editor: null as import("@tiptap/core").Editor | null,
+  residentStore: null as OpenEpicStoreHandle | null,
 }));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
@@ -57,7 +71,10 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   };
 });
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useOpenEpicHandle: () => ({ store: bodyFixture.store, epicId: EPIC_ID }),
+  useOpenEpicHandle: () => ({
+    store: bodyFixture.residentStore?.store ?? bodyFixture.store,
+    epicId: EPIC_ID,
+  }),
 }));
 vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   resolveArtifactCommentThreads: () => ({
@@ -211,9 +228,16 @@ interface CollaborationDocument {
 }
 
 function makeDocument(paragraphs: readonly string[]): CollaborationDocument {
+  return makeDocumentWithFragment(paragraphs, "default");
+}
+
+function makeDocumentWithFragment(
+  paragraphs: readonly string[],
+  fragmentName: string,
+): CollaborationDocument {
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
-  const fragment = doc.getXmlFragment("default");
+  const fragment = doc.getXmlFragment(fragmentName);
   const seeder = new Editor({
     extensions: buildArtifactExtensions({
       doc,
@@ -291,6 +315,112 @@ function makeRemoteTextUpdate(collaboration: CollaborationDocument): {
   appendUserText(editor, " remote");
   editor.destroy();
   return { doc, awareness, update: Y.encodeStateAsUpdate(doc) };
+}
+
+interface ResidentStoreFixture {
+  readonly handle: OpenEpicStoreHandle;
+  readonly fragment: Y.XmlFragment;
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+  readonly pendingBodyUpdateCallIds: number[];
+  respondBodyUpdateDropped(): void;
+  dispose(): void;
+}
+
+async function openResidentStore(
+  initialUpdate: Uint8Array,
+): Promise<ResidentStoreFixture> {
+  const pair = createFakeBridgePair("sync");
+  const pendingBodyUpdateCallIds: number[] = [];
+  const unsubscribe = pair.worker.subscribe((message) => {
+    if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
+    const { callId, call } = message;
+    if (call.kind === "body/materialize") {
+      pair.worker.post(
+        {
+          frame: "result",
+          callId,
+          result: {
+            outcome: "ok",
+            value: {
+              docKey: call.request.artifactId,
+              update: initialUpdate,
+              docGuid: `guid-${call.request.artifactId}`,
+              seedMode: "full",
+              hostStateVector: null,
+              awarenessFrames: [],
+            },
+          },
+        },
+        [],
+      );
+    } else if (call.kind === "body/update") {
+      pendingBodyUpdateCallIds.push(callId);
+    }
+  });
+  const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+  const binding: EpicRuntimeBinding = {
+    port: main,
+    command: () => undefined,
+    awarenessOut: () => undefined,
+    currentUser: () => undefined,
+    detach: () => undefined,
+    dispose: () => undefined,
+  };
+  const handle = createOpenEpicStore({
+    epicId: EPIC_ID,
+    userId: null,
+    hostId: "test-host",
+    onWakeTransport: () => undefined,
+    runtime: binding,
+    accounting: createProcessBackedAccountingPort({
+      hostId: "test-host",
+      epicId: EPIC_ID,
+      environment: createRendererRuntimeEnvironment(),
+    }),
+  });
+  handle.projection.apply({ installedArm: "lanes" }, 1);
+  const lease = handle.store
+    .getState()
+    .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
+  await lease.resident;
+  const fragment = handle.store.getState().getArtifactFragment(ARTIFACT_ID);
+  if (fragment === null || fragment.doc === null) {
+    throw new Error("resident artifact body did not become available");
+  }
+  const doc = fragment.doc;
+  const awareness = new Awareness(doc);
+
+  return {
+    handle,
+    fragment,
+    doc,
+    awareness,
+    pendingBodyUpdateCallIds,
+    respondBodyUpdateDropped(): void {
+      const callId = pendingBodyUpdateCallIds.shift();
+      if (callId === undefined)
+        throw new Error("no body/update call is pending");
+      pair.worker.post(
+        {
+          frame: "result",
+          callId,
+          result: {
+            outcome: "ok",
+            value: { outcome: { kind: "dropped", reason: "not applied" } },
+          },
+        },
+        [],
+      );
+    },
+    dispose(): void {
+      awareness.destroy();
+      lease.release();
+      handle.dispose();
+      main.dispose();
+      unsubscribe();
+    },
+  };
 }
 
 function thread(
@@ -590,22 +720,31 @@ describe("repairing saved comment highlights", () => {
     }
   });
 
-  it("opens and closes without sending a body update when no edit occurs", () => {
+  it("keeps a resident body clean on idle close and dirties it on an ordinary edit", async () => {
     const item = thread(QUOTE, false, "thread-repair");
-    const collaboration = makeDocument([`before ${QUOTE} after`]);
-    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
-    bodyFixture.awareness = collaboration.awareness;
+    const collaboration = makeDocumentWithFragment(
+      [`before ${QUOTE} after`],
+      artifactBodyFragmentName(ARTIFACT_ID),
+    );
+    const resident = await openResidentStore(
+      Y.encodeStateAsUpdate(collaboration.doc),
+    );
+    collaboration.awareness.destroy();
+    collaboration.doc.destroy();
+    bodyFixture.fragment = resident.fragment;
+    bodyFixture.awareness = resident.awareness;
     bodyFixture.threads = [item];
-    bodyFixture.store = createStore<BodyStoreState>(() => ({
-      artifactRooms: { readOnlyByArtifactId: {} },
-    }));
+    bodyFixture.store = null;
+    bodyFixture.residentStore = resident.handle;
     const updates: Uint8Array[] = [];
     const recordUpdate = (update: Uint8Array) => updates.push(update);
-    collaboration.doc.on("update", recordUpdate);
+    resident.doc.on("update", recordUpdate);
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
     const card = render(<StoredThreadCard item={item} />);
     let unmountBody: (() => void) | undefined;
 
     try {
+      expect(resident.handle.store.getState().isDirty).toBe(false);
       const body = render(
         <CollabTileBody
           node={NODE}
@@ -619,22 +758,55 @@ describe("repairing saved comment highlights", () => {
       expect(screen.getByText("Anchor missing")).toBeTruthy();
       expect(bodyFixture.editor).not.toBeNull();
       expect(updates).toHaveLength(0);
+      expect(resident.pendingBodyUpdateCallIds).toHaveLength(0);
+      expect(resident.handle.store.getState().isDirty).toBe(false);
 
       unmountBody();
       unmountBody = undefined;
       expect(updates).toHaveLength(0);
+      expect(resident.pendingBodyUpdateCallIds).toHaveLength(0);
+      expect(resident.handle.store.getState().isDirty).toBe(false);
       expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      const reopened = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-clean-close-control"
+          tileId="tile-clean-close-control"
+          isActive
+          testId="collab-clean-close-control"
+        />,
+      );
+      unmountBody = reopened.unmount;
+      await waitFor(() => expect(bodyFixture.editor).not.toBeNull());
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, "!"));
+      await waitFor(() =>
+        expect(screen.queryByText("Anchor missing")).toBeNull(),
+      );
+      expect(updates.length).toBeGreaterThan(0);
+      expect(resident.pendingBodyUpdateCallIds.length).toBeGreaterThan(0);
+
+      while (resident.pendingBodyUpdateCallIds.length > 0) {
+        resident.respondBodyUpdateDropped();
+      }
+      await waitFor(() => {
+        expect(resident.handle.store.getState().isDirty).toBe(true);
+      });
     } finally {
       unmountBody?.();
       card.unmount();
-      collaboration.doc.off("update", recordUpdate);
-      collaboration.awareness.destroy();
-      collaboration.doc.destroy();
+      resident.doc.off("update", recordUpdate);
+      resident.dispose();
+      errorSpy.mockRestore();
       bodyFixture.fragment = null;
       bodyFixture.awareness = null;
       bodyFixture.threads = null;
       bodyFixture.store = null;
       bodyFixture.editor = null;
+      bodyFixture.residentStore = null;
     }
   });
 
