@@ -539,6 +539,7 @@ it("edits and explicitly deletes a whole draft through the pool while its publis
 it("keeps the edited text local when an acknowledged deletion proves the whole id is dead", async () => {
   const draftId = "8d9d3f2e-e6e3-41c7-be38-643415080a73";
   const userId = "pool-draft-owner";
+  const scopeId = "scp_TESTDRAFTSSCOPEID000001";
   useAuthStore.setState({ contextMetadata: { userId, username: userId } });
   const base = await prepareUnsentWholeDraft(
     MESSAGE_SEND,
@@ -551,7 +552,7 @@ it("keeps the edited text local when an acknowledged deletion proves the whole i
     installAcknowledgedWholeDraft(draftId, base, {
       sha256: "dd".repeat(32),
       settings: null,
-      scopeId: undefined,
+      scopeId,
     }),
   ).toBe(true);
   const row = useLandingDraftStore
@@ -582,7 +583,7 @@ it("keeps the edited text local when an acknowledged deletion proves the whole i
 
   expect(
     await flushWholeLandingDrafts(
-      () => "scp_TESTDRAFTSSCOPEID000001",
+      () => scopeId,
       null,
       () => undefined,
       () => undefined,

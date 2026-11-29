@@ -433,7 +433,8 @@ function acknowledgePoolEdit(
   publishList({
     viewer: list.viewer,
     rows: list.rows.map((row) =>
-      samePoolDraftIdentity(row.identity, identity)
+      samePoolDraftIdentity(row.identity, identity) &&
+      draft.lastTouchedAt > row.row.lastTouchedAt
         ? withVisibleContent(row, draft.portable.content, draft.lastTouchedAt)
         : row,
     ),

@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -18,6 +26,7 @@ import { DRAFT_HEAD_SCHEMA_VERSION_V11 } from "@traycer/protocol/persistence/dra
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry as ProtocolHostRpcRegistry } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -56,6 +65,10 @@ vi.mock(
     readProcessHostRpcTierPlan: () => ({ pool: {} }),
   }),
 );
+vi.mock("@tanstack/react-router", async (load) => ({
+  ...(await load<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => vi.fn(),
+}));
 
 const USER = "pool-drafts-user";
 const SCOPE = "scp_TESTDRAFTSSCOPEID000001";
@@ -144,10 +157,13 @@ interface RpcState {
   retracts: Array<{ draftId: string; scopeId: string | undefined }>;
   wholeDeletes: Array<{ draftId: string; scopeId: string }>;
   requests: string[];
+  cloudChatsResponses: number;
   gate: { promise: Promise<void>; release: () => void } | null;
+  cloudChatsGate: { promise: Promise<void>; release: () => void } | null;
   headGate: { promise: Promise<void>; release: () => void } | null;
   profileGate: { promise: Promise<void>; release: () => void } | null;
   upsertDispatch: { promise: Promise<void>; release: () => void } | null;
+  upsertAckGate: { promise: Promise<void>; release: () => void } | null;
   scopeAfterUpsert: string | null;
   wholeDeleteGate: { promise: Promise<void>; release: () => void } | null;
   wholeDeleteErrorCode: string | null;
@@ -193,9 +209,11 @@ function createFixture(state: RpcState) {
           state.requests.push("providers.list:resolved");
           return { providers: [], native: null };
         },
-        "epic.listCloudChats": () => {
+        "epic.listCloudChats": async () => {
           state.requests.push("epic.listCloudChats");
-          return Promise.resolve({ chats: state.rows });
+          await state.cloudChatsGate?.promise;
+          state.cloudChatsResponses += 1;
+          return { chats: state.rows };
         },
         "epic.resolveCloudChatHead": async (params) => {
           state.requests.push(`epic.resolveCloudChatHead:${params.chatId}`);
@@ -244,7 +262,7 @@ function createFixture(state: RpcState) {
           state.deleted = true;
           return Promise.resolve({ retracted: true });
         },
-        "drafts.upsert": ({ draft, scopeId }) => {
+        "drafts.upsert": async ({ draft, scopeId }) => {
           if (draft.kind !== "chat-composer")
             throw new Error("expected an ordinary chat draft");
           state.upserts.push({ draft, scopeId });
@@ -282,17 +300,16 @@ function createFixture(state: RpcState) {
           }
           if (state.upsertFailures > 0) {
             state.upsertFailures -= 1;
-            return Promise.reject(
-              new HostRpcError({
-                code: "RPC_ERROR",
-                message: "Temporary save refusal",
-                requestId: "pool-drafts-upsert",
-                method: "drafts.upsert",
-                fatalDetails: null,
-              }),
-            );
+            throw new HostRpcError({
+              code: "RPC_ERROR",
+              message: "Temporary save refusal",
+              requestId: "pool-drafts-upsert",
+              method: "drafts.upsert",
+              fatalDetails: null,
+            });
           }
-          return Promise.resolve({
+          await state.upsertAckGate?.promise;
+          return {
             draft: {
               ...draft,
               revision: 2,
@@ -306,7 +323,7 @@ function createFixture(state: RpcState) {
                 halted: null,
               },
             },
-          });
+          };
         },
       },
     }),
@@ -347,10 +364,13 @@ function freshState(): RpcState {
     retracts: [],
     wholeDeletes: [],
     requests: [],
+    cloudChatsResponses: 0,
     gate: null,
+    cloudChatsGate: null,
     headGate: null,
     profileGate: null,
     upsertDispatch: null,
+    upsertAckGate: null,
     scopeAfterUpsert: null,
     wholeDeleteGate: null,
     wholeDeleteErrorCode: null,
@@ -371,6 +391,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(navigator, "clipboard");
   fixtureState.client = null;
   fixtureState.auth = null;
   fixtureState.directory = null;
@@ -404,6 +425,142 @@ describe("Shape S pool drafts", () => {
     ).not.toContain("saved on owner");
     first.unmount();
     second.unmount();
+  });
+
+  it("keeps a verified newer list head for preview and Copy when an older save ACK arrives", async () => {
+    const state = freshState();
+    const { webCryptoSha256Hex, utf8Bytes } =
+      await import("@traycer-clients/shared/cloud-chat/bytes");
+    const initialHead = serializeDraftHeadDocument(
+      headRecord("initial published head", 10),
+    );
+    state.head = initialHead;
+    state.headSha256 = await webCryptoSha256Hex(utf8Bytes(initialHead));
+    state.rows = [summary(state.headSha256, OWNER_HOST, SCOPE)];
+
+    const initialScopeGate = gate();
+    const ackGate = gate();
+    const afterAckListGate = gate();
+    state.gate = initialScopeGate;
+    state.upsertAckGate = ackGate;
+    const { queryClient } = createFixture(state);
+    const { usePoolDraftList, savePoolDraftEdit } =
+      await import("@/lib/drafts/pool-drafts");
+    const clipboardWrite = vi.fn<(value: string) => Promise<void>>();
+    clipboardWrite.mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: clipboardWrite },
+    });
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <DraftsDialog
+            entryPoint="menu"
+            hostId={POOL_HOST_ID}
+            activeEpicId={null}
+            onClose={() => undefined}
+          />
+        </QueryClientProvider>,
+      );
+      const otherDraftsViewer = renderHook(() => usePoolDraftList(USER, true));
+      await waitFor(() =>
+        expect(
+          state.requests.filter((request) => request === "drafts.list"),
+        ).toHaveLength(1),
+      );
+      initialScopeGate.release();
+      await waitFor(() =>
+        expect(otherDraftsViewer.result.current.rows).toHaveLength(1),
+      );
+      expect(screen.getByTestId("draft-row-content").textContent).toContain(
+        "initial published head",
+      );
+
+      const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+      savePoolDraftEdit(
+        IDENTITY,
+        content("older acknowledged head"),
+        { from: 1, to: 1 },
+        10,
+      );
+      const pendingEdit = useLandingDraftStore
+        .getState()
+        .poolChatDraftEdits.at(0);
+      clock.mockRestore();
+      if (pendingEdit === undefined)
+        throw new Error("the delayed pool edit was not parked");
+      await waitFor(() => expect(state.upserts).toHaveLength(1));
+      expect(state.upserts[0]?.draft.lastTouchedAt).toBe(pendingEdit.stamp);
+      expect(state.upserts[0]?.draft.portable.content).toEqual(
+        content("older acknowledged head"),
+      );
+      expect(state.upserts[0]?.scopeId).toBe(SCOPE);
+
+      const newerText = "verified newer head";
+      const newerHead = serializeDraftHeadDocument(
+        headRecord(newerText, pendingEdit.stamp + 10),
+      );
+      state.head = newerHead;
+      state.headSha256 = await webCryptoSha256Hex(utf8Bytes(newerHead));
+      state.rows = [summary(state.headSha256, OWNER_HOST, SCOPE)];
+      await otherDraftsViewer.result.current.refresh();
+      expect(
+        state.requests.filter((request) => request === "epic.listCloudChats"),
+      ).toHaveLength(2);
+
+      state.cloudChatsGate = afterAckListGate;
+      const listReadsBeforeAck = state.requests.filter(
+        (request) => request === "epic.listCloudChats",
+      ).length;
+      const listResponsesBeforeAck = state.cloudChatsResponses;
+      ackGate.release();
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().poolChatDraftEdits).toEqual([]),
+      );
+      await waitFor(() =>
+        expect(
+          state.requests.filter((request) => request === "epic.listCloudChats")
+            .length,
+        ).toBeGreaterThan(listReadsBeforeAck),
+      );
+      expect(state.cloudChatsResponses).toBe(listResponsesBeforeAck);
+
+      expect(otherDraftsViewer.result.current.rows[0]?.row.preview).toBe(
+        newerText,
+      );
+      expect(screen.getByTestId("draft-row-content").textContent).toContain(
+        newerText,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Copy draft" }));
+      await waitFor(() =>
+        expect(clipboardWrite).toHaveBeenCalledWith(newerText),
+      );
+      await waitFor(() =>
+        expect(
+          state.requests.filter((request) => request === "epic.listCloudChats")
+            .length,
+        ).toBeGreaterThan(listReadsBeforeAck + 1),
+      );
+
+      afterAckListGate.release();
+      await waitFor(() =>
+        expect(state.cloudChatsResponses).toBeGreaterThanOrEqual(
+          listResponsesBeforeAck + 2,
+        ),
+      );
+      await waitFor(() =>
+        expect(otherDraftsViewer.result.current.rows[0]?.row.preview).toBe(
+          newerText,
+        ),
+      );
+      otherDraftsViewer.unmount();
+    } finally {
+      initialScopeGate.release();
+      ackGate.release();
+      afterAckListGate.release();
+    }
   });
 
   it("shows the exact current head when the directory summary has an older digest", async () => {

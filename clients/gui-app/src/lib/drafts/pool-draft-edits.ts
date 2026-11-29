@@ -420,6 +420,7 @@ export function drainPoolDraftEdit(
           containsPendingInlineImageNode(edit.content)
         )
           return;
+        // oxlint-disable-next-line react-doctor/async-await-in-loop -- Each save settles before the next edit is read and dispatched.
         await dispatchEdit(viewer, edit, acknowledged, deleted);
         if (editFor(identity) === edit) return;
       }
