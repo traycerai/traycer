@@ -144,6 +144,17 @@ const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
 }));
 
+const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+    >()),
+    redialRemoteSessionsFor,
+  }),
+);
+
 const notificationFeedMode = vi.hoisted<{ value: "local" | "cloud" }>(() => ({
   value: "local",
 }));
@@ -972,6 +983,7 @@ describe("NotificationsPopover", () => {
     useCloudNotificationsStore.getState().reset();
     notificationFeedMode.value = "local";
     readySessionHosts.value.clear();
+    redialRemoteSessionsFor.mockReset();
   });
 
   it("shows loading instead of caught up before the first cloud snapshot", async () => {
@@ -1051,6 +1063,72 @@ describe("NotificationsPopover", () => {
       screen.getByTestId("notifications-feed-status-spinner"),
     ).toBeDefined();
     expect(screen.queryByText("You're all caught up")).toBeNull();
+  });
+
+  it("shows reconnecting, not unavailable, over the rows a reconnect kept", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    expect(await screen.findByTestId("notification-entry")).toBeDefined();
+    const status = screen.getByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Reconnecting to cloud notifications");
+    expect(status.textContent).not.toContain("unavailable");
+  });
+
+  it("shows loading, not reconnecting, while a new session connects over an empty list", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Loading notifications");
+  });
+
+  it("shows unavailable while the relay is reconnecting with nothing to show", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Cloud notifications unavailable");
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
   });
 
   it("keeps the last cloud snapshot visible while showing reconnecting", async () => {
@@ -1503,6 +1581,45 @@ describe("NotificationsPopover", () => {
     });
   });
 
+  it("asks the notification host to redial when a failed page is retried", async () => {
+    bindHostClient();
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: {
+        entries: [hostDone("entry-local", 100, null)],
+        nextCursor: {
+          kind: "chronological",
+          updatedAt: 100,
+          id: "entry-local",
+        },
+      },
+      summary: { unreadCount: 1, attentionCount: 0 },
+    });
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.list"
+        ? Promise.reject(new Error("host unreachable"))
+        : defaultHostRequest(method),
+    );
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-load-older"));
+    fireEvent.click(
+      await screen.findByTestId("notifications-load-older-retry"),
+    );
+
+    expect(redialRemoteSessionsFor).toHaveBeenCalledWith(
+      mockLocalHostEntry.hostId,
+      "user-retry",
+    );
+  });
+
   it("clears every lane the mixed feed renders, not just the cloud one", async () => {
     // The confirmation promises "every notification currently visible in this
     // feed". In mixed mode that feed is four lanes, so a cloud-only call left
@@ -1630,7 +1747,43 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/except the cloud ones/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says the cloud rows a reconnect kept survive Clear all until a snapshot arrives", async () => {
+    // Without a snapshot the cloud leg has no version to name and sends
+    // nothing, whatever the connection says, and nothing queues it for later.
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-kept", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connected");
+    applyHostSnapshot([hostDone("entry-local", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-clear-all"));
+
+    expect(
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
     ).toBeDefined();
   });
 

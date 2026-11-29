@@ -213,6 +213,9 @@ export function buildRawHostMessengerForTarget<
       },
       confirmRowBeforeSignIn: params.confirmRowBeforeSignIn,
       door: appHostDoorObserver(params.target.hostId),
+      // The same as `buildHostStreamClient`: the first builder of this
+      // `(hostId, userId)` session sets it for every consumer.
+      showsNobodySignedIn: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -346,12 +349,47 @@ export function buildRuntimeHostMessenger<
   params: BuildRuntimeHostMessengerParams<Registry>,
 ): RuntimeHostMessengerBinding<Registry> {
   const messenger = new RuntimeHostMessenger(params);
+  liveRuntimeMessengers.add(messenger);
   return {
     messenger,
     reset: () => messenger.reset(),
-    dispose: () => messenger.dispose(),
+    dispose: () => {
+      liveRuntimeMessengers.delete(messenger);
+      messenger.dispose();
+    },
     hostListChanged: () => messenger.hostListChanged(),
   };
+}
+
+/**
+ * Whether a kept terminal verdict holds past its TTL: a `SANDBOX_FROZEN` fatal
+ * the host list has confirmed frozen (see `terminalVerdictByHost`).
+ */
+function verdictOutlivesTtl(verdict: {
+  readonly fatal: FatalErrorDetails;
+  readonly frozenConfirmed: boolean;
+}): boolean {
+  return verdict.fatal.code === "SANDBOX_FROZEN" && verdict.frozenConfirmed;
+}
+
+/** Every runtime messenger not yet disposed, for {@link forgetKeptRefusalFor}. */
+const liveRuntimeMessengers = new Set<{
+  forgetTerminalVerdict(hostId: string): void;
+}>();
+
+/**
+ * A person's Retry on one computer: each runtime messenger drops the ordinary
+ * final refusal it keeps for that computer (the one that expires by itself
+ * after {@link TERMINAL_VERDICT_TTL_MS}), so the retried request reaches the
+ * wire. A request refused again is kept again, so each press buys one attempt.
+ * A verdict kept past that time (a sandbox the list confirms frozen) is not
+ * touched: its own release stands (thaw, the sandbox gone, a new transport
+ * identity).
+ */
+export function forgetKeptRefusalFor(hostId: string): void {
+  for (const messenger of liveRuntimeMessengers) {
+    messenger.forgetTerminalVerdict(hostId);
+  }
 }
 
 /**
@@ -624,6 +662,13 @@ class RuntimeHostMessenger<
     this.detachOrphanAvailability();
     this.teardownRemoteTransport();
     this.localMessenger?.releaseIdleLocalSessions();
+  }
+
+  /** See {@link forgetKeptRefusalFor}. */
+  forgetTerminalVerdict(hostId: string): void {
+    const verdict = this.terminalVerdictByHost.get(hostId);
+    if (verdict === undefined || verdictOutlivesTtl(verdict)) return;
+    this.terminalVerdictByHost.delete(hostId);
   }
 
   reset(): void {
@@ -955,11 +1000,9 @@ class RuntimeHostMessenger<
     if (verdict === undefined) {
       return null;
     }
-    const outlivesTtl =
-      verdict.fatal.code === "SANDBOX_FROZEN" && verdict.frozenConfirmed;
     if (
       verdict.key !== currentKey ||
-      (!outlivesTtl && Date.now() >= verdict.expiresAt)
+      (!verdictOutlivesTtl(verdict) && Date.now() >= verdict.expiresAt)
     ) {
       // Key mismatch: the host's transport identity moved (version bump, key
       // rotation, relay move) since the fatal - the very session the verdict

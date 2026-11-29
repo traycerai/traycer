@@ -13,22 +13,6 @@ import {
   type CanvasWheelStep,
 } from "./canvas-wheel";
 
-const BACKDROP_TRANSFORM = "--canvas-backdrop-transform";
-const BACKDROP_WILL_CHANGE = "--canvas-backdrop-will-change";
-/**
- * For the canvas's backdrop, the dot grid and fill that sit inside the zoom
- * layer but belong to the stage. While a gesture transforms the layer the
- * backdrop takes the inverse, so it stays where it is and no edge of the
- * layer shows around the boards as they shrink. It becomes a compositor
- * layer of its own for the gesture, or countering the zoom layer would
- * repaint that layer's pixels on every frame.
- *
- * The two properties are the ones above, spelled out because Tailwind reads
- * class names as literal text. Unset, they leave the backdrop untransformed.
- */
-export const CANVAS_BACKDROP_CLASS =
-  "origin-top-left transform-(--canvas-backdrop-transform) will-change-(--canvas-backdrop-will-change)";
-
 /** How long a zoom gesture stays quiet before the canvas redraws at its scale. */
 const ZOOM_COMMIT_QUIET_MS = 120;
 /** How long any gesture here stays quiet before the live boards are picked again. */
@@ -69,10 +53,11 @@ export interface CanvasWheelCamera {
  *
  * A zoom costs far more than a pan: every board is drawn again at the new
  * scale, and the canvas re-renders around it. So while a zoom gesture runs,
- * React Flow is not told at all. The frame only transforms `layerRef`, which
- * scales the pixels already drawn, and React Flow gets the final viewport
- * once the gesture has been quiet for {@link ZOOM_COMMIT_QUIET_MS}. The
- * layer lets go in the commit that draws the next viewport, so nothing jumps.
+ * React Flow is not told at all. The frame only transforms the zoom layers,
+ * which scales the pixels already drawn, and React Flow gets the final
+ * viewport once the gesture has been quiet for {@link ZOOM_COMMIT_QUIET_MS}.
+ * The layers let go in the commit that draws the next viewport, so nothing
+ * jumps.
  *
  * A finger pinch never arrives as wheel events: React Flow follows the
  * fingers and reports each viewport. Left to draw them itself it redraws the
@@ -83,15 +68,20 @@ export interface CanvasWheelCamera {
 export function useCanvasWheelCamera({
   flow,
   stageRef,
-  layerRef,
+  zoomLayers,
   suspended,
   onMove,
   onSettle,
 }: {
   readonly flow: ReactFlowInstance<CanvasFlowNode> | null;
   readonly stageRef: RefObject<HTMLDivElement | null>;
-  /** Wraps everything drawn in canvas coordinates; its origin is the stage's. */
-  readonly layerRef: RefObject<HTMLDivElement | null>;
+  /**
+   * Everything drawn in canvas coordinates, each with its origin at the
+   * stage's. None may contain the box React Flow measures pointers against,
+   * or each finger is measured against a box the last move shifted, and the
+   * canvas jumps back and forth under a pinch.
+   */
+  readonly zoomLayers: () => readonly HTMLElement[];
   /** Something else owns the viewport: queued moves are dropped unapplied. */
   readonly suspended: boolean;
   readonly onMove: (viewport: Viewport) => void;
@@ -114,30 +104,24 @@ export function useCanvasWheelCamera({
   const held = useRef<Viewport | null>(null);
 
   const paintLayer = useCallback((): void => {
-    const layer = layerRef.current;
-    if (layer === null || shown.current === null || held.current === null)
-      return;
-    layer.style.transformOrigin = "0 0";
-    // Keeps the layer's own pixels while it scales, instead of drawing them
-    // again at every step.
-    layer.style.willChange = "transform";
-    layer.style.transform = viewportLayerTransform(shown.current, held.current);
-    layer.style.setProperty(
-      BACKDROP_TRANSFORM,
-      viewportLayerTransform(held.current, shown.current),
-    );
-    layer.style.setProperty(BACKDROP_WILL_CHANGE, "transform");
-  }, [layerRef]);
+    if (shown.current === null || held.current === null) return;
+    const transform = viewportLayerTransform(shown.current, held.current);
+    for (const layer of zoomLayers()) {
+      layer.style.transformOrigin = "0 0";
+      // Keeps the layer's own pixels while it scales, instead of drawing
+      // them again at every step.
+      layer.style.willChange = "transform";
+      layer.style.transform = transform;
+    }
+  }, [zoomLayers]);
   const releaseLayer = useCallback((): void => {
     held.current = null;
-    const layer = layerRef.current;
-    if (layer === null) return;
-    layer.style.transform = "";
-    layer.style.willChange = "";
-    layer.style.transformOrigin = "";
-    layer.style.removeProperty(BACKDROP_TRANSFORM);
-    layer.style.removeProperty(BACKDROP_WILL_CHANGE);
-  }, [layerRef]);
+    for (const layer of zoomLayers()) {
+      layer.style.transform = "";
+      layer.style.willChange = "";
+      layer.style.transformOrigin = "";
+    }
+  }, [zoomLayers]);
 
   const applyQueued = useCallback((): void => {
     if (frame.current !== null) window.cancelAnimationFrame(frame.current);
@@ -190,6 +174,15 @@ export function useCanvasWheelCamera({
       paintLayer();
     }
   }, [applyQueued, commit, paintLayer]);
+  // A quiet timer can fire before the frame it was behind when no frame comes
+  // while the main thread is free: a hidden window, or a compositor waiting
+  // on the GPU. It does that frame's work first, or a pan a playing board
+  // handed back would be settled without React Flow ever drawing it.
+  const runOwedFrame = useCallback((): void => {
+    if (frame.current === null) return;
+    window.cancelAnimationFrame(frame.current);
+    onFrame();
+  }, [onFrame]);
 
   const dropQueued = useCallback((): void => {
     if (frame.current !== null) window.cancelAnimationFrame(frame.current);
@@ -240,8 +233,7 @@ export function useCanvasWheelCamera({
         window.clearTimeout(settleTimer.current);
       settleTimer.current = window.setTimeout(() => {
         settleTimer.current = null;
-        // Timers can fire out of order under load; settle on what is shown.
-        applyQueued();
+        runOwedFrame();
         commitZoom();
         const settled = camera.current ?? shown.current;
         if (settled !== null) onSettle(settled);
@@ -251,14 +243,13 @@ export function useCanvasWheelCamera({
           window.clearTimeout(commitTimer.current);
         commitTimer.current = window.setTimeout(() => {
           commitTimer.current = null;
-          // A busy main thread can run this before the frame it was behind.
-          applyQueued();
+          runOwedFrame();
           commitZoom();
         }, ZOOM_COMMIT_QUIET_MS);
       }
       frame.current ??= window.requestAnimationFrame(onFrame);
     },
-    [applyQueued, commitZoom, onFrame, onSettle],
+    [runOwedFrame, commitZoom, onFrame, onSettle],
   );
   const push = useCallback(
     (step: CanvasWheelStep): void => {

@@ -318,6 +318,14 @@ const testState = vi.hoisted<TestState>(() => ({
   sessionHandleByChatId: {},
 }));
 
+// jsdom lays nothing out: the chat tree is virtualised, so its rows come
+// from the shared layout stand-in (every row fits, at its estimate).
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
 // The panel re-provides its own `StreamRuntimeContext` for the host its pin
 // resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
 // to the ambient binding this suite supplies - the client every assertion here
@@ -593,8 +601,9 @@ vi.mock("@/components/ui/sidebar", () => ({
       {props.children}
     </aside>
   ),
-  SidebarContent: (props: { readonly children: ReactNode }) => (
-    <div>{props.children}</div>
+  // Forwards its ref: the chat tree's virtual list scrolls this element.
+  SidebarContent: forwardRef<HTMLDivElement, { readonly children: ReactNode }>(
+    (props, ref) => <div ref={ref}>{props.children}</div>,
   ),
   SidebarGroup: (props: { readonly children: ReactNode }) => (
     <div>{props.children}</div>
@@ -1027,6 +1036,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         prepareOpenTileInBackgroundTabFocusTargetFromSource: recordPreparedOpen,
         closedTilePayloadsByTabId: {},
         discardClosedTilePayload: vi.fn(),
+        markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
+        unmarkArtifactSelfDeleted: testState.unmarkArtifactSelfDeleted,
       }),
     },
   ),
@@ -1579,9 +1590,9 @@ afterEach(() => {
 describe("epic sidebar selection mode", () => {
   beforeEach(() => {
     testState.archiveMutateAsync.mockResolvedValue({ updated: true });
-    testState.deleteArtifactMutateAsync.mockResolvedValue({});
-    testState.deleteChatMutateAsync.mockResolvedValue({});
-    testState.deleteTuiAgentMutateAsync.mockResolvedValue({});
+    testState.deleteArtifactMutateAsync.mockResolvedValue({ deleted: true });
+    testState.deleteChatMutateAsync.mockResolvedValue({ deleted: true });
+    testState.deleteTuiAgentMutateAsync.mockResolvedValue({ deleted: true });
   });
 
   afterEach(() => {
@@ -1853,7 +1864,7 @@ describe("epic sidebar selection mode", () => {
       (input: { readonly chatId: string }) =>
         input.chatId === "chat-child"
           ? Promise.reject(new Error("host refused"))
-          : Promise.resolve({}),
+          : Promise.resolve({ deleted: true }),
     );
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -1880,6 +1891,45 @@ describe("epic sidebar selection mode", () => {
       chatId: "chat-child",
       hostId: null,
     });
+  });
+
+  it("keeps a refused bulk delete selected when the host replies deleted false", async () => {
+    seedGuiChatTree();
+    testState.deleteChatMutateAsync.mockImplementation(
+      (input: { readonly chatId: string }) =>
+        Promise.resolve({
+          deleted: input.chatId !== "chat-child",
+          outcome: "applied",
+        }),
+    );
+    const toastError = vi.spyOn(toast, "error");
+
+    try {
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-child"));
+      fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
+      fireEvent.click(screen.getByTestId("confirm-action"));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+      expect(
+        screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
+      ).toBe(false);
+      expect(
+        screen
+          .getByTestId("epic-sidebar-select-chat-child")
+          .matches(":checked"),
+      ).toBe(true);
+      expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+        "chat-child",
+      );
+      expect(toastError).toHaveBeenCalledTimes(1);
+    } finally {
+      toastError.mockRestore();
+    }
   });
 
   it("reports one notice naming several hosts when a GUI and terminal agent bulk delete spans two unreachable hosts", async () => {
@@ -2814,6 +2864,35 @@ describe("epic sidebar selection mode", () => {
     );
   });
 
+  it("keeps a rejected chat delete's row and child link after the dialog unmounts", async () => {
+    seedChatTree();
+    const result = Promise.withResolvers<{ readonly deleted: boolean }>();
+    testState.deleteChatMutateAsync.mockReturnValueOnce(result.promise);
+
+    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(dropdownItem("delete-chat-root"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    expect(testState.localDeleteArtifact).not.toHaveBeenCalled();
+    expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: "chat-root",
+      hostId: testState.rowHostId,
+    });
+    expect(testState.markArtifactSelfDeleted).toHaveBeenCalledWith("chat-root");
+
+    view.unmount();
+    await act(async () => {
+      result.reject(new Error("Host refused deletion"));
+      await result.promise.catch(() => undefined);
+    });
+    expect(testState.localDeleteArtifact).not.toHaveBeenCalled();
+    expect(testState.unmarkArtifactSelfDeleted).toHaveBeenCalledWith(
+      "chat-root",
+    );
+  });
+
   it("counts only the agents directly under a deleted agent", async () => {
     // A grandchild stays under its own (kept) parent, so it does not move to
     // the top level and is not part of the sentence.
@@ -3371,7 +3450,10 @@ describe("epic sidebar selection mode", () => {
     seedChatTree();
     const toastError = vi.spyOn(toast, "error");
     const toastMessage = vi.spyOn(toast, "message");
-    testState.deleteChatMutateAsync.mockResolvedValue({ outcome: "applied" });
+    testState.deleteChatMutateAsync.mockResolvedValue({
+      deleted: true,
+      outcome: "applied",
+    });
 
     const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 

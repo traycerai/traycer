@@ -68,4 +68,67 @@ describe("BrowserDebugSession leases", () => {
     expect(webContents.debugger.isAttached()).toBe(true);
     expect(session.isReady()).toBe(false);
   });
+
+  it("keeps a bare attachment through a full lease without enabling domains for bare holders", async () => {
+    const { session, webContents } = createHarness();
+    const bare = session.acquireBare();
+    await bare.ready();
+    const attachment = session.attachment();
+    expect(webContents.debugger.isAttached()).toBe(true);
+    expect(webContents.debugger.commands).toEqual([]);
+
+    await session.enableWhileLeased();
+    expect(webContents.debugger.commands).toEqual([]);
+
+    const full = session.acquire();
+    await full.ready();
+    expect(session.attachment()).toBe(attachment);
+    expect(
+      webContents.debugger.commands.map((command) => command.method),
+    ).toEqual(
+      expect.arrayContaining([
+        "Page.enable",
+        "Runtime.enable",
+        "Network.enable",
+        "DOM.enable",
+      ]),
+    );
+
+    full.release();
+    expect(webContents.debugger.isAttached()).toBe(true);
+    bare.release();
+
+    expect(webContents.debugger.isAttached()).toBe(false);
+  });
+
+  it("keeps a bare attachment when a full lease cannot enable, and the next ready retries", async () => {
+    const { session, webContents, detachReports } = createHarness();
+    const bare = session.acquireBare();
+    await bare.ready();
+    const detachListeners = webContents.debugger.listenerCount("detach");
+    expect(detachListeners).toBeGreaterThan(0);
+    webContents.debugger.failures.set(
+      "Page.enable",
+      new Error("Page.enable rejected"),
+    );
+
+    const full = session.acquire();
+    await expect(full.ready()).rejects.toThrow("Page.enable rejected");
+
+    expect(webContents.debugger.isAttached()).toBe(true);
+    expect(webContents.debugger.listenerCount("detach")).toBe(detachListeners);
+    expect(detachReports).toEqual([]);
+    const enables = (): number =>
+      webContents.debugger.commands.filter(
+        (command) => command.method === "Page.enable",
+      ).length;
+    expect(enables()).toBe(1);
+
+    webContents.debugger.failures.delete("Page.enable");
+    await full.ready();
+
+    expect(enables()).toBe(2);
+    expect(webContents.debugger.isAttached()).toBe(true);
+    expect(detachReports).toEqual([]);
+  });
 });

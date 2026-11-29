@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 
 // ── Module mocks ─────────────────────────────────────────────────────────
@@ -99,6 +101,7 @@ import type {
 import {
   __resetEpicParkingForTests,
   isEpicParked,
+  subscribeEpicParking,
 } from "@/lib/epics/epic-parking";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
@@ -120,6 +123,8 @@ import {
   CommentComposer,
   type CommentComposerHandle,
 } from "@/components/comments/comment-composer";
+import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 const setupWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
@@ -261,6 +266,39 @@ function Harness(props: {
   );
 }
 
+function FloatingDraftHarness({
+  epicId,
+  attached,
+  queryClient,
+}: {
+  readonly epicId: string;
+  readonly attached: boolean;
+  readonly queryClient: QueryClient;
+}) {
+  const editor = useEditor({
+    extensions: [StarterKit],
+    content: "<p>Selected text</p>",
+  });
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TestEpicSessionTab epicId={epicId} tabId={epicId}>
+        <EpicSessionGate fallback={null}>
+          {attached ? <EditorContent editor={editor} /> : null}
+          <FloatingDraftPopover
+            epicId={epicId}
+            hostClient={null}
+            artifactType="spec"
+            artifactId="spec-1"
+            tileId="tile-1"
+            editor={editor}
+            onCreated={() => undefined}
+          />
+        </EpicSessionGate>
+      </TestEpicSessionTab>
+    </QueryClientProvider>
+  );
+}
+
 describe("renderer parking draft-guard pins", () => {
   beforeEach(() => {
     workerFactoryBeforeTest = getEpicRuntimeWorkerFactoryOverride();
@@ -294,9 +332,13 @@ describe("renderer parking draft-guard pins", () => {
       "epic-draft-retry",
       "epic-draft-unmount-withdraw",
       "epic-draft-two-holders",
+      "epic-floating-draft-detach",
     ]) {
       useEpicCanvasStore.getState().closeTab(epicId);
     }
+    useCommentThreadsStore
+      .getState()
+      .setDraft("epic-floating-draft-detach", null);
     __syncEpicParkingOpenTabsForTests();
     __getOpenEpicRegistryForTests().disposeAll();
     __setEpicRuntimeWorkerFactoryForTests(workerFactoryBeforeTest);
@@ -476,6 +518,86 @@ describe("renderer parking draft-guard pins", () => {
       refA.current?.reset();
     });
     expect(isEpicParked(EPIC_ID)).toBe(true);
+  });
+
+  it("keeps a deferred park blocked throughout floating draft attachment loss", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ delay: null });
+    const epicId = "epic-floating-draft-detach";
+    const queryClient = newQueryClient();
+    const editorLabel = "Start a thread…";
+    const authoredText = "keep the quoted draft";
+    useCommentThreadsStore.getState().setDraft(epicId, {
+      draftId: "draft-1",
+      artifactId: "spec-1",
+      tileId: "tile-1",
+      from: 1,
+      to: 9,
+      quotedText: "Selected",
+    });
+    const view = render(
+      <FloatingDraftHarness
+        epicId={epicId}
+        attached
+        queryClient={queryClient}
+      />,
+    );
+    await openHiddenTabOnceReady(epicId, editorLabel);
+    await user.click(screen.getByLabelText(editorLabel));
+    await user.type(screen.getByLabelText(editorLabel), authoredText);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
+    });
+    expect(epicHoldsUnsavedDraft(epicId)).toBe(true);
+    expect(isEpicParked(epicId)).toBe(false);
+
+    const released = vi.fn();
+    const parked = vi.fn();
+    const unsubscribeGuard = subscribeEpicDraftGuard((changedEpicId) => {
+      if (changedEpicId === epicId && !epicHoldsUnsavedDraft(epicId))
+        released();
+    });
+    const unsubscribeParking = subscribeEpicParking((changedEpicId) => {
+      if (changedEpicId === epicId && isEpicParked(epicId)) parked();
+    });
+    try {
+      view.rerender(
+        <FloatingDraftHarness
+          epicId={epicId}
+          attached={false}
+          queryClient={queryClient}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.queryByLabelText(editorLabel)).toBeNull();
+      });
+      expect(parked).not.toHaveBeenCalled();
+      expect(released).not.toHaveBeenCalled();
+      expect(isEpicParked(epicId)).toBe(false);
+      expect(__getOpenEpicRegistryForTests().get(epicId)).not.toBeNull();
+
+      view.rerender(
+        <FloatingDraftHarness
+          epicId={epicId}
+          attached
+          queryClient={queryClient}
+        />,
+      );
+      expect((await screen.findByLabelText(editorLabel)).textContent).toBe(
+        authoredText,
+      );
+      expect(released).not.toHaveBeenCalled();
+      expect(parked).not.toHaveBeenCalled();
+
+      act(() => useCommentThreadsStore.getState().setDraft(epicId, null));
+      expect(released).toHaveBeenCalledOnce();
+      expect(parked).toHaveBeenCalledOnce();
+      expect(isEpicParked(epicId)).toBe(true);
+    } finally {
+      unsubscribeGuard();
+      unsubscribeParking();
+    }
   });
 
   it("a composer that unmounts without submitting withdraws its hold", async () => {

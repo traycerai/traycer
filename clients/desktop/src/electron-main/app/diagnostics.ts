@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeLogError, log } from "./logger";
 import { isSentryEnabled } from "./crash-reporter-state";
+import {
+  holdPageDebugger,
+  isAttachedOutsideHolds,
+} from "./page-debugger-holds";
 import type {
   ProcessMetricsSnapshot,
   RendererJsHeapBreakdown,
@@ -187,19 +191,30 @@ function withTimeout<T>(
  * (`waitForDebuggerOnStart: false`) and nothing is enabled, so the workers
  * never notice; the whole thing is a handful of round trips.
  *
- * Refuses, rather than shares, a debugger someone else has attached: the
- * auto-attach toggle is session-wide state, and flipping it under a browser
- * tile's debug session would detach the workers that session was tracking.
+ * Shares the page's debugger with the agent focus guard through the page's
+ * debugger holds; the guard depends on no auto-attach state. Refuses one
+ * attached outside those holds: the auto-attach toggle is session-wide state,
+ * and flipping it under an unknown session would detach the workers that
+ * session was tracking.
  */
+const measuring = new WeakSet<Electron.Debugger>();
+
 export async function handleMeasureJsHeaps(
   event: IpcMainInvokeEvent,
 ): Promise<RendererJsHeapBreakdown | null> {
   const contents = event.sender;
   if (contents.isDestroyed()) return null;
   const debuggerApi = contents.debugger;
-  if (debuggerApi.isAttached()) {
+  if (isAttachedOutsideHolds(debuggerApi)) {
     log.warn(
-      "[diagnostics] js heap measurement skipped: a debugger is already attached to this window",
+      "[diagnostics] js heap measurement skipped: a debugger outside the app's holds is attached to this window",
+    );
+    return null;
+  }
+  // One at a time per page: the auto-attach and worker sessions are shared.
+  if (measuring.has(debuggerApi)) {
+    log.warn(
+      "[diagnostics] js heap measurement skipped: one is already running in this window",
     );
     return null;
   }
@@ -210,14 +225,9 @@ export async function handleMeasureJsHeaps(
     if (target === null) return;
     attachedWorkers.set(target.sessionId, target);
   };
-  try {
-    debuggerApi.attach("1.3");
-  } catch (err) {
-    log.warn("[diagnostics] js heap measurement could not attach", {
-      error: describeLogError(err),
-    });
-    return null;
-  }
+  const hold = holdPageDebugger(debuggerApi);
+  if (hold === null) return null;
+  measuring.add(debuggerApi);
   debuggerApi.on("message", onMessage);
   const cancellation: MeasurementCancellation = { cancelled: false };
   try {
@@ -263,16 +273,40 @@ export async function handleMeasureJsHeaps(
     return null;
   } finally {
     debuggerApi.removeListener("message", onMessage);
+    // The session outlives this measurement while the agent focus guard holds
+    // it: the workers it attached and the session-wide auto-attach are undone
+    // however it ended. Sent, not awaited: a renderer that stopped answering
+    // the measurement may not answer these either, and neither the hold nor
+    // the next measurement waits on them. A failure says nothing about the
+    // rows read.
     if (debuggerApi.isAttached()) {
-      try {
-        debuggerApi.detach();
-      } catch (err) {
-        log.warn("[diagnostics] js heap measurement detach failed", {
-          error: describeLogError(err),
-        });
-      }
+      undoWorkerAttach(debuggerApi, attachedWorkers);
     }
+    hold.release();
+    measuring.delete(debuggerApi);
   }
+}
+
+function undoWorkerAttach(
+  debuggerApi: Electron.Debugger,
+  attachedWorkers: ReadonlyMap<string, AttachedWorkerTarget>,
+): void {
+  const undo = (method: string, params: Record<string, unknown>): void => {
+    void debuggerApi.sendCommand(method, params).catch((err: unknown) => {
+      log.debug("[diagnostics] worker attach cleanup failed", {
+        method,
+        error: describeLogError(err),
+      });
+    });
+  };
+  for (const sessionId of attachedWorkers.keys()) {
+    undo("Target.detachFromTarget", { sessionId });
+  }
+  undo("Target.setAutoAttach", {
+    autoAttach: false,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  });
 }
 
 async function measureIsolates(
@@ -300,51 +334,25 @@ async function measureIsolates(
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
-  try {
-    for (const worker of attachedWorkers.values()) {
-      if (cancellation.cancelled) break;
-      try {
-        const usage = readHeapUsage(
-          await debuggerApi.sendCommand(
-            "Runtime.getHeapUsage",
-            {},
-            worker.sessionId,
-          ),
-        );
-        if (usage === null) continue;
-        isolates.push({ kind: "worker", url: worker.url, ...usage });
-      } catch (err) {
-        // A worker that exited between the attach and the read. Its row is
-        // simply absent; the others still answer.
-        log.debug("[diagnostics] worker heap read failed", {
-          url: worker.url,
-          error: describeLogError(err),
-        });
-      }
-    }
-  } finally {
-    // A cancelled measurement skips its own cleanup: the outer `finally` is
-    // detaching, and auto-attach is session state that dies with the
-    // attachment, so there is nothing left to turn off - only someone else's
-    // attachment to damage.
-    if (!cancellation.cancelled) {
-      try {
-        await debuggerApi.sendCommand("Target.setAutoAttach", {
-          autoAttach: false,
-          waitForDebuggerOnStart: false,
-          flatten: true,
-        });
-      } catch (err) {
-        // A `finally` that throws replaces what the `try` returned, so an
-        // unguarded cleanup would trade a complete breakdown for a failure
-        // toast - and this command rejects for reasons that say nothing about
-        // the rows already read (the page navigated, the session went away).
-        // The outer `finally` detaches either way, which is what actually
-        // undoes the auto-attach.
-        log.debug("[diagnostics] auto-attach cleanup failed", {
-          error: describeLogError(err),
-        });
-      }
+  for (const worker of attachedWorkers.values()) {
+    if (cancellation.cancelled) break;
+    try {
+      const usage = readHeapUsage(
+        await debuggerApi.sendCommand(
+          "Runtime.getHeapUsage",
+          {},
+          worker.sessionId,
+        ),
+      );
+      if (usage === null) continue;
+      isolates.push({ kind: "worker", url: worker.url, ...usage });
+    } catch (err) {
+      // A worker that exited between the attach and the read. Its row is
+      // simply absent; the others still answer.
+      log.debug("[diagnostics] worker heap read failed", {
+        url: worker.url,
+        error: describeLogError(err),
+      });
     }
   }
   return isolates;

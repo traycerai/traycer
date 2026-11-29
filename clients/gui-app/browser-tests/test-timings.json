@@ -52,6 +52,7 @@
   "browser-tests/composer-user-input.spec.ts": 9.2,
   "browser-tests/diff-edit.spec.ts": 12.1,
   "browser-tests/docx-preview.spec.ts": 10.8,
+  "browser-tests/file-version-toolbar.spec.ts": 10.8,
   "browser-tests/global-css-rules.spec.ts": 1.5,
   "browser-tests/hover-card.spec.ts": 34,
   "browser-tests/joined-tab-modal-dim.spec.ts": 19.1,
