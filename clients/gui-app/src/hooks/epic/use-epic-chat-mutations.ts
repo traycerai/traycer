@@ -648,8 +648,7 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
     options: {
       mutationKey: epicMutationKeys.updateChatProfile(),
       // Same host-swap capture and the same reason as
-      // `useEpicUpdateChatRunSettings` above - a profile move is a settings
-      // write that reaches only the host's own record.
+      // `useEpicUpdateChatRunSettings` above - this writes only the owning host's record.
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (_data, _variables, ctx) => {
         invalidateChatRunSettings(queryClient, ctx.hostId);
@@ -1062,6 +1061,32 @@ function settleChatDeletionSuppression(
   settleCloudChatDeletion(ctx.cloudDeletionToken, ownerHostId === ctx.hostId);
 }
 
+function refreshChatDeletionLists(
+  queryClient: QueryClient,
+  epicId: string,
+  ctx: DeleteChatMutationContext,
+  ownerHostId: string | null,
+): void {
+  for (const hostId of new Set([
+    ctx.hostId,
+    ownerHostId,
+    ctx.viewerHostId,
+    ctx.servingHostId,
+    getOpenEpicRegistry().peek(epicId)?.hostId ?? null,
+  ])) {
+    invalidateEpicChatRecords(queryClient, hostId);
+    if (hostId !== null && ctx.viewerUserId !== null) {
+      void queryClient.invalidateQueries({
+        queryKey: cloudChatListQueryKey({
+          hostId,
+          viewerUserId: ctx.viewerUserId,
+          taskId: epicId,
+        }),
+      });
+    }
+  }
+}
+
 function useEpicDeleteChatMutation(
   failurePresentation: "individual" | "aggregate",
 ): UseMutationResult<
@@ -1143,6 +1168,19 @@ function useEpicDeleteChatMutation(
         // owner the row names. `onMutate`'s provisional suppression is keyed
         // to the row (no answer exists yet); the confirm below re-keys it.
         const ownerHostId = enactedOwnerHostId(data, ctx);
+        if (!data.deleted) {
+          settleCloudChatDeletion(ctx.cloudDeletionToken, false);
+          useEpicCanvasStore
+            .getState()
+            .unmarkArtifactSelfDeleted(variables.chatId);
+          refreshChatDeletionLists(
+            queryClient,
+            variables.epicId,
+            ctx,
+            ownerHostId,
+          );
+          return;
+        }
         // Confirm BEFORE removing local records: otherwise their stale cloud
         // copy becomes an unfolded row.
         settleChatDeletionSuppression(data, ownerHostId, ctx, variables.epicId);
@@ -1156,7 +1194,7 @@ function useEpicDeleteChatMutation(
             variables.chatId,
             ownerHostId,
           );
-          // This mutation-level callback survives the optimistic sidebar row
+          // This mutation-level callback survives the sidebar row
           // unmounting. Per-call callbacks owned by that row do not, which can
           // otherwise leave a deleted chat tile visible indefinitely while the
           // cloud record query is unresolved.
@@ -1206,24 +1244,12 @@ function useEpicDeleteChatMutation(
             originHostId: ownerHostId,
           });
         }
-        for (const hostId of new Set([
-          ctx.hostId,
+        refreshChatDeletionLists(
+          queryClient,
+          variables.epicId,
+          ctx,
           ownerHostId,
-          ctx.viewerHostId,
-          ctx.servingHostId,
-          handle?.hostId ?? null,
-        ])) {
-          invalidateEpicChatRecords(queryClient, hostId);
-          if (hostId !== null && ctx.viewerUserId !== null) {
-            void queryClient.invalidateQueries({
-              queryKey: cloudChatListQueryKey({
-                hostId,
-                viewerUserId: ctx.viewerUserId,
-                taskId: variables.epicId,
-              }),
-            });
-          }
-        }
+        );
         if (data.outcome === "requested" && ownerHostId !== null) {
           toastRequestedRecordWrite({
             write: "remove",
@@ -1238,29 +1264,9 @@ function useEpicDeleteChatMutation(
         // the provisional hide for genuine refusals, but also refresh so a
         // committed deletion does not leave the old cloud answer visible.
         if (ctx !== undefined) {
-          const handle = getOpenEpicRegistry().peek(variables.epicId);
-          const viewerUserId = ctx.viewerUserId;
-          // The stand-in too: it may have committed the delete before the
-          // response or the cleanup failed, exactly as the owner may. The
-          // record lists and the cloud chat lists, as success refreshes both.
-          for (const hostId of new Set([
-            ctx.hostId,
-            ctx.viewerHostId,
-            ctx.servingHostId,
-            handle?.hostId ?? null,
-          ])) {
-            invalidateEpicChatRecords(queryClient, hostId);
-            if (hostId === null || viewerUserId === null) continue;
-            void queryClient.invalidateQueries({
-              queryKey: cloudChatListQueryKey({
-                hostId,
-                viewerUserId,
-                taskId: variables.epicId,
-              }),
-            });
-          }
+          refreshChatDeletionLists(queryClient, variables.epicId, ctx, null);
         }
-        // The optimistic sidebar row may already be unmounted, so its
+        // The sidebar row may already be unmounted, so its
         // per-call error callback is not a reliable rollback owner either.
         useEpicCanvasStore
           .getState()

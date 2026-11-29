@@ -40,6 +40,9 @@ export const epicMutationKeys = {
   loadOlderArtifactVersions: () => ["epic.loadOlderArtifactVersions"] as const,
   restoreArtifactVersion: () => ["epic.restoreArtifactVersion"] as const,
   reviveDeletedArtifact: () => ["epic.reviveDeletedArtifact"] as const,
+  /** A deleted HTML or file artifact's restore; each attempt is read back per entry. */
+  reviveDeletedObjectArtifact: (hostId: string, epicId: string) =>
+    ["epic.reviveDeletedObjectArtifact", hostId, epicId] as const,
   setArtifactVersionCaptureEnabled: () =>
     ["epic.setArtifactVersionCaptureEnabled"] as const,
   setArtifactVersionRetentionPolicy: () =>

@@ -29,6 +29,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
 import {
@@ -408,8 +409,13 @@ function useAccountHostReading(): {
   // `null` follows the effective host: the same machine `hostId` names, read
   // through the requester the selection layer pins for it.
   const messaging = useHostCrossHostMessaging(null);
+  // Nobody signed in keeps a session redialing, so the lease can stay
+  // `connecting` under a cover that says the host cannot be used.
+  const nobodySignedIn = useHostDoorState(hostId)?.kind === "nobody-signed-in";
   return {
-    health: hostHealthOf(lease?.status ?? null, messaging),
+    health: nobodySignedIn
+      ? "down"
+      : hostHealthOf(lease?.status ?? null, messaging),
     hostName: entry?.label ?? null,
   };
 }

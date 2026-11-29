@@ -1,3 +1,4 @@
+import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
   CANVAS_BROWSER_DB_NAME,
@@ -278,5 +279,5 @@ export async function clearAllPersistedStores(args: {
 
   // 4. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
-  window.location.reload();
+  reloadRendererWindow();
 }

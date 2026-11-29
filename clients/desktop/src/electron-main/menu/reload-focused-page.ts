@@ -5,6 +5,9 @@ import { log } from "../app/logger";
 export function reloadFocusedPage(
   window: BaseWindow | undefined,
   ignoreCache: boolean,
+  requestWindowReload:
+    | ((owner: BrowserWindow, ignoreCache: boolean) => boolean | void)
+    | undefined,
 ): void {
   try {
     // Built-in detached DevTools has no BaseWindow; this lookup also recognizes
@@ -29,6 +32,18 @@ export function reloadFocusedPage(
         .getAllWebContents()
         .find((contents) => contents.devToolsWebContents === target) ?? target;
     if (page.isDestroyed()) return;
+    if (requestWindowReload !== undefined) {
+      // A detached DevTools window can own focus while inspecting a separate
+      // app renderer. Guests have no BrowserWindow whose root is that page.
+      const pageOwner =
+        page === host ? owner : BrowserWindow.fromWebContents(page);
+      if (
+        pageOwner !== null &&
+        pageOwner.webContents === page &&
+        requestWindowReload(pageOwner, ignoreCache) !== false
+      )
+        return;
+    }
     if (ignoreCache) page.reloadIgnoringCache();
     else page.reload();
   } catch (error) {

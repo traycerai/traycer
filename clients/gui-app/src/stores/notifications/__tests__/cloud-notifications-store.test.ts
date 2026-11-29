@@ -428,6 +428,65 @@ describe("cloud notifications store", () => {
     expect(cloud.rows).toEqual({ [cloudNotificationFeedId("entry-a")]: fresh });
   });
 
+  it("keeps the painted rows through a new session until its snapshot replaces them", () => {
+    const kept = cloudRow("entry-a", 9, "host-a");
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [kept],
+      summary,
+      version: 10,
+    });
+    const epochBefore = useCloudNotificationsStore.getState().sessionEpoch;
+
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    // The replica's page is never newer than rows a live snapshot painted.
+    useCloudNotificationsStore.getState().seedFromReplica({
+      accountId: "user-a",
+      rows: [cloudRow("entry-stale", 1, "host-a")],
+      summary: staleSummary,
+    });
+    useCloudNotificationsStore.getState().revokeReplicaSeed();
+
+    expect(useCloudNotificationsStore.getState()).toMatchObject({
+      rows: { [cloudNotificationFeedId("entry-a")]: kept },
+      summary,
+      version: null,
+      hasSnapshot: false,
+      connectionState: "reconnecting",
+      sessionEpoch: epochBefore + 1,
+    });
+
+    const arrived = cloudRow("entry-b", 11, "host-a");
+    const arrivals = useCloudNotificationsStore.getState().applySnapshot({
+      rows: [arrived, kept],
+      summary,
+      version: 3,
+    });
+
+    // A session's first snapshot is its baseline, exactly as after a reset.
+    expect(arrivals).toEqual([]);
+    expect(useCloudNotificationsStore.getState().rows).toEqual({
+      [cloudNotificationFeedId("entry-b")]: arrived,
+      [cloudNotificationFeedId("entry-a")]: kept,
+    });
+  });
+
+  it("drops rows the replica seeded when the replica revokes its page", () => {
+    useCloudNotificationsStore.getState().seedFromReplica({
+      accountId: "user-a",
+      rows: [cloudRow("entry-seeded", 1, "host-a")],
+      summary,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+
+    useCloudNotificationsStore.getState().revokeReplicaSeed();
+
+    expect(useCloudNotificationsStore.getState()).toMatchObject({
+      rows: {},
+      summary: null,
+      paintedFrom: "none",
+    });
+  });
+
   it("retains its rows when the relay reports the cloud unreachable", () => {
     const row = cloudRow("entry-a", 1, "host-a");
     useCloudNotificationsStore.getState().applySnapshot({
@@ -546,7 +605,7 @@ describe("cloud notifications store", () => {
     );
     client.sessions[0].emitClosed(fatalClose("INTERNAL"));
     expect(useCloudNotificationsStore.getState().connectionState).toBe(
-      "unavailable",
+      "reconnecting",
     );
 
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
@@ -576,7 +635,7 @@ describe("cloud notifications store", () => {
     close();
   });
 
-  it("parses authoritative frames and remains unavailable before its first snapshot", () => {
+  it("parses authoritative frames and keeps the relay's reconnecting report before its first snapshot", () => {
     const client = new ControlledWsStreamClient();
     const close = openCloudNotificationsStream(
       reconnectEngine,
@@ -592,9 +651,10 @@ describe("cloud notifications store", () => {
       hasBinaryPayload: false,
       connectionState: "reconnecting",
     });
-    expect(useCloudNotificationsStore.getState().connectionState).toBe(
-      "unavailable",
-    );
+    expect(useCloudNotificationsStore.getState()).toMatchObject({
+      connectionState: "reconnecting",
+      hasSnapshot: false,
+    });
 
     const row = cloudRow("entry-a", 4, "host-a");
     session.emitServerFrame({

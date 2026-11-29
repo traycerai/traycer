@@ -1,3 +1,4 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import type { Editor } from "@tiptap/core";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { resolveMinimapVisibleItemCapacity } from "@/components/minimap/minimap-track-geometry";
@@ -164,17 +165,13 @@ export function useArtifactHeadingMetrics(input: {
   // untouched while every heading below moves.
   useEffect(() => {
     if (scroller === null) return;
-    // Measure as soon as the scroller exists. `ResizeObserver` does fire an
-    // initial callback on observe, but relying on it would make the rail's
-    // first measurement depend on that callback winning a race with an
-    // already-queued frame - and jsdom's stub never fires at all.
-    scheduleMeasure();
-    const observer = new ResizeObserver(scheduleMeasure);
-    observer.observe(scroller);
-    observer.observe(editor.view.dom);
-    return () => {
-      observer.disconnect();
-    };
+    return observeMountedEditorView(editor, (view) => {
+      scheduleMeasure();
+      const observer = new ResizeObserver(scheduleMeasure);
+      observer.observe(scroller);
+      observer.observe(view.dom);
+      return () => observer.disconnect();
+    });
   }, [editor, scheduleMeasure, scroller]);
 
   useEffect(() => {

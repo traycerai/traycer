@@ -175,6 +175,7 @@ export const useHostDirectory = runtime.useHostDirectory;
 export const useAuthService = runtime.useAuthService;
 export const useHostBinding = runtime.useHostBinding;
 export const getHostBindingSnapshot = runtime.getBindingSnapshot;
+export const subscribeHostBindingSnapshot = runtime.subscribeBindingSnapshot;
 
 /**
  * The app-wide effective host id, imperatively, for callers outside React (the

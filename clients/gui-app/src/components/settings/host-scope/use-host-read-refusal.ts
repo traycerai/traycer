@@ -1,0 +1,118 @@
+import { useCallback, useSyncExternalStore } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { readDoorReason } from "@traycer/protocol/framework/door-reason";
+import {
+  doorStateRefusesForGood,
+  hostRefusalOf,
+} from "@traycer-clients/shared/host-transport/host-door-state";
+import type {
+  HostRpcError,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import { queryKeys } from "@/lib/query-keys";
+import { useHostDoorState } from "@/stores/host/host-door-state-store";
+import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
+import { retryHostStatusRead } from "@/components/host/retry-host-status-read";
+import { useHostBinding } from "@/lib/host";
+
+export interface HostReadRefusal {
+  /**
+   * The host's door raised a blocking state whose cover offers no Retry, or
+   * its `environment.status` read settled on an error that ends waiting.
+   */
+  readonly refused: boolean;
+  /**
+   * The door says the host is too old for this app (`older-host`): only an
+   * update clears it, so reading it again cannot.
+   */
+  readonly outdated: boolean;
+  /**
+   * A press makes sure an attempt is under way now: it starts one unless one
+   * is already in flight; while the computer is not attached to the relay the
+   * attempt waits for it to attach. It wakes the host's waiting session and
+   * starts its status read, enabled or not.
+   */
+  readonly retryStatus: () => void;
+}
+
+/**
+ * Whether this app's read of `hostId` has conclusively failed: its door raised
+ * a blocking state whose cover offers no Retry, or its `environment.status`
+ * read settled on an error, prior data or not, on a host whose handshake has
+ * not ruled the method out (a host without it is read on the legacy path, as
+ * the Settings entry does). Still waiting: a read in flight, a status error
+ * the host marked retryable that raised no such state, and a first
+ * `not_admitted`, since token recovery tries one fresh token and only the
+ * door's terminal state says that one was refused too.
+ */
+export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
+  const door = useHostDoorState(hostId);
+  const doorRefused = door !== null && doorStateRefusesForGood(door.kind);
+  const queryClient = useQueryClient();
+  const subscribe = useCallback(
+    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    [queryClient],
+  );
+  const readStatusFailed = useCallback(
+    () => hostStatusReadFailed(queryClient, hostId),
+    [queryClient, hostId],
+  );
+  const versions = useHostNegotiatedMethodVersions(
+    hostId === null ? [] : [hostId],
+    "environment.status",
+  );
+  const statusAbsent = hostId !== null && versions.get(hostId) === false;
+  const statusFailed =
+    useSyncExternalStore(subscribe, readStatusFailed) && !statusAbsent;
+  const binding = useHostBinding();
+  const retryStatus = useCallback(() => {
+    if (hostId === null) return;
+    retryHostStatusRead(queryClient, binding, hostId);
+  }, [queryClient, hostId, binding]);
+  return {
+    refused: doorRefused || statusFailed,
+    outdated: door?.kind === "older-host",
+    retryStatus,
+  };
+}
+
+/** Whether `hostId`'s `environment.status` read is in flight, from the cache. */
+export function useHostStatusReading(hostId: string | null): boolean {
+  const queryClient = useQueryClient();
+  const subscribe = useCallback(
+    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    [queryClient],
+  );
+  const readFetching = useCallback(
+    () =>
+      hostId !== null &&
+      queryClient.getQueryState(statusQueryKey(hostId))?.fetchStatus ===
+        "fetching",
+    [queryClient, hostId],
+  );
+  return useSyncExternalStore(subscribe, readFetching);
+}
+
+function statusQueryKey(hostId: string) {
+  return queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+}
+
+function hostStatusReadFailed(
+  queryClient: QueryClient,
+  hostId: string | null,
+): boolean {
+  if (hostId === null) return false;
+  const state = queryClient.getQueryState<
+    ResponseOfMethod<HostRpcRegistry, "environment.status">,
+    HostRpcError
+  >(statusQueryKey(hostId));
+  if (state?.status !== "error" || state.fetchStatus !== "idle") return false;
+  const refusal = state.error === null ? null : hostRefusalOf(state.error);
+  if (refusal?.retryable === true) return false;
+  return readDoorReason(refusal?.doorReason) !== "not_admitted";
+}

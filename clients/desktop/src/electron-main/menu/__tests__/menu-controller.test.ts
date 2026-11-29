@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
+import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type {
   DesktopAuthSessionSnapshot,
@@ -10,9 +11,11 @@ import type {
 import type {
   IpcHostLifecycle,
   IpcPerWindowState,
+  RunnerIpcBridge,
 } from "../../ipc/runner-ipc-bridge";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { PerWindowState } from "../../windows/per-window-state";
+import { registerMenuIpc } from "../../ipc/menu-ipc";
 import type {
   MenuLocalHostLanes,
   MenuManagedWindow,
@@ -31,6 +34,30 @@ interface CapturedMenuItem {
 const electronState = vi.hoisted(() => {
   const getAllWindows = vi.fn();
   const getFocusedWindow = vi.fn();
+  const fromFrame = vi.fn();
+  const getAllWebContents = vi.fn();
+  const showMessageBox = vi.fn();
+  type RendererListener = (event: unknown, payload: unknown) => void;
+  let menuSync: ((...args: unknown[]) => unknown) | null = null;
+  let menuInvoke: ((...args: unknown[]) => unknown) | null = null;
+  const rendererListeners = new Map<string, Set<RendererListener>>();
+  const dispatchRendererEvent = (channel: string, payload: unknown): void => {
+    for (const listener of rendererListeners.get(channel) ?? []) {
+      listener({}, payload);
+    }
+  };
+  const resetIpc = (): void => {
+    rendererListeners.clear();
+    menuSync = null;
+    menuInvoke = null;
+  };
+  const configureMenuIpc = (
+    sync: (...args: unknown[]) => unknown,
+    invoke: (...args: unknown[]) => unknown,
+  ): void => {
+    menuSync = sync;
+    menuInvoke = invoke;
+  };
   // A real class so `instanceof BrowserWindow` narrowing in the controller
   // works against the fake app windows below.
   class MockBrowserWindow {
@@ -45,6 +72,27 @@ const electronState = vi.hoisted(() => {
     setApplicationMenu: vi.fn(),
     getAllWindows,
     getFocusedWindow,
+    fromFrame,
+    getAllWebContents,
+    showMessageBox,
+    ipcRenderer: {
+      on: (channel: string, listener: RendererListener): void => {
+        const listeners =
+          rendererListeners.get(channel) ?? new Set<RendererListener>();
+        listeners.add(listener);
+        rendererListeners.set(channel, listeners);
+      },
+      removeListener: (channel: string, listener: RendererListener): void => {
+        rendererListeners.get(channel)?.delete(listener);
+      },
+      sendSync: (_channel: string, ...args: unknown[]): unknown =>
+        menuSync?.(...args) ?? null,
+      invoke: (_channel: string, ...args: unknown[]): Promise<unknown> =>
+        Promise.resolve(menuInvoke?.(...args)),
+    },
+    configureMenuIpc,
+    dispatchRendererEvent,
+    resetIpc,
     MockBrowserWindow,
     lastTemplate: null as readonly CapturedMenuItem[] | null,
   };
@@ -63,6 +111,7 @@ vi.mock("../../../config", async (importOriginal) => {
 });
 
 vi.mock("electron", () => ({
+  ipcRenderer: electronState.ipcRenderer,
   Menu: {
     buildFromTemplate: (template: readonly CapturedMenuItem[]) => {
       electronState.lastTemplate = template;
@@ -78,6 +127,15 @@ vi.mock("electron", () => ({
   },
   shell: {
     openExternal: vi.fn(() => Promise.resolve()),
+  },
+  dialog: {
+    showMessageBox: (...args: unknown[]) =>
+      electronState.showMessageBox(...args),
+  },
+  webContents: {
+    fromFrame: (...args: unknown[]) => electronState.fromFrame(...args),
+    getAllWebContents: (...args: unknown[]) =>
+      electronState.getAllWebContents(...args),
   },
 }));
 
@@ -96,6 +154,7 @@ vi.mock("electron-log", () => ({
 
 import { app } from "electron";
 import log from "electron-log";
+import { buildMenuBridge } from "../../../electron-preload/menu-bridge";
 import { MenuController } from "../menu-controller";
 
 class FakeHost extends EventEmitter implements IpcHostLifecycle {
@@ -432,12 +491,30 @@ class MultiWindowRegistry extends EventEmitter implements MenuWindowRegistry {
 }
 
 class FakeAppContents {
+  private readonly emitter = new EventEmitter();
   destroyed = false;
   devToolsFocused = false;
+  readonly focusedFrame: object | null = null;
   readonly toggleDevTools = vi.fn<() => void>();
+  readonly reload = vi.fn<() => void>();
+  readonly reloadIgnoringCache = vi.fn<() => void>();
+  readonly send = vi.fn((channel: string, payload: unknown) => {
+    electronState.dispatchRendererEvent(channel, payload);
+  });
+
+  on(event: string, listener: (...args: unknown[]) => void): this {
+    this.emitter.on(event, listener);
+    return this;
+  }
+  emit(event: string, ...args: Array<unknown>): boolean {
+    return this.emitter.emit(event, ...args);
+  }
 
   isDestroyed(): boolean {
     return this.destroyed;
+  }
+  isCrashed(): boolean {
+    return false;
   }
   isDevToolsFocused(): boolean {
     return this.devToolsFocused;
@@ -584,6 +661,58 @@ function runControllerCommand(
   handleCommand.call(controller, command, senderWindow, hostUpdateVersion);
 }
 
+function createReloadIpcHarness(window: FakeAppWindow): {
+  readonly report: (fact: unknown) => void;
+  readonly invoke: (request: unknown) => void;
+} {
+  type SyncHandler = Parameters<RunnerIpcBridge["handleSync"]>[1];
+  type InvokeHandler = Parameters<RunnerIpcBridge["handleInvoke"]>[1];
+  const syncHandlers = new Map<string, SyncHandler>();
+  const invokeHandlers = new Map<string, InvokeHandler>();
+  const bridge: Pick<
+    RunnerIpcBridge,
+    "handleSync" | "handleInvoke" | "resolveSenderWindowId"
+  > = {
+    handleSync: (channel, handler) => {
+      syncHandlers.set(channel, handler);
+    },
+    handleInvoke: (channel, handler) => {
+      invokeHandlers.set(channel, handler);
+    },
+    resolveSenderWindowId: () => "window-a",
+  };
+  registerMenuIpc(bridge as never);
+  const sync = syncHandlers.get(RunnerHostInvoke.menuExecuteItem);
+  const invoke = invokeHandlers.get(RunnerHostInvoke.menuExecuteItem);
+  if (sync === undefined || invoke === undefined) {
+    throw new Error("window reload IPC handlers missing");
+  }
+  electronState.configureMenuIpc(
+    (fact) => sync({ sender: window.webContents } as never, fact),
+    (request) => invoke({ sender: window.webContents } as never, request, null),
+  );
+  return {
+    report: (fact) => {
+      sync({ sender: window.webContents } as never, fact);
+    },
+    invoke: (request) => {
+      invoke({ sender: window.webContents } as never, request, null);
+    },
+  };
+}
+
+function requestIdFromCommand(payload: unknown): string {
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    !("reloadRequestId" in payload) ||
+    typeof payload.reloadRequestId !== "string"
+  ) {
+    throw new Error("reload request id missing");
+  }
+  return payload.reloadRequestId;
+}
+
 describe("MenuController", () => {
   beforeEach(() => {
     electronState.setApplicationMenu.mockClear();
@@ -591,8 +720,385 @@ describe("MenuController", () => {
     electronState.getAllWindows.mockReturnValue([]);
     electronState.getFocusedWindow.mockReset();
     electronState.getFocusedWindow.mockReturnValue(null);
+    electronState.fromFrame.mockReset();
+    electronState.fromFrame.mockReturnValue(undefined);
+    electronState.getAllWebContents.mockReset();
+    electronState.getAllWebContents.mockReturnValue([]);
     configState.canOpenDevTools = true;
     electronState.lastTemplate = null;
+    electronState.showMessageBox.mockReset();
+    electronState.resetIpc();
+  });
+
+  it.each([false, true])(
+    "reloads clean windows directly with ignoreCache=%s, including after dirty clears",
+    (ignoreCache) => {
+      const window = new FakeAppWindow();
+      const controller = createController({
+        registry: new AppWindowRegistry(
+          [{ windowId: "window-a", window }],
+          "window-a",
+        ),
+        host: new FakeHost(),
+        authSession: new DesktopAuthSession(),
+        perWindowState: new PerWindowState(null),
+        dispatchRendererCommand: () => true,
+      });
+      const ipc = createReloadIpcHarness(window);
+      controller.install();
+
+      runControllerCommand(
+        controller,
+        ignoreCache ? "view.forceReload" : "view.reload",
+        window,
+        null,
+      );
+      expect(window.webContents.reload).toHaveBeenCalledTimes(
+        ignoreCache ? 0 : 1,
+      );
+      expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 1 : 0,
+      );
+
+      ipc.report({ kind: "windowReloadDirty", dirty: true });
+      ipc.report({ kind: "windowReloadDirty", dirty: false });
+      runControllerCommand(
+        controller,
+        ignoreCache ? "view.forceReload" : "view.reload",
+        window,
+        null,
+      );
+
+      expect(window.webContents.reload).toHaveBeenCalledTimes(
+        ignoreCache ? 0 : 2,
+      );
+      expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 2 : 0,
+      );
+      expect(electronState.showMessageBox).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it.each([false, true])(
+    "sends dirty reload requests to the live renderer and honors confirm with ignoreCache=%s",
+    (ignoreCache) => {
+      const window = new FakeAppWindow();
+      const controller = createController({
+        registry: new AppWindowRegistry(
+          [{ windowId: "window-a", window }],
+          "window-a",
+        ),
+        host: new FakeHost(),
+        authSession: new DesktopAuthSession(),
+        perWindowState: new PerWindowState(null),
+        dispatchRendererCommand: () => true,
+      });
+      const ipc = createReloadIpcHarness(window);
+      ipc.report({ kind: "windowReloadDirty", dirty: true });
+      ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+      controller.install();
+
+      runControllerCommand(
+        controller,
+        ignoreCache ? "view.forceReload" : "view.reload",
+        window,
+        null,
+      );
+
+      const command = window.webContents.send.mock.calls[0]?.[1];
+      expect(command).toEqual({
+        command: ignoreCache ? "view.forceReload" : "view.reload",
+        windowId: "window-a",
+        reloadRequestId: expect.any(String),
+      });
+      expect(electronState.showMessageBox).not.toHaveBeenCalled();
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+
+      ipc.invoke({
+        kind: "windowReloadDecision",
+        requestId: requestIdFromCommand(command),
+        decision: "confirm",
+      });
+
+      expect(window.webContents.reload).toHaveBeenCalledTimes(
+        ignoreCache ? 0 : 1,
+      );
+      expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 1 : 0,
+      );
+      runControllerCommand(
+        controller,
+        ignoreCache ? "view.forceReload" : "view.reload",
+        window,
+        null,
+      );
+      ipc.invoke({
+        kind: "windowReloadDecision",
+        requestId: requestIdFromCommand(
+          window.webContents.send.mock.calls.at(-1)?.[1],
+        ),
+        decision: "cancel",
+      });
+      expect(window.webContents.reload).toHaveBeenCalledTimes(
+        ignoreCache ? 0 : 1,
+      );
+      expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 1 : 0,
+      );
+      expect(electronState.showMessageBox).not.toHaveBeenCalled();
+      controller.dispose();
+    },
+  );
+
+  it("routes an in-transit preload request without a React handler to the native prompt", () => {
+    const window = new FakeAppWindow();
+    const controller = createController({
+      registry: new AppWindowRegistry(
+        [{ windowId: "window-a", window }],
+        "window-a",
+      ),
+      host: new FakeHost(),
+      authSession: new DesktopAuthSession(),
+      perWindowState: new PerWindowState(null),
+      dispatchRendererCommand: () => true,
+    });
+    createReloadIpcHarness(window);
+    const menu = buildMenuBridge().menu;
+    const dialogResult = Promise.withResolvers<{ response: number }>();
+    electronState.showMessageBox.mockReturnValue(dialogResult.promise);
+    menu.setWindowReloadDirty(true);
+    menu.setWindowReloadDialogAvailable(true);
+    controller.install();
+
+    runControllerCommand(controller, "view.forceReload", window, null);
+
+    const request = window.webContents.send.mock.calls[0]?.[1];
+    expect(request).toMatchObject({
+      command: "view.forceReload",
+      windowId: "window-a",
+      reloadRequestId: expect.any(String),
+    });
+    expect(electronState.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+      window,
+      {
+        type: "warning",
+        message: "You have unsynced changes.",
+        detail: "They'll be discarded if you reload this window now.",
+        buttons: ["Reload anyway", "Keep open"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      },
+    );
+    expect(window.webContents.send.mock.calls.at(-1)?.[1]).toEqual({
+      command: "view.cancelReload",
+      windowId: "window-a",
+      reloadRequestId: requestIdFromCommand(request),
+    });
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+
+    dialogResult.resolve({ response: 1 });
+    return dialogResult.promise.then(() => {
+      expect(window.webContents.reload).not.toHaveBeenCalled();
+      expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      controller.dispose();
+    });
+  });
+
+  it.each([
+    { ignoreCache: false, route: "withdrawn" },
+    { ignoreCache: true, route: "withdrawn" },
+    { ignoreCache: false, route: "in-transit" },
+    { ignoreCache: true, route: "in-transit" },
+    { ignoreCache: false, route: "unresponsive", response: 0 },
+    { ignoreCache: true, route: "unresponsive", response: 1 },
+  ])(
+    "uses the owning window's native prompt when the renderer is unavailable (ignoreCache=$ignoreCache, route=$route, response=$response)",
+    ({ ignoreCache, route, response = 0 }) => {
+      const window = new FakeAppWindow();
+      const controller = createController({
+        registry: new AppWindowRegistry(
+          [{ windowId: "window-a", window }],
+          "window-a",
+        ),
+        host: new FakeHost(),
+        authSession: new DesktopAuthSession(),
+        perWindowState: new PerWindowState(null),
+        dispatchRendererCommand: () => true,
+      });
+      const ipc = createReloadIpcHarness(window);
+      const dialogResult = Promise.withResolvers<{ response: number }>();
+      electronState.showMessageBox.mockReturnValue(dialogResult.promise);
+      ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+      ipc.report({ kind: "windowReloadDirty", dirty: true });
+      controller.install();
+
+      if (route === "in-transit") {
+        runControllerCommand(
+          controller,
+          ignoreCache ? "view.forceReload" : "view.reload",
+          window,
+          null,
+        );
+        const command = window.webContents.send.mock.calls[0]?.[1];
+        ipc.invoke({
+          kind: "windowReloadDecision",
+          requestId: requestIdFromCommand(command),
+          decision: "unavailable",
+        });
+      } else if (route === "withdrawn") {
+        // The renderer had registered, then withdrew after React was torn down.
+        ipc.report({ kind: "windowReloadDialogAvailable", available: false });
+        runControllerCommand(
+          controller,
+          ignoreCache ? "view.forceReload" : "view.reload",
+          window,
+          null,
+        );
+      } else {
+        window.webContents.emit("unresponsive");
+        runControllerCommand(
+          controller,
+          ignoreCache ? "view.forceReload" : "view.reload",
+          window,
+          null,
+        );
+      }
+
+      expect(electronState.showMessageBox).toHaveBeenCalledExactlyOnceWith(
+        window,
+        {
+          type: "warning",
+          message: "You have unsynced changes.",
+          detail: "They'll be discarded if you reload this window now.",
+          buttons: ["Reload anyway", "Keep open"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        },
+      );
+      if (route === "in-transit") {
+        const cancellation = window.webContents.send.mock.calls.at(-1)?.[1];
+        expect(cancellation).toEqual({
+          command: "view.cancelReload",
+          windowId: "window-a",
+          reloadRequestId: expect.any(String),
+        });
+        expect(requestIdFromCommand(cancellation)).toBe(
+          requestIdFromCommand(window.webContents.send.mock.calls[0]?.[1]),
+        );
+      }
+
+      dialogResult.resolve({ response });
+      return dialogResult.promise.then(() => {
+        expect(window.webContents.reload).toHaveBeenCalledTimes(
+          response === 0 && !ignoreCache ? 1 : 0,
+        );
+        expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledTimes(
+          response === 0 && ignoreCache ? 1 : 0,
+        );
+        controller.dispose();
+      });
+    },
+  );
+
+  it("preserves a pending approval after a failed load and resets on replacement or process loss", () => {
+    const window = new FakeAppWindow();
+    const registry = new AppWindowRegistry(
+      [{ windowId: "window-a", window }],
+      "window-a",
+    );
+    const controller = createController({
+      registry,
+      host: new FakeHost(),
+      authSession: new DesktopAuthSession(),
+      perWindowState: new PerWindowState(null),
+      dispatchRendererCommand: () => true,
+    });
+    const ipc = createReloadIpcHarness(window);
+    controller.install();
+
+    ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+    ipc.report({ kind: "windowReloadDirty", dirty: true });
+    runControllerCommand(controller, "view.reload", window, null);
+    window.webContents.emit("did-fail-load", {}, -2, "failed", "", true);
+
+    const requestId = requestIdFromCommand(
+      window.webContents.send.mock.calls[0]?.[1],
+    );
+    ipc.invoke({
+      kind: "windowReloadDecision",
+      requestId,
+      decision: "confirm",
+    });
+    expect(window.webContents.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+
+    ipc.report({ kind: "windowReloadDirty", dirty: true });
+    ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+    window.webContents.emit("did-navigate", {}, "https://traycer.test/");
+    runControllerCommand(controller, "view.forceReload", window, null);
+    expect(window.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
+
+    ipc.report({ kind: "windowReloadDirty", dirty: true });
+    ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+    window.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    runControllerCommand(controller, "view.reload", window, null);
+    expect(window.webContents.reload).toHaveBeenCalledTimes(2);
+    expect(electronState.showMessageBox).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("ignores a stale confirmation after replacement even when the cache mode changes", () => {
+    const window = new FakeAppWindow();
+    const controller = createController({
+      registry: new AppWindowRegistry(
+        [{ windowId: "window-a", window }],
+        "window-a",
+      ),
+      host: new FakeHost(),
+      authSession: new DesktopAuthSession(),
+      perWindowState: new PerWindowState(null),
+      dispatchRendererCommand: () => true,
+    });
+    const ipc = createReloadIpcHarness(window);
+    ipc.report({ kind: "windowReloadDirty", dirty: true });
+    ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+    controller.install();
+
+    runControllerCommand(controller, "view.forceReload", window, null);
+    const staleRequestId = requestIdFromCommand(
+      window.webContents.send.mock.calls.at(-1)?.[1],
+    );
+    window.webContents.emit("did-navigate", {}, "https://traycer.test/new");
+
+    ipc.report({ kind: "windowReloadDirty", dirty: true });
+    ipc.report({ kind: "windowReloadDialogAvailable", available: true });
+    runControllerCommand(controller, "view.reload", window, null);
+    const currentRequestId = requestIdFromCommand(
+      window.webContents.send.mock.calls.at(-1)?.[1],
+    );
+    expect(currentRequestId).not.toBe(staleRequestId);
+
+    ipc.invoke({
+      kind: "windowReloadDecision",
+      requestId: staleRequestId,
+      decision: "confirm",
+    });
+    expect(window.webContents.reload).not.toHaveBeenCalled();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+
+    ipc.invoke({
+      kind: "windowReloadDecision",
+      requestId: currentRequestId,
+      decision: "confirm",
+    });
+    expect(window.webContents.reload).toHaveBeenCalledOnce();
+    expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    controller.dispose();
   });
 
   it("rebuilds when window, auth, host, or per-window state changes", () => {

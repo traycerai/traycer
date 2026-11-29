@@ -18,7 +18,7 @@ import {
   profileAccentDotInput,
   profileDisplayLabel,
   profileDropdownShown,
-  resolvedProfileRow,
+  resolveProfilePin,
   type ProfileAccentDotInput,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
@@ -145,20 +145,22 @@ export function deriveHarnessModelPickerPresentation(
   // (or the row it is an alias of), named wherever the account dropdown is
   // drawn (`profileDropdownShown`). A stale/removed profileId that resolves to
   // no row silently omits the badge rather than guessing.
-  const activeProfile = profileDropdownShown(
+  const pin = profileDropdownShown(
     guiHarnessIdToProviderId(selection.harnessId),
     selectedHarnessProfiles,
     selectedHarnessRemovedProfiles,
     selection.profileId,
   )
-    ? resolvedProfileRow(
+    ? resolveProfilePin(
         selectedHarnessProfiles,
         selectedHarnessRemovedProfiles,
         selection.profileId,
       )
     : null;
-  const profileLabel =
+  const activeProfile = pin?.kind === "row" ? pin.profile : null;
+  let profileLabel =
     activeProfile === null ? null : profileDisplayLabel(activeProfile);
+  if (pin?.kind === "terminal") profileLabel = "Terminal account";
   const profileAccentDot: ProfileAccentDotInput | null =
     activeProfile === null ? null : profileAccentDotInput(activeProfile);
 

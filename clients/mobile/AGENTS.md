@@ -103,6 +103,9 @@ device. Android sets no `android:screenOrientation`.
   platform-agnostic; platform only picks `pushRegistrationTarget`. Also backs
   the `IRunnerHost.pushPermission` capability the Settings row reads.
 - `src/web/main.tsx` — mounts the shared GUI.
+- `capacitor.config.ts` — read by `cap sync`, which the release lanes run with
+  `TRAYCER_MOBILE_ENV` set. A staging build marks its page inspectable there;
+  a production build must not.
 - `src/sentry.ts` — crash-reporting options; `main.tsx` inits `@sentry/browser`
   with them first thing. The DSN is `TRAYCER_MOBILE_SENTRY_DSN` at build time
   (`""` = off, the local default); sourcemaps are emitted only when
