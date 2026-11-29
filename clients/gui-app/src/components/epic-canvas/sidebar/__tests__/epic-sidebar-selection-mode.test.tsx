@@ -100,12 +100,16 @@ interface TestRecord {
   readonly hostId: string;
 }
 
+interface TestDeleteArtifactVariables {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly confirmedWitness?: DeleteAdoptionWitness | null;
+}
+
 interface TestDeleteArtifactMutation {
-  readonly mutateAsync: (variables: {
-    readonly epicId: string;
-    readonly artifactId: string;
-    readonly confirmedWitness?: DeleteAdoptionWitness | null;
-  }) => Promise<{ readonly deleted: boolean }>;
+  readonly mutateAsync: (
+    variables: TestDeleteArtifactVariables,
+  ) => Promise<{ readonly deleted: boolean }>;
 }
 
 interface TestIndicatorState {
@@ -3592,6 +3596,13 @@ describe("epic sidebar selection mode", () => {
 
   it("selects artifact rows explicitly and bulk-deletes topmost selected artifacts", async () => {
     seedArtifactTree();
+    const submittedDeletes: TestDeleteArtifactVariables[] = [];
+    testState.deleteArtifactMutation = {
+      mutateAsync: (variables) => {
+        submittedDeletes.push(variables);
+        return Promise.resolve({ deleted: true });
+      },
+    };
     testState.activePanelId = "artifacts";
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -3612,15 +3623,23 @@ describe("epic sidebar selection mode", () => {
     );
     fireEvent.click(screen.getByTestId("confirm-action"));
 
-    await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-root",
-      });
-    });
-    expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalledWith({
+    await waitFor(() => expect(submittedDeletes).toHaveLength(1));
+    const [submittedDelete] = submittedDeletes;
+    expect(submittedDelete).toEqual({
       epicId: EPIC_ID,
-      artifactId: "ticket-child",
+      artifactId: "spec-root",
+      confirmedWitness: {
+        kind: "delete-artifact",
+        taskId: EPIC_ID,
+        artifact: { id: "spec-root", kind: "spec", createdAt: 1 },
+        parentId: null,
+        descendants: [
+          {
+            artifact: { id: "ticket-child", kind: "ticket", createdAt: 1 },
+            parentId: "spec-root",
+          },
+        ],
+      },
     });
   });
 

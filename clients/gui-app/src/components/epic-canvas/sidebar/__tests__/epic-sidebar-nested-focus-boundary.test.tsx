@@ -688,6 +688,8 @@ function fakeEpicStoreState() {
             kind: record.type,
             status: record.status,
             title: record.name,
+            createdAt: 1,
+            parentId: record.parentId,
             updatedAt: 1,
           },
         ]),
@@ -874,10 +876,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-root",
-      });
+      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-root"),
+      );
     });
     expect(testState.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,
@@ -914,10 +915,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-c",
-      });
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-c"),
+      );
     });
 
     // Exactly ONE route write for the whole batch - a per-item loop through
@@ -967,10 +967,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-c",
-      });
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-c"),
+      );
     });
 
     expect(testState.navigateNested).toHaveBeenCalledTimes(1);
@@ -992,6 +991,20 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     ).toBe("tab-d");
   });
 });
+
+function confirmedRootSpecDelete(artifactId: string) {
+  return {
+    epicId: EPIC_ID,
+    artifactId,
+    confirmedWitness: {
+      kind: "delete-artifact",
+      taskId: EPIC_ID,
+      artifact: { id: artifactId, kind: "spec", createdAt: 1 },
+      parentId: null,
+      descendants: [],
+    },
+  };
+}
 
 function seedSingleArtifact(): void {
   const specRoot = treeNode("spec-root", null, "Root spec", "spec");

@@ -273,7 +273,8 @@ export function installEpicRuntimeCore(
           if (!outcome.ok) {
             throw new RelayedWriteCommandFailureError(outcome.failure);
           }
-          return { hostId: outcome.hostId };
+          const { ok: _ok, ...receipt } = outcome;
+          return receipt;
         },
       },
       accounting: host.accounting,

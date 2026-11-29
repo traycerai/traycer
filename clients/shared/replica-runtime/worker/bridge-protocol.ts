@@ -1346,7 +1346,11 @@ export type LaneUnaryOutcome =
  * the authority's own code and reason.
  */
 export type WriteCommandOutcome =
-  | { readonly ok: true; readonly hostId: string }
+  | {
+      readonly ok: true;
+      readonly hostId: string;
+      readonly deleted?: boolean;
+    }
   | { readonly ok: false; readonly failure: CommandSendFailure };
 
 export type MainCallKind = keyof MainCallMap;
@@ -1407,7 +1411,13 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     if (value.ok === true) {
       return typeof value.hostId === "string"
-        ? { ok: true, hostId: value.hostId }
+        ? {
+            ok: true,
+            hostId: value.hostId,
+            ...(typeof value.deleted === "boolean"
+              ? { deleted: value.deleted }
+              : {}),
+          }
         : null;
     }
     if (value.ok !== false) return null;

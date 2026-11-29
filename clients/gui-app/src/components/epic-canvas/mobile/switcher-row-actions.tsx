@@ -38,7 +38,6 @@ import {
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { CHAT_NOT_ADOPTED_COPY } from "@/stores/epics/open-epic/chat-write-routing";
@@ -314,9 +313,7 @@ function SwitcherRowActionsBody(
             nestedAgentsKnown: selectNestedAgentsKnown(state),
           })),
       confirmedArtifacts:
-        confirmOpen && kind === "artifact" && sessionHostId === POOL_HOST_ID
-          ? state.artifacts
-          : null,
+        confirmOpen && kind === "artifact" ? state.artifacts : null,
     })),
   );
   const { confirmedArtifacts } = deleteDisclosure;
