@@ -103,6 +103,8 @@ interface RigOptions {
   readonly methods: readonly string[] | null;
   readonly scripts: readonly SetupScript[];
   readonly attempts: readonly SetupAttempt[];
+  /** The runs answer's `scriptRetired`; `undefined` leaves it out, as an older host does. */
+  readonly scriptRetired: boolean | undefined;
   readonly failScripts: boolean;
   readonly failAttempts: boolean;
   /** When set, a save loses to this dashboard change, which the host then holds. */
@@ -114,6 +116,7 @@ const DEFAULT_RIG: RigOptions = {
   methods: ALL_METHODS,
   scripts: [],
   attempts: [],
+  scriptRetired: undefined,
   failScripts: false,
   failAttempts: false,
   dashboardWins: null,
@@ -177,7 +180,12 @@ function renderPage(options: RigOptions): Rig {
       if (options.failAttempts) {
         return Promise.reject(new Error("host is down"));
       }
-      return Promise.resolve({ attempts: [...attempts] });
+      return Promise.resolve({
+        attempts: [...attempts],
+        ...(options.scriptRetired === undefined
+          ? {}
+          : { scriptRetired: options.scriptRetired }),
+      });
     },
     "environment.setup.retry": (request) => {
       retries.push(request);
@@ -702,6 +710,61 @@ describe("<MachineSetupSettingsPanel /> runs on this host", () => {
     ).toBeTruthy();
     expect(screen.queryByText("No runs on this host yet.")).toBeNull();
     expect(retryButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("draws no runs section on a host that has retired the old setup script", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      scripts: [MAC],
+      scriptRetired: true,
+      attempts: [
+        attempt({
+          attemptId: "sandbox",
+          sandboxSetup: { trigger: "start", startNumber: 1 },
+        }),
+      ],
+    });
+
+    // The section shows while the read is pending, so the read must have been
+    // answered before its absence means anything.
+    await waitFor(() => {
+      expect(rig.attemptReads()).toBe(1);
+    });
+    await settle();
+    expect(scriptField("macOS").value).toBe("brew bundle");
+    expect(screen.queryByTestId("setup-attempts")).toBeNull();
+    expect(screen.queryByText("Runs on this host")).toBeNull();
+    expect(screen.queryByText("No runs on this host yet.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the empty line and a disabled Retry on a host that has not retired the script and has no runs", async () => {
+    const rig = renderPage({ ...DEFAULT_RIG, scriptRetired: false });
+
+    await waitFor(() => {
+      expect(rig.attemptReads()).toBe(1);
+    });
+    await settle();
+    expect(screen.getByText("Runs on this host")).toBeTruthy();
+    expect(screen.getByText("No runs on this host yet.")).toBeTruthy();
+    expect(retryButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("lists the runs and offers Retry on a host that has not retired the script", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      scriptRetired: false,
+      attempts: RUNS,
+    });
+
+    const rows = await screen.findAllByTestId("setup-attempt");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.textContent).toContain("Failed (exit 2)");
+    expect(retryButton().hasAttribute("disabled")).toBe(false);
+    fireEvent.click(retryButton());
+    await waitFor(() => {
+      expect(rig.retries).toEqual([{}]);
+    });
   });
 
   it("is re-read at the fixed 5 s cadence the method's policy declares", () => {
