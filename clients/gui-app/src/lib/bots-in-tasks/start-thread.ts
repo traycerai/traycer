@@ -28,6 +28,8 @@ import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal"
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  forgetChatGreeting,
+  markChatGreetingOpened,
   readChatGreeting,
   recordChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
@@ -193,9 +195,11 @@ export function createBotThread(
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return;
   const name = anchor === null ? "" : threadNameFromAnchor(anchor.text);
+  const chatId = uuidv4();
   sendTaskChatCreate({
     handle,
     key,
+    chatId,
     hostId,
     title: name,
     // The host files a thread under its bot either way; naming the bot here
@@ -210,10 +214,11 @@ export function createBotThread(
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
-    created: (createdChatId, ownerUserId) => {
+    failed: () => undefined,
+    created: (ownerUserId) => {
       openCreatedThread({
         taskId,
-        chatId: createdChatId,
+        chatId,
         name,
         ownerHostId: hostId,
         ownerUserId,
@@ -262,19 +267,33 @@ export function createTaskBot(taskId: string): void {
   });
   if (reused) return;
   const hostId = handle.hostId;
-  const greetedAt = Date.now();
+  const chatId = uuidv4();
+  // Recorded before the create leaves, so the bot is known as this device's
+  // new bot, and the tab that asked for it opens it, even when a reload loses
+  // the create's answer.
+  recordChatGreeting({
+    chatId,
+    taskId,
+    script: "bot",
+    at: Date.now(),
+    opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
+  });
   sendTaskChatCreate({
     handle,
     key,
+    chatId,
     hostId,
     title: "",
     parentId: null,
     thread: undefined,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
-    created: (chatId, ownerUserId) => {
-      recordChatGreeting({ chatId, taskId, script: "bot", at: greetedAt });
+    failed: () => {
+      forgetChatGreeting(chatId);
+    },
+    created: (ownerUserId) => {
       freshBots.add(chatId);
+      markChatGreetingOpened(chatId);
       openInBotsPane(
         taskId,
         taskChatTileRef({
@@ -288,6 +307,31 @@ export function createTaskBot(taskId: string): void {
       );
     },
   });
+}
+
+/**
+ * Open the new bot `chatId` of `taskId`, which a click asked for in a tab
+ * whose window then lost the create's answer, once its record is in the task.
+ */
+export function openAskedNewBot(taskId: string, chatId: string): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const chats = handle.store.getState().chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return;
+  const chat = chats[chatId];
+  markChatGreetingOpened(chatId);
+  if (!chat.ownedByViewer || chat.archivedAt !== null) return;
+  openInBotsPane(
+    taskId,
+    taskChatTileRef({
+      taskId,
+      chatId,
+      name: displayTitle(chat.title, "bot"),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId: handle.hostId,
+    }),
+  );
 }
 
 /**
@@ -307,14 +351,17 @@ async function taskWorkspaceMode(
 }
 
 /**
- * Create a chat of the task titled `title` (`""` for untitled) on `hostId`,
- * show it in the task at once, and hand `created` the chat and its owner. `key` is held from now
- * until `created` has run and the chat is in the task's rows, or the create
- * fails, so the same click cannot create twice.
+ * Create the chat `chatId` of the task titled `title` (`""` for untitled) on
+ * `hostId`, show it in the task at once, and hand `created` its owner, or run
+ * `failed` when the create cannot be sent, is refused or gets no answer. `key`
+ * is held from now until `created` has run and the chat is in the task's
+ * rows, or the create fails, so the same click cannot create twice.
  */
 function sendTaskChatCreate(input: {
   readonly handle: OpenEpicStoreHandle;
   readonly key: string;
+  /** The host makes the chat under this caller-minted id. */
+  readonly chatId: string;
   readonly hostId: string;
   readonly title: string;
   readonly parentId: string | null;
@@ -327,13 +374,16 @@ function sendTaskChatCreate(input: {
       ) => Promise<WorktreeBindingWorkspaceMode>)
     | null;
   readonly failure: string;
-  readonly created: (chatId: string, ownerUserId: string | null) => void;
+  readonly failed: () => void;
+  readonly created: (ownerUserId: string | null) => void;
 }): void {
-  const { handle, key, hostId, title, parentId, thread } = input;
+  const { handle, key, chatId, hostId, title, parentId, thread } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-  if (client === null) return;
+  if (client === null) {
+    input.failed();
+    return;
+  }
   const taskId = handle.epicId;
-  const chatId = uuidv4();
   const request: CreateChatRequestV16 = {
     epicId: taskId,
     parentId,
@@ -361,23 +411,25 @@ function sendTaskChatCreate(input: {
     .then((response) => {
       if (response.refusal !== undefined) {
         release();
+        input.failed();
         reportEpicCreateRefusal(response.refusal, hostId);
         return;
       }
       beginPendingChatCreation(taskId, {
-        chatId: response.chatId,
+        chatId,
         hostId,
         parentChatId: parentId,
         title,
         ownerUserId,
         thread,
       });
-      input.created(response.chatId, ownerUserId);
-      releaseOnceProjected(handle, response.chatId, release);
+      input.created(ownerUserId);
+      releaseOnceProjected(handle, chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
     })
     .catch((error: unknown) => {
       release();
+      input.failed();
       clearPendingChatCreation(taskId, chatId);
       toastFromHostErrorWithDetail(
         toHostRpcError(error, "epic.createChat"),

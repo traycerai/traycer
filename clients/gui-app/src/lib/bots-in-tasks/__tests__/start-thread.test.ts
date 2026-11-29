@@ -244,6 +244,7 @@ async function bootApp(createChat: "answer" | "never"): Promise<App> {
         taskId: TASK_ID,
         script: "bot",
         at: Date.now(),
+        opensInTabId: null,
       });
     },
     putRows: (rows) => {
@@ -449,5 +450,22 @@ describe("Add a bot", () => {
     session.loadEmpty();
     await settle();
     expect(app.chatTabIds()).toEqual([BOT_ID]);
+  });
+
+  it("a reload while Add a bot is out leaves no blank bot without a tab", async () => {
+    const before = await boot("never");
+    before.createTaskBot();
+    await settle();
+    expect(before.createChatRequests).toHaveLength(1);
+    const chatId = before.createChatRequests[0].chatId;
+
+    const after = await boot("never");
+    expect(after.tabId).toBe(before.tabId);
+    after.putRows([(hostId) => chatRow(chatId, {}, hostId)]);
+    after.markChatListAnswered();
+    after.mountWatcher();
+    await settle();
+
+    expect(after.chatTabIds()).toEqual([chatId]);
   });
 });

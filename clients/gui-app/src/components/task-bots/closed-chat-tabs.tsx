@@ -5,6 +5,7 @@ import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support"
 import { useEpicArchiveChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
 import { readChatUse, whenChatUseKnown } from "@/lib/bots-in-tasks/unused-chat";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -16,6 +17,7 @@ import {
 import {
   forgetChatGreeting,
   pruneChatGreetings,
+  readChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
 
 /** How long after each failed archive of a closed chat it is tried again. */
@@ -27,7 +29,8 @@ const ARCHIVE_RETRY_DELAYS_MS: ReadonlyArray<number> = [2_000, 10_000, 30_000];
  * panel and the next "Add a bot" or thread plus makes a fresh one. A close
  * before the chat's record or conversation has arrived waits for them, until
  * the tab opens again, and a failed archive is tried again a few times. It
- * also forgets the greetings of chats the task no longer holds.
+ * opens a new bot this tab asked for once its record arrives, and forgets the
+ * greetings of chats the task no longer holds.
  */
 export function ClosedChatTabsWatcher(props: {
   readonly epicId: string;
@@ -154,6 +157,16 @@ export function ClosedChatTabsWatcher(props: {
       waiting.clear();
     };
   }, [epicId, tabId]);
+
+  // A bot this tab asked for whose create's answer a reload lost opens here
+  // once its record arrives.
+  useEffect(() => {
+    for (const chatId of chatIds) {
+      if (readChatGreeting(chatId)?.opensInTabId === tabId) {
+        openAskedNewBot(epicId, chatId);
+      }
+    }
+  }, [chatIds, epicId, tabId]);
 
   // A chat missing from the rows is gone only once the chat list has
   // answered: until then a reload's rows can lag its snapshot.

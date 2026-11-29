@@ -367,6 +367,7 @@ async function openGreetedBot(chatId: string): Promise<string> {
     taskId: TASK_ID,
     script: "bot",
     at: Date.now(),
+    opensInTabId: null,
   });
   await putRows([chatRow(chatId, {})]);
   const instanceId = `inst-${chatId}`;
@@ -484,6 +485,7 @@ describe("a new bot's tab closing", () => {
       taskId: TASK_ID,
       script: "bot",
       at: Date.now(),
+      opensInTabId: null,
     });
     const instanceId = "inst-bot-restored";
     useEpicCanvasStore.getState().openTileInTab(fixture.tabId, {
