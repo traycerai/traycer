@@ -87,8 +87,9 @@ function normalizedProfileId(profile: ProviderProfile): string | null {
 }
 
 /**
- * A Terminal selection carries no account binding. A named selection resolves
+ * A Terminal selection carries no account binding. A named source resolves
  * on the target by its carried key or the source's live admitted identity.
+ * A match to the destination's Terminal row follows that computer's sign-in.
  */
 export async function resolveClonedChatSettings(input: {
   readonly sourceSettings: ChatRunSettings;

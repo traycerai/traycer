@@ -647,14 +647,17 @@ describe("resolveActiveProfileForHarness", () => {
     ).toBe("a-uuid");
   });
 
-  it("keeps an explicit Terminal selection null beside a sole signed-in saved profile", () => {
+  it("keeps an explicitly browsed Terminal selection beside one signed-in saved profile", () => {
     expect(
       resolveActiveProfileForHarness({
         harnessId: "claude",
-        profiles: [profile("work-uuid", "managed", "Work")],
+        profiles: [
+          signedOut(profile("ambient", "ambient", "Claude Terminal account")),
+          profile("work-uuid", "managed", "Work"),
+        ],
         removedProfiles: [],
         browsedProfileId: null,
-        selectedProfileId: null,
+        selectedProfileId: undefined,
       }),
     ).toBeNull();
   });

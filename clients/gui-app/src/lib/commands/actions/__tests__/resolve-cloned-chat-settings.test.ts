@@ -324,6 +324,35 @@ describe("resolveClonedChatSettings", () => {
     });
   });
 
+  it("keeps a named clone on Terminal when its exact key matches the enabled destination Terminal account", async () => {
+    const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
+    const sourceClient = buildClient(
+      [profile("source-work-uuid", "managed", "Work", "acct-9")],
+      [],
+    );
+    const targetClient = buildClient(
+      [profile("ambient", "ambient", "Terminal account", "acct-9")],
+      [],
+    );
+
+    const result = await resolveClonedChatSettings({
+      sourceSettings,
+      sourceClient,
+      targetClient,
+      explicitTargetProfileId: null,
+    });
+
+    expect(result).toEqual({
+      status: "ready",
+      settings: {
+        ...sourceSettings,
+        profileId: null,
+        profileBinding: undefined,
+      },
+      fallenBackToAmbient: false,
+    });
+  });
+
   it("requires profile selection when the identity match on the target is disabled", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };
     const sourceClient = buildClient(

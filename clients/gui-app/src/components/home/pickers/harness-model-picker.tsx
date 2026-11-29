@@ -1234,18 +1234,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // provider's (a same-provider re-click / no-op), else the committed
       // selection's profile if this provider is already selected, else the
       // provider's first selectable profile.
-      const resolvedProfileId = resolveActiveProfileForHarness({
-        harnessId: providerId,
-        profiles: profilesByHarnessId.get(providerId) ?? [],
-        removedProfiles: removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          providerId,
-        ),
-        browsedProfileId:
-          providerId === activeProviderId ? activeProfileId : undefined,
-        selectedProfileId:
-          providerId === selection.harnessId ? selection.profileId : undefined,
-      });
+      const browsedProfileId =
+        providerId === activeProviderId ? activeProfileId : undefined;
+      const profiles = profilesByHarnessId.get(providerId) ?? [];
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
@@ -1260,20 +1251,35 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         entry !== undefined &&
         entry.harness.available &&
         !entry.degraded &&
-        !railEntryBrowseOnly(profilesByHarnessId.get(providerId) ?? []) &&
+        !railEntryBrowseOnly(profiles) &&
         !teamSandboxHarnessBlocked(
           entry.harness.sandboxCredentialMode,
           onTeamSandbox,
         )
       ) {
+        const resolvedProfileId = resolveActiveProfileForHarness({
+          harnessId: providerId,
+          profiles,
+          removedProfiles: removedProfilesForHarness(
+            removedProfilesByHarnessId,
+            providerId,
+          ),
+          browsedProfileId,
+          selectedProfileId:
+            providerId === selection.harnessId
+              ? selection.profileId
+              : undefined,
+        });
         commitSelection(
           store,
           providerId,
           providerSwitchSlug(embedding, providerId),
           resolvedProfileId,
         );
+        setActiveRailEntry(providerId, resolvedProfileId);
+        return;
       }
-      setActiveRailEntry(providerId, resolvedProfileId);
+      setActiveRailEntry(providerId, browsedProfileId);
     },
     [
       activeProfileId,
@@ -1633,7 +1639,7 @@ function useOpenHarnessModels(
   openOnOfferedAgents: (offeredAgents: ReadonlyArray<string>) => void,
   setActiveRailEntry: (
     providerId: ProviderId,
-    profileId: string | null,
+    profileId: string | null | undefined,
   ) => void,
 ): OpenForHarness {
   const open = useCallback(
@@ -1643,7 +1649,7 @@ function useOpenHarnessModels(
     ): void => {
       if (offeredAgents === null) handleOpenChange(true);
       else openOnOfferedAgents(offeredAgents);
-      setActiveRailEntry(harnessId, null);
+      setActiveRailEntry(harnessId, undefined);
     },
     [handleOpenChange, openOnOfferedAgents, setActiveRailEntry],
   );

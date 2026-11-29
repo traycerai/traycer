@@ -1440,6 +1440,61 @@ describe("<HarnessModelPicker />", () => {
     expect(harness.store.getState().values.selection).toEqual(selection);
   });
 
+  it("opens imperatively on the sole signed-in saved account when Terminal is signed out", async () => {
+    const workModels = [
+      model({
+        harnessId: "claude",
+        slug: "claude-work-only",
+        label: "Claude Work only",
+      }),
+    ];
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown().map((profile) =>
+          profile.kind === "ambient"
+            ? {
+                ...profile,
+                auth: { ...profile.auth, status: "unauthenticated" },
+              }
+            : profile,
+        ),
+      }),
+    ];
+    queryMock.selectedModelsByProfile.set("claude:work-profile", workModels);
+    const selection: HarnessModelSelection = {
+      harnessId: "codex",
+      modelSlug: "gpt-5.5",
+      profileId: null,
+    };
+    const openRef: RefObject<OpenForHarness | null> = { current: null };
+    const harness = renderPicker({ selection, openForHarnessRef: openRef });
+
+    act(() => openRef.current?.("claude", null));
+
+    expect(
+      await screen.findByRole("textbox", { name: "Search Claude models" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Claude profile: Work" }),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Work" })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Claude Work only" }),
+    );
+
+    expect(harness.store.getState().values.selection).toEqual({
+      harnessId: "claude",
+      modelSlug: "claude-work-only",
+      profileId: "work-profile",
+    });
+  });
+
   it("opens a sandbox refusal's Choose a model on what sandboxes offer: Traycer's cloud models, never this host's Claude or Codex", async () => {
     const traycer: HarnessOption = {
       ...CLAUDE_HARNESS,
