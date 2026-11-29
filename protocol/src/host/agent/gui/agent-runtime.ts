@@ -46,6 +46,7 @@ import {
   toolCallManagedCommandSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
+  toolCallQuotedPersonMessageSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -590,6 +591,31 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
     // Host-stamped artifact and MCP App results. Optional, like managedCommand:
     // adapters omit them, and a re-completion must not erase an earlier stamp.
     // The frozen copies below keep each stamp off older stream lines.
+    artifact: toolCallArtifactStampSchema.nullable().optional(),
+    mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
+    // The person's message a send to them answers, host-stamped like
+    // `artifact` (`chat.subscribe@1.48`). Optional for the same reason.
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
+  }),
+);
+// Wire-freeze copy of `toolCallCompletedEventSchema` as `chat.subscribe@1.37`
+// through `@1.47` ship it: the live event without the `quotedPersonMessage`
+// stamp. Hand-frozen, NOT derived from the live shape; keys keep the live
+// order.
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
+  z.object({
+    ...baseRuntimeEventFields,
+    type: z.literal("tool_call.completed"),
+    toolName: z.string(),
+    agentMessageSend: agentMessageSendSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+    agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
+    agentMessageDelivery: agentMessageDeliverySchema.nullable().optional(),
+    botSendReceipt: botSendReceiptSchema.nullable().optional(),
+    backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
+    backgroundStartedAt: z.number().optional(),
+    backgroundTask: z.boolean().optional(),
+    imageResults: z.array(imageGenerationResultSchema).default([]),
     artifact: toolCallArtifactStampSchema.nullable().optional(),
     mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
   }),

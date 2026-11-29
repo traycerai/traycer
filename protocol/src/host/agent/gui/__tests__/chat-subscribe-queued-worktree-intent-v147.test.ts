@@ -204,8 +204,8 @@ const AT_OR_ABOVE_BOUNDARY: SchemaVersion[] = Array.from(
 );
 
 describe("chat.subscribe@1.47 queued worktree intent", () => {
-  it("registers 1.47 as the head with the 1.46 open request", () => {
-    expect(line.latestMinor).toBe(47);
+  it("registers 1.47 below the 1.48 head with the 1.46 open request", () => {
+    expect(line.latestMinor).toBe(48);
     expect(line.versions[47].contract).toBe(chatSubscribeV147);
     expect(chatSubscribeV147.openRequestSchema).toBe(
       chatSubscribeV146.openRequestSchema,

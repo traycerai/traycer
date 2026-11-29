@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
   openMessageSchemaPreFeedbackOrigin,
+  openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
   openMessageSchemaPreSlack,
@@ -874,9 +875,15 @@ export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
-/** The live tail: `chat.subscribe@1.45` adds the feedback draft leaves. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.45` through `@1.47` ship: the feedback draft leaves, no quoted person message. */
+export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
   openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live tail: `chat.subscribe@1.48` adds a tool call's quoted person message. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );
@@ -1306,9 +1313,15 @@ export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
-/** The live range response: `chat.subscribe@1.45` adds the feedback draft leaves. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.45` through `@1.47` ship: the feedback draft leaves, no quoted person message. */
+export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
   openChatRangeResponseSchemaPreFeedbackOrigin.extend({
+    messages: z.array(openMessageSchemaPreQuotedPerson),
+  }),
+);
+/** The live range response: `chat.subscribe@1.48` adds a tool call's quoted person message. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
   }),
 );

@@ -56,6 +56,7 @@ import {
   todoBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
+  toolCallBlockSchemaPreQuotedPerson,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
   toolCallBlockSchemaPreFeedbackDraft,
@@ -64,6 +65,7 @@ import {
 import {
   assistantMessageSchema,
   assistantMessageSchemaPreFeedbackOrigin,
+  assistantMessageSchemaPreQuotedPerson,
   assistantMessageSchemaPreMultiSelect,
   userMessageSchema,
   userMessageSchemaPreCanvas,
@@ -223,6 +225,26 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
+    fileChangeBlockSchema,
+    commandBlockSchema,
+    subAgentBlockSchema,
+    approvalBlockSchema,
+    todoBlockSchema,
+    openPlanBlockSchema,
+    errorBlockSchema,
+    compactionBlockSchema,
+    autonomousResumeBlockSchema,
+    openSteerBlockSchema,
+    interviewBlockSchema,
+    artifactOperationBlockSchema,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.45` through `@1.47` ship: a tool call without 1.48's quoted person message. */
+export const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreQuotedPerson,
     fileChangeBlockSchema,
     commandBlockSchema,
     subAgentBlockSchema,
@@ -450,6 +472,13 @@ export const openAssistantMessageSchemaPreFeedbackOrigin = lazySchema(() =>
     blocks: z.array(openContentBlockSchemaPreFeedbackOrigin),
   }),
 );
+/** The open assistant row `chat.subscribe@1.45` through `@1.47` ship: no 1.48 quoted person message. */
+export const openAssistantMessageSchemaPreQuotedPerson = lazySchema(() =>
+  assistantMessageSchemaPreQuotedPerson.extend({
+    sender: openAgentSenderSchema,
+    blocks: z.array(openContentBlockSchemaPreQuotedPerson),
+  }),
+);
 export const openAssistantMessageSchema = lazySchema(() =>
   assistantMessageSchema.extend({
     sender: openAgentSenderSchema,
@@ -509,6 +538,13 @@ export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
     openAssistantMessageSchemaPreFeedbackOrigin,
+  ]),
+);
+/** The open row `chat.subscribe@1.45` through `@1.47` ship: the feedback draft leaves, no quoted person message. */
+export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchemaPreQuotedPerson,
   ]),
 );
 export const openMessageSchema = lazySchema(() =>

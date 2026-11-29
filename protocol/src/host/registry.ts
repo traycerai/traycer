@@ -36,6 +36,7 @@ import {
   chatSubscribeV145,
   chatSubscribeV146,
   chatSubscribeV147,
+  chatSubscribeV148,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -16765,7 +16766,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 47,
+      latestMinor: 48,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -16993,6 +16994,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.47: a queued prompt's own `worktreeIntent`, on its row and on
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
+        // @1.48: a tool call's `quotedPersonMessage` (stripped below).
+        48: { contract: chatSubscribeV148 },
       },
     },
   },

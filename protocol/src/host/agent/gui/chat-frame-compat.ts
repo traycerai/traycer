@@ -1712,6 +1712,13 @@ export const CHAT_SUBSCRIBE_BOT_SEND_RECEIPT_MINOR = 40;
 /** Older peers receive accumulated changes without new-kind artifact tags. */
 export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
 
+/**
+ * Older peers receive a send to the person without the message of theirs it
+ * answers (`tool_call.quotedPersonMessage`), on rows and on
+ * `tool_call.completed`; the host deletes the key below it.
+ */
+export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 48;
+
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 
 export function chatLineCarriesUltracode(
