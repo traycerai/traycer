@@ -145,6 +145,31 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
 }
 
 /**
+ * Open `node` as a tab in the task's bots pane, creating that pane on the
+ * left when the task has none. An id already open anywhere is focused where
+ * it is.
+ *
+ * No-op when the task has no open header tab. Does not activate a different
+ * header tab.
+ */
+export function openInBotsPaneOnLeft(
+  taskId: string,
+  node: EpicCanvasTileRef,
+): void {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.resolveTabIdForEpic(taskId);
+  if (tabId === null) return;
+  const prepare = (): NestedFocusTarget | null =>
+    store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  const navigate = readNestedFocusNavigation();
+  if (navigate === null) {
+    prepare();
+    return;
+  }
+  navigate(taskId, tabId, prepare, "user");
+}
+
+/**
  * Open `node` as a tab in the task's bots pane, or where the canvas places a
  * new tab when the task has none. An id already open anywhere is focused
  * where it is.
