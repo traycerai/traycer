@@ -2254,6 +2254,51 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
   });
 
+  it("keeps the sandbox a create accepted after Cancel and the draft's tab close both came during its request, and stops it once awake", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          useStagedSandboxStore.getState().cancel(OWN_KEY);
+          closeDraftTab(unmount);
+          return created;
+        },
+        lists: [
+          listOf(row({ state: "creating" })),
+          listOf(row({ state: "awake", guestConfigured: true })),
+        ],
+      },
+      true,
+    );
+    const removed = stageRemoved();
+
+    await runOwnStage(deps);
+    await removed;
+
+    expect(auth.listReads).toBe(2);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+  });
+
+  it("removes the stage with nothing stopped when Cancel and the draft's tab close came during a create that then answered with no sandbox", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          useStagedSandboxStore.getState().cancel(OWN_KEY);
+          closeDraftTab(unmount);
+          return { kind: "network-error", detail: "offline" };
+        },
+      },
+      true,
+    );
+
+    await runOwnStage(deps);
+
+    expect(readStagedSandbox(OWN_KEY)).toBeNull();
+    expect(auth.listReads).toBe(0);
+    expect(auth.verbs).toEqual([]);
+  });
+
   it("leaves a healthy run whose draft closed mid-create to hand off as any send's does: the window pinned to the new host, the stage cleared, nothing stopped", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);
     const { auth, deps } = harness(

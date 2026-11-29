@@ -195,6 +195,7 @@ export async function runStagedSandbox(
   } finally {
     if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
     if (readStagedSandbox(surfaceKey) === null) ownStageDeps.delete(surfaceKey);
+    void releaseOrphanedOwnStage(surfaceKey);
   }
 }
 
@@ -436,7 +437,6 @@ function report(
 
 function fail(surfaceKey: string, failure: StagedSandboxFailure): void {
   useStagedSandboxStore.getState().report(surfaceKey, { failure });
-  void releaseOrphanedOwnStage(surfaceKey);
 }
 
 /** What the surface's send adds to the create. */
@@ -976,13 +976,15 @@ const releasingOwnStages = new Set<string>();
 /**
  * A setup draft's own stage is drawn, with its Stop, only by that draft's
  * composer. Once the draft is gone (closed, or moved to another window) a
- * stage it leaves behind is released here, whichever came first, the draft
- * leaving or the failure. A sandbox this stage created, which failed, stopped
- * short or was cancelled, is stopped as the line's Stop would, once it is up;
- * then the entry is removed. An existing sandbox the stage only picked or
- * woke is never stopped: it may carry the person's other tasks. A run still
- * on its way is left alone: it hands off and pins the window as any send's
- * does.
+ * stage it leaves behind is released here, from whichever comes last, the
+ * draft leaving or its run ending. While a run is on its way for the key
+ * nothing is decided: a create it sent may still answer with a sandbox, even
+ * after a Cancel, and every way the run ends calls this again. A sandbox this
+ * stage created, which failed, stopped short or was cancelled, is stopped as
+ * the line's Stop would, once it is up; then the entry is removed. An
+ * existing sandbox the stage only picked or woke is never stopped: it may
+ * carry the person's other tasks. A healthy run hands off and pins the window
+ * as any send's does.
  */
 async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
@@ -992,7 +994,12 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
     ownStageDeps.delete(surfaceKey);
     return;
   }
-  if (!ownStageReleasable(stage) || releasingOwnStages.has(surfaceKey)) return;
+  if (
+    stagedRunActive(surfaceKey) ||
+    !ownStageReleasable(stage) ||
+    releasingOwnStages.has(surfaceKey)
+  )
+    return;
   const createdSandboxId =
     stage.target.kind === "new" ? stage.createdSandboxId : null;
   const deps = ownStageDeps.get(surfaceKey);
@@ -1009,6 +1016,7 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
       return (
         current !== null &&
         current.clientRequestId === clientRequestId &&
+        !stagedRunActive(surfaceKey) &&
         ownStageReleasable(current) &&
         !ownStageDraftOpen(surfaceKey, draftId)
       );
