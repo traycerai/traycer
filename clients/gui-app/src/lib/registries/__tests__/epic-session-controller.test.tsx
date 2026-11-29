@@ -949,7 +949,12 @@ async function openDirtyComputerBodyRig(
   const releaseBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  onTestFinished(releaseBody);
+  const unmountBody = sourceHandle.observeMountedBody?.(artifactId);
+  assertTestFixture(unmountBody, "expected the outgoing mounted body");
+  onTestFinished(() => {
+    unmountBody();
+    releaseBody();
+  });
   await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
   const sourceLane = sourceSession.bodyLanes.at(0);
   assertTestFixture(sourceLane, "expected the outgoing computer body lane");
@@ -991,6 +996,20 @@ async function openDirtyComputerBodyRig(
     sourceHandle,
     sourceLane,
   };
+}
+
+function assertHeldBodyAtTakeover(rig: DirtyComputerBodyRig): void {
+  const heldBody = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+  assertTestFixture(
+    heldBody,
+    "expected the outgoing body to be held before the successor seed",
+  );
+  expect(heldBody).toMatchObject({
+    artifactId: rig.artifactId,
+    source: rig.sourceHandle,
+  });
+  expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([rig.sourceHandle]);
+  expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
 }
 
 interface PoolCarrySuccessorRig {
@@ -7433,6 +7452,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "carry-prepare-successor-epoch",
     );
     expect(rig.sourceLane.closed).toBe(true);
+    assertHeldBodyAtTakeover(rig);
     const staleGuid = "carry-prepare-stale-guid";
     const staleSeed = paragraphBodyDoc(rig.artifactId, "published words", 832);
     onTestFinished(() => staleSeed.destroy());
@@ -7562,6 +7582,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "carry-commit-successor-epoch",
     );
     expect(rig.sourceLane.closed).toBe(true);
+    assertHeldBodyAtTakeover(rig);
     const currentGuid = "carry-commit-same-guid";
     const firstSeed = paragraphBodyDoc(rig.artifactId, "published words", 842);
     onTestFinished(() => firstSeed.destroy());
@@ -7611,8 +7632,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(successor.session.bodyLanes).toHaveLength(2));
     const resetLane = successor.session.bodyLanes.at(1);
     assertTestFixture(resetLane, "expected the same-GUID reset lane");
-    const resetSeed = paragraphBodyDoc(rig.artifactId, "published words", 843);
+    const resetSeed = new Y.Doc();
+    Y.applyUpdate(resetSeed, Y.encodeStateAsUpdate(firstSeed));
     onTestFinished(() => resetSeed.destroy());
+    expect(encodeDocStateVectorBase64(resetSeed)).toBe(
+      encodeDocStateVectorBase64(firstSeed),
+    );
     deliverArtifactDoc(
       resetLane,
       "carry-commit-successor-epoch",
@@ -7631,16 +7656,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(state.getArtifactBodyAvailability(rig.artifactId)).toBe("ready");
     });
     expect(successor.firstLane.updates).toHaveLength(0);
-    expect(resetLane.updates).toHaveLength(0);
-
-    commitRequestGate.release();
     await waitFor(() => expect(resetLane.updates).toHaveLength(1));
     const currentUpdate = resetLane.updates.at(0);
     assertTestFixture(currentUpdate, "expected the current-generation send");
     expect(currentUpdate.docGuid).toBe(currentGuid);
-    expect(Array.from(currentUpdate.update)).toEqual(
-      Array.from(heldCommit.update),
-    );
     expect(
       successor.session.bodyLanes.flatMap((lane) => lane.updates),
     ).toHaveLength(1);
@@ -7653,18 +7672,22 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "outage word",
     ]);
     expect(currentHostBody.toJSON().match(/outage word/g)).toHaveLength(1);
+    const currentFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(currentFragment, "expected the reset renderer body");
+    expect(artifactParagraphTexts(currentFragment)).toEqual(
+      artifactParagraphTexts(currentHostBody),
+    );
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
 
-    deliverArtifactDocAck(
-      successor.firstLane,
-      "carry-commit-successor-epoch",
-      currentGuid,
-      encodeDocStateVectorBase64(firstSeed),
-    );
+    commitRequestGate.release();
     await successor.worker.flush();
+    expect(resetLane.updates).toHaveLength(1);
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+
     const currentStateVector = encodeDocStateVectorBase64(resetSeed);
     await act(async () => {
       deliverArtifactDocAck(
@@ -7679,6 +7702,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
       expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
     });
+    expect
+      .soft(Array.from(currentUpdate.update))
+      .toEqual(Array.from(heldCommit.update));
   });
 
   it("a named hidden tab at restore stays suspended and builds nothing", () => {
