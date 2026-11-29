@@ -1,3 +1,4 @@
+import { useState, useSyncExternalStore } from "react";
 import {
   queryOptions,
   useQuery,
@@ -13,14 +14,18 @@ import {
   REPORT_OTHER_HOST_VERSION_MAX_CHARS,
 } from "@traycer-clients/shared/support/image-attachment-guards";
 import { isAdministrableRoute } from "@/components/settings/host-scope/host-scope-model";
-import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
-import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
+import { useDirectoryDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  getHostBindingSnapshot,
+  subscribeHostBindingSnapshot,
+} from "@/lib/host/runtime";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { runnerQueryKeys, supportBridgeQueryScopeId } from "@/lib/query-keys";
 import type { DesktopSupportBridge } from "@/lib/windows/types";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 /**
@@ -41,6 +46,72 @@ interface ReportOtherComputer {
   readonly hostId: string;
   readonly name: string;
   readonly version: string | null;
+}
+
+/**
+ * Whose computers one report draft reads. A draft takes the first person
+ * signed in while it is open and keeps them. Once that person is no longer
+ * the one signed in, the draft has no owner again, for good: a sign-out, or
+ * another person's sign-in, never hands one person's logs to the next, and
+ * signing back in does not bring them back.
+ */
+interface DraftOwner {
+  readonly subscribe: (listener: () => void) => () => void;
+  /** The owner's user id, or null before there is one and after it is lost. */
+  readonly userId: () => string | null;
+}
+
+type DraftOwnerState =
+  | { readonly kind: "unset" }
+  | { readonly kind: "owned"; readonly userId: string }
+  | { readonly kind: "lost" };
+
+function createDraftOwner(): DraftOwner {
+  let state: DraftOwnerState = { kind: "unset" };
+  const follow = (): void => {
+    const metadata = useAuthStore.getState().contextMetadata;
+    const signedIn = metadata === null ? null : metadata.userId;
+    if (state.kind === "unset" && signedIn !== null) {
+      state = { kind: "owned", userId: signedIn };
+    } else if (state.kind === "owned" && state.userId !== signedIn) {
+      state = { kind: "lost" };
+    }
+  };
+  return {
+    subscribe: (listener) =>
+      useAuthStore.subscribe(() => {
+        follow();
+        listener();
+      }),
+    userId: () => {
+      follow();
+      return state.kind === "owned" ? state.userId : null;
+    },
+  };
+}
+
+/**
+ * The host runtime one report draft reads through: the first one up while the
+ * draft is open, kept for the draft's life. An app starts one runtime and
+ * keeps it until its window closes, so a draft never has a second to follow;
+ * holding the first is what makes that true of a draft wherever it is
+ * mounted, and leaves no read to carry from one runtime to another.
+ */
+interface DraftRuntime {
+  readonly subscribe: (listener: () => void) => () => void;
+  /** Null until a runtime is up. */
+  readonly binding: () => HostRuntimeBinding<HostRpcRegistry> | null;
+}
+
+function createDraftRuntime(): DraftRuntime {
+  let first: HostRuntimeBinding<HostRpcRegistry> | null = null;
+  return {
+    subscribe: subscribeHostBindingSnapshot,
+    binding: () => {
+      first ??= getHostBindingSnapshot();
+      return first;
+    },
+  };
 }
 
 /** One other computer's frozen host log tail, as the report ships it. */
@@ -143,31 +214,44 @@ async function readHostLogTail(
 }
 
 /**
- * The other computers one report draft reads, listed once. It runs once
- * discovery has concluded and reads the directory itself, inside that run, so
- * the answer is never taken from a list that has not caught up with the
- * conclusion; and it is never stale, so the computers are the ones there when
- * the report was prepared, whatever the directory does afterwards.
+ * The other computers one report draft reads, listed once for its owner. It
+ * runs once discovery has concluded and reads the directory itself, inside
+ * that run, so the answer is never taken from a list that has not caught up
+ * with the conclusion. It is keyed by the draft alone and never stale, so the
+ * computers are the ones there when the report was prepared, whatever the
+ * directory, the host runtime or the sign-in does afterwards.
  */
 function supportOtherHostRosterQueryOptions(args: {
+  readonly support: DesktopSupportBridge | null;
   readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
   readonly draftId: number;
   readonly chatHostId: string | null;
+  readonly owner: DraftOwner;
+  readonly ownerUserId: string | null;
   readonly discoveryConcluded: boolean;
 }) {
-  const { binding, draftId, chatHostId } = args;
-  // The chat's computer is fixed for the life of the draft the key names.
+  const { support, binding, draftId, chatHostId, owner, ownerUserId } = args;
+  // The key names the draft; everything else here is that draft's own and is
+  // read once.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   return queryOptions({
     queryKey: runnerQueryKeys.supportOtherHostRoster(
-      binding === null ? null : registerHostPickerDirectory(binding.directory),
+      supportBridgeQueryScopeId(support),
       draftId,
     ),
     queryFn: async (): Promise<readonly ReportOtherComputer[]> => {
       if (binding === null) throw new Error("Host directory unavailable");
-      return reportOtherComputers(await binding.directory.list(), chatHostId);
+      const computers = reportOtherComputers(
+        await binding.directory.list(),
+        chatHostId,
+      );
+      if (owner.userId() !== ownerUserId) {
+        throw new Error("The signed-in person changed");
+      }
+      return computers;
     },
-    enabled: binding !== null && args.discoveryConcluded,
+    enabled:
+      binding !== null && ownerUserId !== null && args.discoveryConcluded,
     staleTime: Infinity,
     retry: false,
     refetchOnWindowFocus: false,
@@ -190,8 +274,12 @@ function supportOtherHostLogsQueryOptions(args: {
   readonly draftId: number;
   readonly reportId: string | null;
   readonly computers: readonly ReportOtherComputer[];
+  readonly owner: DraftOwner;
+  readonly ownerUserId: string | null;
+  readonly discoveryConcluded: boolean;
 }) {
-  const { support, binding, draftId, reportId, computers } = args;
+  const { support, binding, draftId, reportId, computers, owner, ownerUserId } =
+    args;
   // `binding` only resolves clients, and `computers` is the draft's one
   // roster, which the key's draft id already names.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -212,6 +300,17 @@ function supportOtherHostLogsQueryOptions(args: {
           lines: await readHostLogTail(binding, computer.hostId, signal),
         })),
       );
+      // Nothing read for one person is frozen onto the report once they are
+      // no longer the one signed in.
+      if (owner.userId() !== ownerUserId) {
+        throw new Error("The signed-in person changed");
+      }
+      // A freeze is kept for the life of the report, so reads cut short by
+      // the draft's host runtime going away are not frozen as computers that
+      // did not answer: the report goes without these tails.
+      if (getHostBindingSnapshot() !== binding) {
+        throw new Error("The host runtime went away");
+      }
       const frozen = await support.freezeOtherHostLogs({
         draftId,
         reportId,
@@ -226,7 +325,13 @@ function supportOtherHostLogsQueryOptions(args: {
         lines: frozenLinesByHostId.get(computer.hostId) ?? null,
       }));
     },
-    enabled: support !== null && reportId !== null && computers.length > 0,
+    // Listed computers come from the draft's runtime, so it is up. Its
+    // discovery is withdrawn when the sign-in goes, and nothing is read then.
+    enabled:
+      support !== null &&
+      reportId !== null &&
+      computers.length > 0 &&
+      args.discoveryConcluded,
     staleTime: Infinity,
     retry: false,
     refetchOnWindowFocus: false,
@@ -248,6 +353,12 @@ export interface SupportOtherHostLogs {
    * land later.
    */
   readonly frozen: boolean;
+  /**
+   * Whether the draft's owner is still the person signed in, read when
+   * called. A report is built some time after the render that enabled its
+   * button, and must not include the tails if the sign-in changed in between.
+   */
+  readonly ownerHeld: () => boolean;
   /**
    * True while a report set to include these tails is held: discovery of the
    * account's computers has not concluded, or a tail is still being read.
@@ -275,8 +386,17 @@ export function useSupportOtherHostLogs(args: {
   /** Whether the report is set to include these tails. */
   readonly included: boolean;
 }): SupportOtherHostLogs {
-  const binding = useHostBinding();
-  const discoveryConcluded = useHostDiscoveryConcluded();
+  // The report dialog renders above `HostRuntimeProvider`, so that it
+  // survives a crash of everything below it; the binding's context does not
+  // reach it. Read from the provider's own snapshot, and followed until one
+  // is up, so a dialog opened while the app is still starting sees it arrive.
+  const [runtime] = useState(createDraftRuntime);
+  const binding = useSyncExternalStore(runtime.subscribe, runtime.binding);
+  const [owner] = useState(createDraftOwner);
+  const ownerUserId = useSyncExternalStore(owner.subscribe, owner.userId);
+  const discoveryConcluded = useDirectoryDiscoveryConcluded(
+    binding === null ? null : binding.directory,
+  );
   const { prepared } = args;
   const holdOver = useDeadlineReached(
     prepared === undefined
@@ -285,13 +405,18 @@ export function useSupportOtherHostLogs(args: {
   );
   const roster = useQuery(
     supportOtherHostRosterQueryOptions({
+      support: args.support,
       binding,
       draftId: args.draftId,
       chatHostId: args.chatHostId,
+      owner,
+      ownerUserId,
       discoveryConcluded,
     }),
   );
-  const computers = roster.data ?? NO_COMPUTERS;
+  // Without an owner the draft shows and sends no other computer's tail.
+  const computers =
+    ownerUserId === null ? NO_COMPUTERS : (roster.data ?? NO_COMPUTERS);
   const query = useQuery(
     supportOtherHostLogsQueryOptions({
       support: args.support,
@@ -299,17 +424,24 @@ export function useSupportOtherHostLogs(args: {
       draftId: args.draftId,
       reportId: prepared === undefined ? null : prepared.reportId,
       computers,
+      owner,
+      ownerUserId,
+      discoveryConcluded,
     }),
   );
   const hasRow = computers.length > 0;
-  const outstanding = hasRow ? query.isPending : roster.isPending;
+  // With none listed yet, only a runtime that is up can still list them.
+  const outstanding = hasRow
+    ? query.isPending || query.isFetching
+    : binding !== null && roster.isPending;
   return {
     query: hasRow ? query : null,
     frozen: hasRow && query.isSuccess,
+    ownerHeld: () => owner.userId() !== null,
     pending:
       args.included &&
       prepared !== undefined &&
-      binding !== null &&
+      ownerUserId !== null &&
       !holdOver &&
       outstanding,
   };

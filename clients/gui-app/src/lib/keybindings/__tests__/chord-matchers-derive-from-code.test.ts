@@ -103,6 +103,11 @@ const CODE_DERIVED_MATCHERS: ReadonlyArray<{
 const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "desktop/src/electron-main/browser-view/annotation/browser-annotation-overlay-guest.ts": 3,
   "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 2,
+  // A key held while focus was in an agent's tab is sent on as the key that
+  // was typed: its `key` and the character it types go to Chromium as they
+  // came, and macOS's standard key bindings are looked up by that character,
+  // as Cocoa does. A replay of the typed key, not a registered chord.
+  "desktop/src/electron-main/browser-view/manager/held-key-events.ts": 6,
   // The Threads page reads a key to tell the person's own native scrolling and
   // activation (Page Up/Down, arrows, Home, End and Space) from other keys,
   // so a pending unread landing yields to a page the person scrolled by

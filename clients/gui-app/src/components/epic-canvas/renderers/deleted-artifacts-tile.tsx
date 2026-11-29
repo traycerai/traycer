@@ -1,4 +1,5 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hashKey, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -324,10 +325,9 @@ function DeletedArtifactsTileContent(props: {
           restoringArtifactIds={restoringArtifactIds}
           refusals={objectRestores.refusals}
           onRetry={() => {
-            if (
-              showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null)
-            )
-              return;
+            const hostId = client?.getActiveHostId() ?? null;
+            if (showHostUpdateNeededForGesture(hostId)) return;
+            if (hostId !== null) redialHostForRetry(hostId);
             void deleted.refetch();
           }}
           onSelect={(artifactId) => {
@@ -438,8 +438,9 @@ function DeletedArtifactVersionPreviewPane(props: {
       loading={preview.isLoading}
       failed={preview.isError}
       onRetry={() => {
-        if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
-          return;
+        const hostId = client?.getActiveHostId() ?? null;
+        if (showHostUpdateNeededForGesture(hostId)) return;
+        if (hostId !== null) redialHostForRetry(hostId);
         void preview.refetch();
       }}
     />
@@ -751,8 +752,9 @@ function DeletedObjectContent(props: {
       <PreviewFailed
         copy="Couldn't load this preview."
         onRetry={() => {
-          if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
-            return;
+          const hostId = client?.getActiveHostId() ?? null;
+          if (showHostUpdateNeededForGesture(hostId)) return;
+          if (hostId !== null) redialHostForRetry(hostId);
           void read.refetch();
         }}
       />
@@ -840,8 +842,9 @@ function ReachableDeletedObject(props: {
     options: { enabled: true, poll: false },
   });
   const retry = (): void => {
-    if (showHostUpdateNeededForGesture(client?.getActiveHostId() ?? null))
-      return;
+    const hostId = client?.getActiveHostId() ?? null;
+    if (showHostUpdateNeededForGesture(hostId)) return;
+    if (hostId !== null) redialHostForRetry(hostId);
     void reach.refetch();
   };
   if (reach.data !== undefined) {

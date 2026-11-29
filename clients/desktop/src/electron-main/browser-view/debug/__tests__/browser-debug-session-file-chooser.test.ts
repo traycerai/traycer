@@ -327,4 +327,36 @@ describe("BrowserDebugSession file chooser interception", () => {
     ]);
     expect(browserDebugger.attached).toBe(true);
   });
+
+  it("turns root interception off when a bare lease keeps the attachment after enable fails", async () => {
+    const harness = createHarnessWith({ interceptFileChooser: () => true });
+    const browserDebugger = harness.webContents.debugger;
+    const bare = harness.session.acquireBare();
+    await bare.ready();
+    browserDebugger.failures.set(
+      "DOM.enable",
+      new Error("DOM.enable rejected"),
+    );
+
+    const full = harness.session.acquire();
+    await expect(full.ready()).rejects.toThrow("DOM.enable rejected");
+    await settle();
+
+    expect(browserDebugger.isAttached()).toBe(true);
+    expect(interceptCommands(harness).map((command) => command.params)).toEqual(
+      [{ enabled: true }],
+    );
+    full.release();
+    await settle();
+
+    expect(browserDebugger.isAttached()).toBe(true);
+    expect(interceptCommands(harness).map((command) => command.params)).toEqual(
+      [{ enabled: true }, { enabled: false }],
+    );
+    expect(
+      interceptCommands(harness).every(
+        (command) => command.sessionId === undefined,
+      ),
+    ).toBe(true);
+  });
 });

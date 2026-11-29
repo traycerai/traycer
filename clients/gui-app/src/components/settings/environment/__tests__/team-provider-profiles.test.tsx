@@ -112,7 +112,7 @@ describe("TeamProviders profiles", () => {
     expect(screen.getByText("Team needs sign-in")).toBeTruthy();
     expect(screen.getByText("Needs a sign-in")).toBeTruthy();
     expect(screen.getByText("Team waiting")).toBeTruthy();
-    expect(screen.getByText("Waiting for Traycer")).toBeTruthy();
+    expect(screen.getByText("Not ready yet")).toBeTruthy();
     expect(screen.getByText("Team API key")).toBeTruthy();
     expect(screen.queryByText("Future provider only")).toBeNull();
 
