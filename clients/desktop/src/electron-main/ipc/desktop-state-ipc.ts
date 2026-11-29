@@ -4,14 +4,17 @@ import type {
   DesktopStateChange,
   DesktopStateImportReport,
   DesktopStateRecordId,
-  JsonValue,
+  DesktopStateRecordValue,
 } from "../../ipc-contracts/desktop-state-types";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
 } from "../../ipc-contracts/ipc-channels";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
-import type { DesktopStateService } from "../desktop-state/desktop-state-service";
+import {
+  asRecordValue,
+  type DesktopStateService,
+} from "../desktop-state/desktop-state-service";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 
 /**
@@ -205,11 +208,11 @@ function publishChange(
   }
 }
 
-/** A record must be JSON throughout; a value that is not is refused whole. */
-function parseRecordValue(value: unknown): JsonValue {
-  const parsed = parseJsonValue(value);
-  if (parsed === undefined) {
-    throw new Error("desktop state record is not JSON");
+/** A record is a JSON object throughout; any other value is refused whole. */
+function parseRecordValue(value: unknown): DesktopStateRecordValue {
+  const parsed = asRecordValue(parseJsonValue(value) ?? null);
+  if (parsed === null) {
+    throw new Error("desktop state record is not a JSON object");
   }
   return parsed;
 }

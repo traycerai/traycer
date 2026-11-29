@@ -19,9 +19,9 @@ export async function writeFileDurably(
 }
 
 /**
- * Fsyncs a directory, so a rename inside it survives power loss. Windows
- * cannot open a directory for syncing and its rename is durable on its own,
- * so this resolves there without doing anything.
+ * Fsyncs a directory, so a rename inside it survives power loss, where the
+ * platform supports it. Windows cannot open a directory for syncing, so this
+ * resolves there without doing anything.
  */
 export async function syncDirectory(path: string): Promise<void> {
   if (process.platform === "win32") return;

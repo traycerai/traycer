@@ -303,8 +303,9 @@ export const RunnerHostInvoke = {
   globalShortcutsGetSnapshot: "runnerHost:globalShortcuts:getSnapshot",
   globalShortcutsSet: "runnerHost:globalShortcuts:set",
   // The person's choices kept in files by the main process
-  // (`desktop-state-types.ts`): one invoke per operation, all applied in
-  // arrival order on main's single queue.
+  // (`desktop-state-types.ts`): one invoke per operation. Operations take
+  // effect in arrival order; a delete or a clear holds those after it until
+  // it has finished.
   desktopStateOpen: "runnerHost:desktopState:open",
   desktopStateSetItem: "runnerHost:desktopState:setItem",
   desktopStateRemoveItem: "runnerHost:desktopState:removeItem",

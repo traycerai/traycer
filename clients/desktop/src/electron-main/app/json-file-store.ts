@@ -39,13 +39,9 @@ export function createJsonFileStore<T>(
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     await writeFileDurably(tmp, JSON.stringify(value, null, 2), 0o600);
     await rename(tmp, filePath);
-    // The new value is already visible once the rename lands, so a failed
-    // folder sync is reported without failing the save.
-    try {
-      await syncDirectory(dirname(filePath));
-    } catch (err) {
-      log.warn("[json-store] folder sync failed", { filePath, err });
-    }
+    // Until the folder is synced the rename may not survive power loss, so a
+    // strict save rejects on it; a best-effort save logs it like any failure.
+    await syncDirectory(dirname(filePath));
   }
 
   return {
