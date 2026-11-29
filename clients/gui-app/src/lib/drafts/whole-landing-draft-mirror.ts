@@ -13,6 +13,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  restoreParkedWholeDraftEdits,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -88,12 +89,15 @@ function draftIsDirty(draft: LandingDraftTab): boolean {
 }
 
 export async function flushWholeLandingDrafts(
-  scopeId: string | null,
+  readScope: () => string | null,
   wanted: ReadonlySet<string> | null,
+  refreshScope: () => void,
+  confirmedDelete: (draftId: string, userId: string, scopeId: string) => void,
 ): Promise<readonly string[]> {
   const userId = currentDraftBlobOwnerId();
   const client = wholeDraftSaveClient();
-  if (client === null || userId === null || scopeId === null) return [];
+  if (client === null || userId === null || readScope() === null) return [];
+  restoreParkedWholeDraftEdits();
   const dirty = useLandingDraftStore
     .getState()
     .drafts.filter(
@@ -106,15 +110,18 @@ export async function flushWholeLandingDrafts(
         .build(queryClient, {
           scope: wholeDraftWriteScope(row.id),
           mutationFn: async () => {
+            const scopeId = readScope();
+            if (scopeId === null) return false;
             const draft = wholeLandingDraft(row.id);
             if (
               draft === undefined ||
               !draftIsDirty(draft) ||
               draft.wholeDraftOwnerUserId !== userId ||
-              !stillOwnsDrafts(userId) ||
-              !admitWholeDraftProjection(draft, userId)
+              !stillOwnsDrafts(userId)
             )
               return true;
+            const admission = admitWholeDraftProjection(draft, userId);
+            if (admission !== "admitted") return admission === "suppressed";
             if (wholeDraftWasDeleted(draft.id, userId)) {
               useLandingDraftStore.setState((state) => ({
                 drafts: state.drafts.map((row) =>
@@ -131,10 +138,11 @@ export async function flushWholeLandingDrafts(
                 .drafts.find(({ id }) => id === draft.id);
               return (
                 stillOwnsDrafts(userId) &&
+                readScope() === scopeId &&
                 row?.wholeDraftOwnerUserId === userId &&
                 row.wholeDraftDeleted !== true &&
                 !wholeDraftWasDeleted(row.id, userId) &&
-                admitWholeDraftProjection(draft, userId)
+                admitWholeDraftProjection(draft, userId) === "admitted"
               );
             };
             const published = await readCloudWholeDraft({
@@ -143,28 +151,50 @@ export async function flushWholeLandingDrafts(
                 ownerUserId: userId,
                 chatId: row.id,
               },
-              port: createHostCloudChatReadPort(client, current),
+              port: createHostCloudChatReadPort(client, current, undefined),
               sha256Hex: webCryptoSha256Hex,
             });
             if (published === null || !current()) return false;
+            useLandingDraftStore.setState((state) => ({
+              drafts: state.drafts.map((row) =>
+                row.id === draft.id && row.wholeDraftOwnerUserId === userId
+                  ? { ...row, wholeDraftScopeId: scopeId }
+                  : row,
+              ),
+            }));
             const head = await wholeLandingEditHead(
               draft,
               published.head,
               userId,
             );
             if (head === null || !current()) return false;
+            const receipt = { deleted: false };
             const result = await saveUnsentWholeDraft(
               {
                 draftId: draft.id,
                 head,
                 publishedHashes: new Set(published.head.portable.blobHashes),
+                edit: {
+                  scopeId,
+                  onStaleScope: refreshScope,
+                  onDeleted: () => {
+                    confirmedDelete(draft.id, userId, scopeId);
+                    receipt.deleted = true;
+                  },
+                },
               },
               userId,
               current,
             );
+            if (receipt.deleted) return true;
             if (result === null || !current()) return false;
-            await acknowledgeWholeLandingEdit(draft, result.head, userId);
-            return true;
+            await acknowledgeWholeLandingEdit(
+              draft,
+              result.head,
+              userId,
+              current,
+            );
+            return current();
           },
         })
         .execute(undefined)
@@ -223,16 +253,18 @@ async function acknowledgeWholeLandingEdit(
   written: LandingDraftTab,
   head: DraftComposerHeadV11,
   userId: string,
+  stillCurrent: () => boolean,
 ): Promise<void> {
   const [digest, settings] = await Promise.all([
     wholeDraftHeadDigest(head, webCryptoSha256Hex),
     restoreWholeDraftRunSettings(head.portable.runSettings, userId),
   ]);
-  if (digest === null || !stillOwnsDrafts(userId)) return;
+  if (digest === null || !stillCurrent()) return;
   useLandingDraftStore.setState((state) => ({
     drafts: state.drafts.map((draft) => {
       if (
         draft.id !== written.id ||
+        draft.wholeDraftOwnerUserId !== userId ||
         draft.wholeDraftAnnotations === undefined ||
         draft.wholeDraftDeleted === true ||
         draft.syncedGeneration >= written.generation

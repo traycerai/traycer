@@ -1273,7 +1273,9 @@ describe("useLandingComposerActions", () => {
           .drafts.some((draft) => draft.id === sourceId),
       ).toBe(false);
     });
-    expect(admitWholeDraftProjection(source, "user-landing")).toBe(false);
+    expect(admitWholeDraftProjection(source, "user-landing")).toBe(
+      "suppressed",
+    );
     queryClient.clear();
   });
 

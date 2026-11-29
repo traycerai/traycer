@@ -1,7 +1,13 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   admitsLocalPlane,
   useAuthStore,
@@ -34,15 +40,21 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useDraftMirrorForHost } from "@/hooks/drafts/use-draft-mirror-for-host";
-import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
+import {
+  readCurrentDraftInventoryRow,
+  useDraftInventory,
+} from "@/hooks/drafts/use-draft-inventory";
 import {
   recordDraftOpened,
   useDraftInventoryActions,
 } from "@/hooks/drafts/use-draft-inventory-actions";
 import {
-  beginDraftsDialogEditing,
   cloudDraftServingHostId,
+  draftsCloudScopeId,
+  hasPendingDraftsDialogWrite,
   draftsDialogUsesPool,
+  subscribeDraftsCloudScope,
+  subscribeDraftMirrorSessions,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   chatDraftInventoryRow,
@@ -100,25 +112,53 @@ interface DraftDetailIdentity {
   readonly draftId: string;
   readonly chatId: string;
   readonly ownerHostId: string;
+  readonly scopeId: string | null;
 }
 
 function liveChatDetail(
   identity: DraftDetailIdentity | null,
   draft: DraftState | undefined,
+  scopeId: string | null,
 ) {
   if (
     identity === null ||
     draft?.draftId !== identity.draftId ||
-    draft.ownerHostId !== identity.ownerHostId
+    draft.ownerHostId !== identity.ownerHostId ||
+    (scopeId !== null && scopeId !== identity.scopeId)
   )
     return null;
-  const row = chatDraftInventoryRow(identity.chatId, draft, false);
+  const row = chatDraftInventoryRow(
+    identity.chatId,
+    draft,
+    false,
+    draftDialogAccount(useAuthStore.getState()),
+  );
   return row === null ? null : { row, draft };
 }
 
 export function DraftsDialog(props: DraftsDialogProps): ReactNode {
   const account = useAuthStore(draftDialogAccount);
   return <AccountDraftsDialog key={account} {...props} account={account} />;
+}
+
+function mirroredOwnerHost(
+  openOwner: string | undefined,
+  lastDetail: DraftDetailIdentity | null,
+  pending: boolean,
+): string | null {
+  return openOwner ?? (pending ? (lastDetail?.ownerHostId ?? null) : null);
+}
+
+function canDeleteInventoryRow(
+  row: DraftInventoryRow,
+  pool: boolean,
+  hostId: string | null,
+): boolean {
+  return (
+    !pool ||
+    row.kind !== "landing" ||
+    canDeleteLandingDraft(row.ownerHostId !== null || row.foreign, hostId)
+  );
 }
 
 function AccountDraftsDialog(
@@ -133,13 +173,30 @@ function AccountDraftsDialog(
   const actions = useDraftInventoryActions(props.hostId, "avatar_menu");
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);
-  const [ownerMirror, setOwnerMirror] = useState<string | null>(null);
-  useDraftMirrorForHost(ownerMirror);
+  const [lastDetail, setLastDetail] = useState<DraftDetailIdentity | null>(
+    null,
+  );
+  const readPoolScope = () => draftsCloudScopeId(POOL_HOST_ID);
+  const scopeId = useSyncExternalStore(
+    subscribeDraftsCloudScope,
+    readPoolScope,
+    readPoolScope,
+  );
+  const pendingWrite = () =>
+    lastDetail !== null && hasPendingDraftsDialogWrite(lastDetail.draftId);
+  const pending = useSyncExternalStore(
+    subscribeDraftMirrorSessions,
+    pendingWrite,
+    pendingWrite,
+  );
   const [identity, setIdentity] = useState<DraftDetailIdentity | null>(null);
   const current = useComposerDraftStore((state) =>
     identity === null ? undefined : state.drafts[identity.chatId],
   );
-  const detail = liveChatDetail(identity, current);
+  const detail = liveChatDetail(identity, current, scopeId);
+  useDraftMirrorForHost(
+    mirroredOwnerHost(detail?.row.ownerHostId, lastDetail, pending),
+  );
   if (identity !== null && detail === null) setIdentity(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState(ALL_DRAFTS);
@@ -180,7 +237,14 @@ function AccountDraftsDialog(
     });
   };
 
-  const openRow = (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
+  const readLiveRow = (seen: DraftInventoryRow) =>
+    draftDialogAccount(useAuthStore.getState()) === props.account
+      ? readCurrentDraftInventoryRow(seen)
+      : undefined;
+
+  const openRow = (seen: DraftInventoryRow, input: AnalyticsDraftInput) => {
+    const row = readLiveRow(seen);
+    if (row === undefined) return;
     if (
       props.account !== null &&
       row.kind === "chat" &&
@@ -189,13 +253,14 @@ function AccountDraftsDialog(
     ) {
       recordDraftOpened(row, input, "avatar_menu", query !== "");
       setHighlightedId(row.id);
-      beginDraftsDialogEditing(row.id, row.ownerHostId);
-      setOwnerMirror(row.ownerHostId);
-      setIdentity({
+      const open = {
         draftId: row.id,
         chatId: row.chatId,
         ownerHostId: row.ownerHostId,
-      });
+        scopeId: readPoolScope(),
+      };
+      setLastDetail(open);
+      setIdentity(open);
       return;
     }
     openingRow.current = true;
@@ -328,21 +393,29 @@ function AccountDraftsDialog(
                         mobile
                         onHighlight={() => setHighlightedId(row.id)}
                         onOpen={(input) => openRow(row, input)}
-                        onCopy={(input) => actions.copyRow(row, input)}
+                        onCopy={(input) => {
+                          const live = readLiveRow(row);
+                          if (live !== undefined) actions.copyRow(live, input);
+                        }}
                         onDelete={
-                          onPool &&
-                          row.kind === "landing" &&
-                          !canDeleteLandingDraft(
-                            row.ownerHostId !== null || row.foreign,
-                            props.hostId,
-                          )
-                            ? null
-                            : (input) => {
+                          canDeleteInventoryRow(row, onPool, props.hostId)
+                            ? (input) => {
+                                const live = readLiveRow(row);
+                                if (
+                                  live === undefined ||
+                                  !canDeleteInventoryRow(
+                                    live,
+                                    onPool,
+                                    props.hostId,
+                                  )
+                                )
+                                  return;
                                 setHighlightedId(
                                   neighbourRowId(visibleRows, row.id),
                                 );
-                                actions.deleteRow(row, input);
+                                actions.deleteRow(live, input);
                               }
+                            : null
                         }
                       />
                     ))}
@@ -364,7 +437,7 @@ function AccountDraftsDialog(
                 return;
               const draft =
                 useComposerDraftStore.getState().drafts[detail.row.chatId];
-              const live = liveChatDetail(identity, draft);
+              const live = liveChatDetail(identity, draft, readPoolScope());
               if (live !== null) actions.copyRow(live.row, "pointer");
             }}
           />

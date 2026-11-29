@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Copy } from "lucide-react";
 import { ComposerPromptEditor } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -9,6 +9,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { canEditOrdinaryDraftThroughPool } from "@/lib/drafts/draft-capability";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import {
+  beginDraftsDialogEditing,
   draftsDialogUsesPool,
   isPoolDraftEditRefused,
   subscribeDraftMirrorSessions,
@@ -49,6 +50,11 @@ export function DraftsChatDetail({
     subscribeDraftMirrorSessions,
     mayEdit,
     mayEdit,
+  );
+  useEffect(
+    () =>
+      editable ? beginDraftsDialogEditing(row.id, row.ownerHostId) : undefined,
+    [editable, row.id, row.ownerHostId],
   );
   const content = draft.content;
 
