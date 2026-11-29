@@ -119,7 +119,7 @@ describe("sandbox setup task subscription", () => {
     ).toEqual(sandboxSetupTaskFrames.toolSwitch);
   });
 
-  it("accepts independent task links only on origin-linked offers", () => {
+  it("accepts task links on a repository offer without an origin chat", () => {
     const linked = sandboxSetupOfferCards.linked;
     const maximumLinks = {
       ...linked,
@@ -144,7 +144,6 @@ describe("sandbox setup task subscription", () => {
     ).toBe(true);
 
     const invalidLinks = [
-      { ...linked, originChatId: undefined },
       { ...linked, originChatId: "" },
       { ...linked, setupEpicIds: [] },
       { ...linked, setupEpicIds: [sandboxSetupPreviousEpicId, ""] },
@@ -218,50 +217,6 @@ describe("sandbox setup task subscription", () => {
     expect(sandboxSetupOfferCardSchemaPreOriginChat.parse(linked)).toEqual(
       unlinked,
     );
-    expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
-        kind: "task",
-        hasBinaryPayload: false,
-        state: {
-          cards: [{ ...linked, originChatId: "" }],
-          toolSwitches: [],
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
-        kind: "task",
-        hasBinaryPayload: false,
-        state: {
-          cards: [
-            {
-              kind: "offer",
-              repository: sandboxSetupRepository,
-              setupEpicIds: [
-                sandboxSetupPreviousEpicId,
-                sandboxSetupSetupEpicId,
-              ],
-            },
-          ],
-          toolSwitches: [],
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
-        kind: "task",
-        hasBinaryPayload: false,
-        state: {
-          cards: [
-            {
-              ...linked,
-              setupEpicIds: [""],
-            },
-          ],
-          toolSwitches: [],
-        },
-      }).success,
-    ).toBe(false);
   });
 });
 
@@ -275,7 +230,7 @@ describe("recording a started sandbox setup task", () => {
     expect(
       sandboxSetupRecordTaskStartedV10.requestSchema.safeParse({
         ...sandboxSetupRecordTaskStartedRequest,
-        hostId: "unexpected-host-field",
+        chatId: "unexpected-chat-field",
       }).success,
     ).toBe(false);
     expect(
@@ -695,7 +650,6 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
         cards: [
           {
             kind: "offer",
-            originChatId: sandboxSetupChatId,
             setupEpicIds: [sandboxSetupPreviousEpicId, sandboxSetupSetupEpicId],
           },
         ],

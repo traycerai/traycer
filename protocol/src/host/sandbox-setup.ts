@@ -21,20 +21,14 @@ export const sandboxSetupOfferLinksSchema = lazySchema(() =>
 );
 
 const offerCardSchema = lazySchema(() =>
-  z
-    .object({
-      kind: z.literal("offer"),
-      repository: sandboxSetupRepositorySchema,
-      /** The ordinary task chat that produced this offer, when it has one. */
-      originChatId: z.string().min(1).optional(),
-      /** Origin host's local links for this chat and repository, newest last. */
-      setupEpicIds: sandboxSetupOfferLinksSchema.optional(),
-    })
-    .refine(
-      ({ originChatId, setupEpicIds }) =>
-        setupEpicIds === undefined || originChatId !== undefined,
-      "An offer's setup task link requires its origin chat",
-    ),
+  z.object({
+    kind: z.literal("offer"),
+    repository: sandboxSetupRepositorySchema,
+    /** The ordinary task chat that produced this offer, when it has one. */
+    originChatId: z.string().min(1).optional(),
+    /** Origin host's local links for this task and repository, newest last. */
+    setupEpicIds: sandboxSetupOfferLinksSchema.optional(),
+  }),
 );
 
 /** The app reads the proposal on the viewer's sign-in to decide what to show. */
@@ -80,11 +74,10 @@ export type SandboxSetupToolSwitch = z.infer<
   typeof sandboxSetupToolSwitchSchema
 >;
 
-/** Record the link from an offer's ordinary chat to the task it opened. */
+/** Record the link from a task's repository offer to the setup task it opened. */
 export const sandboxSetupRecordTaskStartedRequestSchema = lazySchema(() =>
   z.strictObject({
     epicId: z.string().min(1),
-    chatId: z.string().min(1),
     setupEpicId: z.string().min(1),
     repository: sandboxSetupRepositorySchema,
   }),

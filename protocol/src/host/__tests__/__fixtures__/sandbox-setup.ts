@@ -48,7 +48,6 @@ export const sandboxSetupOfferCards = {
   linked: {
     kind: "offer",
     repository: sandboxSetupRepository,
-    originChatId: sandboxSetupChatId,
     setupEpicIds: [sandboxSetupPreviousEpicId, sandboxSetupSetupEpicId],
   },
 } satisfies Record<"unlinked" | "originOnly" | "linked", SandboxSetupTaskCard>;
@@ -111,7 +110,6 @@ export const sandboxSetupTaskFrames = {
 
 export const sandboxSetupRecordTaskStartedRequest = {
   epicId: sandboxSetupEpicId,
-  chatId: sandboxSetupChatId,
   setupEpicId: sandboxSetupSetupEpicId,
   repository: sandboxSetupRepository,
 } satisfies SandboxSetupRecordTaskStartedRequest;

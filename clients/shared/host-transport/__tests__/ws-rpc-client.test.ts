@@ -4101,7 +4101,6 @@ describe("WsRpcClient", () => {
 
     const pending = client.request("sandboxSetup.recordTaskStarted", {
       epicId: "epic-1",
-      chatId: "chat-1",
       setupEpicId: "setup-epic-1",
       repository: { owner: "traycerai", repo: "traycer" },
     });
