@@ -742,6 +742,11 @@ export class DesktopStateService {
    * Import the scanned values of keys nothing has decided yet: no file, no
    * retirement, no earlier scan, delete or clear. Each is served at once and
    * written in this turn.
+   *
+   * A key the scan settles with nothing to import is broadcast too, as the
+   * defaults at a new revision: a window whose own scan failed still serves
+   * it from Local Storage, and hands it over on hearing that this process
+   * decides it now. `scanned` makes that once per key.
    */
   private async applyScan(
     values: Readonly<Record<string, string>>,
@@ -761,7 +766,11 @@ export class DesktopStateService {
       unit.scanned = true;
       const raw = values[unit.route.key];
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
-      if (value === null) continue;
+      if (value === null) {
+        unit.current = { value: null, revision: this.nextRevision() };
+        this.emitRecord(requestId, unit);
+        continue;
+      }
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;

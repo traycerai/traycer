@@ -8,6 +8,7 @@ import type {
   DesktopStateRecordId,
   DesktopStateRecordValue,
   DesktopStateRoute,
+  DesktopStateSnapshot,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
 import {
@@ -578,11 +579,20 @@ function nullRecordBroadcasts(
   );
 }
 
-async function scanEmpty(service: DesktopStateService): Promise<void> {
-  await service.open({
+async function scanEmpty(
+  service: DesktopStateService,
+): Promise<DesktopStateSnapshot> {
+  return service.open({
     requestId: "scan-empty",
     importReport: { kind: "complete", values: {} },
   });
+}
+
+/** The revision a confirmed save of `key` must name after `snapshot`. */
+function revisionOf(snapshot: DesktopStateSnapshot, key: string): number {
+  const record = snapshot.records[key];
+  if (record === undefined) throw new Error(`no record for ${key}`);
+  return record.revision;
 }
 
 async function advanceSettled(
@@ -648,10 +658,10 @@ describe("DesktopStateService", () => {
       importReport: { kind: "complete", values: {} },
     });
 
-    expect(snapshot.records[LAYOUT_KEY]).toEqual({
-      value: null,
-      revision: 0,
-    });
+    // The scan settled the key with nothing to import: the defaults, at the
+    // revision that told windows this process decides it now.
+    expect(snapshot.records[LAYOUT_KEY]?.value).toBeNull();
+    expect(snapshot.records[LAYOUT_KEY]?.revision).toBeGreaterThan(0);
     expect(snapshot.retiredKeys).not.toContain(LAYOUT_KEY);
     expect(warningsFor(logger, LAYOUT_KEY)).toEqual([]);
     expect(await fileExists(join(requireDirectory(), "layout.json"))).toBe(
@@ -1137,14 +1147,14 @@ describe("DesktopStateService", () => {
     const later = themeRecord("later-b");
     const { clock, fs, service } = start(dir, control);
     await service.load();
-    await scanEmpty(service);
+    const scanned = await scanEmpty(service);
     const changes = listen(service);
 
     const saving = service.saveConfirmed({
       requestId: "confirm-a",
       id: layoutId,
       value: confirmed,
-      baseRevision: 0,
+      baseRevision: revisionOf(scanned, LAYOUT_KEY),
     });
     const held = await hold.wait();
     const writtenPromise = service.setItem({
@@ -1656,7 +1666,7 @@ describe("DesktopStateService", () => {
     const hold = holdFirstWrite(control, isLayoutTemp);
     const { service } = start(dir, control);
     await service.load();
-    await scanEmpty(service);
+    const scanned = await scanEmpty(service);
     const changes = listen(service);
     const confirmed = themeRecord("confirmed-theme");
     const ordinary = themeRecord("ordinary-seen");
@@ -1669,7 +1679,7 @@ describe("DesktopStateService", () => {
       requestId: "confirm-held",
       id: layoutId,
       value: confirmed,
-      baseRevision: 0,
+      baseRevision: revisionOf(scanned, LAYOUT_KEY),
     });
     const held = await hold.wait();
     const snapshot = await service.open({
@@ -1975,8 +1985,8 @@ describe("DesktopStateService", () => {
         },
       },
     });
-    expect(imported.records[LAYOUT_KEY]).toEqual({ value: null, revision: 0 });
-    expect(imported.records[SEEN_KEY]).toEqual({ value: null, revision: 0 });
+    expect(imported.records[LAYOUT_KEY]?.value).toBeNull();
+    expect(imported.records[SEEN_KEY]?.value).toBeNull();
     expect(imported.localStorageKeys).not.toContain(LAYOUT_KEY);
     expect(imported.localStorageKeys).not.toContain(SEEN_KEY);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
@@ -2271,7 +2281,7 @@ describe("DesktopStateService", () => {
     const secondValue = themeRecord("second-confirm");
     const { logger, service } = start(dir, new FsControl());
     await service.load();
-    await scanEmpty(service);
+    const scanned = await scanEmpty(service);
     service.onChange(() => {
       throw new Error("listener blew up");
     });
@@ -2280,7 +2290,7 @@ describe("DesktopStateService", () => {
       requestId: "confirm-throw",
       id: layoutId,
       value: firstValue,
-      baseRevision: 0,
+      baseRevision: revisionOf(scanned, LAYOUT_KEY),
     });
     await expect(firstPromise).resolves.toMatchObject({
       saved: true,
@@ -2367,14 +2377,14 @@ describe("DesktopStateService", () => {
     };
     const { clock, fs, service } = start(dir, control);
     await service.load();
-    await scanEmpty(service);
+    const scanned = await scanEmpty(service);
     const changes = listen(service);
 
     const result = await service.saveConfirmed({
       requestId: "uncertain-null",
       id: layoutId,
       value: confirmed,
-      baseRevision: 0,
+      baseRevision: revisionOf(scanned, LAYOUT_KEY),
     });
 
     expect(result.saved).toBe(false);
@@ -2748,7 +2758,7 @@ describe("DesktopStateService", () => {
       failLedger && isStoreTemp(path, "import") ? errno("ENOSPC") : null;
     const { clock, fs, service } = start(dir, control);
     await service.load();
-    await scanEmpty(service);
+    const scanned = await scanEmpty(service);
 
     await expect(
       service.removeItem({
@@ -2767,7 +2777,7 @@ describe("DesktopStateService", () => {
       requestId: "confirm-other-route",
       id: seenId,
       value: confirmed,
-      baseRevision: 0,
+      baseRevision: revisionOf(scanned, SEEN_KEY),
     });
     expect(saved.saved).toBe(true);
     expect(clock.now()).toBe(START_MS);
@@ -2861,14 +2871,14 @@ describe("DesktopStateService", () => {
     const hold = holdFirstWrite(control, isLayoutTemp);
     const { service } = start(dir, control);
     await service.load();
-    await scanEmpty(service);
+    const scanned = await scanEmpty(service);
     expect(service.isDrained()).toBe(true);
 
     const saving = service.saveConfirmed({
       requestId: "drain-held",
       id: layoutId,
       value: stored,
-      baseRevision: 0,
+      baseRevision: revisionOf(scanned, LAYOUT_KEY),
     });
     const held = await hold.wait();
     expect(service.isDrained()).toBe(false);
