@@ -2128,8 +2128,14 @@ const hostNotificationsCopyVersionSchema = lazySchema(() =>
 /**
  * `host.notifications.feed.subscribe@1.9` client frames: `@1.5`'s, with
  * `cloudLanePresence.copyVersion`, the feed version of the cloud copy the
- * client shows (`null` when it shows none). A stream that reports
- * `serving: false` with a non-null `copyVersion` is served `copyDelta`.
+ * client shows (`null` when it shows none). While the lane does not serve, a
+ * stream that reports a non-null `copyVersion` is served `copyDelta` in place
+ * of the complete projection.
+ *
+ * `serving` may be `null` here (never before `@1.9`): the client has no lane
+ * of its own to report (a build without a server pool), so the host observes
+ * the lane itself and decides by its own relay, as for a stream that sends no
+ * `cloudLanePresence`. `copyVersion` still carries the copy's version.
  */
 export const hostNotificationsSubscribeClientFrameSchemaV19 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -2145,7 +2151,7 @@ export const hostNotificationsSubscribeClientFrameSchemaV19 = lazySchema(() =>
     z.object({
       kind: z.literal("cloudLanePresence"),
       ...textFrameFields,
-      serving: z.boolean(),
+      serving: z.boolean().nullable(),
       copyVersion: hostNotificationsCopyVersionSchema.nullable(),
     }),
   ]),
@@ -2156,10 +2162,10 @@ export type HostNotificationsSubscribeClientFrameV19 = z.infer<
 
 /**
  * The host rows whose cloud state may differ from the reader's copy at
- * `copyVersion`, sent whole on every change. `rows` are the visible heads the
- * copy may lack or hold with older markers; `hiddenIds` are the ids the copy
- * must drop (rows cleared since, and the older siblings of every head in
- * `rows`). The client joins `rows` to its copy by id.
+ * `copyVersion`, sent whole on every change. `rows` are visible rows the copy
+ * may lack or hold with older markers, joined to the copy by id; `hiddenIds`
+ * are ids the copy must drop. Which rows each carries is the host's rule, not
+ * the wire's.
  */
 export const hostNotificationsCopyDeltaFrameSchemaV19 = lazySchema(() =>
   z.object({
