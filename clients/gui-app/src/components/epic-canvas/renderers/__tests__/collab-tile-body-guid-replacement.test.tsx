@@ -630,6 +630,12 @@ function currentEditor(): Editor {
   return editor;
 }
 
+function editorParagraphTexts(editor: Editor): string[] {
+  return Array.from({ length: editor.state.doc.childCount }, (_, index) =>
+    editor.state.doc.child(index).textContent,
+  );
+}
+
 describe("CollabTileBody after a fresh body GUID is seeded", () => {
   const opened: OpenedStoreForTest[] = [];
 
@@ -849,9 +855,12 @@ describe("refused old-GUID body updates across a refresh", () => {
     const writeCountBeforeSeed = rig.writes().length;
     await rig.seed(replacementAuthority, "guid-2");
 
-    await waitFor(() =>
-      expect(currentEditor().getText()).toBe("server base refused accepted"),
-    );
+    await waitFor(() => {
+      expect(editorParagraphTexts(currentEditor())).toEqual([
+        "server base",
+        "base refused accepted",
+      ]);
+    });
     expect(currentEditor()).not.toBe(editor);
     const replayedWrites = rig.writes().slice(writeCountBeforeSeed);
     expect(replayedWrites).toHaveLength(1);
@@ -872,7 +881,10 @@ describe("refused old-GUID body updates across a refresh", () => {
     );
     expect(afterAck.match(/refused/g)).toHaveLength(1);
     expect(afterAck.match(/accepted/g)).toHaveLength(1);
-    expect(currentEditor().getText()).toBe("server base refused accepted");
+    expect(editorParagraphTexts(currentEditor())).toEqual([
+      "server base",
+      "base refused accepted",
+    ]);
   });
 });
 
