@@ -830,6 +830,60 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       },
     );
 
+    it("refreshes a stale unattended slot from a signed pending image already identical to live", async () => {
+      const signingKey = createFeedSigningKey();
+      const payload = windowsCliBytes(true);
+      mocks.downloadContent = payload;
+      writeManifest("1.5.0");
+
+      await withWindowsTaskDefinition("boot", async () => {
+        const slotPath = await writeWellKnownSlot(
+          Buffer.from("stale unattended slot bytes"),
+        );
+        expect(slotPath).not.toBe(liveBinaryPath);
+        const { trustedKeysOverlayPath } =
+          await import("../../registry/trusted-keys");
+        writeFileSync(trustedKeysOverlayPath(), signingKey.publicKeyText);
+        await setWindowsFeedVersion("1.5.1");
+        const envelope = signedWindowsFeed(signingKey, 1);
+        mocks.feedEnvelope = envelope;
+        mocks.renameLockedDest = liveBinaryPath;
+
+        const staged = await runUpgrade({
+          dryRun: false,
+          targetVersion: null,
+          allowDowngrade: false,
+        });
+        expect(staged.data).toMatchObject({ status: "pending-upgrade" });
+        const stagedBinaryPath = mocks.downloadCalls[0]?.destPath;
+        if (stagedBinaryPath === undefined)
+          throw new Error("missing staged binary");
+        expect(
+          readFileSync(`${stagedBinaryPath}.release-evidence.json`, "utf8"),
+        ).toBe(envelope);
+
+        writeFileSync(liveBinaryPath, payload);
+        expect(readFileSync(stagedBinaryPath)).toEqual(
+          readFileSync(liveBinaryPath),
+        );
+        mocks.renameLockedDest = null;
+
+        const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+        await expect(
+          finalizePendingCliUpgrade({ environment: "production" }),
+        ).resolves.toMatchObject({ status: "finalised", version: "1.5.1" });
+
+        expect(readManifest()).toMatchObject({
+          version: "1.5.1",
+          pendingUpgrade: null,
+        });
+        expect(readFileSync(slotPath)).toEqual(payload);
+        expect(readFileSync(`${slotPath}.release-evidence.json`, "utf8")).toBe(
+          envelope,
+        );
+      });
+    });
+
     it("refuses a markerless release above the recorded version when the authenticated installed CLI is higher", async () => {
       const signingKey = createFeedSigningKey();
       mocks.pinnedKey = signingKey.publicKeyText;

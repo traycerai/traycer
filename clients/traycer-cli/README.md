@@ -82,6 +82,8 @@ traycer host status --json
 
 Most commands support `--json`, which emits structured NDJSON events suitable for automation. The CLI also supports `--quiet` and `--no-progress` for logs, and honors non-interactive environments such as CI.
 
+On Windows, the `traycer host restart --json` result includes `data.supervisorRelaunchingPid` when an existing supervisor is relaunching the host. This optional field is a Windows-only observation.
+
 ## Provider Profiles
 
 A profile is an account a provider can run under: the provider's own CLI login (`ambient`), or a managed profile Traycer keeps separately so you can use more than one account. These commands manage the same profiles as the app's provider settings, so a change made in either shows in the other.

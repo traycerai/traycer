@@ -728,6 +728,8 @@ jobs:
       # finalizing (upgrade/finalize-helper.ts, "Launching on Windows").
       - name: Finalize helper launch, a real PowerShell handoff
         working-directory: clients/traycer-cli
+        env:
+          TRAYCER_REQUIRE_WINDOWS_SEA_TESTS: "true"
         run: bunx vitest run src/upgrade/__tests__/finalize-helper-launch.win32.test.ts
 
       - name: Assert cold census tool steps executed

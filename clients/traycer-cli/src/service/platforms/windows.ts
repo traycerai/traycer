@@ -67,6 +67,7 @@ import {
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 import {
   CLI_ERROR_CODES,
+  CliError,
   cliError,
   isErrnoException,
 } from "../../runner/errors";
@@ -452,19 +453,19 @@ async function installService(
   // named), so the `/Create` failure path below rethrows it as itself.
   let stagingFailure: unknown = null;
   const stage: WindowsTaskCreateStager = async (task) => {
-    if (
-      options.windowsBootRunLevel === null &&
-      task.kind === "caller" &&
-      taskUsesUnattendedRegistration(task.xml)
-    ) {
-      throw serviceDefinitionRefreshFailed({
-        subject: `Scheduled Task '${taskName}'`,
-        reason:
-          "the task changed to run with no one logged on to Windows during registration",
-        remedy: SERVICE_REINSTALL_COMMAND,
-      });
-    }
     try {
+      if (
+        options.windowsBootRunLevel === null &&
+        task.kind === "caller" &&
+        taskUsesUnattendedRegistration(task.xml)
+      ) {
+        throw serviceDefinitionRefreshFailed({
+          subject: `Scheduled Task '${taskName}'`,
+          reason:
+            "the task changed to run with no one logged on to Windows during registration",
+          remedy: SERVICE_REINSTALL_COMMAND,
+        });
+      }
       const staged = await taskInstallDeps.stageTaskDefinition(
         options,
         userId,
@@ -616,7 +617,7 @@ async function prepareUnattendedHostSwap(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<(() => Promise<void>) | null> {
-  const mode = await retryWindowsRegistrationMode(label);
+  const mode = await retryRegistrationMode(label, "host-swap");
   if (mode === "absent" || mode === "logon") return null;
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
@@ -658,6 +659,7 @@ type WindowsRegistrationMode =
 
 async function readWindowsRegistrationMode(
   label: ServiceLabel,
+  purpose: "host-swap" | "cli-publication",
 ): Promise<WindowsRegistrationMode> {
   const taskName = windowsTaskName(label);
   const task = await readWindowsTaskOwnership(
@@ -667,19 +669,31 @@ async function readWindowsRegistrationMode(
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
-  if (task.xml === null) return "unavailable";
-  if (task.kind === "not-owned" && task.reason === "other-owner") {
+  if (
+    task.kind === "not-owned" &&
+    task.reason === "other-owner" &&
+    (task.xml !== null || purpose === "host-swap")
+  )
     return "absent";
-  }
+  if (task.xml === null) return "unavailable";
   if (taskUsesUnattendedRegistration(task.xml)) return "unattended";
   return taskUsesInteractiveLogon(task.xml) ? "logon" : "unavailable";
 }
 
-export async function retryWindowsRegistrationMode(
+export function retryWindowsRegistrationMode(
   label: ServiceLabel,
 ): Promise<WindowsRegistrationMode> {
-  const mode = await readWindowsRegistrationMode(label);
-  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
+  return retryRegistrationMode(label, "cli-publication");
+}
+
+async function retryRegistrationMode(
+  label: ServiceLabel,
+  purpose: "host-swap" | "cli-publication",
+): Promise<WindowsRegistrationMode> {
+  const mode = await readWindowsRegistrationMode(label, purpose);
+  return mode === "unavailable"
+    ? readWindowsRegistrationMode(label, purpose)
+    : mode;
 }
 
 function taskRegistrationFailed(
@@ -734,11 +748,12 @@ async function refreshWindowsUnattendedLauncher(
       remedy: SERVICE_REFRESH_COMMAND,
     });
   }
-  const actionStale = action.kind !== "current";
+  const repair = isExplicitRegistrationRepair();
+  const rewriteDefinition = action.kind !== "current" || repair;
   const wasDisabled = taskXmlEnabledState(current.xml).kind === "disabled";
-  if (!wasDisabled) await atServiceInstallEdge();
+  if (!wasDisabled || repair) await atServiceInstallEdge();
   const launcherPath = hiddenHostLauncherPath(options.label);
-  const previousLauncher = actionStale
+  const previousLauncher = rewriteDefinition
     ? await readPreviousLauncher(launcherPath, taskName)
     : null;
   await verifyServiceMutationAuthority();
@@ -751,9 +766,9 @@ async function refreshWindowsUnattendedLauncher(
     ),
     null,
   );
-  if (actionStale) {
+  if (rewriteDefinition) {
     try {
-      await rewriteWindowsTaskAction(options.label, run, create);
+      await rewriteWindowsTaskAction(options.label, run, create, repair);
     } catch (cause) {
       throw await stagingFailedAfterLauncherRestore(
         cause,
@@ -773,7 +788,7 @@ async function refreshWindowsUnattendedLauncher(
       "launcher-refresh",
     );
   } catch (cause) {
-    throw actionStale ? markRegistrationCommitted(cause) : cause;
+    throw rewriteDefinition ? markRegistrationCommitted(cause) : cause;
   }
 }
 
@@ -975,6 +990,8 @@ async function uninstallService(
         exitCode: 1,
       });
     }
+  } else if (remove.probe === "unrecognized-action") {
+    throw remove.error;
   }
   await verifyServiceMutationAuthority();
   await rm(hiddenHostLauncherPath(options.label), { force: true });
@@ -4670,17 +4687,7 @@ async function planWindowsDefinition(
   };
 }
 
-/**
- * The registered task's own XML with ONLY its action replaced by `action`.
- * Everything else - `<Enabled>`, the triggers, the conditions and settings a
- * user may have changed in Task Scheduler, the principal - is carried over
- * byte-for-byte: this refresh brings the LAUNCHER to the current form, and a
- * task the user disabled or tuned stays exactly as they left it. (A fresh
- * `buildTaskXmlForUser` here re-enabled a disabled task and reset those
- * settings, and no later refresh noticed, since "current" compares only the
- * action and the launcher.) `readWindowsDefinition` has already proved there
- * is exactly one `<Exec>`.
- */
+/** Replace the registered action and preserve the rest of its XML. */
 function redefinedTaskXml(xml: string, action: TaskExecAction): string {
   return xml.replace(
     /<Exec>[\s\S]*?<\/Exec>/,
@@ -4800,7 +4807,7 @@ export async function refreshWindowsServiceDefinition(
     await replaceDefinitionFile(launcherPath, plan.launcherBytes, null);
     if (plan.redefinedTaskXml !== null) {
       try {
-        await rewriteWindowsTaskAction(label, run, create);
+        await rewriteWindowsTaskAction(label, run, create, false);
       } catch (cause) {
         if (!restoreOnRewriteFailure) throw cause;
         throw await stagingFailedAfterLauncherRestore(
@@ -4829,6 +4836,12 @@ export async function refreshWindowsServiceDefinition(
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     if (isServiceTaskNotOwnedError(cause)) throw cause;
+    if (
+      cause instanceof CliError &&
+      cause.code === CLI_ERROR_CODES.SERVICE_INSTALL_FAILED &&
+      cause.details?.schedulerFailure === "access-denied"
+    )
+      throw cause;
     throw serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${taskName}'`,
       reason: `Windows could not update the task definition (${windowsFailureClass(cause)})`,
@@ -4846,6 +4859,7 @@ async function rewriteWindowsTaskAction(
   label: ServiceLabel,
   run: ProcessRunner,
   create: Extract<WindowsTaskVerbGate<"create">, { kind: "permitted" }>,
+  repair: boolean,
 ): Promise<Extract<PermittedWindowsTask, { kind: "caller" }>> {
   const unattended =
     create.task.kind === "caller" &&
@@ -4875,10 +4889,19 @@ async function rewriteWindowsTaskAction(
         const tmpDir = await mkdtemp(join(tmpdir(), "traycer-task-"));
         stagedDirs.push(tmpDir);
         const xmlPath = join(tmpDir, "task.xml");
+        const registration =
+          repair && taskXmlEnabledState(task.xml).kind === "disabled"
+            ? task.xml.replace(/<Settings>[\s\S]*?<\/Settings>/u, (settings) =>
+                settings.replace(
+                  /<Enabled>\s*(?:false|0)\s*<\/Enabled>/u,
+                  "<Enabled>true</Enabled>",
+                ),
+              )
+            : task.xml;
         await writeFile(
           xmlPath,
           Buffer.from(
-            `\uFEFF${redefinedTaskXml(task.xml, buildTaskAction(label))}`,
+            `\uFEFF${redefinedTaskXml(registration, buildTaskAction(label))}`,
             "utf16le",
           ),
         );

@@ -864,6 +864,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
         errorMessage: null,
         serviceStartError: "Windows did not confirm the host service started.",
         serviceObservation: { status: "not-ready" },
+        pendingStagedAt: null,
       });
       writeFileSync(markerPath, markerBody, {
         encoding: "utf8",

@@ -1766,6 +1766,12 @@ async function probeHostRpc(
     return crossHostMessagingIssue(status.crossHostMessaging);
   } catch (caught) {
     if (managed) {
+      const err = finalRefusalOf(caught);
+      if (
+        err instanceof HostRpcError &&
+        (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED")
+      )
+        return incompatibleRpcIssue(websocketUrl, err, environment);
       const retryable =
         caught instanceof CliError &&
         caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE;

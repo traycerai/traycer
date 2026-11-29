@@ -290,6 +290,38 @@ describe("hostDoctorCommand asks the running host", () => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
   });
 
+  it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {
+    const protocolIssue = {
+      ...issue("HOST_RPC_INCOMPATIBLE", "error"),
+      title: "Host/CLI protocol mismatch",
+      message:
+        "The managed host is reachable but its RPC protocol is incompatible with this client.",
+    };
+    mocks.runDoctorMock.mockResolvedValue(
+      doctorResult({ issues: [protocolIssue] }),
+    );
+    mocks.callHostRpcMock.mockRejectedValue(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
+        message: "host doctor protocol mismatch",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    const result = await hostDoctorCommand(makeCtx());
+
+    expect(result.data).toEqual({
+      issues: [protocolIssue],
+      lifecycle: quietLifecycleSnapshot,
+      localOnly: true,
+    });
+    expect(result.human).toContain("HOST_RPC_INCOMPATIBLE");
+    expect(result.human).toContain("RPC protocol is incompatible");
+    expect(result.human).not.toContain("traycer login");
+    expect(result.exitCode).toBe(1);
+  });
+
   it("reports an error only the host knows, with the local lifecycle and no notice", async () => {
     const lifecycle: HostLifecycleSnapshot = {
       ...quietLifecycleSnapshot,

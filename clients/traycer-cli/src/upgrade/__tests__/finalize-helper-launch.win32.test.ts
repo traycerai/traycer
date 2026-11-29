@@ -1038,6 +1038,36 @@ function ambientBreakawayForOwnershipTest(): "job-free" | "in-job" | "denied" {
   }
 }
 
+function windowsSeaAvailable(path: string, required: boolean): boolean {
+  if (existsSync(path)) return true;
+  if (required)
+    throw new Error(`Windows handoff tests require the SEA build at ${path}`);
+  return false;
+}
+
+it("fails the required native lane if the Windows SEA is missing", () => {
+  const root = mkdtempSync(join(tmpdir(), "traycer-required-sea-"));
+  try {
+    const path = join(root, "traycer.exe");
+    expect(windowsSeaAvailable(path, false)).toBe(false);
+    expect(() => windowsSeaAvailable(path, true)).toThrow(
+      "require the SEA build",
+    );
+    writeFileSync(path, "fixture");
+    expect(windowsSeaAvailable(path, true)).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const runnerPath = join(process.cwd(), "dist-sea", "traycer.exe");
+const hasWindowsSea =
+  process.platform === "win32" &&
+  windowsSeaAvailable(
+    runnerPath,
+    process.env.TRAYCER_REQUIRE_WINDOWS_SEA_TESTS === "true",
+  );
+
 describe.skipIf(process.platform !== "win32")(
   "the finalize helper's real PowerShell handoff",
   () => {
@@ -1047,7 +1077,9 @@ describe.skipIf(process.platform !== "win32")(
         ? ambientBreakawayForOwnershipTest()
         : "denied";
     if (ambient === "job-free") {
-      it.each(["complete", "pipe-end", "partial", "late"] as const)(
+      it
+        .skipIf(!hasWindowsSea)
+        .each(["complete", "pipe-end", "partial", "late"] as const)(
         "requires a complete and timely stop frame (%s)",
         async (frame) => {
           const {
@@ -1056,11 +1088,6 @@ describe.skipIf(process.platform !== "win32")(
             defaultWriteImpl,
             defaultHelperArmWaitDeps,
           } = await loadHelper();
-          const runnerPath = join(process.cwd(), "dist-sea", "traycer.exe");
-          expect(
-            existsSync(runnerPath),
-            `Windows handoff test requires the SEA build at ${runnerPath}`,
-          ).toBe(true);
           const startPath = join(workRoot, "start-admission.txt");
           const parentSource = [
             'const { createConnection } = require("node:net");',
@@ -1210,7 +1237,7 @@ describe.skipIf(process.platform !== "win32")(
       );
     }
     if (ambient !== "job-free") {
-      it(
+      it.skipIf(!hasWindowsSea)(
         "uses the guarded parent fallback when its job prevents breakaway",
         async () => {
           const { copyFileSync } = await import("node:fs");
@@ -1229,11 +1256,6 @@ describe.skipIf(process.platform !== "win32")(
             defaultHelperArmWaitDeps,
           } = await loadHelper();
           const label = serviceLabelFor("production");
-          const runnerPath = join(process.cwd(), "dist-sea", "traycer.exe");
-          expect(
-            existsSync(runnerPath),
-            `Windows fallback test requires the SEA build at ${runnerPath}`,
-          ).toBe(true);
           const runner = join(workRoot, "fixture-cli.exe");
           copyFileSync(runnerPath, runner);
           mkdirSync(cliInstallHomeDir("production"), { recursive: true });

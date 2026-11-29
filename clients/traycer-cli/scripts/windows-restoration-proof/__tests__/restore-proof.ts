@@ -37,7 +37,10 @@ import {
   writeProofCliEvidence,
 } from "./first-start-fixture";
 import { writeCliManifest } from "../../../src/manifest/cli-manifest";
-import { readHostPidMetadata } from "../../../src/host/pid-metadata";
+import {
+  readHostPidMetadata,
+  type HostPidMetadata,
+} from "../../../src/host/pid-metadata";
 import { getPublishedProcessIdentityVerdict } from "../../../src/store/process-identity";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { acquireUpdateAttemptLock } from "@traycer-clients/shared/host-update";
@@ -244,7 +247,14 @@ function runCli(args: string[], observeLine: ((line: string) => void) | null) {
   return fixtureProcess(liveCli, args, observeLine);
 }
 
-async function serving(afterPid: number | null): Promise<number | null> {
+interface ServingRuntime {
+  readonly pid: number;
+  readonly processStartIdentity: HostPidMetadata["processStartIdentity"];
+}
+
+async function serving(
+  afterPid: number | null,
+): Promise<ServingRuntime | null> {
   const metadata = await readHostPidMetadata("dev");
   if (
     metadata === null ||
@@ -256,8 +266,20 @@ async function serving(afterPid: number | null): Promise<number | null> {
   )
     return null;
   return (await probeHostReady(metadata.websocketUrl, 1000))
-    ? metadata.pid
+    ? { pid: metadata.pid, processStartIdentity: metadata.processStartIdentity }
     : null;
+}
+
+async function waitForOriginalRuntimeExit(
+  runtime: ServingRuntime,
+): Promise<void> {
+  await waitFor("the original runtime to exit", 30_000, async () => {
+    const verdict = await getPublishedProcessIdentityVerdict(
+      runtime.pid,
+      runtime.processStartIdentity,
+    );
+    return verdict === "dead" || verdict === "mismatch" ? true : null;
+  });
 }
 
 async function registrationXml(): Promise<string> {
@@ -336,7 +358,7 @@ async function writePendingUpgrade(): Promise<void> {
     return;
   }
 
-  await writeProofCliEvidence(stagedCli);
+  await writeProofCliEvidence(stagedCli, root);
   const now = new Date().toISOString();
   await writeCliManifest("dev", {
     version: initialVersion,
@@ -519,9 +541,10 @@ async function run(): Promise<void> {
         `The real restart did not take the in-job parent fallback: ${helperPath ?? "no helper decision"}`,
       );
     await waitFor("a new runtime after the in-job parent restart", 30_000, () =>
-      serving(incumbent),
+      serving(incumbent.pid),
     );
     const manifest = JSON.parse(readFileSync(cliManifestPath("dev"), "utf8"));
+    await waitForOriginalRuntimeExit(incumbent);
     if (
       runtimePids().length !== 2 ||
       manifest.pendingUpgrade?.version !== stagedVersion ||
@@ -554,8 +577,8 @@ async function run(): Promise<void> {
     console.log(
       `Suspending the identified helper for restart PID ${pid} in ${root}`,
     );
-    helperControl("suspend", pid);
     suspendedParent = pid;
+    helperControl("suspend", pid);
   }
 
   const exit = await restart.done;
@@ -670,8 +693,9 @@ async function run(): Promise<void> {
   await waitFor(
     "a different runtime answering ready after recovery",
     30_000,
-    () => serving(incumbent),
+    () => serving(incumbent.pid),
   );
+  await waitForOriginalRuntimeExit(incumbent);
   if (runtimePids().length !== 2) {
     throw new Error("The recovery spawned more than one replacement");
   }

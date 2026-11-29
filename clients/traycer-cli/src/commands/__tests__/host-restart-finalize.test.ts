@@ -77,10 +77,18 @@ const windowsHandoff = vi.hoisted(() => ({
   identityChecks: 0,
   identityCheckMs: 0,
 }));
+const publicStart = vi.hoisted(() => ({
+  enabled: false,
+  statusResponses: [] as Array<import("../../service").ServiceStatus>,
+  credentialProvisionMock: vi.fn(),
+}));
 const fsMocks = vi.hoisted(() => ({
   failHelperPreparation: false,
   failManifestRenameTarget: null as string | null,
   failBinaryRenameTarget: null as string | null,
+  binaryPublicationTarget: null as string | null,
+  binaryPublicationAttempts: 0,
+  advanceBootClockAfterBinaryPublicationMs: null as number | null,
   feedVersion: "1.5.1",
   feedSha256: "0".repeat(64),
 }));
@@ -128,6 +136,51 @@ vi.mock("../../config", async (importOriginal) => {
     },
   });
   return { ...actual, config: sharedConfig };
+});
+vi.mock("../../service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../service")>();
+  return {
+    ...actual,
+    createServiceController: () => {
+      if (!publicStart.enabled) return actual.createServiceController();
+      const controller: import("../../service").ServiceController = {
+        install: async () => undefined,
+        uninstall: async () => undefined,
+        status: async () => {
+          const status = publicStart.statusResponses.shift();
+          if (status === undefined)
+            throw new Error("The public start status fixture was exhausted");
+          return status;
+        },
+        stop: async () => undefined,
+        start: async () => undefined,
+        restart: async () => undefined,
+        hostStartAdoptionLabel: async (label) => label.id,
+        stopForRestart: async () => ({ forcedRecycle: false }),
+        relaunchAfterRestart: async () => undefined,
+        takeoverDesktopRegistration: async () => {
+          throw new Error("Unexpected desktop registration takeover");
+        },
+        retireCompetingRegistration: async () => {
+          throw new Error("Unexpected competing registration retirement");
+        },
+      };
+      return controller;
+    },
+  };
+});
+vi.mock("../../host/install-auth", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/install-auth")>();
+  return {
+    ...actual,
+    maybeProvisionCredential: (
+      ...args: Parameters<typeof actual.maybeProvisionCredential>
+    ) =>
+      publicStart.enabled
+        ? publicStart.credentialProvisionMock(...args)
+        : actual.maybeProvisionCredential(...args),
+  };
 });
 vi.mock("../../host/update-mutation", async (importOriginal) => {
   const actual =
@@ -279,6 +332,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     rename: async (src: PathLike, dest: PathLike): Promise<void> => {
+      const binaryPublication = dest === fsMocks.binaryPublicationTarget;
+      if (binaryPublication) fsMocks.binaryPublicationAttempts++;
       if (dest === fsMocks.failBinaryRenameTarget) {
         const error: NodeJS.ErrnoException = new Error(
           "binary is still locked",
@@ -290,7 +345,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         fsMocks.failManifestRenameTarget = null;
         throw new Error("manifest rename failed: read-only filesystem");
       }
-      return actual.rename(src, dest);
+      await actual.rename(src, dest);
+      if (binaryPublication) {
+        const overrunAt = fsMocks.advanceBootClockAfterBinaryPublicationMs;
+        if (overrunAt !== null) windowsHandoff.sampleClockMs = overrunAt;
+      }
     },
   };
 });
@@ -347,6 +406,9 @@ beforeEach(async () => {
   fsMocks.failManifestRenameTarget = null;
   fsMocks.failHelperPreparation = false;
   fsMocks.failBinaryRenameTarget = null;
+  fsMocks.binaryPublicationTarget = null;
+  fsMocks.binaryPublicationAttempts = 0;
+  fsMocks.advanceBootClockAfterBinaryPublicationMs = null;
   fsMocks.feedVersion = "1.5.1";
   fsMocks.feedSha256 = "0".repeat(64);
   windowsHandoff.serviceStartCalls = 0;
@@ -365,6 +427,12 @@ beforeEach(async () => {
   windowsHandoff.lastSampleRemainingMs = null;
   windowsHandoff.identityChecks = 0;
   windowsHandoff.identityCheckMs = 0;
+  publicStart.enabled = false;
+  publicStart.statusResponses = [];
+  publicStart.credentialProvisionMock.mockReset().mockResolvedValue({
+    kind: "active",
+    minted: false,
+  });
   signingKey = createFeedSigningKey();
   previousTrustedKeys = config.hostTrustedPubkeys;
   previousEnvironment = config.environment;
@@ -480,6 +548,7 @@ function writeManifest(opts: {
   readonly liveBinaryPath: string;
   readonly stagedBinaryPath: string;
   readonly version: string;
+  readonly windowsEvidence?: "signed-feed-v1";
 }): string {
   const cliDir = join(workHome, ".traycer", "cli");
   mkdirSync(cliDir, { recursive: true, mode: 0o700 });
@@ -497,6 +566,9 @@ function writeManifest(opts: {
           stagedBinaryPath: opts.stagedBinaryPath,
           stagedAt: "2026-05-10T00:00:00Z",
           reason: "binary-locked",
+          ...(opts.windowsEvidence === undefined
+            ? {}
+            : { windowsEvidence: opts.windowsEvidence }),
         },
       },
       null,
@@ -1163,6 +1235,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         })(finalizeContext());
         expect(outcome.data).toEqual({
           swapStatus: "deferred",
+          pendingStagedAtBase64: null,
           serviceObservation: result,
         });
         expect(windowsHandoff.serviceStartCalls).toBe(starts);
@@ -1172,6 +1245,123 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       }
     },
   );
+
+  it("finishes an admitted swap that overruns its budget, returns not-ready, then permits public start", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
+    if (platform === undefined || stdin === undefined)
+      throw new Error("The process platform or stdin descriptor is missing");
+    try {
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
+      });
+      publicStart.enabled = true;
+      publicStart.statusResponses = [
+        { state: "stopped", version: null, listenUrl: null, pid: null },
+        { state: "stopped", version: null, listenUrl: null, pid: null },
+      ];
+
+      const { buildCliFinalizeUpgradeCommand } =
+        await import("../cli-finalize-upgrade");
+      const { readCliManifest } = await import("../../manifest/cli-manifest");
+      const { writeStopIntent } = await import("../../host/stop-intent");
+      const { serviceLabelFor } = await import("../../service/label");
+      const intent = await writeStopIntent("production", "restart");
+      if (intent === null) throw new Error("Missing restart intent");
+      const frame = Buffer.from(
+        JSON.stringify({ supervisor: null, runtime: null }),
+      ).toString("base64url");
+      const now = Math.floor(uptime() * 1000);
+      const admissionDeadline = now + 90_000;
+
+      const liveBinaryPath = join(workHome, "live.exe");
+      const stagedBinaryPath = join(workHome, "pending.exe");
+      const liveBytes = peImage(Buffer.from("installed CLI"));
+      const stagedBytes = peImage(
+        Buffer.concat([
+          Buffer.from("staged CLI"),
+          Buffer.from(
+            "traycer:windows-unattended-service:1:ed362e23-7428-47cf-b857-ff24ea69d5d2\n",
+          ),
+        ]),
+      );
+      writeFileSync(liveBinaryPath, liveBytes);
+      writeFileSync(stagedBinaryPath, stagedBytes);
+      const stagedSha256 = createHash("sha256")
+        .update(stagedBytes)
+        .digest("hex");
+      writeManifest({
+        liveBinaryPath,
+        stagedBinaryPath,
+        version: "1.5.1",
+        windowsEvidence: "signed-feed-v1",
+      });
+      writeFileSync(
+        `${stagedBinaryPath}.release-evidence.json`,
+        await signedCliEvidence("1.5.1", stagedSha256),
+      );
+      fsMocks.binaryPublicationTarget = liveBinaryPath;
+      fsMocks.advanceBootClockAfterBinaryPublicationMs = admissionDeadline + 1;
+      Object.defineProperty(process, "stdin", {
+        value: Readable.from([
+          `restart swap ${admissionDeadline} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
+        ]),
+      });
+
+      const context = finalizeContext();
+      const workerResult = await withBootTaskDefinition(
+        serviceLabelFor("production"),
+        () =>
+          buildCliFinalizeUpgradeCommand({
+            legacyDetached: false,
+            expectedStagedPath: stagedBinaryPath,
+            expectedStagedSha256: stagedSha256,
+            windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+          })(context),
+        ["boot"],
+        null,
+      );
+
+      expect(workerResult.data).toEqual({
+        swapStatus: "swapped",
+        pendingStagedAtBase64: Buffer.from("2026-05-10T00:00:00Z").toString(
+          "base64",
+        ),
+        serviceObservation: { status: "not-ready" },
+      });
+      expect(windowsHandoff.serviceStartCalls).toBe(0);
+      expect(windowsHandoff.serviceCalls).toEqual([]);
+      expect(windowsHandoff.sampleClockMs).toBe(admissionDeadline + 1);
+      expect(fsMocks.binaryPublicationAttempts).toBe(1);
+      expect(readFileSync(liveBinaryPath)).toEqual(stagedBytes);
+      expect(existsSync(stagedBinaryPath)).toBe(false);
+      expect(await readCliManifest("production")).toMatchObject({
+        version: "1.5.1",
+        binaryPath: liveBinaryPath,
+        pendingUpgrade: null,
+      });
+      expect(publicStart.credentialProvisionMock).not.toHaveBeenCalled();
+
+      const { buildServiceStartCommand } = await import("../service-start");
+      const publicResult = await buildServiceStartCommand({
+        lifecycleOrigin: "terminal",
+      })(context);
+
+      expect(publicResult.exitCode).toBe(0);
+      expect(windowsHandoff.serviceStartCalls).toBe(1);
+      expect(windowsHandoff.serviceCalls).toEqual(["start"]);
+      expect(publicStart.credentialProvisionMock).toHaveBeenCalledOnce();
+      expect(publicStart.credentialProvisionMock).toHaveBeenCalledWith(
+        context,
+        "start",
+        null,
+      );
+    } finally {
+      Object.defineProperty(process, "stdin", stdin);
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
 
   it.each([
     {
@@ -1247,6 +1437,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         };
         expect(outcome.data).toEqual({
           swapStatus: "deferred",
+          pendingStagedAtBase64: null,
           serviceObservation: observation,
         });
         expect(windowsHandoff.serviceStartCalls).toBe(1);
@@ -1311,6 +1502,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         `${stagedBinaryPath}.release-evidence.json`,
         await signedCliEvidence("1.5.1", digest),
       );
+      fsMocks.binaryPublicationTarget = liveBinaryPath;
       if (swapStatus === "swap-failed")
         fsMocks.failBinaryRenameTarget = liveBinaryPath;
       windowsHandoff.waitingForDemand = true;
@@ -1361,6 +1553,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         expect(readFileSync(liveBinaryPath)).toEqual(
           swapStatus === "swapped" ? stagedBytes : liveBytes,
         );
+        expect(fsMocks.binaryPublicationAttempts).toBe(1);
       } finally {
         Object.defineProperty(process, "stdin", stdin);
       }
@@ -1909,7 +2102,23 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
               },
             );
       if (blocking) {
-        await blockedIo.promise;
+        if (sentinel === "commit-blocked") {
+          await Promise.race([
+            blockedIo.promise,
+            pending.then(
+              () => {
+                throw new Error(
+                  "Restart settled before the blocked commit write started",
+                );
+              },
+              (error: unknown) => {
+                throw error;
+              },
+            ),
+          ]);
+        } else {
+          await blockedIo.promise;
+        }
         await vi.advanceTimersByTimeAsync(10_000);
       }
       const result = await verified;

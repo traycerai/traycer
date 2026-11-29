@@ -8,7 +8,6 @@ import {
   setWindowsTaskUserSidReaderForTests,
 } from "../../../src/service/platforms/windows";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serviceLabelFor } from "../../../src/service/label";
 import {
@@ -67,9 +66,10 @@ for (const [argv, path] of [
 }
 console.log("Proof CLI commands parse");
 
-const fixture = await mkdtemp(
-  join(tmpdir(), "traycer-restoration-first-start-"),
-);
+const fixtureHome = process.argv[2];
+if (fixtureHome === undefined)
+  throw new Error("The proof preflight requires a disposable home");
+const fixture = await mkdtemp(join(fixtureHome, "first-start-"));
 try {
   const executablePath = join(fixture, "traycer-host.exe");
   await writeFile(executablePath, "disposable fixture bytes");
@@ -88,15 +88,13 @@ try {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
   if (originalPlatform === undefined)
     throw new Error("The platform descriptor is missing");
-  process.env.HOME = fixture;
-  process.env.USERPROFILE = fixture;
   const cli = {
     command: join(fixture, "traycer.exe"),
     args: commands.supervisor,
   };
   const label = serviceLabelFor("dev");
   const sid = "S-1-5-21-100-200-300-1001";
-  const builtCli = process.argv[2];
+  const builtCli = process.argv[3];
   if (builtCli === undefined) {
     const header = Buffer.alloc(68);
     header.write("MZ", 0, "ascii");
@@ -109,7 +107,7 @@ try {
   } else {
     await copyFile(builtCli, cli.command);
   }
-  const sha256 = await writeProofCliEvidence(cli.command);
+  const sha256 = await writeProofCliEvidence(cli.command, fixtureHome);
   const originalOs = { ...os };
   mock.module("node:os", () => ({ ...originalOs, platform: () => "win32" }));
   Object.defineProperty(process, "platform", { value: "win32" });

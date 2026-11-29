@@ -69,6 +69,11 @@ const mocks = vi.hoisted(() => ({
   crossSpawnEdge: false,
   publishedOrigins: [] as string[],
   credentialProvisionMock: vi.fn(),
+  publicationAdmissions: [] as Array<
+    Parameters<
+      typeof import("../../upgrade/windows-cli-publication").admitWindowsCliPublication
+    >[0]
+  >,
   platform: null as NodeJS.Platform | null,
   scheduleCalls: [] as Array<
     Parameters<
@@ -86,6 +91,22 @@ vi.mock("../../host/install-auth", async (importOriginal) => {
   return {
     ...actual,
     maybeProvisionCredential: mocks.credentialProvisionMock,
+  };
+});
+
+vi.mock("../../upgrade/windows-cli-publication", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../upgrade/windows-cli-publication")
+    >();
+  return {
+    ...actual,
+    admitWindowsCliPublication: async (
+      ...args: Parameters<typeof actual.admitWindowsCliPublication>
+    ) => {
+      mocks.publicationAdmissions.push(args[0]);
+      return { kind: "admitted" as const, sha256: null };
+    },
   };
 });
 
@@ -423,6 +444,7 @@ describe("buildHostRestartCommand", () => {
       kind: "active",
       minted: true,
     });
+    mocks.publicationAdmissions = [];
     mocks.platform = null;
     mocks.scheduleOutcome = null;
     mocks.scheduleCalls = [];
@@ -653,6 +675,49 @@ describe("buildHostRestartCommand", () => {
     };
   }
 
+  it("restarts without scheduling a helper when the pending Windows stage is missing", async () => {
+    mocks.platform = "win32";
+    const { stagedBinaryPath } = writePriorSwapFailedMarker({
+      serviceStartError: null,
+      stagedBinaryName: "traycer-1.5.0.exe",
+    });
+    rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+    rmSync(stagedBinaryPath);
+    setArmedWindowsHelper("missing-stage-fixture");
+
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const result = await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    })(fakeCtx());
+
+    expect(mocks.scheduleCalls).toEqual([]);
+    expect(mocks.publicationAdmissions).toEqual([]);
+    expect(mocks.controllerCalls).toEqual([
+      "stopForRestart",
+      "relaunchAfterRestart",
+    ]);
+    expect(existsSync(stagedBinaryPath)).toBe(false);
+    expect(result.data).toMatchObject({
+      restarted: true,
+      cliUpgrade: { status: "staged-binary-missing" },
+      helper: null,
+    });
+    expect(result.human).toContain(
+      "The staged CLI is missing. Retry with 'traycer cli upgrade'.",
+    );
+    const { readCliManifest } = await import("../../manifest/cli-manifest");
+    expect((await readCliManifest("production"))?.pendingUpgrade).toMatchObject(
+      {
+        version: "1.5.0",
+        stagedBinaryPath,
+      },
+    );
+  });
+
   it.each([
     "armed",
     "commit-failed",
@@ -680,7 +745,6 @@ describe("buildHostRestartCommand", () => {
         serviceStartError: null,
       });
       rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
-      rmSync(stagedBinaryPath); // No swap can be authorized; recovery still owns the restart.
       setArmedWindowsHelper("fixture-helper");
       if (state === "replaced-entry") {
         mocks.beforeCliLock = () => {
@@ -1060,7 +1124,6 @@ describe("buildHostRestartCommand", () => {
         serviceStartError: null,
       });
       rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
-      rmSync(stagedBinaryPath);
       const pipe = `traycer-restart-test-${randomUUID()}`;
       setArmedWindowsHelper(pipe);
       const frameReceived = Promise.withResolvers<string>();
@@ -1216,6 +1279,7 @@ describe("buildHostRestartCommand", () => {
                 : "endpoint-ready";
             expect(result.data).toEqual({
               swapStatus: "deferred",
+              pendingStagedAtBase64: null,
               serviceObservation:
                 status === "endpoint-ready"
                   ? {
@@ -1776,9 +1840,14 @@ describe("buildHostRestartCommand", () => {
   // `upgrade/__tests__/finalize-helper.test.ts`).
   function writePriorSwapFailedMarker(opts: {
     readonly serviceStartError: string | null;
+    readonly stagedBinaryName?: string;
   }): { readonly liveBinaryPath: string; readonly stagedBinaryPath: string } {
     const liveBinaryPath = join(workHome, "bin", "traycer");
-    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    const stagedBinaryPath = join(
+      workHome,
+      "bin",
+      opts.stagedBinaryName ?? "traycer-1.5.0",
+    );
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "live-bytes");
     writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
@@ -1840,6 +1909,7 @@ describe("buildHostRestartCommand", () => {
   });
 
   it("consumes a retained failed-start receipt after the ordinary restart relaunch succeeds", async () => {
+    mocks.platform = "win32";
     const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
     const failurePath = newCliPostFinalizeReceiptPath("production");
     mkdirSync(dirname(failurePath), { recursive: true, mode: 0o700 });
@@ -1848,6 +1918,7 @@ describe("buildHostRestartCommand", () => {
       JSON.stringify({
         status: "start-only",
         attemptedAt: "2026-05-11T00:00:00Z",
+        pendingStagedAt: null,
         livePath: "",
         stagedBinaryPath: "",
         errorMessage: null,
@@ -1873,7 +1944,9 @@ describe("buildHostRestartCommand", () => {
       "stopForRestart",
       "relaunchAfterRestart",
     ]);
-    expect(result.human).toContain("requested restart");
+    expect(result.human).toContain(
+      "Requested restart for service 'ai.traycer.host'.",
+    );
     expect(existsSync(failurePath)).toBe(false);
   });
 
@@ -1888,7 +1961,6 @@ describe("buildHostRestartCommand", () => {
       const { stagedBinaryPath } = writePriorSwapFailedMarker({
         serviceStartError: `cannot run ${join(workHome, "registered.exe")}`,
       });
-      rmSync(stagedBinaryPath);
       const entryPath = join(workHome, "current.exe");
       writeFileSync(entryPath, "Windows packaged entry fixture");
       const { captureWindowsCliFixture } =

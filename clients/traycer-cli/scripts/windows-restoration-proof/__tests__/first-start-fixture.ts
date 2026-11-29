@@ -8,7 +8,7 @@ import {
 import { saveWindowsCliEvidence } from "../../../src/upgrade/windows-cli-publication";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { hostInstallRecordSchema } from "@traycer/protocol/config/installation-records";
 import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
 import { writeHostInstallRecordAt } from "../../../src/manifest/host-install";
@@ -18,9 +18,21 @@ import type { ServiceLabel } from "../../../src/service/label";
 export const proofHostVersion = "1.5.0";
 export const proofStagedCliVersion = "1.5.0";
 
-export async function writeProofCliEvidence(binary: string): Promise<string> {
+export async function writeProofCliEvidence(
+  binary: string,
+  fixtureHome: string,
+): Promise<string> {
   const key = createFeedSigningKey();
   const overlay = trustedKeysOverlayPath();
+  const fromFixture = relative(fixtureHome, overlay);
+  if (
+    fromFixture === "" ||
+    fromFixture === ".." ||
+    fromFixture.startsWith(`..${sep}`) ||
+    isAbsolute(fromFixture)
+  ) {
+    throw new Error("The proof trust overlay is outside its disposable home");
+  }
   await mkdir(dirname(overlay), { recursive: true });
   await writeFile(overlay, key.publicKeyText);
   const bytes = await readFile(binary);
@@ -130,6 +142,7 @@ if ($command -match '^"([^"]+)"[ ]+(.*)$') {
   throw 'The fixture supervisor command has no executable and arguments.'
 }
 $process = Start-Process -FilePath $executable -ArgumentList $arguments -RedirectStandardError $env:TRAYCER_PROOF_SUPERVISOR_STDERR -NoNewWindow -PassThru
+$null = $process.Handle
 $process.WaitForExit()
 exit $process.ExitCode
 `;

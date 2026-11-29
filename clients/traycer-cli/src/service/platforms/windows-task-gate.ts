@@ -486,6 +486,7 @@ export type WindowsTaskVerbGate<V extends GatedWindowsTaskVerb> =
   | {
       readonly kind: "not-owned";
       readonly reason: WindowsTaskNotOwnedReason;
+      readonly probe: WindowsTaskOwnershipProbe;
       /** The refusal, for a call site whose policy is to refuse. */
       readonly error: CliError;
     };
@@ -508,6 +509,7 @@ export async function gateWindowsTaskVerb<V extends GatedWindowsTaskVerb>(
     return {
       kind: "not-owned",
       reason: ownership.reason,
+      probe: ownership.probe,
       error: refuseNotOwned(label, verb, ownership),
     };
   }

@@ -1,18 +1,31 @@
 "use strict";
 
 const { execFileSync } = require("node:child_process");
-const { copyFileSync, mkdirSync } = require("node:fs");
+const { copyFileSync, mkdirSync, mkdtempSync, rmSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const {
   buildSingleSeaExecutable,
   bundleCjs,
 } = require("../../../../scripts/native-packaging/sea-toolchain.cjs");
 
+function checkProofCommands(preflight, builtCli) {
+  const home = mkdtempSync(join(tmpdir(), "traycer-restoration-preflight-"));
+  try {
+    execFileSync("bun", [preflight, home, ...(builtCli ? [builtCli] : [])], {
+      stdio: "inherit",
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const [legacyCheckout, outputDirectory, liveFixture] = process.argv.slice(2);
   const preflight = join(__dirname, "__tests__", "check-commands.ts");
   if (legacyCheckout === "--check-commands") {
-    execFileSync("bun", [preflight], { stdio: "inherit" });
+    checkProofCommands(preflight, null);
     if (process.platform !== "win32") {
       execFileSync(
         "bun",
@@ -36,9 +49,7 @@ async function main() {
     );
   }
   const cli = resolve(__dirname, "../..");
-  execFileSync("bun", [preflight, join(cli, "dist-sea/traycer.exe")], {
-    stdio: "inherit",
-  });
+  checkProofCommands(preflight, join(cli, "dist-sea/traycer.exe"));
   const legacy = resolve(legacyCheckout, "clients/traycer-cli");
   const output = resolve(outputDirectory);
   const build = join(output, "build");

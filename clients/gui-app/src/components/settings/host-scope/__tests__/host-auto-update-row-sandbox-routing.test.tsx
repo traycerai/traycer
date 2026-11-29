@@ -91,12 +91,15 @@ const SANDBOX_SUMMARY = sandboxSummaryFixture({
   priceMcPerHour: null,
 });
 
-function hostItem(updatePolicy: "auto" | "manual"): HostListItem {
+function hostItem(
+  updatePolicy: "auto" | "manual",
+  kind: HostListItem["kind"],
+): HostListItem {
   return {
     hostId: HOST_ID,
     displayName: "Sandbox",
     platform: "linux-x64",
-    kind: "sandbox",
+    kind,
     publicKey: "public-key",
     createdAt: "2026-01-01T00:00:00Z",
     updatePolicy,
@@ -116,7 +119,7 @@ function Row(props: { readonly item?: HostListItem }) {
   const writable = hostPolicyWritable(useHostPolicyWriteRoute(HOST_ID));
   return (
     <HostAutoUpdateRow
-      item={props.item ?? hostItem("auto")}
+      item={props.item ?? hostItem("auto", "sandbox")}
       mutation={mutation}
       writable={writable}
       className=""
@@ -276,13 +279,43 @@ describe("HostAutoUpdateRow sandbox routing", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("keeps the update switch disabled until the host directory identifies the route", () => {
+  it("uses the registry route while a computer has no directory entry", async () => {
     hookState.entry = null;
-    renderRow(undefined);
+    const hostWrite = vi.fn<IRunnerHost["updateHostVersionPolicy"]>(() =>
+      Promise.resolve({
+        kind: "ok",
+        result: {
+          hostId: HOST_ID,
+          updatePolicy: "manual",
+          desiredVersion: null,
+        },
+      }),
+    );
+    const sandboxWrite = vi.fn<IRunnerHost["updateSandboxVersionPolicy"]>();
+    const runnerHost = createFakeRunnerHost({
+      updateHostVersionPolicy: hostWrite,
+      updateSandboxVersionPolicy: sandboxWrite,
+    });
+    const auth = hookState.auth;
+    if (auth === null) throw new Error("test setup has no auth binding");
+    hookState.auth = {
+      ...auth,
+      updateHostVersionPolicy: (hostId, input) =>
+        runnerHost.updateHostVersionPolicy("test-bearer", hostId, input),
+    };
+    renderRow(hostItem("auto", "machine"));
 
     const toggle = screen.getByRole("switch");
-    expect(toggle).toHaveProperty("disabled", true);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(toggle).toHaveProperty("disabled", false);
+    fireEvent.click(toggle);
+
+    await vi.waitFor(() => expect(hostWrite).toHaveBeenCalledTimes(1));
+    expect(hostWrite).toHaveBeenCalledWith("test-bearer", HOST_ID, {
+      updatePolicy: "manual",
+      desiredVersion: undefined,
+      force: undefined,
+    });
+    expect(sandboxWrite).not.toHaveBeenCalled();
   });
 
   it("invalidates both the captured host list and sandbox list after a policy write", async () => {
@@ -375,7 +408,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
     };
     const refetchHostList = vi.fn(() => {
       reads += 1;
-      if (reads === 1) return Promise.resolve(hostItem("auto"));
+      if (reads === 1) return Promise.resolve(hostItem("auto", "sandbox"));
       return new Promise<HostListItem>((resolve) => {
         updatedRead.resolve = resolve;
       });
@@ -472,7 +505,7 @@ describe("HostAutoUpdateRow sandbox routing", () => {
       throw new Error("updated registry read did not start");
     }
     act(() => {
-      resolveRead(hostItem("manual"));
+      resolveRead(hostItem("manual", "sandbox"));
     });
     await vi.waitFor(() => {
       expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(

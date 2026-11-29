@@ -86,8 +86,10 @@ interface StoredHostAuth {
 
 async function readStoredHostAuth(
   hostId: string | null,
+  mode: "online" | "stored-identity",
 ): Promise<StoredHostAuth | "wrong-host" | null> {
   let wrongHost = false;
+  let expired: StoredHostAuth | null = null;
   const directory = join(hostHomeDir(config.environment), "identity");
   for (const filename of ["device-credentials.json", "team-credential.json"]) {
     try {
@@ -104,25 +106,24 @@ async function readStoredHostAuth(
         continue;
       }
       const expiresAtMs = (claims.exp ?? 0) * 1000;
-      if (claims.principal === "team" && claims.teamId !== undefined) {
-        return {
-          token,
-          expiresAtMs,
-          identity: { kind: "team", id: claims.teamId, label: claims.teamId },
-        };
+      const identity: ManagedCliIdentity | null =
+        claims.principal === "team" && claims.teamId !== undefined
+          ? { kind: "team", id: claims.teamId, label: claims.teamId }
+          : claims.principal === undefined && claims.id !== undefined
+            ? { kind: "user", id: claims.id, label: claims.id }
+            : null;
+      if (identity === null) continue;
+      const record = { token, expiresAtMs, identity };
+      if (mode === "online" && expiresAtMs <= Date.now()) {
+        expired ??= record;
+        continue;
       }
-      if (claims.principal === undefined && claims.id !== undefined) {
-        return {
-          token,
-          expiresAtMs,
-          identity: { kind: "user", id: claims.id, label: claims.id },
-        };
-      }
+      return record;
     } catch {
       // An absent or invalid record supplies no authentication.
     }
   }
-  return wrongHost ? "wrong-host" : null;
+  return expired ?? (wrongHost ? "wrong-host" : null);
 }
 
 function managedAuthUrl(endpoint: HostTransportEndpoint): URL | null {
@@ -142,7 +143,7 @@ export async function readManagedHostCredential(
 ): Promise<StoredHostAuth> {
   const url = managedAuthUrl(endpoint);
   if (url === null) throw managedUnavailable(false);
-  const stored = await readStoredHostAuth(endpoint.hostId);
+  const stored = await readStoredHostAuth(endpoint.hostId, "online");
   if (stored === "wrong-host") throw managedUnavailable(false);
   if (stored === null || stored.expiresAtMs <= Date.now())
     throw managedWaiting();
@@ -226,7 +227,7 @@ type ManagedAccount =
 
 async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
   if (local) {
-    const stored = await readStoredHostAuth(null);
+    const stored = await readStoredHostAuth(null, "stored-identity");
     if (stored !== null && stored !== "wrong-host")
       return { status: "stored-managed", identity: stored.identity };
   }
@@ -236,7 +237,7 @@ async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
   }
   const url = managedAuthUrl(metadata);
   if (url === null) return { status: "unconfirmed" };
-  const stored = await readStoredHostAuth(metadata.hostId);
+  const stored = await readStoredHostAuth(metadata.hostId, "online");
   if (stored === "wrong-host") return { status: "unconfirmed" };
   if (stored === null || stored.expiresAtMs <= Date.now() || local)
     return { status: "waiting" };

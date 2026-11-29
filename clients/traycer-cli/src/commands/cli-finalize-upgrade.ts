@@ -33,6 +33,7 @@ import { uptime } from "node:os";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
 import { finalizePendingCliUpgrade } from "./cli-upgrade";
+import type { CliPendingUpgrade } from "../manifest/cli-manifest";
 import { createCliLogger, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
@@ -132,10 +133,10 @@ export function buildCliFinalizeUpgradeCommand(
         detached,
         start,
         workerMode,
-        (status) =>
+        (status, pendingStagedAtBase64) =>
           ctx.progress({
             stage: `windows-finalize-swap-${status}`,
-            message: null,
+            message: pendingStagedAtBase64,
             percent: null,
             bytes: null,
             totalBytes: null,
@@ -315,6 +316,7 @@ type WindowsWorkerSwapStatus =
 
 interface WindowsWorkerResult {
   readonly swapStatus: WindowsWorkerSwapStatus;
+  readonly pendingStagedAtBase64: string | null;
   readonly serviceObservation: WindowsServiceObservation;
 }
 
@@ -347,16 +349,21 @@ async function readWindowsWorkerAdmission(
         requestedByPid <= 0
       )
         return null;
-      const incumbent = windowsRestartIncumbentSchema.parse(
-        JSON.parse(Buffer.from(start[4], "base64url").toString("utf8")),
-      );
-      return {
-        allowSwap: start[1] === "swap",
-        admissionDeadlineMs,
-        incumbentDeadlineMs,
-        incumbent,
-        stopIntent: { requestedAt, requestedByPid },
-      };
+      try {
+        const incumbent = windowsRestartIncumbentSchema.safeParse(
+          JSON.parse(Buffer.from(start[4], "base64url").toString("utf8")),
+        );
+        if (!incumbent.success) return null;
+        return {
+          allowSwap: start[1] === "swap",
+          admissionDeadlineMs,
+          incumbentDeadlineMs,
+          incumbent: incumbent.data,
+          stopIntent: { requestedAt, requestedByPid },
+        };
+      } catch {
+        return null;
+      }
     }
     return null;
   } finally {
@@ -598,7 +605,10 @@ async function recoverWindowsService(
   detached: DetachedFinalizeOptions,
   start: FinalizeStartObservation,
   mode: WindowsWorkerAdmission,
-  reportSwap: (status: WindowsWorkerSwapStatus) => void,
+  reportSwap: (
+    status: WindowsWorkerSwapStatus,
+    pendingStagedAtBase64: string | null,
+  ) => void,
 ): Promise<WindowsWorkerResult> {
   const now = windowsRecoveryClock;
   const readyUntil = mode.admissionDeadlineMs + HOST_START_ADOPTION_MAX_AGE_MS;
@@ -618,10 +628,15 @@ async function recoverWindowsService(
       (await incumbentMayBeAlive(mode.incumbent)) ? null : "supervisor-gone",
   });
   let swapStatus: WindowsWorkerSwapStatus = "deferred";
+  let pendingStagedAtBase64: string | null = null;
   let swapAttempted = false;
   const result = (
     serviceObservation: WindowsServiceObservation,
-  ): WindowsWorkerResult => ({ swapStatus, serviceObservation });
+  ): WindowsWorkerResult => ({
+    swapStatus,
+    pendingStagedAtBase64,
+    serviceObservation,
+  });
   if (incumbentWait.kind === "timed-out")
     return result({ status: "incumbent-not-proven-gone" });
 
@@ -654,10 +669,15 @@ async function recoverWindowsService(
       start,
       mode.allowSwap && !swapAttempted,
       mode,
-      (status) => {
+      (status, stagedAt) => {
         swapAttempted = true;
         swapStatus = status;
-        reportSwap(status);
+        // Keep JSON decoders from normalizing the timestamp before receipt publication.
+        pendingStagedAtBase64 =
+          stagedAt === null
+            ? null
+            : Buffer.from(stagedAt, "utf8").toString("base64");
+        reportSwap(status, pendingStagedAtBase64);
       },
     );
     if (start.actuatorRefused === "superseded-by-later-stop")
@@ -700,7 +720,10 @@ async function completeWindowsRestart(
   start: FinalizeStartObservation,
   allowSwap: boolean,
   mode: WindowsWorkerAdmission,
-  recordSwap: (status: WindowsWorkerSwapStatus) => void,
+  recordSwap: (
+    status: WindowsWorkerSwapStatus,
+    pendingStagedAt: string | null,
+  ) => void,
 ): Promise<void> {
   const options: WithCliUpdateContenderOptions = {
     environment,
@@ -735,23 +758,32 @@ async function completeWindowsRestart(
               context.activeAttempt === null &&
               recoveryAdmissionWait(start) > WINDOWS_FINALIZE_FILE_IO_MS
             ) {
+              let pendingStagedAt: string | null = null;
               const swap = await runFinalizeUpgradeSwapWithStart(
-                { environment, ...detached, coordinatorOwnsReceipt: true },
+                {
+                  environment,
+                  ...detached,
+                  coordinatorOwnsReceipt: true,
+                  onPending: (pending) => {
+                    pendingStagedAt = pending.stagedAt;
+                  },
+                },
                 null,
               ).catch(() => null);
               if (swap === null) {
-                recordSwap("unknown");
+                recordSwap("unknown", pendingStagedAt);
               } else if (
                 swap.status === "swapped" ||
                 swap.status === "manifest-update-failed" ||
                 swap.status === "swap-failed"
               ) {
-                recordSwap(swap.status);
+                recordSwap(swap.status, pendingStagedAt);
               } else {
                 recordSwap(
                   swap.status === "staged-binary-missing"
                     ? "swap-failed"
                     : "deferred",
+                  pendingStagedAt,
                 );
               }
             }
@@ -959,6 +991,7 @@ async function runFinalizeUpgradeSwapWithStart(
     readonly environment: Environment;
     readonly receiptPath?: string;
     readonly coordinatorOwnsReceipt?: boolean;
+    readonly onPending?: (pending: CliPendingUpgrade) => void;
     readonly windowsStartConfirmed?: () => boolean;
   } & DetachedFinalizeOptions,
   startService: (() => Promise<void>) | null,

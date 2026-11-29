@@ -28,7 +28,12 @@ import {
 } from "../manifest/cli-manifest";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
-import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  isErrnoException,
+} from "../runner/errors";
 import { stageWellKnownCliBinary } from "../store/well-known-cli";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
 import { withCliLock } from "../store/cli-lock";
@@ -628,10 +633,10 @@ async function tryReplaceLiveBinary(
       return publication;
     };
     const publication = await admit();
+    digest = publication.sha256;
     if (publication.kind === "identical") {
       swap = { status: "replaced", errorMessage: null };
     } else {
-      digest = publication.sha256;
       // Publish a private sibling. In protected modes the hash must match
       // the authenticated bytes even if the original path changed.
       swap =
@@ -1091,11 +1096,19 @@ function binaryExtension(): string {
 export async function pendingUpgradeFinalisable(opts: {
   readonly stagedBinaryPath: string;
 }): Promise<boolean> {
+  return (await pendingUpgradeStageState(opts)) === "ready";
+}
+
+export async function pendingUpgradeStageState(opts: {
+  readonly stagedBinaryPath: string;
+}): Promise<"ready" | "missing" | "unavailable"> {
   try {
     const s = await stat(opts.stagedBinaryPath);
-    return s.isFile() && s.size > 0;
-  } catch {
-    return false;
+    return s.isFile() && s.size > 0 ? "ready" : "unavailable";
+  } catch (error) {
+    return isErrnoException(error) && error.code === "ENOENT"
+      ? "missing"
+      : "unavailable";
   }
 }
 
@@ -1176,6 +1189,7 @@ export async function finalizePendingCliUpgrade(opts: {
   readonly legacyDetached?: boolean;
   readonly expectedStagedPath?: string;
   readonly expectedStagedSha256?: string;
+  readonly onPending?: (pending: CliPendingUpgrade) => void;
 }): Promise<FinalizePendingCliUpgradeOutcome> {
   const logger = createCliLogger(opts.environment);
   logger.info("CLI pending upgrade finalization started", {
@@ -1200,6 +1214,7 @@ export async function finalizePendingCliUpgrade(opts: {
     );
     return { status: "no-pending" };
   }
+  opts.onPending?.(pending);
   if (
     !(await pendingUpgradeFinalisable({
       stagedBinaryPath: pending.stagedBinaryPath,

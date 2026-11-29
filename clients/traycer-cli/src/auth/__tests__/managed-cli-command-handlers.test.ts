@@ -118,12 +118,13 @@ async function setMarker(
 async function writeMachineCredential(
   owner: { id: string } | { principal: "team"; teamId: string },
   expiresAt: number,
+  filename: "device-credentials.json" | "team-credential.json",
 ): Promise<string> {
   const identityDir = join(hostHomeDir(config.environment), "identity");
   await mkdir(identityDir, { recursive: true });
   const token = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ aud: "host", hostId: "host", ...owner, exp: expiresAt })).toString("base64url")}.sig`;
   await writeFile(
-    join(identityDir, "device-credentials.json"),
+    join(identityDir, filename),
     JSON.stringify({ token, refreshToken: null }),
   );
   return token;
@@ -194,6 +195,7 @@ describe("managed machine CLI authentication command handlers", () => {
       await writeMachineCredential(
         { id: "machine-user" },
         Math.floor(Date.now() / 1000) + 60,
+        "device-credentials.json",
       );
       const stdin = vi
         .spyOn(process.stdin, Symbol.asyncIterator)
@@ -289,6 +291,7 @@ describe("managed machine CLI authentication command handlers", () => {
     const hostToken = await writeMachineCredential(
       { id: "machine-user" },
       Math.floor(Date.now() / 1000) + 60,
+      "device-credentials.json",
     );
     await plantPersonalSignIn();
     await publishLiveHost();
@@ -348,6 +351,7 @@ describe("managed machine CLI authentication command handlers", () => {
       await writeMachineCredential(
         { id: "machine-user" },
         Math.floor(Date.now() / 1000) + 60,
+        "device-credentials.json",
       );
       await publishLiveHost();
       vi.stubEnv("TRAYCER_AGENT_ID", undefined);
@@ -522,9 +526,15 @@ describe("managed machine CLI authentication command handlers", () => {
       vi.stubEnv("TRAYCER_EPIC_ID", taskId);
       vi.stubEnv("TRAYCER_AGENT_ID", "fixture-agent");
       vi.stubEnv("TRAYCER_AGENT_SESSION_CAPABILITY", capability);
+      await writeMachineCredential(
+        { id: "expired-device-user" },
+        Math.floor(Date.now() / 1000) - 60,
+        "device-credentials.json",
+      );
       const token = await writeMachineCredential(
         { principal: "team", teamId: "fixture-team" },
         Math.floor(Date.now() / 1000) + 60,
+        "team-credential.json",
       );
       await publishLiveHost();
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -593,6 +603,7 @@ describe("managed machine CLI authentication command handlers", () => {
         await writeMachineCredential(
           { id: "machine-user" },
           Math.floor(Date.now() / 1000) - 60,
+          "device-credentials.json",
         );
       if (state === "unreadable") {
         await mkdir(
@@ -671,6 +682,7 @@ describe("managed machine CLI authentication command handlers", () => {
       await writeMachineCredential(
         { id: "machine-user" },
         Math.floor(Date.now() / 1000) + 60,
+        "device-credentials.json",
       );
       vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
         init?.method === "HEAD"
@@ -700,6 +712,7 @@ describe("managed machine CLI authentication command handlers", () => {
     await writeMachineCredential(
       { id: "fixture" },
       Math.floor(Date.now() / 1000) + 60,
+      "device-credentials.json",
     );
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
       init?.method === "HEAD"

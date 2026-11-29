@@ -36,8 +36,10 @@ try {
     $caseFailure = $_
 }
 try {
-    if ([IO.File]::Exists((Join-Path $root 'suspended-helper-restart.pid'))) {
-        throw "Fixture cleanup needs the identified helper resumed first: $root"
+    $pendingResume = Join-Path $root 'suspended-helper-restart.pid'
+    if ([IO.File]::Exists($pendingResume)) {
+        $restartPid = [int][IO.File]::ReadAllText($pendingResume)
+        & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action resume -Root $root -RestartPid $restartPid -WaitForHelperExit
     }
     & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action remove -Root $root
     Remove-Item -LiteralPath $root -Recurse -Force

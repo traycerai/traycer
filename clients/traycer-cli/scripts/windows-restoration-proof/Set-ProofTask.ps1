@@ -7,6 +7,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'Proof-Process.ps1')
 if (((Get-Item -LiteralPath $Root).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
     throw 'The disposable scheduler fixture must be a real directory.'
 }
@@ -38,7 +39,8 @@ public static class DisposableHelper {
         $handle = $process.Handle
         $listed = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$helperPid" -OperationTimeoutSec 15
         if ($null -eq $listed -or -not $listed.CommandLine -or
-            -not $listed.CommandLine.Contains('"' + $script + '"') -or $process.HasExited) {
+            -not $listed.CommandLine.Contains('"' + $script + '"') -or $process.HasExited -or
+            -not (Test-ProofProcessCreationTime $process $listed.CreationDate)) {
             throw 'The disposable helper process does not own the arm.'
         }
         $result = if ($Action -eq 'suspend') {
@@ -57,7 +59,12 @@ public static class DisposableHelper {
 $taskPath = '\Traycer\'
 $name = "Host-Dev-Restoreproof-$id"
 $description = "Traycer Host (Dev restoreproof-$id)"
-$task = Get-ScheduledTask -TaskPath $taskPath -TaskName $name -ErrorAction SilentlyContinue
+try {
+    $task = Get-ScheduledTask -TaskPath $taskPath -TaskName $name -ErrorAction Stop
+} catch {
+    if ($_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound_Task(?:Name|Path),Get-ScheduledTask$') { throw }
+    $task = $null
+}
 if ($Action -eq 'register') {
     if ($null -ne $task) { throw 'The disposable scheduler task already exists.' }
     $xml = [IO.File]::ReadAllText((Join-Path $Root 'task.xml'))
@@ -97,10 +104,7 @@ do {
         Where-Object { $_.ExecutablePath -and [string]::Equals($_.ExecutablePath, $runtime, [StringComparison]::OrdinalIgnoreCase) })
     if ($running.Count -eq 0) { return }
     foreach ($fixtureProcess in $running) {
-        $result = Invoke-CimMethod -InputObject $fixtureProcess -MethodName Terminate -ErrorAction SilentlyContinue
-        if ($null -ne $result -and $result.ReturnValue -notin @(0, 9)) {
-            throw "Could not end the disposable runtime at $runtime"
-        }
+        Stop-ProofProcessInstance $fixtureProcess
     }
     Start-Sleep -Milliseconds 100
 } while ($clock.Elapsed.TotalSeconds -lt 10)

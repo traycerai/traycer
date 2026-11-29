@@ -11,6 +11,11 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
+const sandboxListState = vi.hoisted<{
+  current: {
+    readonly sandboxes: readonly { readonly hostId: string }[];
+  } | null;
+}>(() => ({ current: null }));
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -18,6 +23,9 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     useHostScope: () => hostScopeFixture(scopeOverrides.current),
   };
 });
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxList: () => ({ data: sandboxListState.current }),
+}));
 
 // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
 // `HostBusyForceDeferDialog`, both reachable from this suite's restart
@@ -92,7 +100,10 @@ import type { ManifestMethodEntry } from "@traycer/protocol/framework/index";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  plainHostEntry,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -122,6 +133,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
+  sandboxListState.current = null;
   vi.useRealTimers();
 });
 
@@ -3912,10 +3924,10 @@ describe("Overview updates — stagedEntryOfferable", () => {
 // catalog ALSO has something newer than the installed version, and "Update
 // now" should track the INSTALLED version, not the running one.
 describe("Overview updates — activation debt", () => {
-  it("withholds the legacy debt restart while the host directory route is unresolved", async () => {
+  it("withholds the legacy debt restart for a known team sandbox absent from the accessible list", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
-      isLocalMachine: true,
+      isLocalMachine: false,
       hostVersion: "1.3.0-rc.2",
       installation: managedInstallation(
         installRecord("1.3.0-rc.3", null),
@@ -3932,8 +3944,18 @@ describe("Overview updates — activation debt", () => {
       },
     });
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = bindingWithDirectory(fixture.client, () => null);
-    scopeOverrides.current = scopeFrom("host-a", fixture);
+    hostBindingMock.current = bindingWithDirectory(fixture.client, () =>
+      sandboxHostEntry("host-a", { id: "team-a", name: "Alpha" }),
+    );
+    sandboxListState.current = { sandboxes: [] };
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        isLocalMachine: false,
+        connectable: true,
+      }),
+    };
     renderPanel();
 
     const card = await screen.findByTestId("host-overview-operation-card");

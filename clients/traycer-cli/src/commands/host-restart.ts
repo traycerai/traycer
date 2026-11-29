@@ -8,7 +8,7 @@ import {
 import { platform as osPlatform, uptime } from "node:os";
 import {
   finalizePendingCliUpgrade,
-  pendingUpgradeFinalisable,
+  pendingUpgradeStageState,
   type FinalizePendingCliUpgradeOutcome,
 } from "./cli-upgrade";
 import { writePostFinalizeMarkerFile } from "./cli-finalize-upgrade";
@@ -372,9 +372,10 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
       () => clearTimeout(parentTimer),
     );
     const supervisorRelaunchingPid =
+      osPlatform() === "win32" &&
       locked.kind === "restarted" &&
-      locked.result.relaunchOutcome?.kind === "supervisor-relaunching"
-        ? locked.result.relaunchOutcome.supervisorPid
+      locked.result.windowsRelaunchOutcome?.kind === "supervisor-relaunching"
+        ? locked.result.windowsRelaunchOutcome.supervisorPid
         : null;
     const restarted = locked.kind === "restarted";
     // A distinct fact from `restarted:false`. Both mean "no relaunch", but a
@@ -459,7 +460,8 @@ export interface RestartFinalizeResult {
   // command consumed at the top of this run.
   readonly markerReconcile: ReconcileOutcome | null;
   readonly helperFallback?: true;
-  readonly relaunchOutcome?: ServiceStartOutcome;
+  /** Windows parent relaunch only. POSIX restart does not publish this observation. */
+  readonly windowsRelaunchOutcome?: ServiceStartOutcome;
   // The helper acknowledged the completed stop and took the relaunch.
   readonly helperArmed: boolean;
   readonly swapCommitted?: boolean | null;
@@ -508,7 +510,7 @@ async function restartWithPendingCliUpgradeFinalizeWithAttempt(
           args.label,
           stopped,
         );
-        if (outcome.kind === "started")
+        if (args.platform === "win32" && outcome.kind === "started")
           await discardSupersededFinalizeStartFailures(
             args.environment,
             startedAt,
@@ -539,13 +541,32 @@ async function restartWithActuators(
     const manifest = await readCliManifest(args.environment);
     const pending = manifest?.pendingUpgrade ?? null;
     if (manifest !== null && pending !== null) {
+      const stage = await pendingUpgradeStageState(pending);
+      if (stage === "missing") {
+        const stopped = await actuators.stop();
+        const relaunchOutcome = await actuators.relaunch(stopped);
+        return {
+          finalize: {
+            status: "staged-binary-missing",
+            stagedVersion: pending.version,
+            stagedBinaryPath: pending.stagedBinaryPath,
+            livePath: manifest.binaryPath,
+          },
+          helper: null,
+          markerReconcile,
+          helperArmed: false,
+          ...(relaunchOutcome === undefined
+            ? {}
+            : { windowsRelaunchOutcome: relaunchOutcome }),
+        };
+      }
       const finalisable =
         (pending.allowDowngrade ||
           !wouldDowngradeCli({
             installedVersion: manifest.version,
             candidateVersion: pending.version,
           })) &&
-        (await pendingUpgradeFinalisable(pending));
+        stage === "ready";
       const admitted = finalisable
         ? await admitWindowsCliPublication({
             label: args.label,
@@ -573,7 +594,9 @@ async function restartWithActuators(
       helper: null,
       markerReconcile,
       helperArmed: false,
-      ...(relaunchOutcome === undefined ? {} : { relaunchOutcome }),
+      ...(relaunchOutcome === undefined
+        ? {}
+        : { windowsRelaunchOutcome: relaunchOutcome }),
     };
   }
 
@@ -662,7 +685,9 @@ async function restartWindowsWithPendingUpgrade(
     const relaunchOutcome = await actuators.relaunch(stopped);
     return {
       ...result,
-      ...(relaunchOutcome === undefined ? {} : { relaunchOutcome }),
+      ...(relaunchOutcome === undefined
+        ? {}
+        : { windowsRelaunchOutcome: relaunchOutcome }),
     };
   }
 
@@ -718,7 +743,9 @@ async function restartWindowsWithPendingUpgrade(
     const relaunchOutcome = await actuators.relaunch(stopped);
     return {
       ...result,
-      ...(relaunchOutcome === undefined ? {} : { relaunchOutcome }),
+      ...(relaunchOutcome === undefined
+        ? {}
+        : { windowsRelaunchOutcome: relaunchOutcome }),
       helperFallback: true,
       helper: {
         ...helper,

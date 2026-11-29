@@ -816,12 +816,65 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
           expect(result).toEqual({
             data: {
               swapStatus: "deferred",
+              pendingStagedAtBase64: null,
               serviceObservation: { status: "not-ready" },
             },
             human: "",
             exitCode: 0,
           });
         }
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    },
+  );
+
+  it.each([
+    ["malformed JSON", "{"],
+    [
+      "a schema-invalid incumbent",
+      JSON.stringify({
+        supervisor: { pid: "not-a-pid", identity: null },
+        runtime: null,
+      }),
+    ],
+  ] as const)(
+    "refuses the real Windows worker command with unconfirmed admission for %s",
+    async (_description, incumbentJson) => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      if (platform === undefined)
+        throw new Error("missing platform descriptor");
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
+      });
+      try {
+        const { uptime } = await import("node:os");
+        const { WINDOWS_RESTORE_UNCONFIRMED } =
+          await import("../../service/windows-task-restoration");
+        const { buildCliFinalizeUpgradeCommand } =
+          await import("../cli-finalize-upgrade");
+        const workerReceiptId = "1a9a0e42-a9b1-4ee4-b4a2-6c1898dcbf73";
+        const incumbent = Buffer.from(incumbentJson).toString("base64url");
+        const now = Math.floor(uptime() * 1000);
+        mocks.workerInput = `restart swap ${now + 30_000} ${now} ${incumbent} 2026-11-29T00:00:00.000Z ${process.pid}`;
+        const command = buildCliFinalizeUpgradeCommand({
+          expectedStagedPath: join(workHome, "staged.exe"),
+          windowsWorkerReceiptId: workerReceiptId,
+        });
+
+        const rejection: unknown = await command(fakeCtx()).catch(
+          (cause: unknown) => cause,
+        );
+
+        expect(rejection).toMatchObject({
+          message: WINDOWS_RESTORE_UNCONFIRMED,
+        });
+        expect(mocks.lockCalls).toEqual([]);
+        expect(mocks.controllerCalls).toEqual([]);
+        expect(mocks.callOrder).toEqual([]);
+        expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
+        expect(existsSync(markerPath())).toBe(false);
       } finally {
         Object.defineProperty(process, "platform", platform);
       }

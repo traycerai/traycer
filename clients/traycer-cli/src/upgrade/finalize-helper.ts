@@ -23,6 +23,7 @@ import {
   WINDOWS_RESTART_SEQUENCE_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
+import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
 import { windowsSystemPath } from "../service/windows-system-path";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
@@ -1135,6 +1136,7 @@ function Read-WorkerOutcome([Diagnostics.Process]$Child, [long]$Until, [hashtabl
       if ($event.type -ceq 'progress' -and
           $event.stage -cmatch '^windows-finalize-swap-(deferred|swapped|manifest-update-failed|swap-failed|unknown)$') {
         $Outcome.swapStatus = $Matches[1]
+        $Outcome.pendingStagedAtBase64 = $event.message
       } elseif ($event.type -ceq 'result' -and $event.status -ceq 'ok') {
         $terminal = $event.data
       }
@@ -1144,6 +1146,7 @@ function Read-WorkerOutcome([Diagnostics.Process]$Child, [long]$Until, [hashtabl
   if ($null -eq $terminal -or -not $Child.WaitForExit((Read-Remaining $Until)) -or $Child.ExitCode -ne 0) { return }
   if ($terminal.swapStatus -cmatch '^(deferred|swapped|manifest-update-failed|swap-failed|unknown)$') {
     $Outcome.swapStatus = $terminal.swapStatus
+    $Outcome.pendingStagedAtBase64 = $terminal.pendingStagedAtBase64
   }
   $Outcome.serviceObservation = $terminal.serviceObservation
 }
@@ -1156,9 +1159,18 @@ function Get-WorkerReceipt([hashtable]$Restart) {
   }
   $status = 'start-only'
   $swapError = $null
+  $pendingStagedAt = $null
+  try {
+    if ($null -ne $Restart.pendingStagedAtBase64) {
+      $pendingStagedAt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Restart.pendingStagedAtBase64))
+    }
+  } catch {}
   if ($Restart.swapStatus -ceq 'swapped' -or $Restart.swapStatus -ceq 'manifest-update-failed') {
     $status = 'swapped'
-    if ($Restart.swapStatus -ceq 'manifest-update-failed') { $swapError = 'The CLI upgrade could not finish.' }
+    if ($null -eq $pendingStagedAt) {
+      $status = 'swap-unknown'
+      $swapError = 'The CLI upgrade outcome could not be confirmed.'
+    } elseif ($Restart.swapStatus -ceq 'manifest-update-failed') { $swapError = 'The CLI upgrade could not finish.' }
   } elseif ($Restart.swapStatus -ceq 'swap-failed') {
     $status = 'swap-failed'
     $swapError = 'The CLI upgrade is still pending.'
@@ -1171,6 +1183,7 @@ function Get-WorkerReceipt([hashtable]$Restart) {
     errorMessage = $swapError
     serviceStartError = $startError
     serviceObservation = $observation
+    pendingStagedAt = $pendingStagedAt
   }
 }
 function Invoke-Worker([string]$Mode, [long]$LaunchUntil, [long]$ExitUntil, [hashtable]$Outcome) {
@@ -1261,6 +1274,7 @@ try {
   $restart = @{
     swapStatus = $(if ($swapMode -ceq 'swap') { 'unknown' } else { 'deferred' })
     serviceObservation = $null
+    pendingStagedAtBase64 = $null
   }
   try {
     $admission = "restart $swapMode $startAdmitUntil $ownedUntil ${carriedIncumbent} $stopRequestedAt $ParentPid"
@@ -1445,6 +1459,8 @@ export interface PostFinalizeMarker {
   readonly errorMessage: string | null;
   readonly serviceStartError: string | null;
   readonly serviceObservation?: WindowsServiceObservation;
+  /** Required on worker receipts. Null only when no completed swap is known. */
+  readonly pendingStagedAt?: string | null;
 }
 
 function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
@@ -1476,6 +1492,14 @@ function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
   }
   const observation = obj.serviceObservation;
   if (observation === undefined) return true;
+  const pendingStagedAt = obj.pendingStagedAt;
+  if (
+    pendingStagedAt === null
+      ? obj.status === "swapped"
+      : typeof pendingStagedAt !== "string" ||
+        !Number.isFinite(Date.parse(pendingStagedAt))
+  )
+    return false;
   if (
     observation === null ||
     typeof observation !== "object" ||
@@ -1705,23 +1729,19 @@ export interface MarkerUpgradeIdentity {
 // as stale was an actual defect in this PR's history, found in review. Two
 // copies of the predicate put that one edit away from returning.
 //
-// Both paths are compared, and the ORDERING too, because neither path is
-// identity on its own: `cli re-anchor` deliberately keeps a path across
-// binaries, and `cli upgrade` derives the staged filename from the version, so
-// a same-version retry reproduces the exact tuple an older marker carries. A
-// marker written before the upgrade was staged cannot be describing it.
-//
-// Timestamps are compared as instants, never as strings: the Windows helper
-// writes `(Get-Date).ToUniversalTime().ToString("o")` (7 fractional digits)
-// against `toISOString()`'s 3, so lexicographic ordering mis-sorts the same
-// moment. An unparseable timestamp answers `false` - the conservative
-// direction, which retries an upgrade rather than falsely completing one.
+// A same-version retry can reuse both paths. The worker copies the exact
+// staging timestamp from the pending record it reads under the CLI lock.
+// Legacy markers only have their completion time, so they keep the older
+// ordering check against the pending record. Parse those timestamps as
+// instants because the writers use different fractional-second precision.
 export function markerDescribesUpgrade(
   marker: PostFinalizeMarker,
   pending: MarkerUpgradeIdentity,
 ): boolean {
   if (marker.stagedBinaryPath !== pending.stagedBinaryPath) return false;
   if (marker.livePath !== pending.livePath) return false;
+  if (marker.serviceObservation !== undefined)
+    return marker.pendingStagedAt === pending.stagedAt;
   const markerAt = Date.parse(marker.attemptedAt);
   const stagedAt = Date.parse(pending.stagedAt);
   if (!Number.isFinite(markerAt) || !Number.isFinite(stagedAt)) return false;
@@ -1782,15 +1802,14 @@ export async function reconcilePostFinalizeMarker(opts: {
     if (receipt.status === "absent") continue;
     let handled: ReconcileOutcome;
     if (receipt.status === "present") {
-      handled = await reconcileFinalizeReceipt(
-        opts.environment,
-        receipt.marker,
-      );
-      if (
-        receipt.marker.serviceStartError === null ||
-        (mostRecentReady !== undefined &&
-          receiptTime(receipt) < receiptTime(mostRecentReady.receipt))
-      ) {
+      const superseded =
+        mostRecentReady !== undefined &&
+        receiptTime(receipt) < receiptTime(mostRecentReady.receipt);
+      const marker = superseded
+        ? { ...receipt.marker, serviceStartError: null }
+        : receipt.marker;
+      handled = await reconcileFinalizeReceipt(opts.environment, marker);
+      if (marker.serviceStartError === null) {
         await safeUnlink(path);
       }
     } else {
@@ -1828,7 +1847,20 @@ export async function discardSupersededFinalizeStartFailures(
       entry.path === legacyPath
         ? await readClaimedLegacyFinalizeReceipt(legacyPath)
         : entry;
-    if (!isOlderStartFailure(receipt, startBeganAt)) continue;
+    if (
+      !isOlderStartFailure(receipt, startBeganAt) ||
+      receipt.status !== "present"
+    )
+      continue;
+    if (receipt.marker.status === "swapped") {
+      // A healthy host resolves the start failure, but the receipt may be
+      // the only evidence available to repair a failed manifest commit.
+      const marker = { ...receipt.marker, serviceStartError: null };
+      await writeFileAtomic(path, JSON.stringify(marker)).catch(
+        () => undefined,
+      );
+      continue;
+    }
     await safeUnlink(path);
     if (claimDir !== undefined) await rmdir(claimDir).catch(() => undefined);
   }

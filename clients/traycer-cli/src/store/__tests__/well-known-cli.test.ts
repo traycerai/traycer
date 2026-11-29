@@ -14,6 +14,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import type { PathLike } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -528,28 +529,30 @@ describe("stageWellKnownCliBinary", () => {
     );
     const originalSystemRoot = process.env.SystemRoot;
     const originalSYSTEMROOT = process.env.SYSTEMROOT;
-    if (platformDescriptor === undefined) {
-      throw new Error("process.platform descriptor missing");
-    }
-    process.env.SystemRoot = join(workHome, "isolated-windows-root");
-    process.env.SYSTEMROOT = join(workHome, "isolated-windows-root");
-    Object.defineProperty(process, "platform", {
-      ...platformDescriptor,
-      value: "win32",
-      configurable: true,
-    });
-    const windows = await import("../../service/platforms/windows");
-    windows.setWindowsDefinitionDepsForTests({
-      queryTaskXml: async () => ({ kind: "absent" }),
-      predictCli: async () => {
-        throw new Error("predictCli should not be called");
-      },
-      resolveCli: async () => {
-        throw new Error("resolveCli should not be called");
-      },
-    });
-    windows.setWindowsTaskHiddenProbeForTests(async () => false);
+    let windows: typeof import("../../service/platforms/windows") | null = null;
     try {
+      if (platformDescriptor === undefined) {
+        throw new Error("process.platform descriptor missing");
+      }
+      process.env.SystemRoot = join(workHome, "isolated-windows-root");
+      process.env.SYSTEMROOT = join(workHome, "isolated-windows-root");
+      Object.defineProperty(process, "platform", {
+        ...platformDescriptor,
+        value: "win32",
+        configurable: true,
+      });
+      windows = await import("../../service/platforms/windows");
+      windows.setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "absent" }),
+        predictCli: async () => {
+          throw new Error("predictCli should not be called");
+        },
+        resolveCli: async () => {
+          throw new Error("resolveCli should not be called");
+        },
+      });
+      windows.setWindowsTaskHiddenProbeForTests(async () => false);
+
       const { stageWellKnownCliBinary, wellKnownCliBinaryPath } =
         await import("../well-known-cli");
       const wellKnownPath = wellKnownCliBinaryPath(ENVIRONMENT);
@@ -584,9 +587,10 @@ describe("stageWellKnownCliBinary", () => {
       );
       expect(leftovers).toEqual([]);
     } finally {
-      windows.setWindowsDefinitionDepsForTests(null);
-      windows.setWindowsTaskHiddenProbeForTests(null);
-      Object.defineProperty(process, "platform", platformDescriptor);
+      windows?.setWindowsDefinitionDepsForTests(null);
+      windows?.setWindowsTaskHiddenProbeForTests(null);
+      if (platformDescriptor !== undefined)
+        Object.defineProperty(process, "platform", platformDescriptor);
       renameControl.callCount = 0;
       renameControl.publishAttempts = 0;
       renameControl.restoreAttempts = 0;
@@ -1734,6 +1738,38 @@ describe("refreshWellKnownSlotIfStale", () => {
       });
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "win32 publication replaces an identical-byte slot symlink with a staged file",
+    async () => {
+      seaState.current = true;
+      const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
+        await import("../well-known-cli");
+      const source = join(workHome, "running-binary-symlink.exe");
+      const sourceBytes = windowsBootCliBytes();
+      writeFileSync(source, sourceBytes);
+      const { captureWindowsCliFixture } =
+        await import("../../__tests__/support/windows-cli-entry-image");
+      captureWindowsCliFixture(source);
+
+      await withWindowsUnattendedTask(async () => {
+        const wellKnownPath = wellKnownCliBinaryPath(ENVIRONMENT);
+        mkdirSync(dirname(wellKnownPath), { recursive: true });
+        symlinkSync(source, wellKnownPath);
+
+        const result = await withExecPath(source, () =>
+          refreshWellKnownSlotIfStale(ENVIRONMENT),
+        );
+
+        expect(result).toEqual({ staged: "staged", wellKnownPath });
+        const published = lstatSync(wellKnownPath);
+        expect(published.isSymbolicLink()).toBe(false);
+        expect(published.isFile()).toBe(true);
+        expect(readFileSync(wellKnownPath)).toEqual(sourceBytes);
+        expect(readFileSync(source)).toEqual(sourceBytes);
+      });
+    },
+  );
 
   it("win32 identical publication does not record a source that moved during the copy", async () => {
     seaState.current = true;

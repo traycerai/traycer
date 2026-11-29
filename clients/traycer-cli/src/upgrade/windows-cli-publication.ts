@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, rename, rm, type FileHandle } from "node:fs/promises";
@@ -105,8 +106,11 @@ export async function admitWindowsCliPublication(opts: {
     opts.currentBinaryPath === null
       ? null
       : await hashFileSha256(opts.currentBinaryPath, null).catch(() => null);
-  if (installedDigest === sha256) {
-    return { kind: "identical", sha256 };
+  if (installedDigest === sha256 && opts.currentBinaryPath !== null) {
+    // A service slot must own its executable. A link's identical target is
+    // still a dependency on some other path.
+    const installed = await lstat(opts.currentBinaryPath).catch(() => null);
+    if (installed?.isFile()) return { kind: "identical", sha256 };
   }
   const runningImage =
     candidate.kind === "anchor" && candidate.runningSha256 === sha256;

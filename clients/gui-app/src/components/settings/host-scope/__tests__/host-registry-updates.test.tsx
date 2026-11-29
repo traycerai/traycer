@@ -40,6 +40,7 @@ import { useHostRegistryUpdateMutation } from "@/components/settings/host-scope/
  */
 function MountedDrainGate(props: {
   readonly item: HostListItem;
+  readonly writable?: boolean;
   readonly liveBusySessionCount: number | null;
   readonly liveBusyBreakdown?: HostBusyBreakdown | null;
   readonly settledBusySessionCount: number | null;
@@ -50,7 +51,7 @@ function MountedDrainGate(props: {
     <HostUpdateDrainGateRow
       item={props.item}
       mutation={mutation}
-      writable
+      writable={props.writable ?? true}
       liveBusySessionCount={props.liveBusySessionCount}
       liveBusyBreakdown={props.liveBusyBreakdown ?? null}
       settledBusySessionCount={props.settledBusySessionCount}
@@ -86,6 +87,76 @@ afterEach(() => {
 });
 
 describe("ApplyNowControl — armed count vs settled count at confirm time", () => {
+  it("closes an open known team-sandbox confirmation when list access is denied", () => {
+    const item = {
+      ...pendingRegistryItem("host-team"),
+      kind: "sandbox" as const,
+    };
+    const { rerender } = render(
+      <MountedDrainGate
+        item={item}
+        writable
+        liveBusySessionCount={2}
+        settledBusySessionCount={2}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("host-apply-now-trigger-host-team"));
+    expect(screen.getByRole("dialog")).not.toBeNull();
+
+    rerender(
+      <MountedDrainGate
+        item={item}
+        writable={false}
+        liveBusySessionCount={2}
+        settledBusySessionCount={2}
+      />,
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mutateSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps a computer writable before and after its directory entry arrives", () => {
+    const item = {
+      ...pendingRegistryItem("host-computer"),
+      kind: "machine" as const,
+    };
+    const { rerender } = render(
+      <MountedDrainGate
+        item={item}
+        writable
+        liveBusySessionCount={2}
+        settledBusySessionCount={2}
+      />,
+    );
+
+    const trigger = screen.getByTestId("host-apply-now-trigger-host-computer");
+    expect(trigger).toHaveProperty("disabled", false);
+
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).not.toBeNull();
+
+    // The computer directory entry arrives while its confirmation is open;
+    // the registry route remains writable.
+    rerender(
+      <MountedDrainGate
+        item={item}
+        writable
+        liveBusySessionCount={2}
+        settledBusySessionCount={2}
+      />,
+    );
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    expect(mutateSpy).toHaveBeenCalledWith(
+      { updatePolicy: undefined, desiredVersion: undefined, force: true },
+      expect.anything(),
+    );
+  });
+
   it("arms with the current settled count, then refuses to confirm once that count changes — description explains why", () => {
     const item = pendingRegistryItem("host-a");
     const { rerender } = render(

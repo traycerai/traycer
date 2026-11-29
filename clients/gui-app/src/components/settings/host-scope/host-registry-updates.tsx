@@ -257,7 +257,8 @@ function ApplyNowControl(props: {
   const [armedCount, setArmedCount] = useState<number | null>(null);
   const [armedBreakdown, setArmedBreakdown] =
     useState<HostBusyBreakdown | null>(null);
-  const open = armedHostId !== null;
+  if (armedHostId !== null && !props.writable) setArmedHostId(null);
+  const open = armedHostId !== null && props.writable;
   const targetMoved = armedHostId !== null && armedHostId !== hostId;
   // `null` covers "the live source is gone", "it never reported", and "a
   // replacement read is in flight" — the same answer in all three: we cannot
@@ -335,7 +336,7 @@ function ApplyNowControl(props: {
           // magnitude, or KIND changed after it was armed has no safe
           // interpretation: the person agreed to end named work on a named
           // host, and we no longer have that.
-          if (refuse) return;
+          if (refuse || !props.writable) return;
           mutation.mutate(
             { updatePolicy: undefined, desiredVersion: undefined, force: true },
             { onSuccess: () => setArmedHostId(null) },

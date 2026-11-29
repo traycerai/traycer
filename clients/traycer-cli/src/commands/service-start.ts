@@ -302,7 +302,8 @@ async function runServiceStart(
           };
         }
         started = true;
-        await discardSupersededFinalizeStartFailures(environment, startedAt);
+        if (process.platform === "win32")
+          await discardSupersededFinalizeStartFailures(environment, startedAt);
         // Also best-effort: the start was ACCEPTED, and a descriptive readback
         // that fails afterwards must not turn that into a nonzero result. This
         // command promises an accepted request, not readiness.

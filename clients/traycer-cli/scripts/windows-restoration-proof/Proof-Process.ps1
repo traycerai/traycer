@@ -3,7 +3,7 @@ $proofBootPrepareTimeoutMilliseconds = 60000
 $proofProcessTerminationTimeoutMilliseconds = 5000
 $proofProcessStreamDrainMilliseconds = 2000
 $proofProcessExitAllowanceMilliseconds = $proofProcessTerminationTimeoutMilliseconds + 2 * $proofProcessStreamDrainMilliseconds
-$proofDriverSchedulerAllowanceMilliseconds = 45000
+$proofDriverSchedulerAllowanceMilliseconds = 90000
 $proofLogonDriverTimeoutMilliseconds = $proofCaseTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds + $proofDriverSchedulerAllowanceMilliseconds
 $proofBootDriverTimeoutMilliseconds = $proofLogonDriverTimeoutMilliseconds + $proofBootPrepareTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds
 $proofLogonProbeTimeoutSeconds = 15
@@ -17,6 +17,51 @@ function Write-ProofLine([string] $Line, [string] $TranscriptPath) {
     [Console]::WriteLine($Line)
     if ($TranscriptPath) {
         [IO.File]::AppendAllText($TranscriptPath, $Line + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    }
+}
+
+function Test-ProofProcessCreationTime([Diagnostics.Process] $Process, [DateTime] $Created) {
+    $difference = $Process.StartTime.ToUniversalTime() - $Created.ToUniversalTime()
+    # CIM carries microseconds while the held process handle reports ticks.
+    return [Math]::Abs($difference.TotalMilliseconds) -lt 1
+}
+
+function Stop-ProofProcessInstance($RecordedProcess) {
+    try {
+        $process = [Diagnostics.Process]::GetProcessById([int]$RecordedProcess.ProcessId)
+    } catch [ArgumentException] {
+        return
+    }
+    try {
+        try {
+            $null = $process.Handle
+            if ($process.HasExited -or -not (Test-ProofProcessCreationTime $process $RecordedProcess.CreationDate)) { return }
+            $process.Kill()
+        } catch {
+            if (-not $process.HasExited) { throw }
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Receive-ProofProcessLines($Streams, [string] $Case, [string] $TranscriptPath) {
+    foreach ($stream in $Streams) {
+        if ($stream.Read -ne $null -and $stream.Read.IsCompleted) {
+            $line = $stream.Read.GetAwaiter().GetResult()
+            if ($null -eq $line) {
+                $stream.Read = $null
+            } else {
+                if ($line.Length -gt 0) { Write-ProofLine "[$Case $($stream.Name)] $line" $TranscriptPath }
+                $stream.Read = $stream.Reader.ReadLineAsync()
+            }
+        }
+    }
+    $pending = @($Streams | ForEach-Object { if ($null -ne $_.Read) { $_.Read } })
+    if ($pending.Count -eq 0) {
+        Start-Sleep -Milliseconds 50
+    } else {
+        $null = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending, 50)
     }
 }
 
@@ -43,9 +88,15 @@ function Invoke-ProofProcess {
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $process = [Diagnostics.Process]::Start($info)
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        $exited = $process.WaitForExit($TimeoutMilliseconds)
+        $streams = @(
+            @{ Name = 'stdout'; Reader = $process.StandardOutput; Read = $process.StandardOutput.ReadLineAsync() },
+            @{ Name = 'stderr'; Reader = $process.StandardError; Read = $process.StandardError.ReadLineAsync() }
+        )
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.HasExited -and $clock.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
+            Receive-ProofProcessLines $streams $Case $TranscriptPath
+        }
+        $exited = $process.HasExited
         if (-not $exited) {
             $killError = 'the process remained active after termination'
             try {
@@ -58,14 +109,13 @@ function Invoke-ProofProcess {
                 throw "Proof process could not be terminated: $Case ($killError)"
             }
         }
-        foreach ($stream in @(@{ Name = 'stdout'; Read = $stdout }, @{ Name = 'stderr'; Read = $stderr })) {
-            if ($stream.Read.Wait($proofProcessStreamDrainMilliseconds)) {
-                foreach ($line in ($stream.Read.Result -split '\r?\n')) {
-                    if ($line.Length -gt 0) {
-                        Write-ProofLine "[$Case $($stream.Name)] $line" $TranscriptPath
-                    }
-                }
-            } else {
+        $clock.Restart()
+        while ($clock.ElapsedMilliseconds -lt 2 * $proofProcessStreamDrainMilliseconds -and
+               ($null -ne $streams[0].Read -or $null -ne $streams[1].Read)) {
+            Receive-ProofProcessLines $streams $Case $TranscriptPath
+        }
+        foreach ($stream in $streams) {
+            if ($null -ne $stream.Read) {
                 Write-ProofLine "[$Case $($stream.Name)] output stream did not close" $TranscriptPath
             }
         }

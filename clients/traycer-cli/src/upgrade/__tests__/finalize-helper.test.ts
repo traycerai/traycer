@@ -106,6 +106,7 @@ function writeManifest(opts: {
   readonly stagedBinaryPath: string;
   readonly version: string;
   readonly currentVersion: string;
+  readonly stagedAt?: string;
 }): string {
   const cliDir = join(workHome, ".traycer", "cli");
   mkdirSync(cliDir, { recursive: true, mode: 0o700 });
@@ -121,7 +122,7 @@ function writeManifest(opts: {
         pendingUpgrade: {
           version: opts.version,
           stagedBinaryPath: opts.stagedBinaryPath,
-          stagedAt: "2026-05-10T00:00:00Z",
+          stagedAt: opts.stagedAt ?? "2026-05-10T00:00:00Z",
           reason: "binary-locked",
         },
       },
@@ -370,9 +371,10 @@ describe("scheduleFinalizationHelper", () => {
         workerCode: [
           `const mode = ${JSON.stringify(mode)};`,
           'if (mode === "exit-before-swap") process.exit(3);',
-          'console.log(JSON.stringify({ type: "progress", stage: "windows-finalize-swap-swapped" }));',
+          'const stagedAt = Buffer.from("2026-05-10T00:00:00Z", "utf8").toString("base64");',
+          'console.log(JSON.stringify({ type: "progress", stage: "windows-finalize-swap-swapped", message: stagedAt }));',
           'if (mode === "hang-after-swap") setInterval(() => {}, 10_000);',
-          'else setTimeout(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" } } })),',
+          'else setTimeout(() => console.log(JSON.stringify({ type: "result", status: "ok", data: { swapStatus: "swapped", serviceObservation: { status: "not-ready" }, pendingStagedAtBase64: stagedAt } })),',
           "  Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + 50));",
         ].join("\n"),
       });
@@ -1273,6 +1275,7 @@ describe("reconcilePostFinalizeMarker", () => {
         stagedBinaryPath: "/tmp/staged",
         errorMessage: null,
         serviceStartError: null,
+        pendingStagedAt: "2026-04-28T00:00:00Z",
         serviceObservation: observation,
       }),
     );
@@ -1319,7 +1322,10 @@ describe("reconcilePostFinalizeMarker", () => {
           serviceStartError: null,
           ...(observation === undefined
             ? {}
-            : { serviceObservation: observation }),
+            : {
+                serviceObservation: observation,
+                pendingStagedAt: "2026-05-10T00:00:00Z",
+              }),
         }),
       );
 
@@ -1329,7 +1335,10 @@ describe("reconcilePostFinalizeMarker", () => {
           status: "swapped",
           ...(observation === undefined
             ? {}
-            : { serviceObservation: observation }),
+            : {
+                serviceObservation: observation,
+                pendingStagedAt: "2026-05-10T00:00:00Z",
+              }),
         },
       });
     },
@@ -1538,6 +1547,67 @@ describe("reconcilePostFinalizeMarker", () => {
     expect(reread.pendingUpgrade).toBeNull();
   });
 
+  it("clears only a confirmed start error and keeps swapped worker evidence for reconciliation", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    mkdirSync(join(workHome, "bin"), { recursive: true });
+    writeFileSync(liveBinaryPath, "staged-bytes");
+    const manifestPath = writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+    });
+    const markerPath = newCliPostFinalizeReceiptPath("production");
+    const marker = {
+      status: "swapped",
+      attemptedAt: "2026-05-11T00:00:00Z",
+      livePath: liveBinaryPath,
+      stagedBinaryPath,
+      errorMessage: null,
+      serviceStartError: "service start timed out",
+      serviceObservation: { status: "not-ready" },
+      pendingStagedAt: "2026-05-10T00:00:00Z",
+    };
+    writeFileSync(markerPath, JSON.stringify(marker));
+
+    const {
+      discardSupersededFinalizeStartFailures,
+      readPostFinalizeMarker,
+      reconcilePostFinalizeMarker,
+    } = await import("../finalize-helper");
+    await discardSupersededFinalizeStartFailures(
+      "production",
+      Date.parse("2026-05-12T00:00:00Z"),
+    );
+
+    expect(existsSync(markerPath)).toBe(true);
+    await expect(
+      readPostFinalizeMarker({ environment: "production" }),
+    ).resolves.toMatchObject({
+      status: "present",
+      marker: {
+        ...marker,
+        serviceStartError: null,
+      },
+    });
+    const pendingAfterStart = JSON.parse(
+      readFileSync(manifestPath, "utf8"),
+    ).pendingUpgrade;
+    expect(pendingAfterStart).not.toBeNull();
+
+    const outcome = await reconcilePostFinalizeMarker({
+      environment: "production",
+    });
+
+    expect(outcome.status).toBe("applied-swapped");
+    expect(existsSync(markerPath)).toBe(false);
+    const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(reread.pendingUpgrade).toBeNull();
+    expect(reread.version).toBe("1.5.0");
+  });
+
   // The corruption this correlation exists to prevent. A helper that swapped
   // 1.5.0 can leave its marker behind unconsumed; a later `cli upgrade` then
   // records pendingUpgrade 1.6.0 next to it. Applying the stale marker would
@@ -1694,6 +1764,127 @@ describe("reconcilePostFinalizeMarker", () => {
     // applied, and stamping it from the old marker is the corruption.
     expect(readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
     expect(existsSync(markerPath)).toBe(false);
+  });
+
+  it("correlates worker receipts by stagedAt when a replacement reuses both paths", async () => {
+    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    const firstStagedAt = "2026-05-10T00:00:00Z";
+    const replacementStagedAt = "2026-05-12T00:00:00Z";
+    mkdirSync(join(workHome, "bin"), { recursive: true });
+    writeFileSync(liveBinaryPath, "live-bytes");
+    writeFileSync(stagedBinaryPath, "staged-bytes");
+    const manifestPath = writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+      stagedAt: firstStagedAt,
+    });
+    const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
+    const workerMarker = {
+      status: "swapped",
+      attemptedAt: "2026-05-11T00:00:00Z",
+      livePath: liveBinaryPath,
+      stagedBinaryPath,
+      errorMessage: null,
+      serviceStartError: null,
+      serviceObservation: { status: "not-ready" },
+      pendingStagedAt: firstStagedAt,
+    };
+    writeFileSync(markerPath, JSON.stringify(workerMarker));
+
+    // A retry stages the same version at the same deterministic paths.
+    writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+      stagedAt: replacementStagedAt,
+    });
+    const replacementManifest = readFileSync(manifestPath, "utf8");
+    const { reconcilePostFinalizeMarker } = await import("../finalize-helper");
+
+    const stale = await reconcilePostFinalizeMarker({
+      environment: "production",
+    });
+
+    expect(stale.status).toBe("stale-marker-discarded");
+    expect(readFileSync(manifestPath, "utf8")).toBe(replacementManifest);
+    expect(existsSync(markerPath)).toBe(false);
+
+    writeFileSync(
+      markerPath,
+      JSON.stringify({
+        ...workerMarker,
+        attemptedAt: "2026-05-13T00:00:00Z",
+        pendingStagedAt: replacementStagedAt,
+      }),
+    );
+    const matching = await reconcilePostFinalizeMarker({
+      environment: "production",
+    });
+
+    expect(matching.status).toBe("applied-swapped");
+    const reread = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(reread.version).toBe("1.5.0");
+    expect(reread.pendingUpgrade).toBeNull();
+  });
+
+  it("a later endpoint-ready receipt clears an older start error but keeps its swap error", async () => {
+    const { cliPostFinalizeMarkerPath, newCliPostFinalizeReceiptPath } =
+      await import("../../store/paths");
+    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
+    mkdirSync(join(workHome, "bin"), { recursive: true });
+    writeFileSync(liveBinaryPath, "live-bytes");
+    writeFileSync(stagedBinaryPath, "staged-bytes");
+    writeManifest({
+      liveBinaryPath,
+      stagedBinaryPath,
+      version: "1.5.0",
+      currentVersion: "1.4.0",
+    });
+    const environment = "production";
+    const olderFailurePath = cliPostFinalizeMarkerPath(environment);
+    writeFileSync(
+      olderFailurePath,
+      JSON.stringify({
+        status: "swap-failed",
+        attemptedAt: "2026-05-11T00:00:00Z",
+        livePath: liveBinaryPath,
+        stagedBinaryPath,
+        errorMessage: "MoveFileEx error 5: Access denied",
+        serviceStartError: "schtasks /Run failed: service already stopped",
+      }),
+    );
+    const laterStartPath = newCliPostFinalizeReceiptPath(environment);
+    writeFileSync(
+      laterStartPath,
+      JSON.stringify({
+        status: "start-only",
+        attemptedAt: "2026-05-12T00:00:00Z",
+        livePath: liveBinaryPath,
+        stagedBinaryPath,
+        errorMessage: null,
+        serviceStartError: null,
+        serviceObservation: {
+          status: "endpoint-ready",
+          metadataRuntimeVersion: "1.5.0",
+          pidRecordCurrentBeforeAndAfter: true,
+        },
+        pendingStagedAt: null,
+      }),
+    );
+
+    const { reconcilePostFinalizeMarker } = await import("../finalize-helper");
+    const outcome = await reconcilePostFinalizeMarker({ environment });
+
+    expect(outcome).toEqual({
+      status: "applied-swap-failed",
+      errorMessage: "MoveFileEx error 5: Access denied",
+      serviceStartError: null,
+    });
   });
 
   it("on 'swap-failed' marker, preserves the swap and service-start errors", async () => {

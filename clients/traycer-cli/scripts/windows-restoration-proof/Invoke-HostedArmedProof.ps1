@@ -175,9 +175,15 @@ try {
             while (-not [IO.File]::Exists($result)) {
                 $limit = if ([IO.File]::Exists($probe)) { $proofHostedResultTimeoutSeconds } else { $proofLauncherProbeTimeoutSeconds }
                 if ($clock.Elapsed.TotalSeconds -ge $limit) {
+                    if ([IO.File]::Exists($result)) { break }
+                    if (-not [IO.File]::Exists($probe)) { break }
                     throw "The $route launcher did not produce a terminal result within $limit seconds."
                 }
                 Start-Sleep -Milliseconds 200
+            }
+            if (-not [IO.File]::Exists($result)) {
+                Write-ProofLine "UNAVAILABLE $route launcher: no capability report before its deadline" $transcriptPath
+                continue
             }
             $outcome = [IO.File]::ReadAllText($result)
             if ([IO.File]::Exists($probe)) {
@@ -204,7 +210,7 @@ try {
                 if ($null -ne $candidatePid -and -not [IO.File]::Exists($result)) {
                     $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $candidatePid" -OperationTimeoutSec 15
                     if ($null -ne $candidate -and $candidate.CommandLine -and $candidate.CommandLine.Contains($encoded)) {
-                        $null = Invoke-CimMethod -InputObject $candidate -MethodName Terminate -OperationTimeoutSec 15
+                        Stop-ProofProcessInstance $candidate
                     }
                 }
             }
