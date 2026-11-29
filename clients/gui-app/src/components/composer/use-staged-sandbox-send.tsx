@@ -61,7 +61,11 @@ import {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import {
+  stagedSandboxPinSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import {
   handoffOwnerLive,
   holdHandoffOwner,
@@ -134,6 +138,13 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  // Read at the handoff, which may come long after the run began: a browser
+  // tab's key rotates when the tab is duplicated.
+  const windowSurfaceKey = useComposerSurfaceHostKey();
+  const windowSurfaceKeyRef = useRef(windowSurfaceKey);
+  useEffect(() => {
+    windowSurfaceKeyRef.current = windowSurfaceKey;
+  }, [windowSurfaceKey]);
   return useMemo(
     () =>
       binding === null
@@ -177,6 +188,7 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
             },
             wake: (hostId: string, gesture: SandboxVerbGesture) =>
               startSandboxWake(queryClient, binding, hostId, gesture),
+            windowSurfaceKey: () => windowSurfaceKeyRef.current,
             now: Date.now,
             sleep: (ms: number) =>
               new Promise<void>((resolve) => {
@@ -235,6 +247,7 @@ export function startStagedTerminal(
  */
 export function openLandingStagedTerminal(
   surfaceKey: string,
+  windowSurfaceKey: string,
   runner: StagedSandboxRunner,
 ): StagedTerminalAsk {
   const ask = startStagedTerminal(surfaceKey, (fresh) =>
@@ -244,10 +257,9 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
-    useSurfaceHostSelectionStore
-      .getState()
-      .setSelection(surfaceKey, ask.hostId);
-    useLandingPanelStore.getState().requestTerminal(surfaceKey, ask.hostId);
+    const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);
+    useLandingPanelStore.getState().requestTerminal(pinKey, ask.hostId);
   }
   return ask;
 }
@@ -255,9 +267,10 @@ export function openLandingStagedTerminal(
 /** {@link openLandingStagedTerminal} for the landing composer's staged block. */
 export function useOpenLandingStagedTerminal(surfaceKey: string): () => void {
   const runner = useStagedSandboxRunner();
+  const windowSurfaceKey = useComposerSurfaceHostKey();
   return useCallback(() => {
-    openLandingStagedTerminal(surfaceKey, runner);
-  }, [runner, surfaceKey]);
+    openLandingStagedTerminal(surfaceKey, windowSurfaceKey, runner);
+  }, [runner, surfaceKey, windowSurfaceKey]);
 }
 
 /**

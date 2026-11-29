@@ -95,8 +95,26 @@ export function landingDraftSurfaceKey(
   return landingDraftOwnSurfaceKey(draftId);
 }
 
+const LANDING_DRAFT_OWN_SURFACE_PREFIX = surfaceHostKey("composer", "draft:");
+
 export function landingDraftOwnSurfaceKey(draftId: string): string {
-  return surfaceHostKey("composer", `draft:${draftId}`);
+  return `${LANDING_DRAFT_OWN_SURFACE_PREFIX}${draftId}`;
+}
+
+/**
+ * The pin a sandbox handed to a staging surface is written to. A stage under
+ * a landing draft's own key ({@link landingDraftOwnSurfaceKey}) is a setup
+ * draft's, kept apart only so that the window's other drafts never take it (a
+ * draft opened for one machine stages nothing: its picker is fixed). That
+ * draft is placed by the window's pin, so its sandbox goes there.
+ */
+export function stagedSandboxPinSurfaceKey(
+  stageSurfaceKey: string,
+  windowSurfaceKey: string,
+): string {
+  return stageSurfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)
+    ? windowSurfaceKey
+    : stageSurfaceKey;
 }
 
 /**

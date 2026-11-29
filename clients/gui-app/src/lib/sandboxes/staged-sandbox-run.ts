@@ -54,7 +54,10 @@ import {
   sandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  stagedSandboxPinSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   handoffOwnerLive,
@@ -100,6 +103,11 @@ export interface StagedSandboxRunDeps {
     hostId: string,
     gesture: SandboxVerbGesture,
   ) => Promise<boolean | SandboxWakeOutcome | null>;
+  /**
+   * This window's composer surface key, read at the handoff: a setup draft's
+   * own stage pins it (`stagedSandboxPinSurfaceKey`).
+   */
+  readonly windowSurfaceKey: () => string;
   readonly now: () => number;
   readonly sleep: (ms: number) => Promise<void>;
 }
@@ -787,7 +795,7 @@ async function settleSettings(
   )
     return "waiting";
   report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId);
+  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey());
   return "finished";
 }
 
@@ -893,17 +901,23 @@ export function settleVerdict(
  * stage with no send to resubmit ends here, its terminal asked of the landing
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
- * with no other send claiming it since.
+ * with no other send claiming it since. A setup draft's own stage pins the
+ * window instead, which places that draft (`stagedSandboxPinSurfaceKey`).
  */
-function handOff(surfaceKey: string, hostId: string): void {
-  useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, hostId);
+function handOff(
+  surfaceKey: string,
+  hostId: string,
+  windowSurfaceKey: string,
+): void {
+  const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+  useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
     (!stage.sendTaken || !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {
-      useLandingPanelStore.getState().requestTerminal(surfaceKey, hostId);
+      useLandingPanelStore.getState().requestTerminal(pinKey, hostId);
     }
     useStagedSandboxStore.getState().clear(surfaceKey);
     return;

@@ -550,12 +550,14 @@ describe("a staged name at create", () => {
         userId: null,
         wake: () => Promise.resolve(false),
         readSettings: () => Promise.resolve("unsupported"),
+        windowSurfaceKey: () => SURFACE,
         now: Date.now,
         sleep: () => Promise.resolve(),
       });
     };
     try {
-      if (action === "terminal") openLandingStagedTerminal(SURFACE, runner);
+      if (action === "terminal")
+        openLandingStagedTerminal(SURFACE, SURFACE, runner);
       else {
         pendingId = handPendingSandboxSend({
           fromSurfaceKey: SURFACE,

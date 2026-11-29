@@ -150,7 +150,7 @@ describe("SandboxSetupTaskLink", () => {
       [olderId],
       "denied",
     );
-    renderTaskLink();
+    const { rerender } = renderTaskLink();
     const initialReadCount = state.received.length;
     act(() => {
       state.effectiveHostId = "effective-host-after";
@@ -159,6 +159,7 @@ describe("SandboxSetupTaskLink", () => {
         [latestId],
         "gone",
       );
+      rerender(taskLinkTree());
     });
 
     expect(

@@ -29,11 +29,12 @@ import {
   useSandboxSetupData,
   useSandboxSetupIdentity,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import type {
-  SandboxSetupRepository,
-  SandboxSetupSettings,
-  SandboxSetupOs,
-  SandboxSetupTarget,
+import {
+  sandboxSetupRepositoryKey,
+  type SandboxSetupRepository,
+  type SandboxSetupSettings,
+  type SandboxSetupOs,
+  type SandboxSetupTarget,
 } from "./sandbox-setup-account";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
 import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
@@ -595,7 +596,9 @@ function BuildHistoryRow(props: {
       (repo) =>
         !(
           previousApproval?.repositories.some(
-            (previous) => repositoryKey(previous) === repositoryKey(repo),
+            (previous) =>
+              sandboxSetupRepositoryKey(previous) ===
+              sandboxSetupRepositoryKey(repo),
           ) ?? false
         ),
     ) ?? [];
@@ -683,25 +686,36 @@ function SandboxSetupRepositories(props: {
   readonly waiting: readonly SandboxSetupRepository[];
   readonly failed: readonly SandboxSetupRepository[];
 }) {
-  const rows = new Map<string, "Waiting" | "Build failed" | "Set up">();
-  for (const repository of props.waiting)
-    rows.set(repositoryKey(repository), "Waiting");
-  for (const repository of props.failed)
-    rows.set(repositoryKey(repository), "Build failed");
-  for (const repository of props.running)
-    rows.set(repositoryKey(repository), "Set up");
+  const rows = new Map<
+    string,
+    {
+      readonly name: string;
+      readonly state: "Waiting" | "Build failed" | "Set up";
+    }
+  >();
+  const place = (
+    repository: SandboxSetupRepository,
+    state: "Waiting" | "Build failed" | "Set up",
+  ) =>
+    rows.set(sandboxSetupRepositoryKey(repository), {
+      name: repositoryName(repository),
+      state,
+    });
+  for (const repository of props.waiting) place(repository, "Waiting");
+  for (const repository of props.failed) place(repository, "Build failed");
+  for (const repository of props.running) place(repository, "Set up");
   if (rows.size === 0) return null;
   return (
     <SettingsCard title="Repositories" action={null}>
       <ul className="divide-y">
         {[...rows.entries()]
           .sort(([a], [b]) => a.localeCompare(b))
-          .map(([repo, state]) => (
+          .map(([key, { name, state }]) => (
             <li
-              key={repo}
+              key={key}
               className="flex flex-wrap items-center justify-between gap-2 py-2"
             >
-              <span className="wrap-anywhere">{repo}</span>
+              <span className="wrap-anywhere">{name}</span>
               <Badge variant={repositoryStatusVariants[state]}>{state}</Badge>
             </li>
           ))}
@@ -710,12 +724,12 @@ function SandboxSetupRepositories(props: {
   );
 }
 
-function repositoryKey(repository: SandboxSetupRepository): string {
+function repositoryName(repository: SandboxSetupRepository): string {
   return `${repository.owner}/${repository.repo}`;
 }
 
 function repositoryNames(
   repositories: readonly SandboxSetupRepository[],
 ): string {
-  return repositories.map(repositoryKey).join(", ");
+  return repositories.map(repositoryName).join(", ");
 }

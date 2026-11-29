@@ -9,15 +9,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type { SandboxSetupRepository } from "./sandbox-setup-account";
+import { setupErrorText } from "./sandbox-setup-error-text";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
 } from "./sandbox-setup-version-card";
-
-const setupErrorText = {
-  load: "Could not load setup.",
-  save: "Could not save setup.",
-} as const;
 
 export function SandboxSetupError(props: {
   readonly operation: keyof typeof setupErrorText;
