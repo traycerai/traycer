@@ -38,6 +38,7 @@ import type {
   EpicStateSnapshotFrame,
   EpicStateStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
@@ -679,6 +680,133 @@ interface AdoptionPrepareReplyGate {
   readonly release: () => void;
 }
 
+interface BodyCarryAdmissionGateEvidence {
+  readonly docGuid: string;
+  readonly generation: number;
+  readonly update: Uint8Array | null;
+}
+
+interface BodyCarryAdmissionGate {
+  readonly waitUntilHeld: () => Promise<BodyCarryAdmissionGateEvidence>;
+  readonly release: () => void;
+}
+
+function createBodyCarryAdmissionGate(
+  worker: RuntimeWorkerLike,
+  point: "request" | "reply",
+  admission: "prepare" | "commit",
+): BodyCarryAdmissionGate & { readonly worker: RuntimeWorkerLike } {
+  const callById = new Map<number, BodyCarryAdmissionGateEvidence>();
+  const deferredHeld = Promise.withResolvers<BodyCarryAdmissionGateEvidence>();
+  const listenerWrappers = new Map<
+    (event: BridgeMessageEventLike) => void,
+    (event: BridgeMessageEventLike) => void
+  >();
+  let heldEvidence: BodyCarryAdmissionGateEvidence | null = null;
+  let deliverHeldReply: (() => void) | null = null;
+  let deliverHeldRequest: (() => void) | null = null;
+  let held = false;
+  const gatedWorker: RuntimeWorkerLike = {
+    postMessage(message, transfer) {
+      if (isMainToWorkerFrame(message) && message.frame === "call") {
+        const { call } = message;
+        if (
+          call.kind === "body/accept-carry" &&
+          call.request.admission === admission
+        ) {
+          const evidence = {
+            docGuid: call.request.docGuid,
+            generation: call.request.generation,
+            update: call.request.update,
+          };
+          if (point === "request" && !held) {
+            held = true;
+            heldEvidence = evidence;
+            deliverHeldRequest = () => worker.postMessage(message, transfer);
+            deferredHeld.resolve(evidence);
+            return;
+          }
+          if (point === "reply") callById.set(message.callId, evidence);
+        }
+      }
+      worker.postMessage(message, transfer);
+    },
+    addEventListener(_type, listener) {
+      const wrapped = (event: BridgeMessageEventLike): void => {
+        const frame = event.data;
+        if (
+          point === "reply" &&
+          isWorkerToMainFrame(frame) &&
+          frame.frame === "result"
+        ) {
+          const evidence = callById.get(frame.callId);
+          callById.delete(frame.callId);
+          if (evidence !== undefined && !held) {
+            held = true;
+            heldEvidence = evidence;
+            deliverHeldReply = () => listener(event);
+            deferredHeld.resolve(evidence);
+            return;
+          }
+        }
+        listener(event);
+      };
+      listenerWrappers.set(listener, wrapped);
+      worker.addEventListener("message", wrapped);
+    },
+    removeEventListener(_type, listener) {
+      const wrapped = listenerWrappers.get(listener);
+      if (wrapped === undefined) return;
+      listenerWrappers.delete(listener);
+      worker.removeEventListener("message", wrapped);
+    },
+    terminate: () => worker.terminate(),
+    onWorkerFault: (listener) => worker.onWorkerFault(listener),
+  };
+  return {
+    worker: gatedWorker,
+    waitUntilHeld: () => deferredHeld.promise,
+    release: () => {
+      if (heldEvidence === null) {
+        throw new Error("body carry admission is not held");
+      }
+      const deliver =
+        point === "request" ? deliverHeldRequest : deliverHeldReply;
+      if (deliver === null) {
+        throw new Error("body carry admission release is unavailable");
+      }
+      heldEvidence = null;
+      deliverHeldRequest = null;
+      deliverHeldReply = null;
+      deliver();
+    },
+  };
+}
+
+function gateNextRuntimeWorkerBodyCarryAdmission(
+  spy: PoolTaskTransportSpy,
+  point: "request" | "reply",
+  admission: "prepare" | "commit",
+): Promise<BodyCarryAdmissionGate> {
+  const constructWorker = getEpicRuntimeWorkerFactoryOverride();
+  assertTestFixture(
+    constructWorker,
+    "expected the current runtime worker factory",
+  );
+  const priorWorkerCount = spy.workers.length;
+  const gated = Promise.withResolvers<BodyCarryAdmissionGate>();
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const worker = constructWorker();
+    if (spy.workers.length === priorWorkerCount + 1) {
+      const gate = createBodyCarryAdmissionGate(worker, point, admission);
+      gated.resolve(gate);
+      return gate.worker;
+    }
+    return worker;
+  });
+  return gated.promise;
+}
+
 function createAdoptionPrepareReplyGate(
   worker: RuntimeWorkerLike,
 ): AdoptionPrepareReplyGate & { readonly worker: RuntimeWorkerLike } {
@@ -766,6 +894,147 @@ function gateNextRuntimeWorkerPrepareReply(
     return worker;
   });
   return gated.promise;
+}
+
+interface DirtyComputerBodyRigOptions {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly artifactId: string;
+  readonly sourceEpoch: string;
+  readonly sourceGuid: string;
+  readonly sourceClientId: number;
+}
+
+interface DirtyComputerBodyRig {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly registry: OpenEpicSessionRegistry;
+  readonly spy: PoolTaskTransportSpy;
+  readonly sourceHandle: OpenEpicStoreHandle;
+  readonly sourceLane: CapturedPoolBodyLane;
+}
+
+async function openDirtyComputerBodyRig(
+  options: DirtyComputerBodyRigOptions,
+): Promise<DirtyComputerBodyRig> {
+  const { epicId, tabId, artifactId, sourceEpoch, sourceGuid, sourceClientId } =
+    options;
+  resetAuth("signed-in", "synthetic-user");
+  const controller = getEpicSessionController();
+  const registry = __getOpenEpicRegistryForTests();
+  const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  setTestEffectiveHost("host-a", true);
+  openTestEpicTab(tabId, epicId, "Body carry race task");
+  controller.attachSurface(epicId, tabId);
+  await waitFor(() => expect(spy.sessions).toHaveLength(1));
+  const sourceSession = spy.sessions.at(0);
+  assertPoolTaskLanes(sourceSession, "expected outgoing task lanes");
+  act(() => {
+    sourceSession.status.onConnectionStatus("open", null, null, null);
+    sourceSession.state.onConnectionStatus("open", null, null, null);
+    sourceSession.status.onSnapshot(statusLaneSnapshot(sourceEpoch), true);
+    sourceSession.state.onSnapshot(
+      poolStateSnapshotWithArtifact({
+        authorityEpoch: sourceEpoch,
+        title: "Body carry race task",
+        artifactId,
+        artifactKind: undefined,
+        includeParent: undefined,
+      }),
+    );
+  });
+  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  const sourceHandle = registry.peek(epicId);
+  assertTestFixture(sourceHandle, "expected the outgoing computer handle");
+  const releaseBody = sourceHandle.store
+    .getState()
+    .acquireArtifactBodyLease(artifactId);
+  onTestFinished(releaseBody);
+  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+  const sourceLane = sourceSession.bodyLanes.at(0);
+  assertTestFixture(sourceLane, "expected the outgoing computer body lane");
+  const sourceSeed = paragraphBodyDoc(
+    artifactId,
+    "published words",
+    sourceClientId,
+  );
+  onTestFinished(() => sourceSeed.destroy());
+  deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
+  const sourceWorker = spy.workers.at(0);
+  assertTestFixture(sourceWorker, "expected the outgoing computer worker");
+  await act(async () => {
+    await sourceWorker.flush();
+  });
+  await waitFor(() =>
+    expect(
+      sourceHandle.store.getState().getArtifactBodyAvailability(artifactId),
+    ).toBe("ready"),
+  );
+  const sourceFragment = sourceHandle.store
+    .getState()
+    .getArtifactFragment(artifactId);
+  assertTestFixture(sourceFragment, "expected the outgoing computer body");
+  appendArtifactParagraph(sourceFragment, "outage word");
+  await act(async () => {
+    await sourceWorker.flush();
+  });
+  await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+  expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+  expect(
+    registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
+  ).toHaveLength(1);
+  return {
+    epicId,
+    artifactId,
+    registry,
+    spy,
+    sourceHandle,
+    sourceLane,
+  };
+}
+
+interface PoolCarrySuccessorRig {
+  readonly session: CapturedPoolTaskSession;
+  readonly handle: OpenEpicStoreHandle;
+  readonly worker: InProcessEpicRuntimeWorker;
+  readonly firstLane: CapturedPoolBodyLane;
+}
+
+async function openPoolCarrySuccessor(
+  rig: DirtyComputerBodyRig,
+  authorityEpoch: string,
+): Promise<PoolCarrySuccessorRig> {
+  setTestEffectiveHost(POOL_HOST_ID, true);
+  await waitFor(() => expect(rig.spy.sessions).toHaveLength(2));
+  const session = rig.spy.sessions.at(1);
+  assertPoolTaskLanes(session, "expected the pool successor task lanes");
+  act(() => {
+    session.status.onConnectionStatus("open", null, null, null);
+    session.state.onConnectionStatus("open", null, null, null);
+    session.status.onSnapshot(statusLaneSnapshot(authorityEpoch), true);
+    session.state.onSnapshot(
+      poolStateSnapshotWithArtifact({
+        authorityEpoch,
+        title: "Body carry race successor",
+        artifactId: rig.artifactId,
+        artifactKind: undefined,
+        includeParent: undefined,
+      }),
+    );
+  });
+  await waitFor(() => {
+    const current = rig.registry.peek(rig.epicId);
+    expect(current).not.toBeNull();
+    expect(current).not.toBe(rig.sourceHandle);
+  });
+  const handle = rig.registry.peek(rig.epicId);
+  assertTestFixture(handle, "expected the pool successor handle");
+  await waitFor(() => expect(session.bodyLanes.length).toBeGreaterThan(0));
+  const firstLane = session.bodyLanes.at(0);
+  assertTestFixture(firstLane, "expected the first successor body lane");
+  const worker = rig.spy.workers.at(1);
+  assertTestFixture(worker, "expected the successor runtime worker");
+  return { session, handle, worker, firstLane };
 }
 
 type ReadyPoolTaskSession = CapturedPoolTaskSession & {
@@ -1133,7 +1402,10 @@ function artifactParagraphTexts(fragment: Y.XmlFragment): string[] {
     if (!(text instanceof Y.XmlText)) {
       throw new Error("expected paragraph text");
     }
-    const paragraphText: string = text.toString();
+    const paragraphText: unknown = text.toJSON();
+    if (typeof paragraphText !== "string") {
+      throw new Error("expected paragraph text content");
+    }
     paragraphs.push(paragraphText);
   }
   return paragraphs;
@@ -1219,6 +1491,25 @@ function reportTerminalBodyUnavailable(
   if (frame.kind !== "unavailable")
     throw new Error("expected terminal body unavailability");
   lane.callbacks.onUnavailable(frame);
+}
+
+function cloudDurableStatusLaneSnapshot(authorityEpoch: string) {
+  const frame = epicStatusSubscribeServerFrameSchemaV12.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    securityEpoch: 1,
+    permissionRole: "owner",
+    cloudSyncStatus: "connected",
+    dirty: false,
+    migration: null,
+    deletion: { state: "none" },
+    durability: "cloud",
+  });
+  if (frame.kind !== "snapshot") {
+    throw new Error("expected a cloud-durable status snapshot");
+  }
+  return frame;
 }
 
 /**
@@ -6580,7 +6871,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       act(() => {
         reloadSession.status.onConnectionStatus("open", null, null, null);
         reloadSession.state.onConnectionStatus("open", null, null, null);
-        reloadSession.status.onSnapshot(statusLaneSnapshot(RELOAD_EPOCH), true);
+        reloadSession.status.onSnapshot(
+          cloudDurableStatusLaneSnapshot(RELOAD_EPOCH),
+          true,
+        );
         reloadSession.state.onSnapshot(
           poolStateSnapshotWithArtifact({
             authorityEpoch: RELOAD_EPOCH,
@@ -6701,7 +6995,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           finalSession.status.onConnectionStatus("open", null, null, null);
           finalSession.state.onConnectionStatus("open", null, null, null);
           finalSession.status.onSnapshot(
-            statusLaneSnapshot("final-epoch"),
+            cloudDurableStatusLaneSnapshot("final-epoch"),
             true,
           );
           finalSession.state.onSnapshot(
@@ -6877,10 +7171,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
     const docs: Y.Doc[] = [];
     let observerStop: (() => void) | undefined;
-    let releaseSourceBody: (() => void) | undefined;
     onTestFinished(() => {
       observerStop?.();
-      releaseSourceBody?.();
       for (const doc of docs) doc.destroy();
     });
     resetAuth("signed-in", "synthetic-user");
@@ -6910,9 +7202,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const sourceHandle = registry.peek(EPIC_ID);
     assertTestFixture(sourceHandle, "expected outgoing handle");
-    releaseSourceBody = sourceHandle.store
+    const releaseSourceBody = sourceHandle.store
       .getState()
       .acquireArtifactBodyLease(ARTIFACT_ID);
+    onTestFinished(releaseSourceBody);
     await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
     const sourceLane = sourceSession.bodyLanes.at(0);
     assertTestFixture(sourceLane, "expected outgoing body lane");
@@ -7007,9 +7300,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await act(async () => {
       await sourceWorker.flush();
     });
-    await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    expect(sourceLane.updates).toHaveLength(0);
     expect(outgoingFragment.toJSON()).toContain("post-hold edit");
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(
+      registry.getUnsyncedEdits().filter((row) => row.epicId === EPIC_ID),
+    ).toHaveLength(1);
 
     const sourceStop = observerStop;
     assertTestFixture(sourceStop, "expected the outgoing observer cleanup");
@@ -7116,6 +7412,273 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
     });
     expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+  });
+
+  it("publishes a held prepare only on the replacement body lane", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-prepare-reset-race",
+      tabId: "tab-carry-prepare-reset-race",
+      artifactId: "spec-carry-prepare-reset-race",
+      sourceEpoch: "carry-prepare-source-epoch",
+      sourceGuid: "carry-prepare-source-guid",
+      sourceClientId: 831,
+    });
+    const prepareReplyGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "reply",
+      "prepare",
+    );
+    const successor = await openPoolCarrySuccessor(
+      rig,
+      "carry-prepare-successor-epoch",
+    );
+    expect(rig.sourceLane.closed).toBe(true);
+    const staleGuid = "carry-prepare-stale-guid";
+    const staleSeed = paragraphBodyDoc(rig.artifactId, "published words", 832);
+    onTestFinished(() => staleSeed.destroy());
+    deliverArtifactDoc(
+      successor.firstLane,
+      "carry-prepare-successor-epoch",
+      staleGuid,
+      staleSeed,
+    );
+    await successor.worker.flush();
+    const prepareReplyGate = await prepareReplyGatePromise;
+    const stalePrepare = await prepareReplyGate.waitUntilHeld();
+    expect(stalePrepare.docGuid).toBe(staleGuid);
+    expect(stalePrepare.update).not.toBeNull();
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(
+      rig.registry
+        .getUnsyncedEdits()
+        .filter((row) => row.epicId === rig.epicId),
+    ).toHaveLength(1);
+
+    reportBodyMoved(successor.firstLane, "carry-prepare-successor-epoch");
+    await waitFor(() => expect(successor.session.bodyLanes).toHaveLength(2));
+    const currentLane = successor.session.bodyLanes.at(1);
+    assertTestFixture(currentLane, "expected the replacement body lane");
+    const currentGuid = "carry-prepare-current-guid";
+    const currentSeed = paragraphBodyDoc(
+      rig.artifactId,
+      "published words",
+      833,
+    );
+    onTestFinished(() => currentSeed.destroy());
+    deliverArtifactDoc(
+      currentLane,
+      "carry-prepare-successor-epoch",
+      currentGuid,
+      currentSeed,
+    );
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready"),
+    );
+    expect(
+      successor.handle.store.getState().artifactRooms.docGuidByArtifactId?.[
+        rig.artifactId
+      ],
+    ).toBe(currentGuid);
+    expect(successor.firstLane.updates).toHaveLength(0);
+
+    prepareReplyGate.release();
+    await waitFor(() => expect(currentLane.updates).toHaveLength(1));
+    const currentUpdate = currentLane.updates.at(0);
+    assertTestFixture(currentUpdate, "expected the current attachment carry");
+    expect(currentUpdate.docGuid).toBe(currentGuid);
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(
+      successor.session.bodyLanes.flatMap((lane) => lane.updates),
+    ).toHaveLength(1);
+    Y.applyUpdate(currentSeed, currentUpdate.update);
+    const currentHostBody = currentSeed.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    expect(artifactParagraphTexts(currentHostBody)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    const currentFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(currentFragment, "expected the current renderer body");
+    expect(artifactParagraphTexts(currentFragment)).toEqual(
+      artifactParagraphTexts(currentHostBody),
+    );
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(
+      rig.registry
+        .getUnsyncedEdits()
+        .filter((row) => row.epicId === rig.epicId),
+    ).toHaveLength(1);
+
+    deliverArtifactDocAck(
+      successor.firstLane,
+      "carry-prepare-successor-epoch",
+      staleGuid,
+      encodeDocStateVectorBase64(staleSeed),
+    );
+    await successor.worker.flush();
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    const currentStateVector = encodeDocStateVectorBase64(currentSeed);
+    await act(async () => {
+      deliverArtifactDocAck(
+        currentLane,
+        "carry-prepare-successor-epoch",
+        currentGuid,
+        currentStateVector,
+      );
+      await successor.worker.flush();
+    });
+    await waitFor(() => {
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
+  });
+
+  it("drives a held same-GUID commit once after reset and waits for its current ACK", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-commit-reset-race",
+      tabId: "tab-carry-commit-reset-race",
+      artifactId: "spec-carry-commit-reset-race",
+      sourceEpoch: "carry-commit-source-epoch",
+      sourceGuid: "carry-commit-source-guid",
+      sourceClientId: 841,
+    });
+    const commitRequestGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "request",
+      "commit",
+    );
+    const successor = await openPoolCarrySuccessor(
+      rig,
+      "carry-commit-successor-epoch",
+    );
+    expect(rig.sourceLane.closed).toBe(true);
+    const currentGuid = "carry-commit-same-guid";
+    const firstSeed = paragraphBodyDoc(rig.artifactId, "published words", 842);
+    onTestFinished(() => firstSeed.destroy());
+    deliverArtifactDoc(
+      successor.firstLane,
+      "carry-commit-successor-epoch",
+      currentGuid,
+      firstSeed,
+    );
+    await successor.worker.flush();
+    const commitRequestGate = await commitRequestGatePromise;
+    const heldCommit = await commitRequestGate.waitUntilHeld();
+    expect(heldCommit.docGuid).toBe(currentGuid);
+    assertTestFixture(heldCommit.update, "expected the staged carry update");
+    await waitFor(() => {
+      const liveFragment = successor.handle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(liveFragment, "expected the live successor body");
+      expect(artifactParagraphTexts(liveFragment)).toEqual([
+        "published words",
+        "outage word",
+      ]);
+    });
+    const initialGeneration =
+      successor.handle.store.getState().artifactRooms
+        .bodyGenerationByArtifactId?.[rig.artifactId];
+    assertTestFixture(
+      initialGeneration,
+      "expected the initial body generation",
+    );
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(
+      rig.registry
+        .getUnsyncedEdits()
+        .filter((row) => row.epicId === rig.epicId),
+    ).toHaveLength(1);
+    expect(successor.firstLane.updates).toHaveLength(0);
+
+    reportBodyMoved(successor.firstLane, "carry-commit-successor-epoch");
+    await waitFor(() => expect(successor.session.bodyLanes).toHaveLength(2));
+    const resetLane = successor.session.bodyLanes.at(1);
+    assertTestFixture(resetLane, "expected the same-GUID reset lane");
+    const resetSeed = paragraphBodyDoc(rig.artifactId, "published words", 843);
+    onTestFinished(() => resetSeed.destroy());
+    deliverArtifactDoc(
+      resetLane,
+      "carry-commit-successor-epoch",
+      currentGuid,
+      resetSeed,
+    );
+    await successor.worker.flush();
+    await waitFor(() => {
+      const state = successor.handle.store.getState();
+      expect(state.artifactRooms.docGuidByArtifactId?.[rig.artifactId]).toBe(
+        currentGuid,
+      );
+      expect(
+        state.artifactRooms.bodyGenerationByArtifactId?.[rig.artifactId],
+      ).toBeGreaterThan(initialGeneration);
+      expect(state.getArtifactBodyAvailability(rig.artifactId)).toBe("ready");
+    });
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(resetLane.updates).toHaveLength(0);
+
+    commitRequestGate.release();
+    await waitFor(() => expect(resetLane.updates).toHaveLength(1));
+    const currentUpdate = resetLane.updates.at(0);
+    assertTestFixture(currentUpdate, "expected the current-generation send");
+    expect(currentUpdate.docGuid).toBe(currentGuid);
+    expect(Array.from(currentUpdate.update)).toEqual(
+      Array.from(heldCommit.update),
+    );
+    expect(
+      successor.session.bodyLanes.flatMap((lane) => lane.updates),
+    ).toHaveLength(1);
+    Y.applyUpdate(resetSeed, currentUpdate.update);
+    const currentHostBody = resetSeed.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    expect(artifactParagraphTexts(currentHostBody)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(currentHostBody.toJSON().match(/outage word/g)).toHaveLength(1);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+
+    deliverArtifactDocAck(
+      successor.firstLane,
+      "carry-commit-successor-epoch",
+      currentGuid,
+      encodeDocStateVectorBase64(firstSeed),
+    );
+    await successor.worker.flush();
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    const currentStateVector = encodeDocStateVectorBase64(resetSeed);
+    await act(async () => {
+      deliverArtifactDocAck(
+        resetLane,
+        "carry-commit-successor-epoch",
+        currentGuid,
+        currentStateVector,
+      );
+      await successor.worker.flush();
+    });
+    await waitFor(() => {
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
   });
 
   it("a named hidden tab at restore stays suspended and builds nothing", () => {
