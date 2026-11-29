@@ -1251,7 +1251,7 @@ describe("WsRpcClient", () => {
   });
 
   it("strips indicator copyVersion for a 1.2 peer and upgrades its answer with a null copyDelta", async () => {
-    const { factory, sockets } = makeFactory();
+    const { factory, sockets, nextSocket } = makeFactory();
     const client = new WsRpcClient<HostRpcRegistry>({
       clientIdentity: TEST_CLIENT_IDENTITY,
       registry: hostRpcRegistry,
@@ -1262,6 +1262,7 @@ describe("WsRpcClient", () => {
       hostAttestationWindowMs: 0,
       evidence: NO_TRANSPORT_EVIDENCE,
     });
+    const socketCreated = nextSocket();
     const pending = client.request(
       "host.notifications.indicatorState",
       {
@@ -1277,11 +1278,13 @@ describe("WsRpcClient", () => {
         authority: authorityForToken("token-abc"),
       },
     );
-    await flush();
+    await socketCreated;
     const stub = sockets[0].socket;
+    const openSent = stub.nextSend();
     stub.fireOpen();
-    await flush();
+    await openSent;
     const openFrame = expectOpenFrame(sockets[0].sent[0]);
+    const requestSent = stub.nextSend();
     stub.fireMessage({
       kind: "openAck",
       manifest: openFrame.manifest,
@@ -1290,7 +1293,7 @@ describe("WsRpcClient", () => {
         "host.notifications.indicatorState": { major: 1, minor: 2 },
       },
     });
-    await flush();
+    await requestSent;
 
     const requestFrame = expectRequestFrame(sockets[0].sent[1]);
     expect(requestFrame.method).toBe("host.notifications.indicatorState");
