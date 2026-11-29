@@ -83,18 +83,21 @@ export function CourierThreadChip(props: {
   );
 }
 
-/** Who wrote last in the thread, and what; or that nobody has yet. */
+/**
+ * Who wrote last in the thread, and what; or that nobody has yet, said only
+ * when the whole thread is loaded and holds nothing.
+ */
 function ThreadChipNewest(props: {
   readonly scope: CourierChatScope;
   readonly summary: CourierThreadSummary;
 }): ReactNode {
   const newest = props.summary.newest;
   if (newest === null) {
-    return (
+    return props.summary.count === 0 ? (
       <span className="truncate text-ui-xs text-muted-foreground">
         No replies yet
       </span>
-    );
+    ) : null;
   }
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">

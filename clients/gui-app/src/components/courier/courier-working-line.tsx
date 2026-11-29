@@ -4,6 +4,7 @@ import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { openInSidePane } from "@/lib/bots-in-tasks";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
@@ -38,7 +39,12 @@ export function CourierWorkingLine(props: {
       className="flex flex-col gap-2 pb-2"
       data-testid="courier-working-line"
     >
-      <div className="flex items-center pl-1">
+      <div
+        className={cn(
+          "flex w-fit items-center rounded-md px-1.5 py-0.5",
+          open && "bg-foreground/5",
+        )}
+      >
         <Button
           type="button"
           variant="link"
@@ -61,7 +67,9 @@ export function CourierWorkingLine(props: {
         <div
           role="group"
           aria-label="Agents working"
-          className="flex flex-col rounded-xl border border-border bg-card p-1"
+          // Capped, so a long list leaves the conversation and the message
+          // box in view and scrolls on its own.
+          className="flex max-h-[40vh] flex-col overflow-y-auto rounded-xl border border-border bg-card p-1"
         >
           {agents.map((agent) => (
             <CourierAgentRow
@@ -104,6 +112,8 @@ function CourierAgentRow(props: {
           type="button"
           variant="ghost"
           size="inline-xs-wrap"
+          // A long name wraps in its half, leaving the rest for what it does.
+          className="max-w-1/2"
           onClick={() => {
             if (agent.surface === "gui") {
               props.onOpenAgentChat(epicId, agent.id);
@@ -122,9 +132,16 @@ function CourierAgentRow(props: {
           {agent.title}
         </Button>
       </TooltipWrapper>
-      <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
-        {props.doing}
-      </small>
+      <TooltipWrapper
+        label={props.doing}
+        side="top"
+        sideOffset={undefined}
+        align="start"
+      >
+        <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+          {props.doing}
+        </small>
+      </TooltipWrapper>
       <span className="flex shrink-0 opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
         <AgentStopButton
           epicId={epicId}

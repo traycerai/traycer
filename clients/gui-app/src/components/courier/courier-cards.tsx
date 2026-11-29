@@ -50,10 +50,24 @@ export function CourierCardRow(props: {
   );
 }
 
-/** The command a card is about, on one line. */
-export function CourierCardCommand(props: { readonly command: string }) {
+/**
+ * The command a card is about. A `whole` one, which the person is deciding
+ * on, keeps every line and wraps, scrolling past a few lines; otherwise one
+ * line.
+ */
+export function CourierCardCommand(props: {
+  readonly command: string;
+  readonly whole: boolean;
+}) {
   return (
-    <div className="mx-3 mb-2.5 truncate rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground/85">
+    <div
+      className={cn(
+        "mx-3 mb-2.5 rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground/85",
+        props.whole
+          ? "max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
+          : "truncate",
+      )}
+    >
       {props.command}
     </div>
   );
@@ -85,6 +99,9 @@ export function CourierBotBubble(props: {
       className={cn(
         "w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere] [&_:not(pre)>code]:inline-block [&_:not(pre)>code]:max-w-full [&_:not(pre)>code]:leading-normal",
         COURIER_BOT_FILL,
+        // The outline brightens while the bubble's actions show.
+        props.focusable &&
+          "transition-colors group-hover/courier-bubble:border-foreground/25 group-focus-within/courier-bubble:border-foreground/25",
       )}
     >
       {props.children}
@@ -113,21 +130,24 @@ export function CourierSettledApprovalCard(props: {
             <X className="size-4 text-destructive" aria-hidden />
           )
         }
-        title={settledApprovalTitle(segment, approved, command !== null)}
+        title={settledApprovalTitle(segment, command !== null)}
         detail={approved ? "Allowed once" : "Denied"}
         action={null}
       />
-      {command === null ? null : <CourierCardCommand command={command} />}
+      {command === null ? null : (
+        <CourierCardCommand command={command} whole={false} />
+      )}
     </CourierCard>
   );
 }
 
 function settledApprovalTitle(
   segment: ApprovalSegment,
-  approved: boolean,
   isCommand: boolean,
 ): string {
-  if (isCommand) return approved ? "Ran a command" : "Didn't run a command";
+  // What was asked, as the waiting card named it: allowing a command does not
+  // say how running it went.
+  if (isCommand) return "Run a command";
   return segment.description ?? segment.toolName ?? "A tool call";
 }
 

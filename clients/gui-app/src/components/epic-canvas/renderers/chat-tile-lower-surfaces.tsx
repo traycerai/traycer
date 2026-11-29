@@ -910,6 +910,8 @@ function CourierApprovalSurface(props: {
           onDecision={model.approvals.onApprovalDecision}
           ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
           onOpenSettings={model.approvals.onOpenSettings}
+          highlightedApprovalId={model.approvals.highlightedApprovalId}
+          highlightGeneration={model.approvals.highlightedGeneration ?? 0}
         />
       </div>
     </ComposerSlotShell>
@@ -1076,6 +1078,8 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
+  // A bot's simple question stands above the message box, as its approvals
+  // do, so the person can write to the bot instead of picking.
   if (courierQuestion !== null) {
     return (
       <>
@@ -1083,6 +1087,11 @@ function ComposerSurface(props: {
         <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
           {courierQuestion}
         </ComposerSlotShell>
+        <LiveChatComposer
+          model={model}
+          topSpacing="connected"
+          hasPendingApprovals={model.hasPendingApprovals}
+        />
       </>
     );
   }

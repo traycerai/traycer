@@ -510,10 +510,14 @@ function UserMessageDisplayView({
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
+        // A reply's quote there is an inset card: its author, then one line of
+        // the message it answers.
         tabIndex={courierSkin ? -1 : undefined}
         className={cn(
           "relative min-w-0",
-          courierSkin ? "max-w-[86%] outline-none" : "max-w-full",
+          courierSkin
+            ? "max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-primary [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden"
+            : "max-w-full",
         )}
       >
         <UserMessageBubble>
