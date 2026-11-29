@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
@@ -138,6 +140,46 @@ export function useMarkCourierChatSeen(input: {
     updatedAt,
     visible,
   ]);
+}
+
+/**
+ * What was new in this conversation when it last came on screen: after what
+ * the person had seen, up to where the conversation stood. Held while it
+ * stays there, so the New divider stays put and what arrives while the person
+ * watches is not new; gone the next time it is shown. `null` while it is off
+ * screen, and for a conversation never seen or with no record on this device.
+ */
+export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const shown = paneVisible && tabSelected;
+  const lastSeenAt = useThreadReadStore((state) =>
+    Object.hasOwn(state.byChatId, chatId)
+      ? state.byChatId[chatId].lastSeenAt
+      : null,
+  );
+  const updatedAt = useMaybeEpicStore(
+    (s) =>
+      Object.hasOwn(s.chats.byId, chatId)
+        ? s.chats.byId[chatId].updatedAt
+        : null,
+    null,
+  );
+  const unseen = (): CourierUnseen | null =>
+    !shown || lastSeenAt === null || lastSeenAt === 0 || updatedAt === null
+      ? null
+      : { after: lastSeenAt, upTo: updatedAt };
+  const [held, setHeld] = useState(() => ({ shown, unseen: unseen() }));
+  if (held.shown !== shown) {
+    setHeld({ shown, unseen: unseen() });
+  }
+  return held.unseen;
+}
+
+/** Bubbles sent after `after` and by `upTo` are new. */
+export interface CourierUnseen {
+  readonly after: number;
+  readonly upTo: number;
 }
 
 /** When the newest of `messages` was written, or `null` for none. */

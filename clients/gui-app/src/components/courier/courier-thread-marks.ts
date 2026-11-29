@@ -3,6 +3,7 @@ import {
   courierClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
+import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -32,6 +33,11 @@ export interface CourierThreadMarks {
    * bubble stands there.
    */
   readonly cardRunTime: ReadonlyMap<string, string>;
+  /**
+   * List key of the bot turn holding the first bubble the person had not
+   * seen, which the New divider stands above; `null` for none.
+   */
+  readonly unreadFrom: string | null;
 }
 
 /** A bubble's clock time, and whether it shows without a hover. */
@@ -69,6 +75,7 @@ interface MutableMarks {
   readonly personBubbleTime: Map<string, CourierBubbleTime>;
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, string>;
+  unreadFrom: string | null;
 }
 
 export function courierSegmentKey(
@@ -140,6 +147,8 @@ function openRun(
 interface Walk {
   run: OpenRun | null;
   floor: number;
+  /** The bubbles the person had not seen; `null` marks none. */
+  readonly unseen: CourierUnseen | null;
 }
 
 function rowTime(message: ChatMessage): number {
@@ -196,6 +205,15 @@ function walkTurn(
         key: courierSegmentKey(message.id, segment.id),
         at,
       });
+      const unseen = walk.unseen;
+      if (
+        marks.unreadFrom === null &&
+        unseen !== null &&
+        at > unseen.after &&
+        at <= unseen.upTo
+      ) {
+        marks.unreadFrom = rowKey;
+      }
     }
   }
   run.messageId = message.id;
@@ -213,6 +231,7 @@ function walkTurn(
 export function courierThreadMarks(
   rows: ReadonlyArray<TranscriptListRow>,
   now: number,
+  unseen: CourierUnseen | null,
 ): CourierThreadMarks {
   const marks: MutableMarks = {
     dayBefore: new Map(),
@@ -220,8 +239,13 @@ export function courierThreadMarks(
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
+    unreadFrom: null,
   };
-  const walk: Walk = { run: null, floor: Number.NEGATIVE_INFINITY };
+  const walk: Walk = {
+    run: null,
+    floor: Number.NEGATIVE_INFINITY,
+    unseen,
+  };
   let previousMessageId: string | null = null;
   let previousDay: number | null = null;
 

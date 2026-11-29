@@ -7,6 +7,7 @@ import {
   type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
 import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
@@ -41,7 +42,11 @@ export function CourierThreadProvider(props: {
   const { rows, sourceRows, epicId, hostId, chatId } = props;
   const now = useSampledNow();
   const today = new Date(now).setHours(0, 0, 0, 0);
-  const marks = useMemo(() => courierThreadMarks(rows, today), [rows, today]);
+  const unseen = useCourierUnseenOnShow(chatId);
+  const marks = useMemo(
+    () => courierThreadMarks(rows, today, unseen),
+    [rows, today, unseen],
+  );
   const pullRequests = useOwnerPrItems({
     hostId: hostId ?? "",
     epicId,

@@ -968,6 +968,18 @@ function courierRowBottomPaddingClassName(endsRun: boolean): string {
   return endsRun ? "pb-4.5" : "pb-2";
 }
 
+/** Above the first message the person had not seen when the chat came on screen. */
+function CourierNewDivider() {
+  return (
+    <div
+      data-unread-divider
+      className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-primary before:h-px before:flex-1 before:bg-primary/45 after:h-px after:flex-1 after:bg-primary/45"
+    >
+      New
+    </div>
+  );
+}
+
 /** The time under a run of cards with no bubble, which has no line of its own. */
 const COURIER_CARD_RUN_TIME_CLASSNAME =
   "self-start px-1 pt-1.5 text-ui-xs text-muted-foreground tabular-nums";
@@ -1022,6 +1034,7 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
+      {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       <ChatMessage
         message={message}
         actions={ctx.getMessageActions(message)}
