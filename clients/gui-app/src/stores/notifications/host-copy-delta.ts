@@ -6,7 +6,6 @@ import {
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
 import {
-  cloudNotificationFeedId,
   useCloudNotificationsStore,
   type CloudNotificationsState,
 } from "@/stores/notifications/cloud-notifications-store";
@@ -197,11 +196,6 @@ function* copyEntries(
   }
 }
 
-/** Whether the copy rows hold the occurrence `entryId`. */
-export function copyHoldsEntry(rows: CloudCopyRows, entryId: string): boolean {
-  return rows[cloudNotificationFeedId(entryId)] !== undefined;
-}
-
 /**
  * How a cloud-mode surface reads the notification host's rows beside the
  * copy:
@@ -215,8 +209,9 @@ export function copyHoldsEntry(rows: CloudCopyRows, entryId: string): boolean {
  *   complete snapshot a stream opens with): none is listed or counted;
  * - `released`: nothing reported (an older host, no copy shown), or a
  *   reported stream whose host holds no rows - the empty partition a serving
- *   lane gets, exact either way: the host's projection as released, less the
- *   rows whose id the copy holds.
+ *   lane gets, exact either way: the host's projection exactly as released.
+ *   A host row's id is its local wire id, never the copy's entry id, so
+ *   nothing joins the two planes here.
  */
 export type HostPlaneReading = "released" | "awaiting" | "delta";
 
@@ -276,23 +271,12 @@ export function hostPlaneReadingOf(
 }
 
 /**
- * Whether a host entry is one the merged set takes from the host plane:
- * every entry of a delta, the entries the copy does not hold as released,
- * and none while awaiting.
+ * Whether the merged set takes the host plane's rows: every row of an
+ * accepted delta (its `hiddenIds` already drop any copy instance), every row
+ * as released, and none while awaiting.
  */
-export function hostEntryInMergedSet(
-  reading: HostPlaneReading,
-  copyRows: CloudCopyRows,
-  entry: HostNotificationFeedEntry,
-): boolean {
-  switch (reading) {
-    case "delta":
-      return true;
-    case "awaiting":
-      return false;
-    case "released":
-      return !copyHoldsEntry(copyRows, entry.id);
-  }
+export function hostRowsInMergedSet(reading: HostPlaneReading): boolean {
+  return reading !== "awaiting";
 }
 
 // ---------------------------------------------------------------------------

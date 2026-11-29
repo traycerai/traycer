@@ -921,7 +921,7 @@ describe("cloud feed projection authority", () => {
     }));
   }
 
-  it("lists an older host's rows the cloud copy does not hold beside the cloud, app-local and collaboration rows, newest first", () => {
+  it("lists an older host's rows as released beside the cloud, app-local and collaboration rows, newest first", () => {
     deliverCloud([fromServingHost(cloudDone("entry-cloud", 95, null))], {
       unreadCount: 1,
       attentionCount: 0,
@@ -1060,7 +1060,7 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
-  it("counts every host prompt the cloud copy does not hold from a host older than copy deltas", () => {
+  it("counts every host prompt as released from a host older than copy deltas", () => {
     // This client's lane is up; an older host's own lane is not, so it
     // serves its complete projection beside it: released behaviour, which
     // no clock can make exact.
@@ -1084,27 +1084,6 @@ describe("cloud feed projection authority", () => {
     ]);
     expect(result.current.unreadCount).toBe(2);
     expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
-  });
-
-  it("never counts a host row the cloud copy already holds", () => {
-    deliverCloud([fromServingHost(cloudPrompt("shared-prompt", 1_000))], {
-      unreadCount: 1,
-      attentionCount: 1,
-    });
-    cloudLaneReconnects();
-    // Newer on the host than in the cloud copy, so only its id keeps it out.
-    applyHostSnapshot([hostPrompt("shared-prompt", 3_000, null)], {
-      unreadCount: 1,
-      attentionCount: 1,
-    });
-
-    const { result } = renderCenter();
-
-    expect(result.current.ids).toEqual([
-      cloudNotificationFeedId("shared-prompt"),
-    ]);
-    expect(result.current.unreadCount).toBe(1);
-    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
   it("counts a cold start's host rows from the delta for the replica page's version", () => {

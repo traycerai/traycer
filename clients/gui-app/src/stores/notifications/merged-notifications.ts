@@ -66,11 +66,10 @@ import {
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
-  copyHoldsEntry,
   appliedCopyDeltaOf,
   copyRowUnderDelta,
   entriesContribution,
-  hostEntryInMergedSet,
+  hostRowsInMergedSet,
   hostPlaneReadingOf,
   mergedCopyDeltaContribution,
   useNotificationHostPlane,
@@ -362,7 +361,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
           .filter(
             (id) =>
               isShownHostEntry(hostById[id]) &&
-              hostEntryInMergedSet(plane.reading, plane.copyRows, hostById[id]),
+              hostRowsInMergedSet(plane.reading),
           )
           .map((id) =>
             rowFromHostEntryForOrigin(hostById[id], notificationHostId),
@@ -616,15 +615,15 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
  * one row set the list shows (`host-copy-delta.ts`).
  *
  * The copy part is the copy's summary moved by every row the accepted delta
- * hides or patches (none while the reading is not `delta`). The host part follows how the host plane reads:
+ * hides or patches (none while the reading is not `delta`). The host part
+ * follows how the host plane reads:
  *
  * - `delta`: every listed host row - the delta's rows, which the copy cannot
  *   hold;
  * - `awaiting`: nothing - the previous frame's rows are not the delta's;
- * - `released` (an older host, or nothing reported): the released sum less
- *   the host rows the copy holds - the host summary less what its loaded rows
- *   the copy holds count. A disconnect nulls the host summary while its rows
- *   stay listed, so the listed rows are counted from the entries then.
+ * - `released` (an older host, or nothing reported): the host summary, as
+ *   released. A disconnect nulls it while its rows stay listed, so the listed
+ *   rows are counted from the entries then.
  */
 function cloudModeContribution(input: {
   readonly cloudSummary: NotificationContribution | null;
@@ -635,8 +634,7 @@ function cloudModeContribution(input: {
   const { plane } = input;
   const hostEntries = Object.values(plane.hostById);
   const listed = (entry: HostNotificationFeedEntry): boolean =>
-    isShownHostEntry(entry) &&
-    hostEntryInMergedSet(plane.reading, plane.copyRows, entry);
+    isShownHostEntry(entry) && hostRowsInMergedSet(plane.reading);
   const copy = mergedCopyDeltaContribution({
     copyRows: input.cloudRows,
     copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
@@ -651,16 +649,9 @@ function cloudModeContribution(input: {
       attention: copy.attention + host.attention,
     };
   }
-  const held = entriesContribution(
-    hostEntries,
-    (entry) =>
-      isShownHostEntry(entry) && copyHoldsEntry(plane.copyRows, entry.id),
-  );
   return {
-    unread: copy.unread + Math.max(0, input.hostSummary.unread - held.unread),
-    attention:
-      copy.attention +
-      Math.max(0, input.hostSummary.attention - held.attention),
+    unread: copy.unread + input.hostSummary.unread,
+    attention: copy.attention + input.hostSummary.attention,
   };
 }
 
