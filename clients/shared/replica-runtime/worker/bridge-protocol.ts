@@ -1,3 +1,4 @@
+import { artifactSeedCoverageSchema, type ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The main-thread <-> runtime-worker message contract.
  *
@@ -1198,7 +1199,7 @@ export interface RuntimeWorkerCallMap {
     readonly response: { readonly covered: boolean };
   };
   readonly "body/read-carry": {
-    readonly request: Record<string, never>;
+    readonly request: { readonly includeSeedRequirements?: true };
     readonly response: ArtifactBodyCarryManifest;
   };
   readonly "body/update": {
@@ -1237,6 +1238,11 @@ export interface ArtifactBodyCarryManifest {
     readonly source: ArtifactBodyReplaySource;
   }[];
   readonly complete: boolean;
+  readonly seedRequirements?: readonly {
+    readonly artifactId: string;
+    readonly receipt: ArtifactSeedCoverage | null;
+    readonly coveredUpdate: Uint8Array | null;
+  }[];
 }
 
 export interface ArtifactBodyReplayCompletion {
@@ -1968,7 +1974,22 @@ export const CALL_RESPONSE_PARSERS: {
       if (source === null) return null;
       bodies.push({ artifactId: body.artifactId, source });
     }
-    return { bodies, complete: value.complete };
+    const manifest = { bodies, complete: value.complete };
+    if (value.seedRequirements === undefined) return manifest;
+    if (!Array.isArray(value.seedRequirements)) return null;
+    const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
+    for (const cut of value.seedRequirements) {
+      if (!isRecord(cut) || typeof cut.artifactId !== "string") return null;
+      const { artifactId, coveredUpdate } = cut;
+      if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
+      const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
+      seedRequirements.push({
+        artifactId,
+        coveredUpdate,
+        receipt: receipt.success ? receipt.data : null,
+      });
+    }
+    return { ...manifest, seedRequirements };
   },
   "body/update": (value) => {
     if (!isRecord(value)) return null;

@@ -509,7 +509,7 @@ export interface EpicReplicaRuntime {
     update: Uint8Array | null,
     seedSnapshot: Uint8Array,
   ): Promise<boolean>;
-  readArtifactBodyCarryManifest(): ArtifactBodyCarryManifest;
+  readArtifactBodyCarryManifest(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -2338,11 +2338,11 @@ export function createEpicReplicaRuntime(
       }
       return tier.acceptExternalCarry(artifactId, docGuid, update, seedSnapshot);
     },
-    readArtifactBodyCarryManifest: () => {
-      const manifest = tier.readCarryManifest();
+    readArtifactBodyCarryManifest: (includeSeedRequirements) => {
+      const manifest = tier.readCarryManifest(includeSeedRequirements);
       const root = recordsSink.read();
       return {
-        bodies: manifest.bodies,
+        ...manifest,
         complete:
           manifest.complete &&
           root.dirtyWatermarkStateVectorBase64 === null &&

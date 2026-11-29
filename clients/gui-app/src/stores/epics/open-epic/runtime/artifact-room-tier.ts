@@ -1,3 +1,7 @@
+import {
+  MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
+  type ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The artifact-body hot/cold tier: which rooms are live `Y.Doc`s, which are
@@ -66,6 +70,7 @@ import type { EpicSessionFacts } from "./session-facts";
 import { isWritablePermissionRole } from "./session-facts";
 import {
   decodeBase64,
+  encodeBase64,
   encodeDocStateVectorBase64,
   isNonTrivialYUpdate,
   latestHostCoversDirtyWatermark,
@@ -151,6 +156,8 @@ export interface ArtifactRoomReplicaEntry {
   pendingReconcileUpdate: Uint8Array | null;
   /** The one named-lane batch waiting for its own docAck. */
   inFlightUpdate: Uint8Array | null;
+  /** Offered to this document's authority and not yet covered by its ack. */
+  offeredUpdate: Uint8Array | null;
   /** Covered content at the same document lineage as outstanding local work. */
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
@@ -456,7 +463,7 @@ export interface ArtifactRoomTier {
     sourceDocGuid: string | null,
   ): ArtifactBodyReplaySource | null;
   cancelCarryWaiters(): void;
-  readCarryManifest(): ArtifactBodyCarryManifest;
+  readCarryManifest(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
   acceptExternalCarry(
     artifactRoomId: string,
     docGuid: string,
@@ -865,6 +872,44 @@ export function createArtifactRoomTier(
     return replicas.get(artifactRoomId);
   }
 
+  function encodeSeedRequirement(
+    artifactId: string,
+    entry: ArtifactRoomReplicaEntry,
+  ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
+    const covered = entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
+    if (covered === null) return { artifactId, receipt: null, coveredUpdate: null };
+    const coveredUpdate = Y.encodeStateAsUpdate(covered);
+    const docGuid = docGuidByRoom.get(artifactId);
+    if (docGuid === undefined) return { artifactId, receipt: null, coveredUpdate };
+
+    let receipt: ArtifactSeedCoverage | null;
+    const offered = entry.offeredUpdate;
+    if (offered === null) {
+      receipt = encodeSeedCoverage(docGuid, covered);
+    } else {
+      const observed = new Y.Doc();
+      try {
+        Y.applyUpdate(observed, coveredUpdate);
+        Y.applyUpdate(observed, offered);
+        receipt = encodeSeedCoverage(docGuid, observed);
+      } finally {
+        observed.destroy();
+      }
+    }
+    return { artifactId, receipt, coveredUpdate };
+  }
+
+  function encodeSeedCoverage(
+    docGuid: string,
+    doc: Y.Doc,
+  ): ArtifactSeedCoverage | null {
+    const bytes = Y.encodeSnapshot(Y.snapshot(doc));
+    if (Math.ceil(bytes.length / 3) * 4 > MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS) {
+      return null;
+    }
+    return { docGuid, snapshotBase64: encodeBase64(bytes) };
+  }
+
   function encodeReplaySource(
     entry: ArtifactRoomReplicaEntry,
     sourceDocGuid: string,
@@ -895,7 +940,12 @@ export function createArtifactRoomTier(
     const receipt = update.slice();
     entry.inFlightUpdate = receipt;
     const outcome = send({ kind: "room-update", artifactRoomId, update });
-    if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
+    if (outcome.kind === "sent") {
+      entry.offeredUpdate =
+        entry.offeredUpdate === null
+          ? receipt
+          : Y.mergeUpdates([entry.offeredUpdate, receipt]);
+    } else if (entry.inFlightUpdate === receipt) {
       entry.inFlightUpdate = null;
     }
     return outcome;
@@ -1226,6 +1276,7 @@ export function createArtifactRoomTier(
       pendingBytesSinceCollapse: 0,
       pendingReconcileUpdate: null,
       inFlightUpdate: null,
+      offeredUpdate: null,
       coveredDoc: null,
       lastLocalSequence: 0,
       replayedSources: new Map(),
@@ -1283,6 +1334,7 @@ export function createArtifactRoomTier(
       );
       target.coveredDoc = source.coveredDoc;
       source.coveredDoc = null;
+      target.offeredUpdate = source.offeredUpdate;
       target.carryBaseline = source.carryBaseline;
       source.carryBaseline = null;
       target.carryStartSequence = source.carryStartSequence;
@@ -1822,12 +1874,16 @@ export function createArtifactRoomTier(
       for (const entry of replicas.values()) cancelCarryWaiters(entry);
     },
 
-    readCarryManifest() {
+    readCarryManifest(includeSeedRequirements) {
+      const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
       // A same-handle replay may still own a detached body. In that case
       // the live replica alone cannot establish a complete source cutoff.
       let complete = replacedBodies.size === 0;
       for (const [artifactId, entry] of replicas) {
+        if (includeSeedRequirements) {
+          seedRequirements.push(encodeSeedRequirement(artifactId, entry));
+        }
         if (!hasLocalWork(entry)) continue;
         if (
           entry.carryBaseline !== null &&
@@ -1842,7 +1898,11 @@ export function createArtifactRoomTier(
         }
         bodies.push({ artifactId, source: encodeReplaySource(entry, guid) });
       }
-      return { bodies, complete };
+      return {
+        bodies,
+        complete,
+        ...(includeSeedRequirements ? { seedRequirements } : {}),
+      };
     },
 
     acceptExternalCarry(artifactRoomId, docGuid, update, seedSnapshot) {
@@ -2129,7 +2189,15 @@ export function createArtifactRoomTier(
         for (const [client, clock] of Y.parseUpdateMeta(batch).to) {
           if ((covered.get(client) ?? 0) < clock) return;
         }
-        if (entry.coveredDoc !== null) Y.applyUpdate(entry.coveredDoc, batch);
+        if (entry.coveredDoc !== null) {
+          Y.applyUpdate(entry.coveredDoc, batch);
+          if (
+            entry.offeredUpdate !== null &&
+            Y.snapshotContainsUpdate(Y.snapshot(entry.coveredDoc), entry.offeredUpdate)
+          ) {
+            entry.offeredUpdate = null;
+          }
+        }
         entry.inFlightUpdate = null;
         coverAcknowledgedCarries(entry);
       }
@@ -2345,6 +2413,7 @@ export function createArtifactRoomTier(
         clearPendingRoomUpdates(entry);
         entry.pendingReconcileUpdate = null;
         entry.inFlightUpdate = null;
+        entry.offeredUpdate = null;
         entry.dirtyWatermarkStateVectorBase64 = null;
         releaseCoveredDoc(entry);
         scheduleCooldown(artifactRoomId);
