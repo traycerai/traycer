@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -1136,102 +1145,286 @@ describe("where a new agent's returned message goes", () => {
   });
 });
 
-it("roots materialized return images before another web window can reclaim them", async () => {
+async function loadReturnRenderer() {
   vi.resetModules();
-  const writerImages = await import("@/lib/composer/landing-image-store");
-  const writerSend =
+  const images = await import("@/lib/composer/landing-image-store");
+  const { usePendingSandboxSendStore: sends } =
     await import("@/stores/sandboxes/pending-sandbox-send-store");
-  const writerReturn = await import("@/lib/sandboxes/pending-sandbox-send");
-  const writerAuth = await import("@/stores/auth/auth-store");
-  writerAuth.useAuthStore
+  const actions = await import("@/lib/sandboxes/pending-sandbox-send");
+  const { useAuthStore: auth } = await import("@/stores/auth/auth-store");
+  auth
     .getState()
     .setSignedIn(
       { userId: "user-1", userName: "U", email: "u@example.com" },
       { userId: "user-1", username: "U" },
       [],
     );
-  const images = (
-    await Promise.all(
-      [new Uint8Array([21, 22, 23]), new Uint8Array([24, 25, 26])].map(
-        async (bytes) => ({ bytes, hash: await webCryptoSha256Hex(bytes) }),
-      ),
-    )
-  ).sort((a, b) => a.hash.localeCompare(b.hash));
-  const [first, second] = images;
-  await writerImages.putImage(new Uint8Array([27, 28, 29]));
-  const request = { kind: "chat", parentId: null, placement: null } as const;
-  writerSend.usePendingSandboxSendStore.getState().add(
-    pendingSend({
-      id: SEND_ID,
-      request,
-      content: {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: images.map(({ bytes, hash }) => ({
-              type: "imageAttachment",
-              attrs: {
-                id: hash,
-                fileName: "image.png",
-                mimeType: "image/png",
-                b64content: btoa(String.fromCharCode(...bytes)),
-              },
-            })),
-          },
-        ],
-      },
-    }),
-  );
+  return { images, sends, actions };
+}
 
-  const writingSecond = Promise.withResolvers<void>();
-  const finishWriting = Promise.withResolvers<void>();
+function inlineSendRecord(): unknown {
+  const raw = localStorage.getItem(
+    recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), SEND_ID),
+  );
+  return raw === null ? null : JSON.parse(raw);
+}
+
+async function inlineReturn(sourceWholeDraftId: string | undefined) {
+  const writer = await loadReturnRenderer();
+  const inline = await Promise.all(
+    [new Uint8Array([21, 22, 23]), new Uint8Array([24, 25, 26])].map(
+      async (bytes) => ({ bytes, hash: await webCryptoSha256Hex(bytes) }),
+    ),
+  );
+  const content: JsonContent = {
+    type: "doc",
+    content: [
+      ...(MESSAGE_CONTENT.content ?? []),
+      {
+        type: "paragraph",
+        content: inline.map(({ bytes, hash }) => ({
+          type: "imageAttachment",
+          attrs: {
+            id: hash,
+            fileName: "image.png",
+            mimeType: "image/png",
+            b64content: btoa(String.fromCharCode(...bytes)),
+          },
+        })),
+      },
+    ],
+  };
+  const send = pendingSend({
+    id: SEND_ID,
+    content,
+    request: {
+      kind: "chat",
+      parentId: null,
+      placement: null,
+      sourceWholeDraftId,
+    },
+  });
+  const owner = await import("@/lib/sandboxes/pending-sandbox-send-ownership");
+  writer.sends.getState().add(send);
+  const ownership = owner.holdPendingSandboxSendOwnership(SEND_ID);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    ownership.release();
+  };
+  onTestFinished(release);
+  expect(await ownership.ready).toBe(true);
+  // The mounted owner can still have inline bytes after its dispatch ends.
+  writer.sends.getState().add(send);
+  return {
+    writer,
+    inline,
+    hashes: inline.map(({ hash }) => hash),
+    release,
+    start: () =>
+      writer.actions.returnPendingSandboxMessage(
+        SEND_ID,
+        false,
+        false,
+        undefined,
+      ),
+  };
+}
+
+function holdInlineImageWrite(target: Uint8Array<ArrayBuffer>) {
+  const writing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<boolean>();
   const realDigest = crypto.subtle.digest.bind(crypto.subtle);
-  let secondHashed = false;
+  const targetKey = target.join(",");
+  let hashed = false;
   const digest = vi
     .spyOn(crypto.subtle, "digest")
     .mockImplementation(async (algorithm, data) => {
       const bytes = ArrayBuffer.isView(data)
         ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
         : new Uint8Array(data);
-      if (bytes.join(",") === second.bytes.join(",")) {
-        if (secondHashed) {
-          writingSecond.resolve();
-          await finishWriting.promise;
+      if (bytes.join(",") === targetKey) {
+        if (hashed) {
+          writing.resolve();
+          if (!(await finish.promise)) throw new Error("writer stopped");
         }
-        secondHashed = true;
+        hashed = true;
       }
       return realDigest(algorithm, data);
     });
-  const returning = writerReturn.returnPendingSandboxMessage(
-    SEND_ID,
-    false,
-    false,
-    undefined,
-  );
-  try {
-    // Pause after the first durable image write, before the second one.
-    await Promise.race([writingSecond.promise, returning]);
-    expect(await writerImages.imageHashKeys()).toContain(first.hash);
-    expect(pool.mutate).not.toHaveBeenCalled();
+  return {
+    writing: writing.promise,
+    finish: finish.resolve,
+    restore: () => digest.mockRestore(),
+  };
+}
 
-    // A fresh renderer has neither the writer's session bytes nor its staging
-    // holders. It reads the shared Web Storage and IndexedDB partitions.
-    vi.resetModules();
-    const otherStore = await import("@/lib/composer/landing-image-store");
-    const otherGc = await import("@/lib/composer/landing-image-gc");
-    expect(otherStore.sessionHashKeys()).toEqual([]);
-    otherGc.markLandingDraftsReady();
-    await otherGc.reconcile();
-    expect(await otherStore.imageHashKeys()).toEqual([first.hash]);
+describe("an unsealed whole return's inline images", () => {
+  it.each([0, 1] as const)(
+    "resumes after a restart with %i of the staged images written",
+    async (written) => {
+      const { writer, inline, hashes, start, release } =
+        await inlineReturn(undefined);
+      const hold = holdInlineImageWrite(inline[written].bytes);
+      const returning = start();
+      try {
+        await Promise.race([hold.writing, returning]);
+        expect(inlineSendRecord()).not.toHaveProperty("returnRequested.save");
+        expect(inlineSendRecord()).toMatchObject({
+          returnRequested: { stagedImageHashes: hashes },
+        });
+        expect(await writer.images.imageHashKeys()).toEqual(
+          hashes.slice(0, written),
+        );
+        expect(pool.mutate).not.toHaveBeenCalled();
+      } finally {
+        hold.finish(false);
+        hold.restore();
+        await returning.catch(() => undefined);
+        release();
+      }
+
+      const restarted = await loadReturnRenderer();
+      const saved = Promise.withResolvers<unknown>();
+      const acknowledge = Promise.withResolvers<void>();
+      pool.mutate.mockImplementationOnce(async (payload) => {
+        const op = wholeDraftMutationSchema.parse(payload);
+        if (op.kind !== "save") throw new Error("expected a whole save");
+        saved.resolve(op);
+        await acknowledge.promise;
+        return { kind: "saved", draftId: op.draftId, outcome: "written" };
+      });
+      const resumed =
+        restarted.actions.resumePendingSandboxMessageReturn(SEND_ID);
+      try {
+        expect(await Promise.race([saved.promise, resumed])).toMatchObject({
+          kind: "save",
+          head: {
+            portable: {
+              content: {
+                type: "doc",
+                content: [
+                  ...(MESSAGE_CONTENT.content ?? []),
+                  { type: "paragraph", content: [] },
+                ],
+              },
+              blobHashes: [],
+            },
+          },
+        });
+        expect(inlineSendRecord()).toHaveProperty("returnRequested.save");
+        expect(inlineSendRecord()).not.toHaveProperty(
+          "returnRequested.stagedImageHashes",
+        );
+      } finally {
+        acknowledge.resolve();
+        await resumed;
+      }
+      expect(await resumed).toMatchObject({ kind: "landing-draft" });
+    },
+  );
+
+  it("can recover to a different id after a refused byte write and a first save conflict", async () => {
+    const { writer, hashes, start } = await inlineReturn(SHARED_WHOLE_SOURCE);
+    const storage = vi
+      .spyOn(FakeIDBObjectStore.prototype, "put")
+      .mockImplementationOnce(() => {
+        throw new DOMException("image write refused", "QuotaExceededError");
+      });
+    try {
+      expect(await start()).toEqual({ kind: "none" });
+      expect(storage.mock.calls[0]?.[1]).toBe(hashes[0]);
+      expect(inlineSendRecord()).toMatchObject({
+        returnRequested: { stagedImageHashes: hashes },
+      });
+      expect(inlineSendRecord()).not.toHaveProperty("returnRequested.save");
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      storage.mockRestore();
+    }
+
+    pool.mutate.mockImplementationOnce((payload) => {
+      const op = wholeDraftMutationSchema.parse(payload);
+      if (op.kind !== "save") throw new Error("expected a whole save");
+      expect(inlineSendRecord()).toMatchObject({
+        returnRequested: { save: { draftId: SHARED_WHOLE_SOURCE } },
+      });
+      expect(inlineSendRecord()).not.toHaveProperty(
+        "returnRequested.stagedImageHashes",
+      );
+      return Promise.resolve({
+        kind: "saved",
+        draftId: op.draftId,
+        outcome: "kept",
+        head: {
+          ...op.head,
+          portable: {
+            ...op.head.portable,
+            content: OCCUPIED_DOC,
+            blobHashes: [],
+          },
+        },
+      });
+    });
+    const recoveryId = writer.actions.pendingSandboxRecoveryDraftId(SEND_ID);
     expect(
-      Array.from((await otherStore.getImageBytes(first.hash)) ?? []),
-    ).toEqual(Array.from(first.bytes));
-  } finally {
-    finishWriting.resolve();
-    await returning;
-    digest.mockRestore();
-  }
-  expect(await returning).toMatchObject({ kind: "landing-draft" });
-  expect(pool.upload).toHaveBeenCalledTimes(2);
+      await writer.actions.resumePendingSandboxMessageReturn(SEND_ID),
+    ).toEqual({
+      kind: "landing-draft",
+      draftId: recoveryId,
+    });
+    expect(
+      pool.mutate.mock.calls.map(([input]) =>
+        wholeDraftMutationSchema.parse(input),
+      ),
+    ).toMatchObject([
+      {
+        kind: "save",
+        draftId: SHARED_WHOLE_SOURCE,
+        head: { portable: { blobHashes: hashes } },
+      },
+      {
+        kind: "save",
+        draftId: recoveryId,
+        head: { portable: { blobHashes: hashes } },
+      },
+    ]);
+  });
+
+  it("keeps the staged bytes through another renderer's sweep before sealing", async () => {
+    const { writer, inline, hashes, start } = await inlineReturn(undefined);
+    const [first, second] = inline;
+    await writer.images.putImage(new Uint8Array([27, 28, 29]));
+    const hold = holdInlineImageWrite(second.bytes);
+    const returning = start();
+    try {
+      await Promise.race([hold.writing, returning]);
+      expect(await writer.images.imageHashKeys()).toContain(first.hash);
+      expect(inlineSendRecord()).not.toHaveProperty("returnRequested.save");
+
+      vi.resetModules();
+      const otherStore = await import("@/lib/composer/landing-image-store");
+      const otherGc = await import("@/lib/composer/landing-image-gc");
+      expect(otherStore.sessionHashKeys()).toEqual([]);
+      otherGc.markLandingDraftsReady();
+      await otherGc.reconcile();
+      expect(await otherStore.imageHashKeys()).toEqual([first.hash]);
+      expect(
+        Array.from((await otherStore.getImageBytes(first.hash)) ?? []),
+      ).toEqual(Array.from(first.bytes));
+    } finally {
+      hold.finish(true);
+      hold.restore();
+      await returning;
+    }
+    expect(await returning).toMatchObject({ kind: "landing-draft" });
+    expect(
+      pool.mutate.mock.calls.map(([operation]) =>
+        wholeDraftMutationSchema.parse(operation),
+      ),
+    ).toMatchObject([
+      { kind: "save", head: { portable: { blobHashes: hashes } } },
+    ]);
+  });
 });

@@ -27,7 +27,6 @@ import {
   DRAFT_HEAD_SCHEMA_VERSION_V11,
 } from "@traycer/protocol/persistence/draft/version";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
-import type { ImageBlob } from "@/lib/attachments/image-bytes";
 import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import {
@@ -423,59 +422,37 @@ export async function prepareUnsentWholeDraft(
   requestedAt: number,
   staging: {
     readonly stillCurrent: () => boolean;
-    readonly seal: (head: DraftComposerHeadV11) => boolean;
+    readonly rootInlineImages: (hashes: readonly string[]) => boolean;
   },
 ): Promise<DraftComposerHeadV11 | null> {
+  const { stillCurrent, rootInlineImages } = staging;
   const images = await materializeInlineImages(portableContent(send.content));
-  if (!staging.stillCurrent() || images.dropped > 0) return null;
+  if (!stillCurrent() || images.dropped > 0) return null;
   const binding = await confirmedProfileBinding(send, source.hostId);
   const head = wholeHeadForSend(send, images.content, binding, requestedAt);
-  // The other window's collector can see the head as soon as a staged byte
-  // can exist in the shared partition.
-  if (head === null || !staging.stillCurrent() || !staging.seal(head))
-    return null;
-  return (await verifyUnsentWholeDraftImages(
-    head,
-    source,
-    images.bytesByHash,
-    staging.stillCurrent,
-  ))
-    ? head
-    : null;
-}
+  if (head === null || !stillCurrent()) return null;
 
-export async function recoverSealedWholeDraftImages(
-  send: PendingSandboxSend,
-  head: DraftComposerHeadV11,
-  source: DraftImageByteTarget,
-  stillCurrent: () => boolean,
-): Promise<boolean> {
-  const images = await materializeInlineImages(send.content);
-  return verifyUnsentWholeDraftImages(
-    head,
-    source,
-    images.bytesByHash,
-    stillCurrent,
+  // A second renderer can see these roots before it can see any new bytes.
+  const inlineHashes = head.portable.blobHashes.filter((hash) =>
+    images.bytesByHash.has(hash),
   );
-}
-
-async function verifyUnsentWholeDraftImages(
-  head: DraftComposerHeadV11,
-  source: DraftImageByteTarget,
-  inline: ReadonlyMap<string, ImageBlob>,
-  stillCurrent: () => boolean,
-): Promise<boolean> {
-  for (const hash of head.portable.blobHashes) {
-    const bytes =
-      inline.get(hash)?.bytes ?? (await resolveDraftImageBytes(hash, source));
-    if (
-      bytes === null ||
-      !stillCurrent() ||
-      !(await putImageBytesAtHash(hash, bytes))
-    )
-      return false;
+  if (!rootInlineImages(inlineHashes)) return null;
+  try {
+    for (const hash of head.portable.blobHashes) {
+      const bytes =
+        images.bytesByHash.get(hash)?.bytes ??
+        (await resolveDraftImageBytes(hash, source));
+      if (
+        bytes === null ||
+        !stillCurrent() ||
+        !(await putImageBytesAtHash(hash, bytes))
+      )
+        return null;
+    }
+  } catch {
+    return null;
   }
-  return stillCurrent();
+  return stillCurrent() ? head : null;
 }
 
 export interface WholeDraftSaveResult {

@@ -31,7 +31,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
@@ -1323,6 +1323,22 @@ export function mountInChatWithBillingRuntime(chatId: string) {
       />
     </SandboxBillingRuntime>,
   );
+}
+
+/** Wait for the mounted consumer's terminal write without advancing the fake browser clock. */
+export async function expectPendingSandboxSendsReturned(): Promise<void> {
+  const store = usePendingSandboxSendStore;
+  if (Object.keys(store.getState().sends).length !== 0) {
+    const returned = Promise.withResolvers<void>();
+    const unsubscribe = store.subscribe(({ sends }) => {
+      if (Object.keys(sends).length === 0) returned.resolve();
+    });
+    onTestFinished(unsubscribe);
+    await returned.promise;
+    unsubscribe();
+    await act(() => Promise.resolve());
+  }
+  expect(store.getState().sends).toEqual({});
 }
 
 export async function waitForCreateChats(count: number): Promise<void> {
