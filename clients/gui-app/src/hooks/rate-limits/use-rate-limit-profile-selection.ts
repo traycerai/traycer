@@ -108,12 +108,11 @@ export function resolveStatusBarProfileIds(
   const shown = profiles
     .filter((profile) => checkedRows.includes(profile))
     .map(profileCommitId);
-  const showTerminal = checked.includes(null) || shown.includes(null);
-  if (shown.length > 0 || showTerminal) {
+  if (shown.length > 0) {
     // Ambient last, wherever the host lists it.
     return [
       ...shown.filter((profileId) => profileId !== null),
-      ...(showTerminal ? [null] : []),
+      ...shown.filter((profileId) => profileId === null),
     ];
   }
   return [resolveFallbackProfileId(selection, providerId, profiles)];
@@ -146,12 +145,14 @@ function resolveFallbackProfileId(
   // ambient login whenever the provider still lists one.
   const remembered = Object.hasOwn(selection.lastProfileByHarness, harnessId);
   const lastUsed = selection.lastProfileByHarness[harnessId] ?? null;
-  if (remembered && lastUsed === null) return null;
   const lastUsedRow = resolvedProfileRow(
     profiles,
     USAGE_REMOVED_PROFILES,
     lastUsed,
   );
+  if (remembered && lastUsed === null && lastUsedRow !== null) {
+    return profileCommitId(lastUsedRow);
+  }
   // A remembered id that no longer addresses a profile here falls through to
   // the next rule rather than short-circuiting to ambient: the memory is
   // about a credential that is gone, and the provider still has others.
