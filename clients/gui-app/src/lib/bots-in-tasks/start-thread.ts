@@ -315,6 +315,7 @@ export function createTaskBot(taskId: string): void {
 /**
  * Open the new bot `chatId` of `taskId`, which a click asked for in a tab
  * whose window then lost the create's answer, once its record is in the task.
+ * A closed task stays closed, with the bot as the front tab of its bots pane.
  */
 export function openAskedNewBot(taskId: string, chatId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
@@ -324,7 +325,7 @@ export function openAskedNewBot(taskId: string, chatId: string): void {
   const chat = chats[chatId];
   markChatGreetingOpened(chatId);
   if (!chat.ownedByViewer || chat.archivedAt !== null) return;
-  openInBotsPane(
+  openInBotsPaneOnLeft(
     taskId,
     taskChatTileRef({
       taskId,
