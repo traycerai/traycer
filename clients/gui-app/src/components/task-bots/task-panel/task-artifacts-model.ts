@@ -17,7 +17,8 @@ const HEADING = /^#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
 export interface TaskArtifactEntry {
   readonly artifact: ArtifactProjection;
   readonly bot: TaskChatRow | null;
-  readonly openComments: number;
+  /** Every comment thread on the artifact, resolved ones included. */
+  readonly comments: number;
 }
 
 export interface TaskSkillEntry {
@@ -48,9 +49,9 @@ export function taskArtifactEntries(input: {
     const artifact = input.artifacts.byId[id];
     const folder = skillFolderOf(artifactTreePath(input.artifacts, id));
     if (folder !== null && skills.has(folder)) continue;
-    const threads = Object.hasOwn(input.comments.byArtifactId, id)
-      ? input.comments.byArtifactId[id]
-      : [];
+    const comments = Object.hasOwn(input.comments.byArtifactId, id)
+      ? input.comments.byArtifactId[id].length
+      : 0;
     const botId =
       artifact.parentId === null
         ? null
@@ -58,7 +59,7 @@ export function taskArtifactEntries(input: {
     entries.push({
       artifact,
       bot: botId === null ? null : (botsById.get(botId) ?? null),
-      openComments: threads.filter((thread) => !thread.resolved).length,
+      comments,
     });
   }
   return entries.sort(

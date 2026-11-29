@@ -255,7 +255,7 @@ function TaskArtifactRow(props: {
                   epicId={epicId}
                   sessionHostId={props.sessionHostId}
                   entry={entry}
-                  rightClassName="group-hover/artifact-row:invisible group-has-[[aria-expanded=true]]/artifact-row:invisible"
+                  rightClassName="group-hover/artifact-row:me-7 group-has-[[aria-expanded=true]]/artifact-row:me-7"
                 />
                 <SidebarRowMoreMenu
                   nodeId={artifact.id}
@@ -293,7 +293,7 @@ function TaskArtifactRowView(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly entry: TaskArtifactEntry;
-  /** Hides the time while the row's "…" takes its place. */
+  /** Moves the count and time aside while the row's "…" shows beside them. */
   readonly rightClassName: string | null;
 }): ReactNode {
   const { epicId, entry } = props;
@@ -336,14 +336,21 @@ function TaskArtifactRowView(props: {
       }
       right={
         <span className={cn("flex items-center gap-1.5", props.rightClassName)}>
-          {entry.openComments > 0 ? (
-            <span
-              className="flex items-center gap-0.5"
-              aria-label={`${String(entry.openComments)} open comments`}
+          {entry.comments > 0 ? (
+            <TooltipWrapper
+              label={commentsLabel(entry.comments)}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <MessageSquare className="size-3" />
-              {String(entry.openComments)}
-            </span>
+              <span
+                className="flex items-center gap-0.5"
+                aria-label={commentsLabel(entry.comments)}
+              >
+                <MessageSquare className="size-3" />
+                {String(entry.comments)}
+              </span>
+            </TooltipWrapper>
           ) : null}
           <span>{panelTimeLabel(artifact.updatedAt, now)}</span>
         </span>
@@ -354,6 +361,10 @@ function TaskArtifactRowView(props: {
       }}
     />
   );
+}
+
+function commentsLabel(count: number): string {
+  return count === 1 ? "1 comment" : `${String(count)} comments`;
 }
 
 function TaskArtifactIcon(props: {
