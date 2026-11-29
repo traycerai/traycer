@@ -806,6 +806,10 @@ describe("a second window's rendered comment list", () => {
   });
 
   it("hides an acknowledged own delete after records drop even when its refetch fails", async () => {
+    queryClient.setQueryDefaults(
+      ["host", mockLocalHostEntry.hostId, "epic.listCommentThreads"],
+      { retryDelay: 0 },
+    );
     let clock = 1_000;
     vi.spyOn(Date, "now").mockImplementation(() => clock);
     const { handle, stateCallbacks } = openCommentRecordsLane();
@@ -887,13 +891,13 @@ describe("a second window's rendered comment list", () => {
 
     await waitFor(() => expect(deleteCommentThreadCalls).toBe(1));
     await waitFor(() => expect(listReadDeleteCounts).toContain(1));
-    await waitFor(
-      () => {
-        expect(pollQuery.state.status).toBe("error");
-        expect(pollQuery.state.fetchStatus).toBe("idle");
-      },
-      { timeout: ERROR_SETTLE_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(pollQuery.state).toMatchObject({
+        status: "error",
+        fetchStatus: "idle",
+        fetchFailureCount: 2,
+      });
+    });
     expect(deletedThreadIds).toEqual(["delete-target"]);
     expect(pollQuery.state.data).toMatchObject({
       threads: [],
@@ -923,14 +927,14 @@ describe("a second window's rendered comment list", () => {
     if (reopenedQuery === undefined) {
       throw new Error("reopened comment-thread query was not cached");
     }
-    await waitFor(
-      () => {
-        expect(listCommentThreadsCalls).toBeGreaterThan(readsBeforeReopen);
-        expect(reopenedQuery.state.status).toBe("error");
-        expect(reopenedQuery.state.fetchStatus).toBe("idle");
-      },
-      { timeout: ERROR_SETTLE_TIMEOUT_MS },
-    );
+    await waitFor(() => {
+      expect(listCommentThreadsCalls).toBeGreaterThan(readsBeforeReopen);
+      expect(reopenedQuery.state).toMatchObject({
+        status: "error",
+        fetchStatus: "idle",
+        fetchFailureCount: 2,
+      });
+    });
     expect(screen.queryByText("Target lane-only wording")).toBeNull();
     expect(screen.getByText("Unrelated retained wording")).not.toBeNull();
 
