@@ -75,6 +75,7 @@ import {
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { useAgentStopControls } from "@/hooks/agent/use-agent-stop-controls";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
@@ -604,6 +605,43 @@ export function AssistantMessageBody({
  * A text block in a bot's conversation: the bot's bubble, the thread opened
  * from it, and the line under them with its time and its actions.
  */
+/**
+ * A bot's conversation reads a running turn as the bot typing: a bubble of
+ * dots alone, with no harness, verb or timer. While agents the bot started
+ * are working, the "Working with N agents" line above the message box says
+ * so instead, and the bubble is not drawn.
+ */
+function CourierTypingBubble(props: {
+  readonly runState: ChatMessageRunState;
+  readonly createdAt: number;
+}) {
+  const scope = useCourierChatScope();
+  const { descendants } = useAgentStopControls({
+    epicId: scope?.taskId ?? "",
+    rootAgentId: scope?.chatId ?? "",
+  });
+  if (descendants.length > 0) return null;
+  return (
+    <div
+      data-testid="assistant-run-indicator"
+      data-run-state={props.runState}
+      role="status"
+      aria-label="Working"
+      className={cn(
+        "inline-flex h-10 w-fit items-center rounded-2xl px-4 text-muted-foreground",
+        COURIER_BOT_FILL,
+      )}
+    >
+      <AgentSpinningDots
+        className={undefined}
+        testId="assistant-run-dots"
+        variant="typing"
+        animationOrigin={props.createdAt}
+      />
+    </div>
+  );
+}
+
 function CourierTextItem({
   id,
   messageId,
@@ -1482,28 +1520,8 @@ function AssistantRunIndicator({
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
   const courierSkin = useCourierSkin();
-  // A bot's conversation reads a running turn as the bot typing: a bubble of
-  // dots alone, with no harness, verb or timer.
   if (courierSkin) {
-    return (
-      <div
-        data-testid="assistant-run-indicator"
-        data-run-state={runState}
-        role="status"
-        aria-label="Working"
-        className={cn(
-          "inline-flex h-10 w-fit items-center rounded-2xl px-4 text-muted-foreground",
-          COURIER_BOT_FILL,
-        )}
-      >
-        <AgentSpinningDots
-          className={undefined}
-          testId="assistant-run-dots"
-          variant="typing"
-          animationOrigin={createdAt}
-        />
-      </div>
-    );
+    return <CourierTypingBubble runState={runState} createdAt={createdAt} />;
   }
   const verb =
     runState === "stopping"
