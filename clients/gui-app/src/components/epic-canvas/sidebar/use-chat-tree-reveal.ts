@@ -48,7 +48,7 @@ export function useChatTreeReveal(
       return;
     }
     const index = indexOfNodeId(request.nodeId);
-    if (index >= 0) scrollToIndex(index, "auto");
+    if (index >= 0) scrollToIndex(index);
   }, [
     request,
     tabId,

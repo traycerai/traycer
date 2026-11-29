@@ -29,6 +29,7 @@ import {
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-custody";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import { toast } from "sonner";
 import type { ChatTileUiAction } from "./chat-tile-session-state";
@@ -405,7 +406,7 @@ export function useChatQueueActions(
       const edited =
         useComposerDraftStore.getState().drafts[nodeId]?.content ??
         EMPTY_COMPOSER_DRAFT.content;
-      if (JSON.stringify(edited) === JSON.stringify(snapshot.loaded.content)) {
+      if (sameJsonContent(edited, snapshot.loaded.content)) {
         restoreQueuedEditDraft();
         return;
       }

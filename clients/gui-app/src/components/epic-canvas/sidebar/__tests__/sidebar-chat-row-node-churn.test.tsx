@@ -70,6 +70,14 @@ import {
 
 const rowRenders = vi.hoisted(() => new Map<string, number>());
 
+// jsdom lays nothing out: the chat tree is virtualised, so its rows come
+// from the shared layout stand-in (every row fits, at its estimate).
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
+
 /**
  * The faked boundary, and only it: this suite stands up no host, so the two
  * host-RPC seams the chat panel reaches through answer "no host".
@@ -81,14 +89,6 @@ const rowRenders = vi.hoisted(() => new Map<string, number>());
  * disables the queries beneath it, so no fetch, retry or settle can add a render
  * this suite would then count as churn.
  */
-// jsdom lays nothing out: the chat tree is virtualised, so its rows come
-// from the shared layout stand-in (every row fits, at its estimate).
-vi.mock("@tanstack/react-virtual", async (importOriginal) =>
-  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
-    importOriginal,
-  ),
-);
-
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
   const actual =
     await importOriginal<

@@ -1208,10 +1208,10 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
     expect(await screen.findByText("Source profile")).toBeTruthy();
     expect(screen.getByText("Was removed")).toBeTruthy();
     await user.click(
-      screen.getByRole("button", { name: "Move all waiting agents" }),
+      screen.getByRole("button", { name: "Move all paused agents" }),
     );
     expect(
-      await screen.findByText("1 agent is waiting on Source profile."),
+      await screen.findByText("1 agent is paused on Source profile."),
     ).toBeTruthy();
     expect(previewRequests).toEqual([
       {
@@ -1251,11 +1251,11 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
 
     expect(await screen.findByText("Was removed")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "Use another profile" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Move all waiting agents" }),
+      screen.queryByRole("button", { name: "Move all paused agents" }),
     ).toBeNull();
     expect(screen.queryByText("removed-source")).toBeNull();
     expect(screen.queryByText("legacy-source-alias")).toBeNull();

@@ -361,9 +361,7 @@ describe("ProfileMoveDialog", () => {
       );
     }
     renderDialog(harness);
-    await screen.findByText(
-      "70 agents and bots are waiting on Source profile.",
-    );
+    await screen.findByText("70 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -465,7 +463,7 @@ describe("ProfileMoveDialog", () => {
       });
       renderDialog(harness);
       await screen.findByText(
-        "2 agents and bots are waiting on Source profile.",
+        "2 agents and bots are paused on Source profile.",
       );
       await user.click(screen.getByRole("combobox"));
       await user.click(
@@ -522,7 +520,7 @@ describe("ProfileMoveDialog", () => {
       },
     });
     renderDialog(harness);
-    await screen.findByText("3 agents and bots are waiting on Source profile.");
+    await screen.findByText("3 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -560,7 +558,7 @@ describe("ProfileMoveDialog", () => {
       },
     });
     renderDialog(harness);
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -601,7 +599,7 @@ describe("ProfileMoveDialog", () => {
       },
     });
     renderDialog(harness);
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -721,7 +719,7 @@ describe("ProfileMoveDialog", () => {
       }),
     });
     renderDialog(harness);
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -765,7 +763,7 @@ describe("ProfileMoveDialog", () => {
       }),
     });
     renderDialog(harness);
-    await screen.findByText("1 agent is waiting on Source profile.");
+    await screen.findByText("1 agent is paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -818,7 +816,7 @@ describe("ProfileMoveDialog", () => {
         {dialogElement(harness, vi.fn())}
       </>,
     );
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     const during = observe();
     expect(during).toEqual(before);
 
@@ -852,7 +850,7 @@ describe("ProfileMoveDialog", () => {
 
     expect(
       await screen.findByText(
-        "2 agents and bots are waiting on Source profile.",
+        "2 agents and bots are paused on Source profile.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Terminal agents")).toBeTruthy();
@@ -902,7 +900,7 @@ describe("ProfileMoveDialog", () => {
     const first = renderDialog(harness);
     expect(
       await screen.findByText(
-        "2 agents and bots are waiting on Source profile.",
+        "2 agents and bots are paused on Source profile.",
       ),
     ).toBeTruthy();
     first.unmount();
@@ -910,7 +908,7 @@ describe("ProfileMoveDialog", () => {
     renderDialog(harness);
     expect(
       await screen.findByText(
-        "No agents or bots are waiting on Source profile.",
+        "No agents or bots are paused on Source profile.",
       ),
     ).toBeTruthy();
     expect(harness.previewCalls).toHaveLength(2);
@@ -934,11 +932,11 @@ describe("ProfileMoveDialog", () => {
 
     expect(
       await screen.findByText(
-        "2 agents and bots are waiting on Source profile.",
+        "2 agents and bots are paused on Source profile.",
       ),
     ).toBeTruthy();
     expect(
-      await screen.findByText("1 agent is waiting on Source profile."),
+      await screen.findByText("1 agent is paused on Source profile."),
     ).toBeTruthy();
     expect(harness.previewCalls).toHaveLength(2);
   });
@@ -952,7 +950,7 @@ describe("ProfileMoveDialog", () => {
 
     expect(
       await screen.findByText(
-        "No agents or bots are waiting on Source profile.",
+        "No agents or bots are paused on Source profile.",
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Move 0" })).toBeNull();
@@ -979,7 +977,7 @@ describe("ProfileMoveDialog", () => {
       ),
     ).toBeTruthy();
     expect(
-      screen.queryByText("No agents or bots are waiting on Source profile."),
+      screen.queryByText("No agents or bots are paused on Source profile."),
     ).toBeNull();
   });
 
@@ -1025,7 +1023,7 @@ describe("ProfileMoveDialog", () => {
     renderDialog(harness);
 
     expect(await screen.findByText(OLDER_COMPUTER_NOTICE)).toBeTruthy();
-    expect(screen.queryByText(/waiting on Source profile/)).toBeNull();
+    expect(screen.queryByText(/paused on Source profile/)).toBeNull();
   });
 
   it("shows the preview fallback toast for an ordinary RPC failure", async () => {
@@ -1080,7 +1078,7 @@ describe("ProfileMoveDialog", () => {
       },
     });
     renderDialog(harness);
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -1112,7 +1110,7 @@ describe("ProfileMoveDialog", () => {
       },
     });
     renderDialog(harness);
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
@@ -1145,7 +1143,7 @@ describe("ProfileMoveDialog", () => {
       },
     });
     renderDialog(harness);
-    await screen.findByText("2 agents and bots are waiting on Source profile.");
+    await screen.findByText("2 agents and bots are paused on Source profile.");
     await user.click(screen.getByRole("combobox"));
     await user.click(
       await screen.findByRole("option", { name: "Destination profile" }),
