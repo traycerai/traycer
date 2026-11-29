@@ -270,7 +270,7 @@ const landingDrafts = vi.hoisted(() => ({
 }));
 
 vi.mock("@/stores/home/landing-draft-store", async (importOriginal) => {
-  const { landingDraftAnnotations } =
+  const actual =
     await importOriginal<typeof import("@/stores/home/landing-draft-store")>();
   const state = {
     get drafts() {
@@ -301,7 +301,7 @@ vi.mock("@/stores/home/landing-draft-store", async (importOriginal) => {
     },
   );
   return {
-    landingDraftAnnotations,
+    ...actual,
     useLandingDraftStore,
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
     // Every draft in this suite is an ordinary one: none was opened for a host.
