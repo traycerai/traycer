@@ -1747,7 +1747,9 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/except the cloud ones/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
     ).toBeDefined();
   });
 
