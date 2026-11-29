@@ -1103,9 +1103,10 @@ async function stopOrphanedSandbox(
           null,
           SANDBOX_VERB_FETCH_TIMEOUT_MS,
         );
-        if (answer.kind === "ok" && settledForStartingAccount(context))
-          refreshAfterStop(deps);
-        if (!stopAnswerRetries(answer)) return;
+        const ended = !stopAnswerRetries(answer);
+        if (ended && settledForStartingAccount(context))
+          refreshAfterStopSettled(deps);
+        if (ended) return;
       }
     }
     await deps.sleep(POLL_INTERVAL_MS);
@@ -1115,9 +1116,10 @@ async function stopOrphanedSandbox(
 /**
  * What the line's Stop refreshes once its verb settles (`useSandboxVerb`):
  * the directory, the fleet, the host and sandbox lists, and the cost view,
- * since the burn moved.
+ * since the burn moved. Settled, not success: a busy refusal puts a row a
+ * list read may have cached as `stopping` back to `awake`.
  */
-function refreshAfterStop(deps: StagedSandboxRunDeps): void {
+function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
   void deps.directory.refresh();
   deps.refreshFleet();
   void deps.queryClient.invalidateQueries({
