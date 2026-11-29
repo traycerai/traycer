@@ -96,7 +96,8 @@ export interface CdpScreencastSourceDeps {
  *   restarts. A frame stamped well ahead of the clock can only be from
  *   before a step back, and is never sent. A smaller step back drops the
  *   frames under the floor without a restart, so one restart is scheduled
- *   for when the clock passes the floor, unless a frame goes out first.
+ *   for when the clock passes the floor. Until then no frame is sent: one
+ *   at or above the floor was stamped before the step back.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -118,6 +119,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
    * A frame was dropped under the floor while the clock itself read behind
    * the floor (a step back within the tolerance): a restart once the clock
    * passes the floor, since an idle page may not paint again by itself.
+   * While it is pending, every frame is dropped.
    */
   private catchUp: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
@@ -366,7 +368,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
         : null;
     const nowSeconds = Date.now() / 1_000;
     if (stamp === null) {
-      if (this.recovery !== null) return;
+      if (this.recovery !== null || this.catchUp !== null) return;
     } else {
       if (stamp > nowSeconds + CLOCK_STEP_TOLERANCE_SECONDS) return;
       if (this.floorSeconds !== null && stamp < this.floorSeconds) {
@@ -379,10 +381,15 @@ export class CdpScreencastSource implements NativeCaptureSource {
         // The wall clock went back past the floor: order from now, and take
         // the picture from a fresh start.
         this.floorSeconds = nowSeconds;
+        this.cancelCatchUp();
         this.beginRecovery();
         this.restartScreencast();
         return;
       }
+      // The clock is still behind the floor, so a stamp at or above it was
+      // taken before the step back, and may predate the change the dropped
+      // frame showed.
+      if (this.catchUp !== null) return;
     }
     const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
@@ -396,7 +403,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (stamp !== null) {
       this.raiseFloor(stamp);
       this.endRecovery();
-      this.cancelCatchUp();
     }
     const width = Math.round(metadata.deviceWidth / scale);
     const height = Math.round(metadata.deviceHeight / scale);

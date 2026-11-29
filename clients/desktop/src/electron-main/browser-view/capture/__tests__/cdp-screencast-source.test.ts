@@ -129,6 +129,7 @@ function setup(options: {
     },
   };
   const frames: Array<{ dpr: number; width: number; height: number }> = [];
+  const payloads: string[] = [];
   const states: NativeCaptureDrawState[] = [];
   const failures: string[] = [];
   let released = 0;
@@ -156,48 +157,53 @@ function setup(options: {
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
   });
   const sink: NativeCaptureSourceSink = {
-    frame: (frame) =>
+    frame: (frame) => {
       frames.push({
         dpr: frame.logicalViewport.dpr,
         width: frame.logicalViewport.width,
         height: frame.logicalViewport.height,
-      }),
+      });
+      payloads.push(Buffer.from(frame.jpeg).toString("utf8"));
+    },
     drawState: (state) => states.push(state),
     failed: (reason) => failures.push(reason),
   };
   source.start(params, sink);
+  const emitFrame = (timestamp: number | undefined, data: string): void => {
+    const frameMetadata =
+      timestamp === undefined
+        ? {
+            ...metadata,
+            deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
+            deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
+          }
+        : {
+            ...metadata,
+            deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
+            deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
+            timestamp,
+          };
+    debuggerPort.emit(
+      "message",
+      {},
+      "Page.screencastFrame",
+      { sessionId: 12, data, metadata: frameMetadata },
+      undefined,
+    );
+  };
   return {
     debuggerPort,
     source,
     frames,
+    payloads,
     states,
     failures,
     draw: (state: NativeCaptureDrawState) => {
       drawState = state;
       drawListener?.();
     },
-    frame: (timestamp: number | undefined) => {
-      const frameMetadata =
-        timestamp === undefined
-          ? {
-              ...metadata,
-              deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
-              deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
-            }
-          : {
-              ...metadata,
-              deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
-              deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
-              timestamp,
-            };
-      debuggerPort.emit(
-        "message",
-        {},
-        "Page.screencastFrame",
-        { sessionId: 12, data: "AQI=", metadata: frameMetadata },
-        undefined,
-      );
-    },
+    frame: (timestamp: number | undefined) => emitFrame(timestamp, "AQI="),
+    frameWithData: emitFrame,
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
   };
@@ -382,7 +388,53 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("cancels catch-up when a frame at the floor arrives first", async () => {
+  it("drops stale JPEGs during catch-up and forwards the fresh frame after restart", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frameWithData(100, "QQ==");
+    expect(h.payloads).toEqual(["A"]);
+    vi.setSystemTime(new Date(99_750));
+    const commandCountBeforeCatchUp = h.debuggerPort.commands.length;
+    h.frameWithData(99.8, "Qw==");
+    vi.setSystemTime(new Date(99_850));
+    h.frameWithData(100.1, "Qg==");
+
+    expect(h.payloads).toEqual(["A"]);
+    await vi.advanceTimersByTimeAsync(252);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeCatchUp)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frameWithData(100.002, "RA==");
+
+    expect(h.payloads).toEqual(["A", "D"]);
+    h.source.stop();
+  });
+
+  it("drops an unstamped frame while catch-up is pending", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frameWithData(100, "QQ==");
+    vi.setSystemTime(new Date(99_750));
+    h.frameWithData(99.8, "Qw==");
+
+    h.frameWithData(undefined, "Qg==");
+
+    expect(h.payloads).toEqual(["A"]);
+    h.source.stop();
+  });
+
+  it("cancels an old catch-up when a larger clock step starts recovery", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(100_000));
     const h = setup({});
@@ -390,22 +442,35 @@ describe("CdpScreencastSource", () => {
     h.frame(100);
     vi.setSystemTime(new Date(99_750));
     h.frame(99.8);
-    await vi.advanceTimersByTimeAsync(100);
+    vi.setSystemTime(new Date(95_000));
+    const commandCountBeforeClockStep = h.debuggerPort.commands.length;
 
-    h.frame(100);
-    await vi.advanceTimersByTimeAsync(200);
+    h.frame(95);
+    await h.debuggerPort.waitForStarts(2);
+    const stepRestartCommands = h.debuggerPort.commands
+      .slice(commandCountBeforeClockStep)
+      .map((command) => command.method)
+      .filter(
+        (method) =>
+          method === "Page.stopScreencast" || method === "Page.startScreencast",
+      );
+    expect(stepRestartCommands).toEqual([
+      "Page.stopScreencast",
+      "Page.startScreencast",
+    ]);
 
-    expect(h.frames).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(252);
+
     expect(
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Page.stopScreencast",
-      ),
-    ).toEqual([]);
-    expect(
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Page.startScreencast",
-      ),
-    ).toHaveLength(1);
+      h.debuggerPort.commands
+        .slice(commandCountBeforeClockStep)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
     h.source.stop();
   });
 
