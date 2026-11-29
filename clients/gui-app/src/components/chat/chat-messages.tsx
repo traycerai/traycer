@@ -1210,14 +1210,6 @@ interface ChatMessagesInnerProps extends ChatMessagesProps {
   readonly identity: ChatTabPersistenceIdentity;
 }
 
-function readChatTabRestoreSource(
-  identity: ChatTabPersistenceIdentity,
-): SavedChatTabScrollState | null {
-  // The unresolved semantic coordinate takes precedence over a cache entry
-  // that may only name its currently drawn owner row.
-  return pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
-}
-
 /**
  * Non-null only when the
  * mount-time restore had to clamp away from the true saved anchor - i.e.
@@ -2300,7 +2292,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly splitSettled: boolean;
   }>(() => {
     const rowKeys = listRows.map((row) => row.key);
-    const raw = readChatTabRestoreSource(identity);
+    const raw =
+      pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     if (raw === null || !savedAnchorTurnWasSplit(raw, rowKeys)) {
       return { restored, raw, splitSettled: false };
@@ -2352,6 +2345,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const pendingHydrationRestoreAnchorIdRef = useRef<string | null>(
     pendingHydrationRestoreAnchorId,
   );
+  const rememberVisibilityReplaySource = useCallback((): void => {
+    // Registry eviction does not retire this mounted tile's pending anchor.
+    // Keep its semantic source until hydration or reader intent resolves it.
+    if (pendingHydrationRestoreAnchorIdRef.current !== null) return;
+    restoreSourceSnapshotRef.current = peekSavedChatTabState(identity);
+  }, [identity]);
   useLayoutEffect(() => {
     if (pendingHydrationRestoreAnchorId !== null && rawSavedTabState !== null) {
       rememberPendingHydrationRestore(identity, rawSavedTabState);
@@ -4484,10 +4483,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (replay.anchorMessageId === null) return;
-    // A pending part still owns its original part-relative coordinate, even
-    // while the replay can only place its owner. Otherwise the saved view is
-    // the source of this replay, replacing the mount's older source.
-    restoreSourceSnapshotRef.current = readChatTabRestoreSource(identity);
+    rememberVisibilityReplaySource();
     // Re-arm the same persistence/correction gate used by mount-time restore.
     // A top-level task canvas is kept mounted, so showing it again can deliver
     // ResizeObserver maintenance while LegendList still exposes its temporary
@@ -4525,6 +4521,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isSavedTurnPart,
     landScrollRequestRow,
     reconcileInvalidTimelineLanding,
+    rememberVisibilityReplaySource,
     restorePersistedTimelineLocation,
     resumeSuspendedScrollRequestLanding,
     suspendScrollRequestLandingForCollapse,
