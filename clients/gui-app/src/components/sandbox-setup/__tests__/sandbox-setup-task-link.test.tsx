@@ -192,6 +192,29 @@ describe("SandboxSetupTaskLink", () => {
     ]);
   });
 
+  it("opens the newer task when both linked tasks are permitted", async () => {
+    const [olderId, latestId] = sandboxSetupOfferCards.linked.setupEpicIds;
+    state.tasksById.set(olderId, {
+      epic: { light: { title: "Older setup" } },
+    });
+    state.tasksById.set(latestId, {
+      epic: { light: { title: "Latest setup" } },
+    });
+    renderTaskLink();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open task" }));
+
+    expect(state.opened).toEqual([
+      {
+        taskId: latestId,
+        currentPathname: "/",
+        title: "Latest setup",
+        source: "message_task_chip",
+        tracyOrigin: null,
+      },
+    ]);
+  });
+
   it("keeps the ordinary offer when no linked task is permitted", async () => {
     const [olderId, latestId] = sandboxSetupOfferCards.linked.setupEpicIds;
     state.tasksById.set(olderId, {

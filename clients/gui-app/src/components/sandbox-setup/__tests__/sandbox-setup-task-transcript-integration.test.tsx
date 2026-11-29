@@ -15,7 +15,6 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import { useContext, useEffect, type ReactNode } from "react";
 import {
@@ -115,6 +114,10 @@ const state = vi.hoisted(() => ({
     readonly params: unknown;
   }>,
   setupAccountReads: [] as string[],
+  setupAccountReadWaiters: [] as Array<{
+    readonly operation: string;
+    readonly resolve: () => void;
+  }>,
   settingsStatus: 200,
   buildListReads: [] as string[],
   builds: [] as SandboxSetupBuild[],
@@ -424,6 +427,13 @@ function makeSetupAuth() {
     transport: (request) => {
       const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
       state.setupAccountReads.push(operation);
+      state.setupAccountReadWaiters = state.setupAccountReadWaiters.filter(
+        (waiter) => {
+          if (waiter.operation !== operation) return true;
+          waiter.resolve();
+          return false;
+        },
+      );
       if (operation === "settings")
         return Promise.resolve(
           state.settingsStatus === 200
@@ -539,6 +549,23 @@ function TranscriptCards() {
   return transcript?.cards?.(new Set()) ?? null;
 }
 
+function nextSetupAccountRead(operation: string): Promise<void> {
+  return new Promise((resolve) =>
+    state.setupAccountReadWaiters.push({ operation, resolve }),
+  );
+}
+
+function nextActiveDraft(): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = useLandingDraftStore.subscribe((draftState) => {
+      if (draftState.activeDraftId === null) return;
+      unsubscribe();
+      resolve();
+    });
+    onTestFinished(unsubscribe);
+  });
+}
+
 function nextSession(): Promise<FakeSessionContract> {
   return new Promise((resolve) => state.sessionWaiters.push(resolve));
 }
@@ -559,6 +586,7 @@ beforeEach(() => {
   state.sessionWaiters.length = 0;
   state.openRequests.length = 0;
   state.setupAccountReads.length = 0;
+  state.setupAccountReadWaiters.length = 0;
   state.settingsStatus = 200;
   state.buildListReads.length = 0;
   state.builds = [];
@@ -756,19 +784,34 @@ describe("sandbox setup task transcript projection", () => {
       { environmentId: sandboxSetupEnvironmentId, os: "linux" as const },
       "unsupported",
     ],
-  ] as const)("does not read setup data for %s", (_label, target, support) => {
-    state.chatTarget = target;
-    state.streamSupport = support;
-    const queryClient = makeQueryClient();
+  ] as const)(
+    "does not read setup data for %s",
+    async (_label, target, support) => {
+      state.chatTarget = target;
+      state.streamSupport = support;
+      const queryClient = makeQueryClient();
 
-    render(transcriptTree(true, "legacy-chat", queryClient));
+      render(
+        transcriptTreeOf(
+          true,
+          "legacy-chat",
+          queryClient,
+          <div data-testid="routed-transcript" />,
+        ),
+      );
+      await screen.findByTestId("routed-transcript");
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
 
-    expect(state.openRequests).toEqual([]);
-    expect(state.setupAccountReads).toEqual([]);
-    expect(state.buildListReads).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
-    queryClient.clear();
-  });
+      expect(state.openRequests).toEqual([]);
+      expect(state.setupAccountReads).toEqual([]);
+      expect(state.buildListReads).toEqual([]);
+      queryClient.clear();
+    },
+  );
 
   it("opens a released proposal Update through the real ordinary draft opener", async () => {
     state.sandboxState = "released";
@@ -965,12 +1008,12 @@ describe("sandbox setup task transcript projection", () => {
       </TestRouterProvider>,
     );
 
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Fix with an agent" }),
-    );
-    await waitFor(() =>
-      expect(useLandingDraftStore.getState().activeDraftId).not.toBeNull(),
-    );
+    const fixButton = await screen.findByRole("button", {
+      name: "Fix with an agent",
+    });
+    const draftOpened = nextActiveDraft();
+    fireEvent.click(fixButton);
+    await draftOpened;
     const { drafts, activeDraftId } = useLandingDraftStore.getState();
     const draft = drafts.find(({ id }) => id === activeDraftId);
     const source = draft?.sandboxSetupFixFile;
@@ -1029,6 +1072,7 @@ describe("sandbox setup task transcript projection", () => {
     const client = makeQueryClient();
     render(transcriptTree(true, "creator-chat", client));
     const session = await sessionReady;
+    const settingsRequested = nextSetupAccountRead("settings");
     act(() => session.emit(sandboxSetupTaskFrames.offer));
     const environment = {
       queryKey: sandboxSetupQueryKeys.environment(
@@ -1037,7 +1081,7 @@ describe("sandbox setup task transcript projection", () => {
       ),
       type: "active",
     } as const;
-    await waitFor(() => expect(state.setupAccountReads).toContain("settings"));
+    await settingsRequested;
     await refetchAndRender(client, environment);
 
     expect(screen.queryByRole("alert")).toBeNull();
