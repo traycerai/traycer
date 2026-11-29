@@ -27,6 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
+import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -76,13 +77,33 @@ const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
   open: getLeftPanelDefinition("terminals").icon,
 };
 
-function isTaskPanelView(value: string): value is TaskPanelView {
-  return (
-    value === "files" ||
-    value === "comments" ||
-    value === "sharing" ||
-    TASK_PANEL_TABS.some((tab) => tab === value)
-  );
+/** A body the More menu opens, which has no tab of its own. */
+type TaskPanelMoreView = Exclude<TaskPanelView, TaskPanelTab>;
+
+/** Each More body, in the menu's order, and the sidebar panel it shows. */
+const MORE_VIEWS: Readonly<
+  Record<
+    TaskPanelMoreView,
+    {
+      readonly label: string;
+      readonly icon: LucideIcon;
+      readonly panelId: LeftPanelId;
+    }
+  >
+> = {
+  files: { label: "Files", icon: FolderTree, panelId: "file-tree" },
+  comments: { label: "Comments", icon: MessageSquareText, panelId: "comments" },
+  sharing: { label: "Sharing", icon: Share2, panelId: "sharing" },
+};
+
+const MORE_VIEW_ORDER: ReadonlyArray<TaskPanelMoreView> = [
+  "files",
+  "comments",
+  "sharing",
+];
+
+function isTaskPanelTab(value: string): value is TaskPanelTab {
+  return TASK_PANEL_TABS.some((tab) => tab === value);
 }
 
 /** The "In this task" panel: the task's bots, what they made, and what runs in it. */
@@ -95,20 +116,34 @@ export function TaskPanel(props: {
   const view = useTaskPanelView(tabId);
   const showView = useTaskPanelStore((state) => state.showView);
   const tabList = useRef<HTMLDivElement>(null);
-  useFocusFollowsView(tabList, view);
+  const moreRegion = useRef<HTMLElement>(null);
+  useFocusFollowsView({ tabList, moreRegion }, view);
   const bots = useOpenTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
   useApplyPendingView(epicId, tabId);
   return (
-    <TaskPanelFrame epicId={epicId} tabId={tabId} sessionReady>
+    <TaskPanelFrame
+      epicId={epicId}
+      tabId={tabId}
+      sessionReady
+      menu={
+        <TaskPanelMoreMenu
+          epicId={epicId}
+          tabId={tabId}
+          moreRegion={moreRegion}
+        />
+      }
+    >
       <ArtifactReadLifecycleBridge epicId={epicId} tabId={tabId} />
       {/* Pull request rows and comment bodies carry links that need an
           in-app destination outside any tile. */}
       <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
+        {/* A More body is no tab's: none is selected while it shows, and it
+            sits outside the row's roving group. */}
         <Tabs
-          value={view}
+          value={isTaskPanelTab(view) ? view : ""}
           onValueChange={(value) => {
-            if (isTaskPanelView(value)) showView(tabId, value);
+            if (isTaskPanelTab(value)) showView(tabId, value);
           }}
           className="min-h-0 flex-1 gap-0"
         >
@@ -179,30 +214,22 @@ export function TaskPanel(props: {
           <SectionContent value="open">
             <TaskPanelOpenTab epicId={epicId} tabId={tabId} />
           </SectionContent>
-          <SectionContent value="files">
-            <TaskPanelSection
-              epicId={epicId}
-              tabId={tabId}
-              panelId="file-tree"
-              fill
-            />
-          </SectionContent>
-          <SectionContent value="comments">
-            <TaskPanelSection
-              epicId={epicId}
-              tabId={tabId}
-              panelId="comments"
-              fill
-            />
-          </SectionContent>
-          <SectionContent value="sharing">
-            <TaskPanelSection
-              epicId={epicId}
-              tabId={tabId}
-              panelId="sharing"
-              fill
-            />
-          </SectionContent>
+          {isTaskPanelTab(view) ? null : (
+            <section
+              ref={moreRegion}
+              tabIndex={-1}
+              aria-label={MORE_VIEWS[view].label}
+              data-testid={`task-panel-view-${view}`}
+              className="flex min-h-0 flex-1 flex-col text-ui-sm outline-none"
+            >
+              <TaskPanelSection
+                epicId={epicId}
+                tabId={tabId}
+                panelId={MORE_VIEWS[view].panelId}
+                fill
+              />
+            </section>
+          )}
         </Tabs>
         <TaskPanelFooter tabId={tabId} view={view} />
       </LinkTargetProvider>
@@ -220,6 +247,7 @@ export function TaskPanelLoading(props: {
       epicId={props.epicId}
       tabId={props.tabId}
       sessionReady={false}
+      menu={null}
     >
       <div aria-busy="true" className="flex flex-col gap-3 px-3 py-2">
         <Skeleton className="h-3 w-2/3 rounded" />
@@ -234,6 +262,8 @@ function TaskPanelFrame(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionReady: boolean;
+  /** The header's More menu; null while the task is still opening. */
+  readonly menu: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   return (
@@ -243,20 +273,15 @@ function TaskPanelFrame(props: {
       data-epic-id={props.epicId}
       data-session-ready={props.sessionReady ? "true" : "false"}
     >
-      <TaskPanelHeader
-        epicId={props.epicId}
-        tabId={props.tabId}
-        sessionReady={props.sessionReady}
-      />
+      <TaskPanelHeader tabId={props.tabId} menu={props.menu} />
       {props.children}
     </div>
   );
 }
 
 function TaskPanelHeader(props: {
-  readonly epicId: string;
   readonly tabId: string;
-  readonly sessionReady: boolean;
+  readonly menu: ReactNode;
 }): ReactNode {
   const { tabId } = props;
   return (
@@ -264,9 +289,7 @@ function TaskPanelHeader(props: {
       <h2 className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
         In this task
       </h2>
-      {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={props.epicId} tabId={tabId} />
-      ) : null}
+      {props.menu}
       <TooltipWrapper
         label="Close panel"
         side="bottom"
@@ -293,11 +316,18 @@ function TaskPanelHeader(props: {
 function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
+  /** The body a chosen view shows in, which takes the focus the menu gives back. */
+  readonly moreRegion: RefObject<HTMLElement | null>;
 }): ReactNode {
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
+  const chose = useRef(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) chose.current = false;
+      }}
+    >
       <TooltipWrapper
         label="More"
         side="bottom"
@@ -320,31 +350,32 @@ function TaskPanelMoreMenu(props: {
         side={placement?.side ?? "bottom"}
         align={placement?.align ?? "end"}
         sideOffset={8}
+        onCloseAutoFocus={(event) => {
+          // A chosen body takes the focus, so the next Tab reads it rather
+          // than crossing the icon row, whose tabs show what they focus.
+          if (!chose.current) return;
+          chose.current = false;
+          const region = props.moreRegion.current;
+          if (region === null) return;
+          event.preventDefault();
+          region.focus();
+        }}
       >
-        <DropdownMenuItem
-          onSelect={() => {
-            showView(props.tabId, "files");
-          }}
-        >
-          <FolderTree />
-          Files
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            showView(props.tabId, "comments");
-          }}
-        >
-          <MessageSquareText />
-          Comments
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            showView(props.tabId, "sharing");
-          }}
-        >
-          <Share2 />
-          Sharing
-        </DropdownMenuItem>
+        {MORE_VIEW_ORDER.map((view) => {
+          const { label, icon: Icon } = MORE_VIEWS[view];
+          return (
+            <DropdownMenuItem
+              key={view}
+              onSelect={() => {
+                chose.current = true;
+                showView(props.tabId, view);
+              }}
+            >
+              <Icon />
+              {label}
+            </DropdownMenuItem>
+          );
+        })}
         <ShowArchivedBotsItem epicId={props.epicId} tabId={props.tabId} />
         <FactoryMenuItem />
       </DropdownMenuContent>
@@ -449,20 +480,26 @@ function footerText(view: TaskPanelView, myThreads: boolean): string | null {
 /**
  * The row's tabs show what they are focused on, so its focus is always on the
  * shown tab. A view chosen from outside the row (a reveal, a menu, the
- * palette) brings the row's focus along when the row holds it; otherwise the
- * focus ring would mark one tab while another is shown.
+ * palette) brings the row's focus along when the row holds it, to the shown
+ * tab or the More body; otherwise the focus ring would mark one tab while
+ * something else is shown.
  */
 function useFocusFollowsView(
-  tabList: RefObject<HTMLDivElement | null>,
+  refs: {
+    readonly tabList: RefObject<HTMLDivElement | null>;
+    readonly moreRegion: RefObject<HTMLElement | null>;
+  },
   view: TaskPanelView,
 ): void {
+  const { tabList, moreRegion } = refs;
   useEffect(() => {
     const list = tabList.current;
     if (list === null || !list.contains(document.activeElement)) return;
-    list
-      .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?.focus();
-  }, [tabList, view]);
+    const shown =
+      list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+      moreRegion.current;
+    shown?.focus();
+  }, [moreRegion, tabList, view]);
 }
 
 /**
