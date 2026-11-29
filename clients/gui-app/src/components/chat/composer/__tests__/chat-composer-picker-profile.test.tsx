@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { ChatComposer } from "../chat-composer";
+import type { ProviderReauthReason } from "../use-provider-reauth-gate";
 
 /**
  * The selected toolbar profile reaches the picker hooks THROUGH `ChatComposer`.
@@ -22,6 +23,10 @@ import { ChatComposer } from "../chat-composer";
  */
 
 const captured = vi.hoisted(() => ({
+  reason: null as ProviderReauthReason | null,
+  routing: "policy" as "policy" | "hold",
+  policyEnabled: false,
+  sendDisabled: null as boolean | null,
   calls: [] as Array<{
     readonly harnessId: string;
     readonly profileId: string | null;
@@ -175,16 +180,37 @@ vi.mock("@/hooks/composer/use-composer-pending-image-ingest", () => ({
 vi.mock("../use-composer-reingest-on-replacement", () => ({
   useComposerReingestOnReplacement: () => undefined,
 }));
-vi.mock("../use-provider-reauth-gate", () => ({
+vi.mock("../use-provider-reauth-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-provider-reauth-gate")>()),
   useProviderReauthGate: () => ({
-    signedOut: false,
-    providerId: null,
-    reason: null,
+    signedOut: captured.reason !== null,
+    providerId: "claude-code",
+    reason: captured.reason,
     state: null,
-    profileId: null,
-    profileLabel: null,
+    profileId: "profile-a",
+    profileLabel: "Work",
   }),
 }));
+vi.mock("@/hooks/providers/use-fallback-policy-query", () => ({
+  useFallbackPolicyForClient: () => ({
+    data: { policy: { enabled: captured.policyEnabled } },
+  }),
+}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const { createStore } = await import("zustand");
+  const store = createStore(() => ({ accountWait: null }));
+  const getState = () => ({
+    ...store.getState(),
+    chat: { routing: captured.routing },
+  });
+  const handle = { store: { ...store, getState } };
+  return {
+    ...(await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >()),
+    useExistingChatSessionHandle: () => handle,
+  };
+});
 vi.mock("../use-profile-eligibility-gate", () => ({
   useProfileEligibilityGate: () => ({
     disabled: false,
@@ -222,16 +248,23 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
   }),
 }));
 vi.mock("../use-chat-composer-submit", () => ({
-  useChatComposerSubmit: () => ({
-    submitDraft: () => undefined,
-    steerConflict: {
-      open: false,
-      onOpenChange: () => undefined,
-      onRestart: () => undefined,
-      changed: null,
-    },
-    annotationPreparationPending: false,
-  }),
+  useChatComposerSubmit: ({
+    sendDisabled,
+  }: {
+    readonly sendDisabled: boolean;
+  }) => {
+    captured.sendDisabled = sendDisabled;
+    return {
+      submitDraft: () => undefined,
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    };
+  },
 }));
 
 vi.mock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
@@ -277,6 +310,10 @@ vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
 afterEach(() => {
   cleanup();
   captured.calls = [];
+  captured.reason = null;
+  captured.routing = "policy";
+  captured.policyEnabled = false;
+  captured.sendDisabled = null;
 });
 
 function mountComposer() {
@@ -350,4 +387,42 @@ describe("ChatComposer forwards the selected toolbar profile to useComposerPicke
       isActive: true,
     });
   });
+});
+
+describe("ChatComposer signed-out send", () => {
+  it.each([
+    {
+      routing: "policy",
+      policyEnabled: true,
+      reason: "profile_unauthenticated",
+      blocked: false,
+    },
+    {
+      routing: "hold",
+      policyEnabled: true,
+      reason: "profile_unauthenticated",
+      blocked: true,
+    },
+    {
+      routing: "policy",
+      policyEnabled: false,
+      reason: "profile_unauthenticated",
+      blocked: true,
+    },
+    {
+      routing: "policy",
+      policyEnabled: true,
+      reason: "profile_missing",
+      blocked: true,
+    },
+  ] as const)(
+    "sets blocked=$blocked on $reason with routing=$routing and policy enabled=$policyEnabled",
+    ({ routing, policyEnabled, reason, blocked }) => {
+      captured.routing = routing;
+      captured.policyEnabled = policyEnabled;
+      captured.reason = reason;
+      mountComposer();
+      expect(captured.sendDisabled).toBe(blocked);
+    },
+  );
 });

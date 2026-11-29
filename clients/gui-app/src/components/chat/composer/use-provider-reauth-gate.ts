@@ -59,6 +59,16 @@ export interface ProviderReauthGate {
   readonly terminalPinGatedByRecord: boolean;
 }
 
+/** A missing profile still requires an explicit selection. */
+export function providerReauthBlocksSend(
+  gate: ProviderReauthGate,
+  automaticRouting: boolean,
+): boolean {
+  return (
+    gate.signedOut && (gate.reason === "profile_missing" || !automaticRouting)
+  );
+}
+
 /**
  * Only while the Terminal login is itself signed in: a signed-out Terminal
  * account leaves "Sign in" alone, and the button returns once it is signed in.
