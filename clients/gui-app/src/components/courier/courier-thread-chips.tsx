@@ -98,12 +98,14 @@ function ThreadChipNewest(props: {
         </span>
       ) : (
         <>
-          {newest.mine ? null : (
+          {newest.author === "bot" ? (
             <TaskChatTabMascot chatId={props.scope.botChatId} />
+          ) : null}
+          {newest.author === "someone" ? null : (
+            <b className="shrink-0 font-semibold text-foreground">
+              {newest.author === "you" ? "You" : props.scope.botName}
+            </b>
           )}
-          <b className="shrink-0 font-semibold text-foreground">
-            {newest.mine ? "You" : props.scope.botName}
-          </b>
           <span className="min-w-0 flex-1 truncate">
             {threadTitleFromText(newest.text)}
           </span>

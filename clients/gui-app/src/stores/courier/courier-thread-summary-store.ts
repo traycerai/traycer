@@ -1,9 +1,14 @@
 import { create } from "zustand";
 
+/**
+ * Who wrote a thread's newest message: the person at this window, the bot,
+ * or someone else in a shared task.
+ */
+export type CourierThreadAuthor = "you" | "bot" | "someone";
+
 /** The newest message of a thread, as its chip shows it. */
 export interface CourierThreadNewest {
-  /** Whether the person sent it. */
-  readonly mine: boolean;
+  readonly author: CourierThreadAuthor;
   readonly text: string;
   readonly at: number | null;
 }
@@ -71,7 +76,7 @@ function sameSummary(
   if (a.count !== b.count) return false;
   if (a.newest === null || b.newest === null) return a.newest === b.newest;
   return (
-    a.newest.mine === b.newest.mine &&
+    a.newest.author === b.newest.author &&
     a.newest.text === b.newest.text &&
     a.newest.at === b.newest.at
   );

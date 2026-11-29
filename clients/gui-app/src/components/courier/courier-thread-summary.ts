@@ -38,7 +38,8 @@ export function courierThreadSummary(
     if (row.role === "user") {
       count += 1;
       newest = {
-        mine: true,
+        // A user row names its sender only when another person wrote it.
+        author: row.senderUserId === undefined ? "you" : "someone",
         text: row.content,
         at: row.sentAt ?? row.createdAt,
       };
@@ -50,7 +51,7 @@ export function courierThreadSummary(
       }
       count += 1;
       newest = {
-        mine: isCourierPersonSegment(segment),
+        author: isCourierPersonSegment(segment) ? "you" : "bot",
         text: segment.markdown,
         at: courierSegmentTime(segment) ?? row.completedAt ?? row.createdAt,
       };

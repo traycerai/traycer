@@ -13,7 +13,10 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import {
+  useCourierThreadSummary,
+  type CourierThreadNewest,
+} from "@/stores/courier/courier-thread-summary-store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
 import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
@@ -148,11 +151,7 @@ function ThreadRow(props: {
       lead={null}
       title={title}
       bold={props.unread}
-      subtitle={
-        newest === null
-          ? null
-          : `${newest.mine ? "You" : displayTitle(bot.chat.title, "bot")}: ${threadTitleFromText(newest.text)}`
-      }
+      subtitle={newest === null ? null : newestLine(newest, bot.chat.title)}
       right={
         <>
           {thread.working ? <WorkingDots /> : null}
@@ -166,4 +165,17 @@ function ThreadRow(props: {
       }}
     />
   );
+}
+
+/**
+ * The newest message, credited to whoever the summary knows wrote it: the
+ * person, or the bot. A teammate's message carries no name, rather than the
+ * bot's.
+ */
+function newestLine(newest: CourierThreadNewest, botTitle: string): string {
+  const text = threadTitleFromText(newest.text);
+  if (newest.author === "you") return `You: ${text}`;
+  if (newest.author === "bot")
+    return `${displayTitle(botTitle, "bot")}: ${text}`;
+  return text;
 }
