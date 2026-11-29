@@ -3,9 +3,8 @@ import { cleanup } from "@testing-library/react";
 import { CATALOGUE, state } from "./sandbox-shape-sheet.test-fixtures";
 
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", async () => {
-  const { state: fixtureState } = await import(
-    "./sandbox-shape-sheet.test-fixtures"
-  );
+  const { state: fixtureState } =
+    await import("./sandbox-shape-sheet.test-fixtures");
   return {
     useSandboxCatalogue: () => ({
       isPending: false,
@@ -16,15 +15,15 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", async () => {
 });
 
 vi.mock("@/hooks/sandboxes/use-sandbox-get-readiness-query", async () => {
-  const { sandboxReadinessLine } = await import(
-    "@/lib/sandboxes/sandbox-readiness"
-  );
-  const { state: fixtureState } = await import(
-    "./sandbox-shape-sheet.test-fixtures"
-  );
+  const { sandboxReadinessLine } =
+    await import("@/lib/sandboxes/sandbox-readiness");
+  const { state: fixtureState } =
+    await import("./sandbox-shape-sheet.test-fixtures");
   return {
     useSandboxGetReadiness: (
-      _configuration: import("@/lib/sandboxes/sandbox-stage-model").StageConfiguration | null,
+      _configuration:
+        | import("@/lib/sandboxes/sandbox-stage-model").StageConfiguration
+        | null,
       shape: import("@/lib/sandboxes/sandbox-stage-model").StageSize | null,
     ) => {
       fixtureState.readinessAsked.push(shape);
@@ -38,18 +37,18 @@ vi.mock("@/hooks/sandboxes/use-sandbox-get-readiness-query", async () => {
 });
 
 vi.mock("@/hooks/auth/use-auth-user-query", async () => {
-  const { state: fixtureState } = await import(
-    "./sandbox-shape-sheet.test-fixtures"
-  );
+  const { state: fixtureState } =
+    await import("./sandbox-shape-sheet.test-fixtures");
   return { useAuthUser: () => ({ data: fixtureState.authUser }) };
 });
 
 vi.mock(
   "@/hooks/sandboxes/use-team-bundle-balances",
   async (importOriginal) => {
-    const original = await importOriginal<
-      typeof import("@/hooks/sandboxes/use-team-bundle-balances")
-    >();
+    const original =
+      await importOriginal<
+        typeof import("@/hooks/sandboxes/use-team-bundle-balances")
+      >();
     return {
       ...original,
       useTeamBundleBalances: () => (teamId: string) =>
