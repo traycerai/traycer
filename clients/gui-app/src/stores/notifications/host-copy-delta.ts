@@ -240,6 +240,24 @@ export function hostPlaneReading(input: {
   return "awaiting";
 }
 
+/**
+ * The delta that acts on the copy: only an accepted one (`delta`). A frame
+ * computed against another copy says nothing reliable about this one - its
+ * `hiddenIds` may name a row the newer copy now holds as news.
+ */
+export function appliedCopyDeltaOf(
+  host: {
+    readonly copyReport: number | null;
+    readonly copyDelta: HostNotificationsCopyDelta | null;
+    readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
+  },
+  currentCopyVersion: number | null,
+): HostNotificationsCopyDelta | null {
+  return hostPlaneReadingOf(host, currentCopyVersion) === "delta"
+    ? host.copyDelta
+    : null;
+}
+
 /** {@link hostPlaneReading} over the two stores' state. */
 export function hostPlaneReadingOf(
   host: {
@@ -282,11 +300,12 @@ export function hostEntryInMergedSet(
 
 export interface NotificationHostPlane {
   readonly reading: HostPlaneReading;
-  /** The copy as the list shows it: under the host's delta when one is
-   * applied, whether or not it is for the reported version - a hide or a
-   * MIN-joined marker stays true of a newer copy. */
+  /** The copy as the list shows it: under the accepted delta, else the
+   * copy itself. */
   readonly copyRows: CloudCopyRows;
-  readonly copyDelta: HostNotificationsCopyDelta | null;
+  /** The delta acting on the copy (`appliedCopyDeltaOf`): `null` unless the
+   * reading is `delta`. */
+  readonly appliedDelta: HostNotificationsCopyDelta | null;
   readonly hostById: Readonly<Record<string, HostNotificationFeedEntry>>;
 }
 
@@ -298,18 +317,17 @@ export function useNotificationHostPlane(): NotificationHostPlane {
   const hostById = useHostNotificationsStore((state) => state.byId);
   const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
   const copyReport = useHostNotificationsStore((state) => state.copyReport);
-  return useMemo(
-    () => ({
-      reading: hostPlaneReadingOf(
-        { copyReport, copyDelta, byId: hostById },
-        currentCopyVersion,
-      ),
-      copyRows: copyRowsUnderDelta(cloudRows, copyDelta),
-      copyDelta,
+  return useMemo(() => {
+    const host = { copyReport, copyDelta, byId: hostById };
+    const reading = hostPlaneReadingOf(host, currentCopyVersion);
+    const appliedDelta = reading === "delta" ? copyDelta : null;
+    return {
+      reading,
+      copyRows: copyRowsUnderDelta(cloudRows, appliedDelta),
+      appliedDelta,
       hostById,
-    }),
-    [cloudRows, hostById, copyDelta, copyReport, currentCopyVersion],
-  );
+    };
+  }, [cloudRows, hostById, copyDelta, copyReport, currentCopyVersion]);
 }
 
 const NO_ROWS: Readonly<Partial<Record<string, CloudIndicatorRow>>> = {};

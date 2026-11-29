@@ -985,6 +985,52 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "clear" });
   });
 
+  it("drops a superseded delta's hides once a newer copy holds the row it added", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    // At version 7 the host adds approval H, and hides H's cloud entry id in
+    // case the copy already holds it.
+    reportCopyVersion(7);
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [hostPrompt("approval-local", 100, null)],
+      patches: [],
+      hiddenIds: ["approval-cloud"],
+      copyVersion: 7,
+    });
+
+    const { result } = renderHook(() => ({
+      attention: useAttentionNotificationIds(),
+      unreadCount: useMergedNotificationUnreadCount(),
+      bell: useNotificationBellState(),
+      cloudRow: useMergedNotificationRow(
+        cloudNotificationFeedId("approval-cloud"),
+      ),
+    }));
+
+    expect(result.current.attention).toEqual([hostFeedId("approval-local")]);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+
+    // The cloud then delivers version 8 holding H; the host has not yet sent
+    // a frame for it.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [fromServingHost(cloudPrompt("approval-cloud", 100))],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 8,
+      });
+    });
+
+    // H shows once, from the copy: the old frame's rows no longer count, and
+    // its hide no longer strips the copy.
+    expect(result.current.attention).toEqual([
+      cloudNotificationFeedId("approval-cloud"),
+    ]);
+    expect(result.current.cloudRow).not.toBeNull();
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
   it("counts and lists a host prompt made after the cloud lane stopped from the delta for the copy, whatever any clock reads", () => {
     // The stale prompt is newer than the copy's row from another host, and
     // the new one older: no clock decides, the delta does.

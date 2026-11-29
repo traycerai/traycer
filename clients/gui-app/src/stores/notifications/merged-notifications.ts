@@ -67,6 +67,7 @@ import {
 } from "@/stores/notifications/cloud-notifications-store";
 import {
   copyHoldsEntry,
+  appliedCopyDeltaOf,
   copyRowUnderDelta,
   entriesContribution,
   hostEntryInMergedSet,
@@ -614,8 +615,8 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
  * What the host plane and the cloud copy add to a cloud-mode count, from the
  * one row set the list shows (`host-copy-delta.ts`).
  *
- * The copy part is the copy's summary moved by every row the host's delta
- * hides or patches. The host part follows how the host plane reads:
+ * The copy part is the copy's summary moved by every row the accepted delta
+ * hides or patches (none while the reading is not `delta`). The host part follows how the host plane reads:
  *
  * - `delta`: every listed host row - the delta's rows, which the copy cannot
  *   hold;
@@ -639,7 +640,7 @@ function cloudModeContribution(input: {
   const copy = mergedCopyDeltaContribution({
     copyRows: input.cloudRows,
     copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
-    delta: plane.copyDelta,
+    delta: plane.appliedDelta,
     deltaEntries: [],
     keep: () => true,
   });
@@ -781,9 +782,14 @@ export function useMergedNotificationRow(
     parsed?.source === "global" ? parsed.sourceId : "",
   );
   const copyRow = useCloudNotificationsStore((state) => state.rows[feedId]);
-  // Under the host's copy delta: the row as `useMergedNotificationRows`
+  // Under the accepted copy delta: the row as `useMergedNotificationRows`
   // lists it, hidden or with patched markers.
-  const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
+  const copyDelta = useHostNotificationsStore((state) =>
+    appliedCopyDeltaOf(state, currentCopyVersion),
+  );
   const cloudRow = useMemo(
     () =>
       copyRow === undefined
