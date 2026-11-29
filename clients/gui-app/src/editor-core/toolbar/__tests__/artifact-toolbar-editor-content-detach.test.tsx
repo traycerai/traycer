@@ -99,12 +99,12 @@ describe("toolbar Radix state across EditorContent detach", () => {
     resizeObservers.length = 0;
     vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
-      function () {
+      function (this: HTMLElement) {
         return this.getAttribute("role") === "toolbar" ? 600 : 0;
       },
     );
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
-      function () {
+      function (this: HTMLElement) {
         return this.dataset.testid === "toolbar-scroll-target" ? 80 : 0;
       },
     );

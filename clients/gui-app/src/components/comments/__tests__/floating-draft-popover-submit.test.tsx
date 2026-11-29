@@ -301,10 +301,15 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
 
     act(() => artifactEditor.unmount());
     act(() => artifactEditor.mount(artifactElement));
-    await waitFor(() => expect(positions).toHaveLength(2));
-    expect(document.querySelector('[data-slot="floating-draft-popover"]')).toBe(
-      floating,
-    );
+    await waitFor(() => {
+      expect(positions).toHaveLength(2);
+      expect(document.body.contains(floating)).toBe(false);
+    });
+    const replacement = await screen.findByRole("dialog", {
+      name: "New comment",
+    });
+    expect(replacement).not.toBe(floating);
+    expect(document.body.contains(replacement)).toBe(true);
 
     const oldPosition = positions.at(0);
     const currentPosition = positions.at(1);
@@ -321,7 +326,7 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
       await currentPosition.promise;
     });
     await waitFor(() => {
-      expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+      expect(replacement.style.transform).toBe("translate3d(20px, 30px, 0)");
     });
 
     await act(async () => {
@@ -334,10 +339,12 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
       });
       await oldPosition.promise;
     });
-    expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+    expect(document.body.contains(floating)).toBe(false);
+    expect(document.body.contains(replacement)).toBe(true);
+    expect(replacement.style.transform).toBe("translate3d(20px, 30px, 0)");
   });
 
-  it("retires the real mention listbox with the artifact view and keeps the draft text", async () => {
+  it("unmounts the draft presentation while detached and restores text without reopening mentions", async () => {
     let position = { x: 20, y: 30 };
     floatingUiHarness.computePosition.mockImplementation(() =>
       Promise.resolve({
@@ -390,50 +397,50 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
     const initialListbox = screen.getByRole("listbox", {
       name: "Mention collaborator",
     });
-    const dialog = screen.getByRole("dialog", { name: "New comment" });
+    const initialDialog = screen.getByRole("dialog", { name: "New comment" });
     await waitFor(() => {
-      expect(dialog.style.transform).toBe("translate3d(20px, 30px, 0)");
+      expect(initialDialog.style.transform).toBe("translate3d(20px, 30px, 0)");
     });
     const persistedDraft = "Please review @Grace";
     expect(composer.getText()).toBe(persistedDraft);
     expect(document.body.querySelector('[role="listbox"]')).toBe(
       initialListbox,
     );
+    expect(document.body.contains(initialDialog)).toBe(true);
 
     const positionsBeforeRetirement =
       floatingUiHarness.computePosition.mock.calls.length;
     view.rerender(popoverWithEditorView(artifactViewEditor, false));
 
     await waitFor(() => {
+      expect(
+        document.body.querySelector('[data-slot="floating-draft-popover"]'),
+      ).toBeNull();
       expect(document.body.querySelector('[role="listbox"]')).toBeNull();
     });
     expect(document.body.contains(initialListbox)).toBe(false);
     expect(view.getByTestId("draft-lifecycle-parent")).toBeTruthy();
-    expect(document.body.contains(dialog)).toBe(true);
-    expect(dialog.hasAttribute("open")).toBe(false);
-    expect(dialog.style.visibility).toBe("hidden");
-    expect(composerEditorAt(0)).toBe(composer);
-    expect(composer.getText()).toBe(persistedDraft);
-    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
 
     position = { x: 40, y: 50 };
     view.rerender(popoverWithEditorView(artifactViewEditor, true));
+    const restoredDialog = await screen.findByRole("dialog", {
+      name: "New comment",
+    });
     await waitFor(() => {
       expect(
         floatingUiHarness.computePosition.mock.calls.length,
       ).toBeGreaterThan(positionsBeforeRetirement);
-      expect(dialog.style.transform).toBe("translate3d(40px, 50px, 0)");
+      expect(restoredDialog.style.transform).toBe("translate3d(40px, 50px, 0)");
     });
-    expect(screen.getByRole("dialog", { name: "New comment" })).toBe(dialog);
-    expect(dialog.hasAttribute("open")).toBe(true);
+    const restoredComposer = composerEditorAt(0);
+    expect(restoredComposer.getText()).toBe(persistedDraft);
     expect(document.body.querySelector('[role="listbox"]')).toBeNull();
-    expect(composer.getText()).toBe(persistedDraft);
 
-    typeIntoEditor(composer, " ");
+    typeIntoEditor(restoredComposer, " ");
     await waitFor(() => {
       expect(document.body.querySelector('[role="listbox"]')).toBeNull();
     });
-    typeIntoEditor(composer, "@Grace");
+    typeIntoEditor(restoredComposer, "@Grace");
     await screen.findByRole("option", { name: /Grace Hopper/ });
     expect(
       screen.getByRole("listbox", { name: "Mention collaborator" }),

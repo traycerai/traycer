@@ -1,8 +1,9 @@
 import {
-  mountedEditorView,
-  observeEditorContentRemoval,
-  observeMountedEditorView,
-} from "@/editor-core/observe-mounted-editor-view";
+  observeEditorOverlay,
+  onEditorOverlayDetach,
+  useEditorOverlayAttachment,
+} from "@/editor-core/editor-overlay-scope";
+import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
@@ -13,7 +14,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   autoUpdate,
   computePosition,
@@ -74,15 +74,15 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
   const paneContainer = usePanePortalContainer();
-  const [openedView] = useState(() => mountedEditorView(editor));
+  const attachment = useEditorOverlayAttachment(editor);
   const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
 
   // Follow local and remote edits so the picker stays over the text it was
   // opened for; drop it when that text is gone - the excerpt the user froze
   // would otherwise be sent from nowhere in particular. Re-subscribed per
   // remap so the handler always maps from the range it last produced.
-  useEffect(() => {
-    const handleTransaction = (event: { transaction: Transaction }) => {
+  const handleTransaction = useEffectEvent(
+    (event: { transaction: Transaction }) => {
       if (!event.transaction.docChanged) return;
       const from = event.transaction.mapping.map(range.from, 1);
       const to = event.transaction.mapping.map(range.to, -1);
@@ -92,69 +92,51 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       }
       if (from === range.from && to === range.to) return;
       setRange({ from, to });
-    };
-    editor.on("transaction", handleTransaction);
-    return () => {
-      editor.off("transaction", handleTransaction);
-    };
-  }, [editor, onDone, range]);
+    },
+  );
+  useEffect(
+    () =>
+      observeEditorOverlay(editor, (current) =>
+        current.on("transaction", handleTransaction),
+      ),
+    [editor],
+  );
 
   const dismissPicker = useEffectEvent(onDone);
-
-  useLayoutEffect(() => {
-    const view = mountedEditorView(editor);
-    const dom = view?.dom;
-    if (view === null || view !== openedView || dom?.isConnected !== true) {
-      dismissPicker();
-      return;
-    }
-    let dismissed = false;
-    const closePicker = () => {
-      if (dismissed) return;
-      dismissed = true;
-      setPositionedEditor(null);
-      dismissPicker();
-    };
-    const stopObserving = observeEditorContentRemoval(view, closePicker);
-    editor.on("unmount", closePicker);
-    return () => {
-      stopObserving();
-      editor.off("unmount", closePicker);
-    };
-  }, [editor, openedView]);
+  useLayoutEffect(() => onEditorOverlayDetach(editor, dismissPicker), [editor]);
 
   useLayoutEffect(() => {
     const floating = floatingRef.current;
-    return observeMountedEditorView(editor, (view) => {
-      if (floating === null || view !== openedView) return;
-      const virtualReference = {
-        getBoundingClientRect: () => coordsRectFor(view, range.from, range.to),
-      };
-      let active = true;
-      const reposition = () => {
-        if (!active || !view.dom.isConnected) return;
-        void computePosition(virtualReference, floating, {
-          placement: "bottom-start",
-          middleware: [offset(4), flip(), shift({ padding: 8 })],
+    if (floating === null || attachment === null) return;
+    const virtualReference = {
+      getBoundingClientRect: () =>
+        attachment.read((view) => coordsRectFor(view, range.from, range.to)) ??
+        new DOMRect(),
+    };
+    let active = true;
+    const reposition = () => {
+      if (!active || attachment.read(() => true) !== true) return;
+      void computePosition(virtualReference, floating, {
+        placement: "bottom-start",
+        middleware: [offset(4), flip(), shift({ padding: 8 })],
+      })
+        .then(({ x, y }) => {
+          if (!active || attachment.read(() => true) !== true) return;
+          floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+          setPositionedEditor(editor);
         })
-          .then(({ x, y }) => {
-            if (!active || !view.dom.isConnected) return;
-            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-            setPositionedEditor(editor);
-          })
-          .catch(() => undefined);
-      };
-      reposition();
-      const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
-      return () => {
-        active = false;
-        stopAutoUpdate();
-      };
-      // `paneContainer` is a dependency for the same reason as in the comment
-      // draft: when the portal host settles, createPortal remounts the floating
-      // node and `autoUpdate` has to bind to the live one.
-    });
-  }, [editor, openedView, range, paneContainer]);
+        .catch(() => undefined);
+    };
+    reposition();
+    const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
+    return () => {
+      active = false;
+      stopAutoUpdate();
+    };
+    // `paneContainer` is a dependency for the same reason as in the comment
+    // draft: when the portal host settles, createPortal remounts the floating
+    // node and `autoUpdate` has to bind to the live one.
+  }, [editor, attachment, range, paneContainer]);
 
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -176,24 +158,28 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
 
   if (typeof document === "undefined") return null;
 
-  return createPortal(
-    <div
-      ref={floatingRef}
-      data-slot="artifact-quote-popover"
-      data-browser-overlay="artifact-quote-popover"
-      className="absolute top-0 left-0 z-50"
+  return (
+    <EditorOverlayPortal
+      editor={editor}
+      container={paneContainer ?? document.body}
     >
-      {positionedEditor === editor ? (
-        <ArtifactQuoteTargets
-          epicId={props.epicId}
-          viewTabId={props.viewTabId}
-          onSelectChat={selectChat}
-          onSelectNewChat={selectNewChat}
-          onOpenChange={onOpenChange}
-        />
-      ) : null}
-    </div>,
-    paneContainer ?? document.body,
+      <div
+        ref={floatingRef}
+        data-slot="artifact-quote-popover"
+        data-browser-overlay="artifact-quote-popover"
+        className="absolute top-0 left-0 z-50"
+      >
+        {positionedEditor === editor ? (
+          <ArtifactQuoteTargets
+            epicId={props.epicId}
+            viewTabId={props.viewTabId}
+            onSelectChat={selectChat}
+            onSelectNewChat={selectNewChat}
+            onOpenChange={onOpenChange}
+          />
+        ) : null}
+      </div>
+    </EditorOverlayPortal>
   );
 }
 

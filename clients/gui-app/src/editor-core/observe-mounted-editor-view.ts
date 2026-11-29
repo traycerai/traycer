@@ -29,31 +29,3 @@ export function observeMountedEditorView(
     unmount();
   };
 }
-
-/**
- * React EditorContent can move the editor DOM out of its host without
- * unmounting the Tiptap view. Retire surfaces anchored to the old attachment
- * and follow the new host so a later move retires its surfaces too.
- */
-export function observeEditorContentRemoval(
-  view: EditorView,
-  onRemove: () => void,
-): () => void {
-  const dom = view.dom;
-  const host = dom.parentNode;
-  if (host === null) return () => {};
-
-  const observer = new MutationObserver((records) => {
-    if (
-      !records.some((record) => Array.from(record.removedNodes).includes(dom))
-    ) {
-      return;
-    }
-    observer.disconnect();
-    const nextHost = dom.parentNode;
-    if (nextHost !== null) observer.observe(nextHost, { childList: true });
-    onRemove();
-  });
-  observer.observe(host, { childList: true });
-  return () => observer.disconnect();
-}

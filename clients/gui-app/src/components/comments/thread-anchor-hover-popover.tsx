@@ -1,7 +1,8 @@
 import {
-  observeEditorContentRemoval,
-  observeMountedEditorView,
-} from "@/editor-core/observe-mounted-editor-view";
+  editorOverlayAttachment,
+  observeEditorOverlay,
+} from "@/editor-core/editor-overlay-scope";
+import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
 import {
   useCallback,
   useEffect,
@@ -12,7 +13,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   autoUpdate,
   computePosition,
@@ -188,7 +188,11 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   const scheduleShow = useCallback(
     (threadId: string, anchor: HTMLElement) => {
       cancelTimers();
+      const attachment = editorOverlayAttachment(editor);
+      if (attachment === null) return;
       showTimerRef.current = window.setTimeout(() => {
+        if (attachment.read((view) => view.dom.contains(anchor)) !== true)
+          return;
         hoverOwners.set(epicId, hoverOwner);
         const next = { threadId, anchor };
         hoverRef.current = next;
@@ -196,7 +200,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
         setHoverThread(epicId, threadId);
       }, HOVER_DELAY_MS);
     },
-    [cancelTimers, epicId, hoverOwner, setHoverThread],
+    [cancelTimers, editor, epicId, hoverOwner, setHoverThread],
   );
 
   const scheduleHide = useCallback(() => {
@@ -250,24 +254,17 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   // Delegate pointer events to the currently mounted editor root.
   useEffect(
     () =>
-      observeMountedEditorView(editor, (view) => {
-        const root = view.dom;
-        root.addEventListener("pointerdown", handlePointerDown);
-        root.addEventListener("pointerover", handlePointerOver);
-        root.addEventListener("pointerout", handlePointerOut);
-        root.addEventListener("click", handleClick);
-        const retire = () => {
+      observeEditorOverlay(editor, (attachment) => {
+        const unsubscribe = [
+          attachment.listen("pointerdown", handlePointerDown, undefined),
+          attachment.listen("pointerover", handlePointerOver, undefined),
+          attachment.listen("pointerout", handlePointerOut, undefined),
+          attachment.listen("click", handleClick, undefined),
+        ];
+        return () => {
+          for (const stop of unsubscribe) stop();
           cancelTimers();
           clearHover();
-        };
-        const stopObserving = observeEditorContentRemoval(view, retire);
-        return () => {
-          root.removeEventListener("pointerdown", handlePointerDown);
-          root.removeEventListener("pointerover", handlePointerOver);
-          root.removeEventListener("pointerout", handlePointerOut);
-          root.removeEventListener("click", handleClick);
-          stopObserving();
-          retire();
         };
       }),
     [editor, cancelTimers, clearHover],
@@ -276,16 +273,22 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   // Position the popover against the live anchor DOM node using Floating UI.
   useLayoutEffect(() => {
     const floating = floatingRef.current;
-    if (floating === null || hover === null) return;
+    const attachment = editorOverlayAttachment(editor);
+    if (floating === null || hover === null || attachment === null) return;
     let active = true;
     const reposition = () => {
-      if (!active || hoverRef.current !== hover) return;
+      if (!active || attachment.read(() => hoverRef.current === hover) !== true)
+        return;
       void computePosition(hover.anchor, floating, {
         placement: "top-start",
         middleware: [offset(6), flip(), shift({ padding: 8 })],
       })
         .then(({ x, y }) => {
-          if (!active || hoverRef.current !== hover) return;
+          if (
+            !active ||
+            attachment.read(() => hoverRef.current === hover) !== true
+          )
+            return;
           floating.style.visibility = "visible";
           floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
         })
@@ -299,7 +302,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     };
     // `paneContainer` dep: rebind positioning to the live node after the portal
     // host settles (initially null → the pane container).
-  }, [hover, paneContainer]);
+  }, [editor, hover, paneContainer]);
 
   if (hover === null) return null;
   if (typeof document === "undefined") return null;
@@ -313,40 +316,44 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
       : null;
   const quotedText = thread.data.quotedText ?? "";
 
-  return createPortal(
-    <button
-      ref={floatingRef}
-      type="button"
-      aria-label="Open thread"
-      data-slot="thread-hover-popover"
-      onPointerEnter={cancelTimers}
-      onPointerLeave={scheduleHide}
-      onClick={() => {
-        if (hoverRef.current !== hover) return;
-        cancelTimers();
-        clearHover();
-        onActivateThread(hover.threadId);
-      }}
-      className={cn(
-        "absolute top-0 left-0 z-50 w-[min(90vw,22rem)] cursor-pointer rounded-md border border-border bg-popover p-3 text-left text-popover-foreground shadow-lg outline-none",
-      )}
+  return (
+    <EditorOverlayPortal
+      editor={editor}
+      container={paneContainer ?? document.body}
     >
-      {quotedText.length > 0 ? (
-        <p className="mb-2 line-clamp-2 border-l-2 border-muted-foreground/40 pl-2 text-ui-xs italic text-muted-foreground">
-          {quotedText}
+      <button
+        ref={floatingRef}
+        type="button"
+        aria-label="Open thread"
+        data-slot="thread-hover-popover"
+        onPointerEnter={cancelTimers}
+        onPointerLeave={scheduleHide}
+        onClick={() => {
+          if (hoverRef.current !== hover) return;
+          cancelTimers();
+          clearHover();
+          onActivateThread(hover.threadId);
+        }}
+        className={cn(
+          "absolute top-0 left-0 z-50 w-[min(90vw,22rem)] cursor-pointer rounded-md border border-border bg-popover p-3 text-left text-popover-foreground shadow-lg outline-none",
+        )}
+      >
+        {quotedText.length > 0 ? (
+          <p className="mb-2 line-clamp-2 border-l-2 border-muted-foreground/40 pl-2 text-ui-xs italic text-muted-foreground">
+            {quotedText}
+          </p>
+        ) : null}
+        {lastComment === null ? (
+          <p className="text-ui-xs text-muted-foreground">No comments yet.</p>
+        ) : (
+          <LastCommentPreview comment={lastComment} />
+        )}
+        <p className="mt-2 text-overline uppercase text-muted-foreground">
+          {thread.comments.length} comment
+          {thread.comments.length === 1 ? "" : "s"} · click to open
         </p>
-      ) : null}
-      {lastComment === null ? (
-        <p className="text-ui-xs text-muted-foreground">No comments yet.</p>
-      ) : (
-        <LastCommentPreview comment={lastComment} />
-      )}
-      <p className="mt-2 text-overline uppercase text-muted-foreground">
-        {thread.comments.length} comment
-        {thread.comments.length === 1 ? "" : "s"} · click to open
-      </p>
-    </button>,
-    paneContainer ?? document.body,
+      </button>
+    </EditorOverlayPortal>
   );
 }
 
