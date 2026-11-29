@@ -37,6 +37,7 @@ const OPEN_IMPORT_WAIT_MS = 2_000;
 const FILE_STEM_PATTERN = /^[a-z0-9-]+$/;
 const ACCOUNT_HASH_LENGTH = 16;
 const ACCOUNT_HASH_PATTERN = new RegExp(`^[0-9a-f]{${ACCOUNT_HASH_LENGTH}}$`);
+const NO_TIMER: DesktopStateTimer = { cancel: () => undefined };
 
 /** The file operations the service performs; tests wrap it to fail one. */
 export interface DesktopStateFs {
@@ -102,27 +103,37 @@ export interface DesktopStateServiceOptions {
  * How one write of a file ended. `uncertain`: the rename landed but the
  * folder sync failed, so the bytes are visible without being proven durable;
  * `visible` is what reading the file back showed, or `null` if it could not
- * be read.
+ * be read. `dropped`: a delete or a clear superseded the write before its
+ * rename, so nothing changed on disk.
  */
 type WriteOutcome =
   | { readonly kind: "committed" }
-  | { readonly kind: "uncertain"; readonly visible: string | null }
-  | { readonly kind: "failed"; readonly error: unknown };
+  | {
+      readonly kind: "uncertain";
+      readonly visible: string | null;
+      readonly error: unknown;
+    }
+  | { readonly kind: "failed"; readonly error: unknown }
+  | { readonly kind: "dropped" };
+
+/** What a failed write leaves pending, for its warning. */
+type PendingAfterFailure = "retry" | "nothing";
 
 interface Revisioned {
   readonly value: DesktopStateRecordValue | null;
   readonly revision: number;
 }
 
-/** A promise any number of opens share, settled once. */
+/**
+ * One import, shared by every open waiting on it. A timed-out open removes
+ * its waiter, so an import that never settles holds nothing of it.
+ */
 interface PendingImport {
-  readonly done: Promise<void>;
-  readonly settle: () => void;
+  readonly waiters: Set<() => void>;
 }
 
 /** Retry and warning state for one file. */
 interface WriteStreak {
-  batch: DesktopStateTimer | null;
   retry: DesktopStateTimer | null;
   retryAttempt: number;
   /** In a failure streak, already warned about. */
@@ -130,6 +141,12 @@ interface WriteStreak {
 }
 
 interface RecordUnit extends WriteStreak {
+  batch: DesktopStateTimer | null;
+  /**
+   * Bumped by a delete or a clear. A write checks it when it runs and again
+   * before its rename, so work queued before the delete never lands.
+   */
+  epoch: number;
   readonly stem: string;
   readonly route: DesktopStateRoute;
   /** The account's own id once an operation has named it; `null` for device records. */
@@ -143,6 +160,12 @@ interface RecordUnit extends WriteStreak {
   current: Revisioned;
   /** The last write known to be on disk; `value: null` means no file. */
   durable: Revisioned;
+  /**
+   * A revision of `current` that a confirmed save made visible on disk
+   * without proving it durable. It is not owed: a confirmed save is never
+   * retried, and only a later edit writes the record again.
+   */
+  unprovenRevision: number | null;
   /** A confirmed save accepted and not yet settled: its compare-and-swap base for later ones. */
   confirmedRevision: number | null;
   /** Never written this launch: a newer build's file, a read error, or an undiscoverable bucket. */
@@ -188,11 +211,16 @@ export class DesktopStateService {
     retired: new Set(),
     retiredOnDisk: new Set(),
     blocked: false,
-    batch: null,
     retry: null,
     retryAttempt: 0,
     failing: false,
   };
+  /**
+   * Revisions minted for a confirmed save, a delete or a clear that has not
+   * been published yet. A snapshot's revision stays below all of them, so a
+   * window never discards their change as already seen.
+   */
+  private readonly unpublished = new Set<number>();
   /** The folder could not be listed at start, so account files are unknown. */
   private accountsUndiscovered = false;
   private revisionCounter = 0;
@@ -238,36 +266,40 @@ export class DesktopStateService {
     return this.loaded;
   }
 
-  open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot> {
-    return this.admit(false, async () => {
-      await this.load();
-      const report = request.importReport;
-      if (report.kind === "complete" && !this.ledger.blocked) {
-        for (const unit of this.deviceRecords()) {
-          if (
-            unit.scanned ||
-            unit.current.value !== null ||
-            this.isRetired(unit) ||
-            hasFile(unit)
-          ) {
-            continue;
-          }
-          unit.scanned = true;
-          const raw = report.values[unit.route.key];
-          const value = raw === undefined ? null : parseRecordText(raw);
-          if (value === null) continue;
-          unit.importPending = newPendingImport();
-          this.applyOrdinary(unit, value, request.requestId, "now");
+  /**
+   * The device-wide snapshot, after applying this window's import report.
+   * Not held behind a delete or a clear: one in flight has already retired
+   * the keys it covers, and its change is published with a revision above
+   * this snapshot's.
+   */
+  async open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot> {
+    await this.load();
+    const report = request.importReport;
+    if (report.kind === "complete" && !this.ledger.blocked) {
+      for (const unit of this.deviceRecords()) {
+        if (
+          unit.scanned ||
+          unit.current.value !== null ||
+          this.isRetired(unit) ||
+          hasFile(unit)
+        ) {
+          continue;
         }
+        unit.scanned = true;
+        const raw = report.values[unit.route.key];
+        const value = raw === undefined ? null : parseRecordText(raw);
+        if (value === null) continue;
+        unit.importPending = { waiters: new Set() };
+        this.applyOrdinary(unit, value, request.requestId, "now");
       }
-      const pending = this.deviceRecords().flatMap((unit) =>
-        unit.importPending === null ? [] : [unit.importPending.done],
-      );
-      if (pending.length > 0) {
-        await this.waitAtMost(OPEN_IMPORT_WAIT_MS, Promise.all(pending));
-      }
-      return this.snapshot(request.requestId);
-    });
+    }
+    const pending = this.deviceRecords().flatMap((unit) =>
+      unit.importPending === null ? [] : [unit.importPending],
+    );
+    if (pending.length > 0) {
+      await this.waitForImports(pending, OPEN_IMPORT_WAIT_MS);
+    }
+    return this.snapshot(request.requestId);
   }
 
   setItem(
@@ -275,6 +307,7 @@ export class DesktopStateService {
   ): Promise<DesktopStateWriteResult> {
     return this.admit(false, async () => {
       const unit = this.writableRecord(request.id);
+      requirePersistedRecord(request.value);
       this.applyOrdinary(unit, request.value, request.requestId, "batched");
       return { requestId: request.requestId, record: unit.current };
     });
@@ -366,13 +399,14 @@ export class DesktopStateService {
   /**
    * Commit `value` only if the record is still at `baseRevision`, and answer
    * `saved: true` only once exactly these bytes are on disk. Nothing is
-   * served or broadcast before that. A failure is never retried.
+   * served or broadcast before that, and the save is never retried.
    */
   saveConfirmed(
     request: DesktopStateSaveConfirmedRequest,
   ): Promise<DesktopStateSaveConfirmedResult> {
     return this.admit(false, async () => {
       const unit = this.writableRecord(request.id);
+      requirePersistedRecord(request.value);
       const head = Math.max(unit.current.revision, unit.confirmedRevision ?? 0);
       if (unit.blocked || head !== request.baseRevision) {
         return {
@@ -383,53 +417,89 @@ export class DesktopStateService {
       }
       const confirmed: Revisioned = {
         value: request.value,
-        revision: this.nextRevision(),
+        revision: this.reserveRevision(),
       };
       unit.confirmedRevision = confirmed.revision;
-      const outcome = await this.enqueue(async () => {
-        const written = await this.writeRecordFile(
-          unit,
-          request.value,
-          confirmed.revision,
-        );
-        if (written.kind === "committed") await this.retireAfterCommit(unit);
-        return written;
-      });
-      if (unit.confirmedRevision === confirmed.revision) {
-        unit.confirmedRevision = null;
-      }
-      if (outcome.kind === "committed") {
-        this.adoptConfirmed(unit, confirmed, request.requestId);
-        return { requestId: request.requestId, saved: true, record: confirmed };
-      }
-      if (
-        outcome.kind === "uncertain" &&
-        outcome.visible !== null &&
-        outcome.visible === envelopeText(request.value)
-      ) {
-        // Visible but not proven durable: windows show what is there, and it
-        // stays owed as an ordinary write until a certain commit.
-        this.adoptConfirmed(unit, confirmed, null);
+      const epoch = unit.epoch;
+      try {
+        const outcome = await this.enqueue(async () => {
+          const written = await this.writeRecordFile(
+            unit,
+            epoch,
+            { value: request.value, revision: confirmed.revision },
+            "nothing",
+          );
+          if (written.kind === "committed") await this.retireAfterCommit(unit);
+          return written;
+        });
+        if (unit.confirmedRevision === confirmed.revision) {
+          unit.confirmedRevision = null;
+        }
+        if (outcome.kind === "committed") {
+          this.adoptConfirmed(unit, confirmed, request.requestId, "proven");
+          return {
+            requestId: request.requestId,
+            saved: true,
+            record: confirmed,
+          };
+        }
+        if (outcome.kind === "uncertain") {
+          return {
+            requestId: request.requestId,
+            saved: false,
+            record: this.readBackConfirmed(unit, confirmed, outcome.visible),
+          };
+        }
         this.ensureRetry(unit);
         return {
           requestId: request.requestId,
           saved: false,
-          record: confirmed,
+          record: unit.current,
         };
+      } finally {
+        this.unpublished.delete(confirmed.revision);
       }
-      this.ensureRetry(unit);
-      return {
-        requestId: request.requestId,
-        saved: false,
-        record: unit.current,
-      };
     });
+  }
+
+  /**
+   * The record an uncertain confirmed save left visible. The exact bytes
+   * become what windows are served, unproven and never retried; another
+   * valid record read back is served as it is; an unreadable read-back
+   * leaves the served record alone, since what is on disk is unknown.
+   */
+  private readBackConfirmed(
+    unit: RecordUnit,
+    confirmed: Revisioned,
+    visible: string | null,
+  ): DesktopStateRecord {
+    if (confirmed.value !== null && visible === envelopeText(confirmed.value)) {
+      this.adoptConfirmed(unit, confirmed, null, "unproven");
+      return confirmed;
+    }
+    const read = visible === null ? null : parseEnvelope(visible);
+    const body =
+      read !== null && read.kind === "ok" ? asPersistedRecord(read.body) : null;
+    if (body === null) {
+      this.options.logger.warn(
+        "[desktop-state] a confirmed save's result on disk is unknown",
+        {
+          store: unit.route.key,
+          readBack: visible === null ? "failed" : "invalid",
+        },
+      );
+      return unit.current;
+    }
+    if (sameJson(body, unit.current.value)) return unit.current;
+    const shown: Revisioned = { value: body, revision: confirmed.revision };
+    this.adoptConfirmed(unit, shown, null, "unproven");
+    return shown;
   }
 
   /**
    * One logical delete: drop held work for the record, retire its key, and
    * delete its file. Answers only once the retirement and the delete are on
-   * disk; a blocked file is kept.
+   * disk, folder synced; a blocked file is kept.
    */
   removeItem(
     request: DesktopStateRemoveItemRequest,
@@ -437,26 +507,36 @@ export class DesktopStateService {
     return this.admit(true, async () => {
       const unit = this.loadedRecord(request.id);
       this.dropHeldWork(unit);
-      const revision = this.nextRevision();
-      this.retireInMemory([unit.retireKey]);
+      const revision = this.reserveRevision();
       try {
-        await this.enqueue(async () => {
-          await this.saveLedgerCovering([unit.retireKey]);
-          if (!unit.blocked) await this.unlinkIfPresent(this.pathOf(unit.stem));
-        });
-      } catch (error) {
-        this.ensureRetry(unit);
-        throw error;
+        this.retireInMemory([unit.retireKey]);
+        let unlinked = false;
+        try {
+          await this.enqueue(async () => {
+            await this.saveLedgerCovering([unit.retireKey]);
+            if (unit.blocked) return;
+            await this.unlinkIfPresent(this.pathOf(unit.stem));
+            unlinked = true;
+            await this.options.fs.syncDirectory(this.options.directory);
+          });
+        } catch (error) {
+          if (unlinked) this.owedAfterFailedDelete(unit, revision);
+          this.ensureRetry(unit);
+          throw error;
+        }
+        unit.current = { value: null, revision };
+        if (!unit.blocked) unit.durable = { value: null, revision };
+        unit.unprovenRevision = null;
+        unit.scanned = true;
+        this.emitRecord(request.requestId, unit);
+        return {
+          requestId: request.requestId,
+          record: unit.current,
+          removeLocalStorage: true,
+        };
+      } finally {
+        this.unpublished.delete(revision);
       }
-      unit.current = { value: null, revision };
-      if (!unit.blocked) unit.durable = { value: null, revision };
-      unit.scanned = true;
-      this.emitRecord(request.requestId, unit);
-      return {
-        requestId: request.requestId,
-        record: unit.current,
-        removeLocalStorage: true,
-      };
     });
   }
 
@@ -468,78 +548,95 @@ export class DesktopStateService {
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult> {
     return this.admit(true, async () => {
       this.requireLoaded();
-      const revision = this.nextRevision();
-      const retireKeys: string[] = [];
-      for (const route of this.options.routes) {
-        retireKeys.push(
-          route.scope === "device" ? route.key : `${route.key}@*`,
-        );
-      }
-      for (const unit of this.records.values()) {
-        this.dropHeldWork(unit);
-        retireKeys.push(unit.retireKey);
-      }
-      this.retireInMemory(retireKeys);
+      const revision = this.reserveRevision();
       try {
-        await this.enqueue(async () => {
-          await this.saveLedgerCovering(retireKeys);
-          const failed: string[] = [];
-          for (const name of await this.listDirectory()) {
-            if (name === IMPORT_FILE_NAME) continue;
-            try {
-              await this.unlinkIfPresent(join(this.options.directory, name));
-            } catch (error) {
-              this.options.logger.warn(
-                "[desktop-state] clear could not delete a file",
-                { name, error },
-              );
-              failed.push(name);
+        const retireKeys: string[] = [];
+        for (const route of this.options.routes) {
+          retireKeys.push(
+            route.scope === "device" ? route.key : `${route.key}@*`,
+          );
+        }
+        for (const unit of this.records.values()) {
+          this.dropHeldWork(unit);
+          retireKeys.push(unit.retireKey);
+        }
+        this.retireInMemory(retireKeys);
+        const deleted = new Set<string>();
+        try {
+          await this.enqueue(async () => {
+            await this.saveLedgerCovering(retireKeys);
+            const failed: string[] = [];
+            for (const name of await this.listDirectory()) {
+              if (name === IMPORT_FILE_NAME) continue;
+              try {
+                await this.unlinkIfPresent(join(this.options.directory, name));
+                deleted.add(name);
+              } catch (error) {
+                this.options.logger.warn(
+                  "[desktop-state] clear could not delete a file",
+                  { name, error },
+                );
+                failed.push(name);
+              }
             }
+            if (failed.length > 0) {
+              throw new Error(
+                `desktop state clear could not delete ${failed.length} file(s)`,
+              );
+            }
+            await this.options.fs.syncDirectory(this.options.directory);
+          });
+        } catch (error) {
+          for (const unit of this.records.values()) {
+            if (deleted.has(`${unit.stem}.json`)) {
+              this.owedAfterFailedDelete(unit, revision);
+            }
+            this.ensureRetry(unit);
           }
-          if (failed.length > 0) {
-            throw new Error(
-              `desktop state clear could not delete ${failed.length} file(s)`,
-            );
-          }
-        });
-      } catch (error) {
-        for (const unit of this.records.values()) this.ensureRetry(unit);
-        throw error;
+          throw error;
+        }
+        for (const unit of this.records.values()) {
+          unit.current = { value: null, revision };
+          unit.durable = { value: null, revision };
+          unit.unprovenRevision = null;
+          unit.blocked = false;
+          unit.scanned = true;
+        }
+        // The folder was listed and emptied, so no unknown bucket file remains.
+        this.accountsUndiscovered = false;
+        this.emit({ kind: "cleared", requestId: request.requestId, revision });
+        return { requestId: request.requestId, revision };
+      } finally {
+        this.unpublished.delete(revision);
       }
-      for (const unit of this.records.values()) {
-        unit.current = { value: null, revision };
-        unit.durable = { value: null, revision };
-        unit.blocked = false;
-        unit.scanned = true;
-      }
-      // The folder was listed and emptied, so no unknown bucket file remains.
-      this.accountsUndiscovered = false;
-      this.emit({ kind: "cleared", requestId: request.requestId, revision });
-      return { requestId: request.requestId, revision };
     });
   }
 
   /**
    * Write everything received so far, including writes waiting on a retry.
-   * Every quit path awaits this; a failure is logged naming the stores.
+   * Every quit path awaits this; a failure is logged naming the stores. It
+   * takes its turn behind every operation that arrived before it, so a write
+   * held behind a delete or a clear is covered too.
    */
-  async flush(): Promise<void> {
-    const records = [...this.records.values()];
-    for (const unit of records) cancelTimers(unit);
-    cancelTimers(this.ledger);
-    await this.enqueue(async () => {
-      for (const unit of records) await this.flushRecord(unit);
-      await this.flushLedger();
-    });
-    const unsaved = records
-      .filter((unit) => !unit.blocked && isOwed(unit))
-      .map((unit) => unit.route.key);
-    if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
-    if (unsaved.length > 0) {
-      this.options.logger.error("[desktop-state] quit flush failed", {
-        stores: unsaved,
+  flush(): Promise<void> {
+    return this.admit(false, async () => {
+      const records = [...this.records.values()];
+      for (const unit of records) cancelTimers(unit);
+      cancelRetry(this.ledger);
+      await this.enqueue(async () => {
+        for (const unit of records) await this.flushRecord(unit, unit.epoch);
+        await this.flushLedger();
       });
-    }
+      const unsaved = records
+        .filter((unit) => !unit.blocked && isOwed(unit))
+        .map((unit) => unit.route.key);
+      if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
+      if (unsaved.length > 0) {
+        this.options.logger.error("[desktop-state] quit flush failed", {
+          stores: unsaved,
+        });
+      }
+    });
   }
 
   /** Hear every applied change; answers the unsubscribe. */
@@ -646,13 +743,13 @@ export class DesktopStateService {
       case "missing":
         return;
       case "ok": {
-        const body = asRecordValue(result.body);
+        const body = asPersistedRecord(result.body);
         if (body !== null) {
           unit.current = { value: body, revision: 0 };
           unit.durable = unit.current;
           return;
         }
-        await this.setAsideRecord(unit, "not a record");
+        await this.setAsideRecord(unit, "not a persisted record");
         return;
       }
       case "unreadable":
@@ -728,30 +825,20 @@ export class DesktopStateService {
       if (errorCode(error) === "ENOENT") return { kind: "missing" };
       return { kind: "error", error };
     }
-    const envelope = asRecordValue(parseJsonText(raw));
-    if (envelope === null) return { kind: "unreadable", reason: "not JSON" };
-    const formatVersion = envelope.formatVersion;
-    if (typeof formatVersion !== "number" || !Number.isInteger(formatVersion)) {
-      return { kind: "unreadable", reason: "no format version" };
-    }
-    if (formatVersion > FORMAT_VERSION) {
-      return { kind: "newer", formatVersion };
-    }
-    const body = envelope.body;
-    if (formatVersion !== FORMAT_VERSION || body === undefined) {
-      return { kind: "unreadable", reason: "bad envelope" };
-    }
-    return { kind: "ok", body };
+    return parseEnvelope(raw);
   }
 
   /**
    * Temp file and fsync, rename over the old file, fsync the folder. After a
-   * failed folder sync the file is read back and reported.
+   * failed folder sync the file is read back and reported. `valid` is asked
+   * when the write starts and again just before the rename.
    */
   private async writeStemFile(
     stem: string,
     content: string,
+    valid: () => boolean,
   ): Promise<WriteOutcome> {
+    if (!valid()) return { kind: "dropped" };
     this.tmpCounter += 1;
     const tmp = join(
       this.options.directory,
@@ -760,6 +847,10 @@ export class DesktopStateService {
     try {
       await this.options.fs.mkdir(this.options.directory);
       await this.options.fs.writeFile(tmp, content);
+      if (!valid()) {
+        await this.unlinkQuietly(tmp);
+        return { kind: "dropped" };
+      }
       await this.options.fs.rename(tmp, this.pathOf(stem));
     } catch (error) {
       await this.unlinkQuietly(tmp);
@@ -774,11 +865,7 @@ export class DesktopStateService {
       } catch {
         visible = null;
       }
-      this.options.logger.warn(
-        "[desktop-state] folder sync failed after a write; the file is visible but not proven saved",
-        { stem, error, matches: visible === content },
-      );
-      return { kind: "uncertain", visible };
+      return { kind: "uncertain", visible, error };
     }
     return { kind: "committed" };
   }
@@ -786,39 +873,58 @@ export class DesktopStateService {
   /** Write one revision of a record; a certain commit becomes its durable state. */
   private async writeRecordFile(
     unit: RecordUnit,
-    value: DesktopStateRecordValue,
-    revision: number,
+    epoch: number,
+    write: {
+      readonly value: DesktopStateRecordValue;
+      readonly revision: number;
+    },
+    pending: PendingAfterFailure,
   ): Promise<WriteOutcome> {
-    const outcome = await this.writeStemFile(unit.stem, envelopeText(value));
-    this.noteOutcome(unit, unit.route.key, outcome);
-    if (outcome.kind === "committed" && revision > unit.durable.revision) {
-      unit.durable = { value, revision };
+    const outcome = await this.writeStemFile(
+      unit.stem,
+      envelopeText(write.value),
+      () => unit.epoch === epoch,
+    );
+    this.noteOutcome(unit, unit.route.key, outcome, pending);
+    if (
+      outcome.kind === "committed" &&
+      write.revision > unit.durable.revision
+    ) {
+      unit.durable = write;
     }
     return outcome;
   }
 
-  /** Write a record's current value if it is owed. */
-  private async flushRecord(unit: RecordUnit): Promise<void> {
+  /** Write a record's current value if it is owed and `epoch` is still its own. */
+  private async flushRecord(unit: RecordUnit, epoch: number): Promise<void> {
     const write = unit.current;
-    if (unit.blocked || write.value === null) return;
-    if (write.revision <= unit.durable.revision) return;
+    if (unit.epoch !== epoch || unit.blocked || write.value === null) return;
+    if (!isOwed(unit)) return;
     const outcome = await this.writeRecordFile(
       unit,
-      write.value,
-      write.revision,
+      epoch,
+      { value: write.value, revision: write.revision },
+      "retry",
     );
+    if (outcome.kind === "dropped" || unit.epoch !== epoch) return;
     if (outcome.kind === "committed") {
       await this.retireAfterCommit(unit);
     } else {
-      this.scheduleRetry(unit, () => this.flushRecord(unit));
+      this.scheduleRetry(unit, () => this.flushRecord(unit, epoch));
     }
   }
 
+  /**
+   * One warning per failure streak, saying what is still pending; a
+   * confirmed save is a streak of its own, since nothing retries it.
+   */
   private noteOutcome(
     streak: WriteStreak,
     store: string,
     outcome: WriteOutcome,
+    pending: PendingAfterFailure,
   ): void {
+    if (outcome.kind === "dropped") return;
     if (outcome.kind === "committed") {
       if (streak.failing) {
         this.options.logger.info("[desktop-state] store saved again", {
@@ -829,16 +935,26 @@ export class DesktopStateService {
       streak.retryAttempt = 0;
       return;
     }
-    if (!streak.failing) {
-      streak.failing = true;
+    const detail =
+      outcome.kind === "failed"
+        ? { error: outcome.error }
+        : {
+            error: outcome.error,
+            readBack: outcome.visible === null ? "failed" : "visible",
+          };
+    if (pending === "nothing") {
       this.options.logger.warn(
-        "[desktop-state] could not save this store; will retry",
-        {
-          store,
-          error: outcome.kind === "failed" ? outcome.error : "folder sync",
-        },
+        "[desktop-state] could not save a confirmed change; it was refused",
+        { store, ...detail },
       );
+      return;
     }
+    if (streak.failing) return;
+    streak.failing = true;
+    this.options.logger.warn(
+      "[desktop-state] could not save this store; will retry",
+      { store, ...detail },
+    );
   }
 
   /** The first certain commit of a device key not yet retired retires it. */
@@ -854,7 +970,9 @@ export class DesktopStateService {
 
   /** Save the ledger, and throw unless it holds `keys` on disk afterwards. */
   private async saveLedgerCovering(keys: readonly string[]): Promise<void> {
-    if (this.ledger.blocked) return;
+    if (this.ledger.blocked) {
+      throw new Error("desktop state cannot save retired keys this launch");
+    }
     await this.flushLedger();
     if (keys.some((key) => !this.ledger.retiredOnDisk.has(key))) {
       throw new Error("desktop state could not save the retired keys");
@@ -871,13 +989,14 @@ export class DesktopStateService {
         null,
         2,
       )}\n`,
+      () => true,
     );
-    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome);
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
     if (outcome.kind !== "committed") {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
       return;
     }
-    cancelTimers(this.ledger);
+    cancelRetry(this.ledger);
     const newlyRetired = written.filter(
       (key) => !this.ledger.retiredOnDisk.has(key),
     );
@@ -899,7 +1018,7 @@ export class DesktopStateService {
 
   /** Retry `job` after the next delay in the streak. */
   private scheduleRetry(streak: WriteStreak, job: () => Promise<void>): void {
-    cancelTimers(streak);
+    cancelRetry(streak);
     const delay =
       RETRY_DELAYS_MS[
         Math.min(streak.retryAttempt, RETRY_DELAYS_MS.length - 1)
@@ -915,7 +1034,8 @@ export class DesktopStateService {
   private ensureRetry(unit: RecordUnit): void {
     if (!isOwed(unit) || unit.blocked) return;
     if (unit.batch !== null || unit.retry !== null) return;
-    this.scheduleRetry(unit, () => this.flushRecord(unit));
+    const epoch = unit.epoch;
+    this.scheduleRetry(unit, () => this.flushRecord(unit, epoch));
   }
 
   /**
@@ -931,41 +1051,61 @@ export class DesktopStateService {
     unit.current = { value, revision: this.nextRevision() };
     this.emitRecord(requestId, unit);
     if (unit.blocked || unit.batch !== null || unit.retry !== null) return;
+    const epoch = unit.epoch;
     if (write === "now") {
-      void this.enqueue(() => this.flushRecord(unit));
+      void this.enqueue(() => this.flushRecord(unit, epoch));
       return;
     }
     unit.batch = this.options.clock.schedule(BATCH_MS, () => {
       unit.batch = null;
-      void this.enqueue(() => this.flushRecord(unit));
+      void this.enqueue(() => this.flushRecord(unit, epoch));
     });
   }
 
-  /** A confirmed revision reached disk (or became visible): serve it unless a later write already is. */
+  /**
+   * A delete that failed after removing the file still serves the record,
+   * so the record is owed again and its retry writes it back: disk and
+   * memory agree once more, as the rejected delete promised.
+   */
+  private owedAfterFailedDelete(unit: RecordUnit, deletedAt: number): void {
+    unit.durable = { value: null, revision: deletedAt };
+    unit.unprovenRevision = null;
+    if (unit.current.value === null) return;
+    unit.current = { value: unit.current.value, revision: this.nextRevision() };
+    // Windows hear the new revision, so their next confirmed save's base matches.
+    this.emitRecord(null, unit);
+  }
+
+  /**
+   * Serve a confirmed revision that reached disk (`proven`) or is only
+   * visible there (`unproven`), unless a later write is already served.
+   */
   private adoptConfirmed(
     unit: RecordUnit,
     confirmed: Revisioned,
     requestId: string | null,
+    proof: "proven" | "unproven",
   ): void {
     if (confirmed.revision <= unit.current.revision) return;
     unit.current = confirmed;
-    if (unit.durable.revision >= confirmed.revision) cancelTimers(unit);
+    unit.unprovenRevision = proof === "unproven" ? confirmed.revision : null;
+    if (!isOwed(unit)) cancelTimers(unit);
     this.emitRecord(requestId, unit);
   }
 
   /**
-   * Drop every held write, import write and retry for a record. A write
-   * already queued can still run, but only ahead of the delete that follows
-   * it on the queue, and every later write is held behind that delete.
+   * Drop every held write, import write and retry for a record; a write
+   * already queued finds its epoch gone and never reaches its rename.
    */
   private dropHeldWork(unit: RecordUnit): void {
     cancelTimers(unit);
+    unit.epoch += 1;
     unit.failing = false;
     unit.retryAttempt = 0;
     unit.scanned = true;
     unit.confirmedRevision = null;
     if (unit.importPending !== null) {
-      unit.importPending.settle();
+      settlePending(unit.importPending);
       unit.importPending = null;
     }
   }
@@ -982,21 +1122,30 @@ export class DesktopStateService {
         unit.importPending !== null &&
         this.ledger.retiredOnDisk.has(unit.retireKey)
       ) {
-        unit.importPending.settle();
+        settlePending(unit.importPending);
         unit.importPending = null;
       }
     }
   }
 
-  private waitAtMost(ms: number, work: Promise<unknown>): Promise<void> {
+  /** Resolve once every import settles or after `ms`, detaching on timeout. */
+  private waitForImports(
+    pending: readonly PendingImport[],
+    ms: number,
+  ): Promise<void> {
     return new Promise((resolve) => {
-      const timer = this.options.clock.schedule(ms, () => {
+      const wait = { remaining: pending.length, timer: NO_TIMER };
+      const finish = (): void => {
+        wait.timer.cancel();
+        for (const item of pending) item.waiters.delete(settledOne);
         resolve();
-      });
-      void work.then(() => {
-        timer.cancel();
-        resolve();
-      });
+      };
+      function settledOne(): void {
+        wait.remaining -= 1;
+        if (wait.remaining === 0) finish();
+      }
+      wait.timer = this.options.clock.schedule(ms, finish);
+      for (const item of pending) item.waiters.add(settledOne);
     });
   }
 
@@ -1014,9 +1163,13 @@ export class DesktopStateService {
         retiredKeys.push(unit.route.key);
       }
     }
+    let watermark = this.revisionCounter;
+    for (const reserved of this.unpublished) {
+      watermark = Math.min(watermark, reserved - 1);
+    }
     return {
       requestId,
-      revision: this.revisionCounter,
+      revision: watermark,
       records,
       localStorageKeys,
       retiredKeys,
@@ -1106,6 +1259,13 @@ export class DesktopStateService {
   private nextRevision(): number {
     this.revisionCounter += 1;
     return this.revisionCounter;
+  }
+
+  /** A revision published later; snapshots stay below it until then. */
+  private reserveRevision(): number {
+    const revision = this.nextRevision();
+    this.unpublished.add(revision);
+    return revision;
   }
 
   private pathOf(stem: string): string {
@@ -1200,7 +1360,9 @@ function newRecordUnit(
         : `${route.key}@${stem.slice(route.file.length + 1)}`,
     current: none,
     durable: none,
+    unprovenRevision: null,
     confirmedRevision: null,
+    epoch: 0,
     blocked: false,
     batch: null,
     retry: null,
@@ -1211,12 +1373,10 @@ function newRecordUnit(
   };
 }
 
-function newPendingImport(): PendingImport {
-  let settle: () => void = () => undefined;
-  const done = new Promise<void>((resolve) => {
-    settle = resolve;
-  });
-  return { done, settle };
+function settlePending(pending: PendingImport): void {
+  const waiters = [...pending.waiters];
+  pending.waiters.clear();
+  for (const waiter of waiters) waiter();
 }
 
 function hasFile(unit: RecordUnit): boolean {
@@ -1226,7 +1386,9 @@ function hasFile(unit: RecordUnit): boolean {
 /** An ordinary write is still owed to disk. */
 function isOwed(unit: RecordUnit): boolean {
   return (
-    unit.current.value !== null && unit.current.revision > unit.durable.revision
+    unit.current.value !== null &&
+    unit.current.revision > unit.durable.revision &&
+    unit.current.revision !== unit.unprovenRevision
   );
 }
 
@@ -1239,11 +1401,33 @@ function requireMembers(
   }
 }
 
-function cancelTimers(streak: WriteStreak): void {
-  streak.batch?.cancel();
-  streak.batch = null;
+function cancelTimers(unit: RecordUnit): void {
+  unit.batch?.cancel();
+  unit.batch = null;
+  cancelRetry(unit);
+}
+
+function cancelRetry(streak: WriteStreak): void {
   streak.retry?.cancel();
   streak.retry = null;
+}
+
+/** A file's text as its envelope's body, or why it is not one. */
+function parseEnvelope(raw: string): ReadResult {
+  const envelope = asRecordValue(parseJsonText(raw));
+  if (envelope === null) return { kind: "unreadable", reason: "not JSON" };
+  const formatVersion = envelope.formatVersion;
+  if (typeof formatVersion !== "number" || !Number.isInteger(formatVersion)) {
+    return { kind: "unreadable", reason: "no format version" };
+  }
+  if (formatVersion > FORMAT_VERSION) {
+    return { kind: "newer", formatVersion };
+  }
+  const body = envelope.body;
+  if (formatVersion !== FORMAT_VERSION || body === undefined) {
+    return { kind: "unreadable", reason: "bad envelope" };
+  }
+  return { kind: "ok", body };
 }
 
 function envelopeText(value: DesktopStateRecordValue): string {
@@ -1262,7 +1446,32 @@ function parseJsonText(raw: string): JsonValue | null {
 
 /** A Local Storage string as a record, or `null` when it is not one. */
 function parseRecordText(raw: string): DesktopStateRecordValue | null {
-  return asRecordValue(parseJsonText(raw));
+  return asPersistedRecord(parseJsonText(raw));
+}
+
+/**
+ * `value` as a routed store's persisted record, zustand's
+ * `{ state: object, version: number }`, or `null` when it is not one.
+ */
+function asPersistedRecord(
+  value: JsonValue | null,
+): DesktopStateRecordValue | null {
+  const record = asRecordValue(value);
+  if (record === null) return null;
+  const version = record.version;
+  if (typeof version !== "number" || !Number.isFinite(version)) return null;
+  if (asRecordValue(record.state ?? null) === null) return null;
+  return record;
+}
+
+function requirePersistedRecord(value: DesktopStateRecordValue): void {
+  if (asPersistedRecord(value) === null) {
+    throw new Error("desktop state record is not a persisted store record");
+  }
+}
+
+function sameJson(a: JsonValue | null, b: JsonValue | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 function parseRetiredList(body: JsonValue): readonly string[] | null {
@@ -1290,7 +1499,7 @@ function updateStateMap(
   const before = asRecordValue(state[field] ?? null) ?? {};
   const map: Record<string, JsonValue> = { ...before };
   edit(map);
-  if (JSON.stringify(map) === JSON.stringify(before)) return null;
+  if (sameJson(map, before)) return null;
   return { ...record, state: { ...state, [field]: map } };
 }
 
