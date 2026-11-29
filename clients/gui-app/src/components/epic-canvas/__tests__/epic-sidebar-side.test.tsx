@@ -137,19 +137,13 @@ vi.mock(
   }),
 );
 
-/** The shipped sidebar is on the right; most cases here are about the other edge. */
-const LEFT_SIDEBAR_ARRANGEMENT = {
-  ...DEFAULT_ARRANGEMENT,
-  sidebarSide: "left" as const,
-};
-
 function resetStores() {
   window.localStorage.clear();
   useLeftPanelStore.setState({
     mainCollapsedByTabId: {},
     sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
   });
-  useLayoutStore.setState({ arrangement: LEFT_SIDEBAR_ARRANGEMENT });
+  useLayoutStore.setState({ arrangement: DEFAULT_ARRANGEMENT });
 }
 
 beforeEach(resetStores);
@@ -371,7 +365,7 @@ describe("<EpicSurface /> sidebar side (S-06)", () => {
     });
   }
 
-  it("puts the sidebar column before the body with the left side", () => {
+  it("puts the sidebar column before the body with the default (left) side", () => {
     renderSurface(TAB_ID, EPIC_ID);
 
     expect(surfaceChildTestIds(TAB_ID)).toEqual([

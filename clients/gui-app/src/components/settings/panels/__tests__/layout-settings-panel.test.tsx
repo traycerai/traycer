@@ -1173,10 +1173,10 @@ describe("Settings - Layout", () => {
       await user.click(
         within(
           within(sidebar).getByRole("radiogroup", { name: "Sidebar side" }),
-        ).getByRole("radio", { name: "Left" }),
+        ).getByRole("radio", { name: "Right" }),
       );
 
-      expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
+      expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
     });
 
     it("withholds the desktop-only rows and the editor door in the installed mobile app", async () => {
@@ -1425,7 +1425,7 @@ describe("Settings - Layout", () => {
         useLayoutStore.getState().setArrangement({
           ...DEFAULT_ARRANGEMENT,
           minimapSide: "left", // chat
-          sidebarSide: "left", // sidebar
+          sidebarSide: "right", // sidebar
         });
       });
       renderPanel();

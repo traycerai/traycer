@@ -43,8 +43,8 @@ export type EdgeSide = "left" | "right";
 
 /**
  * Where the header task tabs draw: horizontal at the top, or a vertical strip
- * at either edge. A new install starts with the strip at the left edge, and
- * the task sidebar on the other side of the canvas.
+ * at either edge. A new install starts with the strip at the left edge and
+ * the task panel docked beside it, between the strip and the canvas.
  */
 export type TabStripPlacement = "top" | EdgeSide;
 
@@ -242,7 +242,8 @@ export interface LayoutArrangement {
   readonly tabStripPlacement: TabStripPlacement;
   /**
    * Which side of the epic canvas the per-epic sidebar draws on, independent
-   * of the tab strip's own placement.
+   * of the tab strip's own placement. Shipped on the left. Every record names
+   * it, so a side a stored record holds is kept whatever the default says.
    */
   readonly sidebarSide: EdgeSide;
   /**
@@ -385,7 +386,7 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   mobileFooter: false,
   dividerSeq: DEFAULT_RAIL_DIVIDER_SEQ,
   tabStripPlacement: "left",
-  sidebarSide: "right",
+  sidebarSide: "left",
   sidebarStartCollapsed: false,
   sideStripView: "activity",
   taskTabLayout: "scroll",
