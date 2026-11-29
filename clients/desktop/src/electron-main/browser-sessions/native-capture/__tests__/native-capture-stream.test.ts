@@ -77,10 +77,12 @@ class RecordingSession implements IStreamSession {
 class RecordingClient implements IHostStreamClient<HostStreamRpcRegistry> {
   readonly instanceId = "test";
   readonly session = new RecordingSession();
+  readonly subscriptions: Array<{ method: string; params: unknown }> = [];
   subscribe<Method extends keyof HostStreamRpcRegistry & string>(
-    _method: Method,
-    _params: ParamsOf<HostStreamRpcRegistry, Method>,
+    method: Method,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
   ): IStreamSession {
+    this.subscriptions.push({ method, params });
     return this.session;
   }
   subscribeWithParamsProvider<
@@ -190,6 +192,22 @@ function frameHeader() {
 }
 
 describe("openNativeCaptureStream", () => {
+  it("subscribes with the exact native capture open params", () => {
+    const h = setup();
+    expect(h.client.subscriptions).toEqual([
+      {
+        method: NATIVE_CAPTURE_OPEN_METHOD,
+        params: {
+          sessionId: "session",
+          tabId: "tab",
+          registrationId: "registration",
+          captureGeneration: 2,
+          captureToken: "capture-token-fixture",
+        },
+      },
+    ]);
+  });
+
   it("reports the first open exactly once", () => {
     const h = setup();
     h.client.session.status("open", null);

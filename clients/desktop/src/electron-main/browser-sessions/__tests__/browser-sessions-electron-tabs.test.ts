@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   BROWSER_DIALOG_URL_MAX_CHARS,
+  browserSessionsServerFrameSchema,
 } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserCdpResult,
@@ -30,8 +31,12 @@ import type {
 } from "../../browser-view/manager/browser-view-native-capture";
 import type {
   NativeCaptureStart,
+  NativeCaptureStream,
   NativeCaptureStreamHandlers,
 } from "../native-capture/native-capture-coordinator";
+import { openNativeCaptureStream } from "../native-capture/native-capture-stream";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { NATIVE_CAPTURE_OPEN_METHOD } from "@traycer/protocol/host/browser/native-capture";
 import { createTabRecorder } from "./browser-sessions-stream-fixture";
 
 vi.mock("../../app/logger", () => ({
@@ -139,6 +144,12 @@ function setupWithNativeCapture(
   tabs: BrowserSessionsTabPort,
   connectionId: () => string | null,
   available: () => boolean,
+  subscribeCaptureStream:
+    | ((
+        start: NativeCaptureStart,
+        handlers: NativeCaptureStreamHandlers,
+      ) => NativeCaptureStream)
+    | undefined,
 ): NativeCaptureHarness {
   const sent: BrowserSessionsClientFrame[] = [];
   const bound: BrowserViewNativeTabCapability[] = [];
@@ -192,6 +203,9 @@ function setupWithNativeCapture(
       openStream: (start, handlers: NativeCaptureStreamHandlers) => {
         starts.push(start);
         streamHandlers.push(handlers);
+        if (subscribeCaptureStream !== undefined) {
+          return subscribeCaptureStream(start, handlers);
+        }
         return {
           sendFrame: () => undefined,
           sendDrawState: () => undefined,
@@ -242,6 +256,7 @@ describe("createElectronTabs", () => {
       recorder.port,
       () => "connection-1",
       () => true,
+      undefined,
     );
     h.electronTabs.handleFrame(CREATE);
     await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
@@ -364,6 +379,87 @@ describe("createElectronTabs", () => {
       }),
     );
     expect(h.closes).toEqual([2]);
+  });
+
+  it("opens each capture generation on a separate socket with its own token", async () => {
+    const recorder = createTabRecorder();
+    const streamClient = new FakeStreamClient(false);
+    const browserSessionsSocket = streamClient.subscribe("browser.sessions", {
+      sessionId: "session-1",
+    });
+    const h = setupWithNativeCapture(
+      recorder.port,
+      () => "connection-1",
+      () => true,
+      (start, handlers) =>
+        openNativeCaptureStream(streamClient, start, handlers),
+    );
+    browserSessionsSocket.onServerFrame((envelope) => {
+      const parsed = browserSessionsServerFrameSchema.safeParse(envelope);
+      if (parsed.success && parsed.data.kind === "startNativeCapture") {
+        h.electronTabs.handleFrame(parsed.data);
+      }
+    });
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+
+    const firstStart: Extract<
+      BrowserSessionsServerFrame,
+      { readonly kind: "startNativeCapture" }
+    > = {
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 1,
+      captureToken: "capture-token-fixture-0001",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    };
+    browserSessionsSocket.emit(firstStart, null);
+
+    const secondStart = {
+      ...firstStart,
+      captureGeneration: 2,
+      captureToken: "capture-token-fixture-0002",
+    };
+    browserSessionsSocket.emit(secondStart, null);
+
+    expect(streamClient.subscribes).toEqual([
+      {
+        method: "browser.sessions",
+        params: { sessionId: "session-1" },
+      },
+      {
+        method: NATIVE_CAPTURE_OPEN_METHOD,
+        params: {
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+          captureGeneration: 1,
+          captureToken: "capture-token-fixture-0001",
+        },
+      },
+      {
+        method: NATIVE_CAPTURE_OPEN_METHOD,
+        params: {
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+          captureGeneration: 2,
+          captureToken: "capture-token-fixture-0002",
+        },
+      },
+    ]);
+    expect(streamClient.sessions).toHaveLength(3);
+    expect(streamClient.sessions[1]).not.toBe(browserSessionsSocket);
+    expect(streamClient.sessions[2]).not.toBe(browserSessionsSocket);
+    expect(streamClient.sessions[2]).not.toBe(streamClient.sessions[1]);
   });
 
   it("reads connectionId at frame-arrival time, not at construction", async () => {
