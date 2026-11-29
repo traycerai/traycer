@@ -9,6 +9,7 @@ import {
   type SetupGuideId,
   type SetupGuideShell,
 } from "@/stores/onboarding/setup-guides";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 const setupProgressSchema = z.object({
   agents: z.number().int().min(-1).max(setupGuideLength("agents")).catch(-1),
@@ -113,7 +114,7 @@ function persistedCompletedAt(persistedState: unknown): number | null {
   return typeof completedAt === "number" ? completedAt : null;
 }
 
-/** Exactly what this store keeps in localStorage - see `partialize` below. */
+/** Exactly what this store persists - see `partialize` below. */
 interface OnboardingPersistedState {
   readonly completedAt: number | null;
   readonly setupReminderDismissed: boolean;
@@ -124,7 +125,7 @@ interface OnboardingPersistedState {
 /**
  * The one reader for a persisted blob, so a rehydration and a migration see
  * the same sanitized state rather than each making their own guesses about a
- * shape localStorage is free to hold anything in.
+ * shape storage is free to hold anything in.
  */
 function readOnboardingPersistedState(
   persistedState: unknown,
@@ -223,7 +224,7 @@ export const useOnboardingStore = create<OnboardingState>()(
     {
       ...basePersistOptions(ONBOARDING_PERSIST_KEY),
       version: ONBOARDING_PERSIST_VERSION,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       migrate: (persistedState) =>
         migrateOnboardingPersistedState(persistedState),
       merge: (persistedState, currentState) => ({

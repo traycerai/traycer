@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   ensureVisibleThemeBorders,
   themeDefinitionSchema,
@@ -39,17 +40,20 @@ interface ThemeLibraryState extends Library {
   error: string | null;
   setDraft: (theme: ThemeDefinition | null) => void;
   cancelDraft: () => void;
-  saveTheme: (theme: ThemeDefinition) => boolean;
-  saveThemes: (themes: ThemeDefinition[]) => boolean;
+  saveTheme: (theme: ThemeDefinition) => Promise<boolean>;
+  saveThemes: (themes: ThemeDefinition[]) => Promise<boolean>;
   installThemes: (
     themes: ThemeDefinition[],
     replaceCollectionIds: string[],
     expectedBaseline: string | null,
-  ) => boolean;
-  deleteTheme: (id: string) => boolean;
-  selectTheme: (appearance: "light" | "dark", id: string | null) => boolean;
-  clearSelection: () => boolean;
-  resetLibrary: () => boolean;
+  ) => Promise<boolean>;
+  deleteTheme: (id: string) => Promise<boolean>;
+  selectTheme: (
+    appearance: "light" | "dark",
+    id: string | null,
+  ) => Promise<boolean>;
+  clearSelection: () => Promise<boolean>;
+  resetLibrary: () => Promise<boolean>;
   setAppearancePreference: (
     preference: Partial<
       Pick<
@@ -62,7 +66,7 @@ interface ThemeLibraryState extends Library {
         | "contrast"
       >
     >,
-  ) => boolean;
+  ) => Promise<boolean>;
 }
 const key = persistKey(STORE_KEYS.themeLibrary);
 const emptyLibrary: Library = {
@@ -122,8 +126,8 @@ function migrateLibraryToV2(value: unknown): unknown {
 }
 
 function readLibrary(): Library {
-  if (typeof localStorage === "undefined") return emptyLibrary;
-  const raw = localStorage.getItem(key);
+  if (typeof window === "undefined") return emptyLibrary;
+  const raw = preferenceStorage.getItem(key);
   if (raw === null) return emptyLibrary;
   try {
     return librarySchema.parse(migrateLibraryToV2(JSON.parse(raw)));
@@ -142,46 +146,97 @@ try {
     error instanceof Error ? error.message : "Theme storage is unavailable.";
 }
 
-/** Durable writes precede state changes: quota failures never masquerade as a saved theme. */
+interface PendingChange {
+  readonly change: (library: Library) => Library;
+  /** The error shown when the save is refused. */
+  readonly failure: string;
+  readonly resolve: (saved: boolean) => void;
+}
+
+const SAVE_FAILED = "Theme changes could not be saved.";
+
+/**
+ * Durable writes precede state changes: a change shows only once storage
+ * confirms it is saved, so a full disk, or another window's change since
+ * this one read the library, never masquerades as a saved theme.
+ *
+ * Changes are saved one batch at a time: what arrives while a save is out
+ * waits, then all of it is applied to the library as that save left it and
+ * saved together, so a window's own changes never refuse each other.
+ */
 export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
-  const update = (change: (library: Library) => Library): boolean => {
+  let pending: PendingChange[] = [];
+  let saving = false;
+  const saveBatch = async (batch: readonly PendingChange[]): Promise<void> => {
+    let library: Library;
     try {
-      const next = librarySchema.parse(change(readLibrary()));
-      localStorage.setItem(key, JSON.stringify(next));
-      set({ ...next, error: null });
-      return true;
+      library = readLibrary();
     } catch (error) {
-      set({
-        error:
-          error instanceof Error
-            ? error.message
-            : "Theme changes could not be saved.",
-      });
-      return false;
+      set({ error: error instanceof Error ? error.message : SAVE_FAILED });
+      for (const item of batch) item.resolve(false);
+      return;
     }
+    const accepted: PendingChange[] = [];
+    let refused: string | null = null;
+    for (const item of batch) {
+      try {
+        library = librarySchema.parse(item.change(library));
+        accepted.push(item);
+      } catch (error) {
+        refused = error instanceof Error ? error.message : item.failure;
+        item.resolve(false);
+      }
+    }
+    const last = accepted.at(-1);
+    if (last === undefined) {
+      set({ error: refused });
+      return;
+    }
+    const saved = await preferenceStorage.saveConfirmed(
+      key,
+      JSON.stringify(library),
+    );
+    if (saved) {
+      set({ ...library, error: refused });
+    } else {
+      set({ error: last.failure });
+    }
+    for (const item of accepted) item.resolve(saved);
   };
+  const drain = async (): Promise<void> => {
+    saving = true;
+    while (pending.length > 0) {
+      const batch = pending;
+      pending = [];
+      await saveBatch(batch);
+    }
+    saving = false;
+  };
+  const update = (
+    change: (library: Library) => Library,
+    failure: string,
+  ): Promise<boolean> =>
+    new Promise((resolve) => {
+      pending.push({ change, failure, resolve });
+      if (!saving) void drain();
+    });
   return {
     ...initial,
     draft: null,
     error: initialError,
-    resetLibrary: () => {
-      try {
-        localStorage.setItem(key, JSON.stringify(emptyLibrary));
-        set({ ...emptyLibrary, draft: null, error: null });
-        return true;
-      } catch {
-        set({
-          error:
-            "The theme library could not be reset. Storage is unavailable.",
-        });
-        return false;
-      }
-    },
+    resetLibrary: () =>
+      update(
+        () => emptyLibrary,
+        "The theme library could not be reset. Storage is unavailable.",
+      ).then((saved) => {
+        if (saved) set({ draft: null });
+        return saved;
+      }),
     setDraft: (draft) => set({ draft }),
     cancelDraft: () => set({ draft: null }),
     saveTheme: (theme) => get().saveThemes([theme]),
-    saveThemes: (themes) => {
-      const saved = update((library) => {
+    saveThemes: async (themes) => {
+      const saved = await update((library) => {
         const selected = { ...library.selected };
         for (const theme of themes) selected[theme.appearance] = theme.id;
         return {
@@ -194,7 +249,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
           ],
           selected,
         };
-      });
+      }, SAVE_FAILED);
       if (saved) set({ draft: null });
       return saved;
     },
@@ -248,16 +303,20 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
             selected[appearance] = null;
         }
         return { ...library, selected, themes: nextThemes };
-      }),
+      }, SAVE_FAILED),
     deleteTheme: (id) =>
-      update((library) => ({
-        ...library,
-        themes: library.themes.filter((theme) => theme.id !== id),
-        selected: {
-          light: library.selected.light === id ? null : library.selected.light,
-          dark: library.selected.dark === id ? null : library.selected.dark,
-        },
-      })),
+      update(
+        (library) => ({
+          ...library,
+          themes: library.themes.filter((theme) => theme.id !== id),
+          selected: {
+            light:
+              library.selected.light === id ? null : library.selected.light,
+            dark: library.selected.dark === id ? null : library.selected.dark,
+          },
+        }),
+        SAVE_FAILED,
+      ),
     selectTheme: (appearance, id) =>
       update((library) => {
         if (
@@ -272,19 +331,21 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
           ...library,
           selected: { ...library.selected, [appearance]: id },
         };
-      }),
+      }, SAVE_FAILED),
     setAppearancePreference: (preference) =>
-      update((library) => ({ ...library, ...preference })),
+      update((library) => ({ ...library, ...preference }), SAVE_FAILED),
     clearSelection: () =>
-      update((library) => ({
-        ...library,
-        selected: { light: null, dark: null },
-      })),
+      update(
+        (library) => ({
+          ...library,
+          selected: { light: null, dark: null },
+        }),
+        SAVE_FAILED,
+      ),
   };
 });
 if (typeof window !== "undefined") {
-  window.addEventListener("storage", (event) => {
-    if (event.key !== key && event.key !== null) return;
+  preferenceStorage.subscribe(key, () => {
     try {
       useThemeLibraryStore.setState({ ...readLibrary(), error: null });
     } catch {

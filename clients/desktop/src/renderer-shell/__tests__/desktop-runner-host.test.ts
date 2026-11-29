@@ -542,6 +542,33 @@ function buildFakeBridge(
       }),
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
+    desktopState: {
+      open: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setItem: async () => {
+        throw new Error("not used by the runner host");
+      },
+      removeItem: async () => {
+        throw new Error("not used by the runner host");
+      },
+      saveConfirmed: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setPins: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setClearTime: async () => {
+        throw new Error("not used by the runner host");
+      },
+      markSeen: async () => {
+        throw new Error("not used by the runner host");
+      },
+      clear: async () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
     support: {
       getSnapshot: async () => ({
         appName: "Traycer",

@@ -2,6 +2,7 @@ import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/e
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostTokensBridgeSurface } from "../ipc-contracts/host-token-types";
+import type { DesktopStateBridge } from "../electron-preload/desktop-state-bridge";
 import { createDesktopHostTokenSource } from "./desktop-host-tokens";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -518,6 +519,8 @@ export interface DesktopPreloadBridge {
   menu: DesktopMenuBridge;
   appUpdates: DesktopAppUpdatesBridge;
   globalShortcuts: DesktopGlobalShortcutsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  desktopState: DesktopStateBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
   service: DesktopServiceBridge;

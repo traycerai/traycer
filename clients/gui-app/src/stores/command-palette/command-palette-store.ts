@@ -9,7 +9,8 @@
  * zustand discard the old blob and reboot from initial state.
  */
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 const RECENTS_LIMIT = 8;
@@ -78,6 +79,7 @@ export const useCommandPaletteStore = create<CommandPaletteState>()(
     }),
     {
       ...basePersistOptions(COMMAND_PALETTE_PERSIST_KEY),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         recentIds: state.recentIds,
         pinnedIds: state.pinnedIds,

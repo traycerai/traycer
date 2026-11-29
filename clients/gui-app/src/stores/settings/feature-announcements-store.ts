@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Features this install has been told about, once each.
@@ -93,13 +94,13 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
       },
       claim: (id) => {
         // The store is one per renderer and hydrates once, at module load;
-        // the install's record is localStorage, shared by every window. Two
+        // the install's record is shared by every window. Two
         // windows restored together each hydrate `consumed` empty, and each
         // would show the announcement on its own copy. So the claim re-reads
         // storage first: `rehydrate` applies synchronously for a synchronous
         // storage (zustand wraps `getItem` in a thenable that runs inline
         // when it is not a promise), so the state below is what the other
-        // window wrote, if it wrote. The `storage` listener at the bottom
+        // window wrote, if it wrote. The subscription at the bottom
         // keeps a window that did NOT claim in step afterwards; it is not
         // what makes this exclusive, since that event is asynchronous.
         //
@@ -120,7 +121,7 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
     }),
     {
       ...basePersistOptions(FEATURE_ANNOUNCEMENTS_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: (persistedState, currentState) => ({
         ...currentState,
         consumed: persistedConsumed(persistedState),
@@ -132,16 +133,11 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
 
 // Another window consumed an announcement: follow it, so this window's
 // surfaces read the install's record rather than their own hydration. The
-// `storage` event only fires in OTHER same-origin windows, never the one that
-// wrote, so this cannot loop with `consume` / `claim`. `event.key === null`
-// covers an explicit `localStorage.clear()`.
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key === FEATURE_ANNOUNCEMENTS_PERSIST_KEY) {
-      void useFeatureAnnouncementsStore.persist.rehydrate();
-    }
-  });
-}
+// storage reports only OTHER windows' changes, never this window's own, so
+// this cannot loop with `consume` / `claim`.
+preferenceStorage.subscribe(FEATURE_ANNOUNCEMENTS_PERSIST_KEY, () => {
+  void useFeatureAnnouncementsStore.persist.rehydrate();
+});
 
 export function isFeatureAnnouncementConsumed(
   consumed: ConsumedAnnouncements,

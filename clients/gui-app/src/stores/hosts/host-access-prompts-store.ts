@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 /**
@@ -41,6 +42,7 @@ export const useHostAccessPromptsStore = create<HostAccessPromptsStore>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.hostAccessPrompts)),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         remoteAccessAnswered: state.remoteAccessAnswered,
         movedNoticeDismissed: state.movedNoticeDismissed,

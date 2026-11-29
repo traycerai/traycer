@@ -251,20 +251,20 @@ function ThemeImportDialogBody({
           };
         })
       : staged.themes;
-    if (
-      useThemeLibraryStore
-        .getState()
-        .installThemes(
-          imported,
-          copy ? [] : staged.replaceCollectionIds,
-          copy ? null : staged.baseline,
-        )
-    ) {
-      setSuccess(
-        `${imported.length} ${imported.length === 1 ? "theme" : "themes"} added to your library. Close this dialog and choose it under Light theme or Dark theme.`,
-      );
-      loadThemes.reset();
-    }
+    void useThemeLibraryStore
+      .getState()
+      .installThemes(
+        imported,
+        copy ? [] : staged.replaceCollectionIds,
+        copy ? null : staged.baseline,
+      )
+      .then((installed) => {
+        if (!installed) return;
+        setSuccess(
+          `${imported.length} ${imported.length === 1 ? "theme" : "themes"} added to your library. Close this dialog and choose it under Light theme or Dark theme.`,
+        );
+        loadThemes.reset();
+      });
   }
   function close(next: boolean) {
     if (!next) for (const controller of controllers.current) controller.abort();

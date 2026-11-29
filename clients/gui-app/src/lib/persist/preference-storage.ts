@@ -1,0 +1,757 @@
+// Imports only the leaf key list: the desktop entry loads this module, opens
+// the snapshot and installs it before any store module is evaluated.
+import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
+
+export type PreferenceJson =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly PreferenceJson[]
+  | { readonly [key: string]: PreferenceJson };
+
+/** A routed store's persisted record: zustand's `{ state, version }` object. */
+export type PreferenceRecordValue = { readonly [key: string]: PreferenceJson };
+
+export interface PreferenceRecord {
+  /** `null` when no record exists: the store uses its defaults. */
+  readonly value: PreferenceJson | null;
+  /** From one counter in the main process: larger is later, across records. */
+  readonly revision: number;
+}
+
+interface PreferenceRecordId {
+  readonly key: string;
+  readonly accountId: string | null;
+}
+
+export type PreferenceImportReport =
+  | {
+      readonly kind: "complete";
+      readonly values: Readonly<Record<string, string>>;
+    }
+  | { readonly kind: "failed" };
+
+export interface PreferenceSnapshot {
+  readonly requestId: string;
+  readonly revision: number;
+  readonly records: Readonly<Record<string, PreferenceRecord>>;
+  readonly localStorageKeys: readonly string[];
+  readonly retiredKeys: readonly string[];
+}
+
+export type PreferenceChange =
+  | {
+      readonly kind: "record";
+      readonly requestId: string | null;
+      readonly id: PreferenceRecordId;
+      readonly record: PreferenceRecord;
+    }
+  | {
+      readonly kind: "cleared";
+      readonly requestId: string;
+      readonly revision: number;
+    }
+  | {
+      /** Keys whose move is now on disk, including after `open()` answered. */
+      readonly kind: "retired";
+      readonly keys: readonly string[];
+    };
+
+interface PreferenceWriteResult {
+  readonly requestId: string;
+  readonly record: PreferenceRecord;
+}
+
+/**
+ * The desktop main process's preference store, as a window reaches it
+ * (`window.runnerHost.desktopState`). Only the operations this module sends.
+ */
+export interface DesktopPreferenceBridge {
+  open(request: {
+    readonly requestId: string;
+    readonly importReport: PreferenceImportReport;
+  }): Promise<PreferenceSnapshot>;
+  setItem(request: {
+    readonly requestId: string;
+    readonly id: PreferenceRecordId;
+    readonly value: PreferenceRecordValue;
+  }): Promise<PreferenceWriteResult>;
+  removeItem(request: {
+    readonly requestId: string;
+    readonly id: PreferenceRecordId;
+  }): Promise<PreferenceWriteResult & { readonly removeLocalStorage: true }>;
+  saveConfirmed(request: {
+    readonly requestId: string;
+    readonly id: PreferenceRecordId;
+    readonly value: PreferenceRecordValue;
+    readonly baseRevision: number;
+  }): Promise<PreferenceWriteResult & { readonly saved: boolean }>;
+  setClearTime(request: {
+    readonly requestId: string;
+    readonly id: PreferenceRecordId;
+    readonly version: number;
+    readonly scopeKey: string;
+    readonly clearedAt: number;
+  }): Promise<PreferenceWriteResult>;
+  markSeen(request: {
+    readonly requestId: string;
+    readonly id: PreferenceRecordId;
+    readonly version: number;
+    readonly markKey: string;
+    readonly seenAt: number;
+  }): Promise<PreferenceWriteResult>;
+  onChange(handler: (change: PreferenceChange) => void): {
+    dispose(): void;
+  };
+}
+
+export interface PreferenceSeenMark {
+  readonly key: string;
+  /** The store's persist version, used only when no record exists yet. */
+  readonly version: number;
+  readonly markKey: string;
+  readonly seenAt: number;
+  /** The newest `cap` marks are kept. */
+  readonly cap: number;
+}
+
+export interface PreferenceClearTime {
+  readonly key: string;
+  readonly version: number;
+  readonly scopeKey: string;
+  readonly clearedAt: number;
+}
+
+/**
+ * The storage the routed preference stores persist through, shaped like
+ * Local Storage and covering the routed device-wide keys only.
+ *
+ * On the desktop it reads the window's snapshot of the main process's files
+ * and sends every change there; a key the snapshot leaves in Local Storage
+ * (its scan failed) reads and writes Local Storage as before. On the web and
+ * the phone every key is Local Storage.
+ */
+export interface PreferenceStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+  /** The routed keys that hold a record. */
+  keys(): readonly string[];
+  /** Add one mark to `state.seen`, without rewriting the other marks. */
+  markSeen(mark: PreferenceSeenMark): void;
+  /** Set one time in `state.clearedAtByScope`, without rewriting the others. */
+  setClearTime(time: PreferenceClearTime): void;
+  /**
+   * Save a whole record only if nothing changed it since this window's copy
+   * was read, and answer whether it is saved. The copy is unchanged until the
+   * answer, which updates it either way.
+   */
+  saveConfirmed(key: string, value: string): Promise<boolean>;
+  /**
+   * Hear a change to `key` this window's copy did not already hold: another
+   * window's write, or the main process's answer to a confirmed save.
+   * Answers the unsubscribe.
+   */
+  subscribe(key: string, listener: () => void): () => void;
+}
+
+interface PreferenceBackend {
+  readonly getItem: (key: string) => string | null;
+  readonly setItem: (key: string, value: string) => void;
+  readonly removeItem: (key: string) => void;
+  readonly markSeen: (mark: PreferenceSeenMark) => void;
+  readonly setClearTime: (time: PreferenceClearTime) => void;
+  readonly saveConfirmed: (key: string, value: string) => Promise<boolean>;
+  /** Whether Local Storage's `storage` event reports another window's change to `key`. */
+  readonly servesFromLocalStorage: (key: string) => boolean;
+}
+
+const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
+
+export function isRoutedPreferenceKey(key: string): boolean {
+  return DEVICE_KEYS.has(key);
+}
+
+function requireRouted(key: string): void {
+  if (!DEVICE_KEYS.has(key)) {
+    throw new Error(`not a routed preference key: ${key}`);
+  }
+}
+
+const localStorageBackend: PreferenceBackend = {
+  getItem: (key) => window.localStorage.getItem(key),
+  setItem: (key, value) => {
+    window.localStorage.setItem(key, value);
+  },
+  removeItem: (key) => {
+    window.localStorage.removeItem(key);
+  },
+  markSeen: (mark) => {
+    editLocalStorageRecord(mark.key, (record) => withSeenMark(record, mark));
+  },
+  setClearTime: (time) => {
+    editLocalStorageRecord(time.key, (record) => withClearTime(record, time));
+  },
+  saveConfirmed: (key, value) => {
+    try {
+      window.localStorage.setItem(key, value);
+      return Promise.resolve(true);
+    } catch {
+      return Promise.resolve(false);
+    }
+  },
+  servesFromLocalStorage: () => true,
+};
+
+let backend: PreferenceBackend = localStorageBackend;
+const listeners = new Map<string, Set<() => void>>();
+let storageEventsHeard = false;
+
+function notify(key: string): void {
+  const keyListeners = listeners.get(key);
+  if (keyListeners === undefined) return;
+  for (const listener of [...keyListeners]) listener();
+}
+
+function hearStorageEvents(): void {
+  if (storageEventsHeard || typeof window === "undefined") return;
+  storageEventsHeard = true;
+  window.addEventListener("storage", (event) => {
+    // A `null` key is `localStorage.clear()`, which is every key at once.
+    const keys = event.key === null ? DEVICE_PREFERENCE_KEYS : [event.key];
+    for (const key of keys) {
+      if (DEVICE_KEYS.has(key) && backend.servesFromLocalStorage(key)) {
+        notify(key);
+      }
+    }
+  });
+}
+
+export const preferenceStorage: PreferenceStorage = {
+  getItem: (key) => {
+    requireRouted(key);
+    return backend.getItem(key);
+  },
+  setItem: (key, value) => {
+    requireRouted(key);
+    backend.setItem(key, value);
+  },
+  removeItem: (key) => {
+    requireRouted(key);
+    backend.removeItem(key);
+  },
+  keys: () =>
+    DEVICE_PREFERENCE_KEYS.filter((key) => backend.getItem(key) !== null),
+  markSeen: (mark) => {
+    requireRouted(mark.key);
+    backend.markSeen(mark);
+  },
+  setClearTime: (time) => {
+    requireRouted(time.key);
+    backend.setClearTime(time);
+  },
+  saveConfirmed: (key, value) => {
+    requireRouted(key);
+    return backend.saveConfirmed(key, value);
+  },
+  subscribe: (key, listener) => {
+    requireRouted(key);
+    hearStorageEvents();
+    let keyListeners = listeners.get(key);
+    if (keyListeners === undefined) {
+      keyListeners = new Set();
+      listeners.set(key, keyListeners);
+    }
+    keyListeners.add(listener);
+    return () => {
+      keyListeners.delete(listener);
+    };
+  },
+};
+
+/**
+ * For a store written only by member operations: zustand's whole-record
+ * write after every `set` is dropped, so it can never overwrite a mark
+ * another window added.
+ */
+export const memberWrittenPreferenceStorage = {
+  getItem: (key: string): string | null => preferenceStorage.getItem(key),
+  setItem: (): void => {
+    // Each change reaches storage through its member operation instead.
+  },
+  removeItem: (key: string): void => {
+    preferenceStorage.removeItem(key);
+  },
+};
+
+interface PreferenceCopy {
+  /** The record as a Local Storage string, or `null` for none. */
+  value: string | null;
+  revision: number;
+  /** This window's own writes the main process has not answered. */
+  readonly inFlight: Set<string>;
+  /** The newest result heard while own writes were in flight. */
+  held: PreferenceRecord | null;
+}
+
+/**
+ * One window's copy of the main process's records.
+ *
+ * Writes apply to the copy at once and are sent with a request id. While a
+ * record has own writes in flight, results for it are held, newest wins, and
+ * the held one applies when the last own write settles, so a window never
+ * sees its own edit undone by an answer to an earlier one. A result no newer
+ * than the copy (or than the snapshot) is ignored.
+ */
+class DesktopPreferences implements PreferenceBackend {
+  private readonly bridge: DesktopPreferenceBridge;
+  private readonly snapshotRevision: number;
+  private readonly copies = new Map<string, PreferenceCopy>();
+  /** Keys no complete scan has imported yet: read and written in Local Storage. */
+  private readonly localKeys = new Set<string>();
+
+  constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
+    this.bridge = bridge;
+    this.snapshotRevision = snapshot.revision;
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      const record = Object.hasOwn(snapshot.records, key)
+        ? snapshot.records[key]
+        : undefined;
+      if (record === undefined) {
+        this.localKeys.add(key);
+      } else {
+        this.copies.set(key, newCopy(serialize(record.value), record.revision));
+      }
+    }
+  }
+
+  getItem = (key: string): string | null => {
+    if (this.localKeys.has(key)) return window.localStorage.getItem(key);
+    return this.copies.get(key)?.value ?? null;
+  };
+
+  setItem = (key: string, value: string): void => {
+    if (this.localKeys.has(key)) {
+      window.localStorage.setItem(key, value);
+      return;
+    }
+    const parsed = parseRecordValue(value);
+    if (parsed === null) {
+      throw new Error(`preference record is not a JSON object: ${key}`);
+    }
+    const copy = this.copyOf(key);
+    copy.value = value;
+    this.send(key, copy, (requestId) =>
+      this.bridge
+        .setItem({ requestId, id: deviceId(key), value: parsed })
+        .then((result) => result.record),
+    );
+  };
+
+  removeItem = (key: string): void => {
+    // A key still served from Local Storage is retired by the delete too.
+    this.localKeys.delete(key);
+    const copy = this.copyOf(key);
+    copy.value = null;
+    this.send(key, copy, (requestId) =>
+      this.bridge
+        .removeItem({ requestId, id: deviceId(key) })
+        .then((result) => {
+          removeFromLocalStorage(key);
+          return result.record;
+        }),
+    );
+  };
+
+  markSeen = (mark: PreferenceSeenMark): void => {
+    if (this.localKeys.has(mark.key)) {
+      localStorageBackend.markSeen(mark);
+      return;
+    }
+    const copy = this.copyOf(mark.key);
+    const next = withSeenMark(parseCopy(copy), mark);
+    if (next === null) return;
+    copy.value = serialize(next);
+    this.send(mark.key, copy, (requestId) =>
+      this.bridge
+        .markSeen({
+          requestId,
+          id: deviceId(mark.key),
+          version: mark.version,
+          markKey: mark.markKey,
+          seenAt: mark.seenAt,
+        })
+        .then((result) => result.record),
+    );
+  };
+
+  setClearTime = (time: PreferenceClearTime): void => {
+    if (this.localKeys.has(time.key)) {
+      localStorageBackend.setClearTime(time);
+      return;
+    }
+    const copy = this.copyOf(time.key);
+    const next = withClearTime(parseCopy(copy), time);
+    if (next === null) return;
+    copy.value = serialize(next);
+    this.send(time.key, copy, (requestId) =>
+      this.bridge
+        .setClearTime({
+          requestId,
+          id: deviceId(time.key),
+          version: time.version,
+          scopeKey: time.scopeKey,
+          clearedAt: time.clearedAt,
+        })
+        .then((result) => result.record),
+    );
+  };
+
+  saveConfirmed = (key: string, value: string): Promise<boolean> => {
+    if (this.localKeys.has(key))
+      return localStorageBackend.saveConfirmed(key, value);
+    const parsed = parseRecordValue(value);
+    if (parsed === null) return Promise.resolve(false);
+    const copy = this.copyOf(key);
+    const requestId = newRequestId();
+    copy.inFlight.add(requestId);
+    return this.bridge
+      .saveConfirmed({
+        requestId,
+        id: deviceId(key),
+        value: parsed,
+        baseRevision: copy.revision,
+      })
+      .then(
+        (result) => {
+          this.settle(key, requestId, result.record);
+          return result.saved;
+        },
+        (error: unknown) => {
+          console.warn("[preferences] a confirmed save failed", { key, error });
+          this.settle(key, requestId, null);
+          return false;
+        },
+      );
+  };
+
+  servesFromLocalStorage = (key: string): boolean => this.localKeys.has(key);
+
+  receive(change: PreferenceChange): void {
+    if (change.kind === "retired") {
+      // A key this window still reads from Local Storage keeps its copy there.
+      for (const key of change.keys) {
+        if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
+          removeFromLocalStorage(key);
+        }
+      }
+      return;
+    }
+    const revision =
+      change.kind === "cleared" ? change.revision : change.record.revision;
+    if (revision <= this.snapshotRevision) return;
+    if (change.kind === "cleared") {
+      for (const key of DEVICE_PREFERENCE_KEYS) {
+        this.localKeys.delete(key);
+        const copy = this.copyOf(key);
+        copy.held = null;
+        this.apply(key, copy, { value: null, revision: change.revision });
+      }
+      return;
+    }
+    const key = change.id.key;
+    if (change.id.accountId !== null || !DEVICE_KEYS.has(key)) return;
+    // A key the snapshot left in Local Storage stays there for this window's
+    // life: the main process may refuse its writes, and a later complete scan
+    // imports what it holds.
+    if (this.localKeys.has(key)) return;
+    const copy = this.copyOf(key);
+    if (copy.inFlight.size > 0) {
+      hold(copy, change.record);
+      return;
+    }
+    this.applyIfNewer(key, copy, change.record);
+  }
+
+  private send(
+    key: string,
+    copy: PreferenceCopy,
+    call: (requestId: string) => Promise<PreferenceRecord>,
+  ): void {
+    const requestId = newRequestId();
+    copy.inFlight.add(requestId);
+    call(requestId).then(
+      (record) => {
+        this.settle(key, requestId, record);
+      },
+      (error: unknown) => {
+        console.warn("[preferences] a write failed", { key, error });
+        this.settle(key, requestId, null);
+      },
+    );
+  }
+
+  private settle(
+    key: string,
+    requestId: string,
+    record: PreferenceRecord | null,
+  ): void {
+    const copy = this.copyOf(key);
+    if (record !== null) hold(copy, record);
+    copy.inFlight.delete(requestId);
+    if (copy.inFlight.size > 0) return;
+    const held = copy.held;
+    copy.held = null;
+    if (held !== null) this.applyIfNewer(key, copy, held);
+  }
+
+  private applyIfNewer(
+    key: string,
+    copy: PreferenceCopy,
+    record: PreferenceRecord,
+  ): void {
+    if (record.revision <= Math.max(copy.revision, this.snapshotRevision)) {
+      return;
+    }
+    this.apply(key, copy, record);
+  }
+
+  private apply(
+    key: string,
+    copy: PreferenceCopy,
+    record: PreferenceRecord,
+  ): void {
+    copy.revision = record.revision;
+    const value = serialize(record.value);
+    if (value === copy.value) return;
+    copy.value = value;
+    notify(key);
+  }
+
+  private copyOf(key: string): PreferenceCopy {
+    let copy = this.copies.get(key);
+    if (copy === undefined) {
+      copy = newCopy(null, 0);
+      this.copies.set(key, copy);
+    }
+    return copy;
+  }
+}
+
+function newCopy(value: string | null, revision: number): PreferenceCopy {
+  return { value, revision, inFlight: new Set(), held: null };
+}
+
+function hold(copy: PreferenceCopy, record: PreferenceRecord): void {
+  if (copy.held === null || record.revision > copy.held.revision) {
+    copy.held = record;
+  }
+}
+
+function deviceId(key: string): PreferenceRecordId {
+  return { key, accountId: null };
+}
+
+function newRequestId(): string {
+  return crypto.randomUUID();
+}
+
+function serialize(value: PreferenceJson | null): string | null {
+  return value === null ? null : JSON.stringify(value);
+}
+
+function parseCopy(copy: PreferenceCopy): PreferenceJson | null {
+  return copy.value === null ? null : (parsePreferenceJson(copy.value) ?? null);
+}
+
+function removeFromLocalStorage(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Unreachable storage holds nothing a later launch would import.
+  }
+}
+
+/**
+ * Open this window's preferences before any store loads: scan the routed keys
+ * in Local Storage, hand the scan to the main process, install the snapshot
+ * it answers with, then delete from Local Storage the keys whose move is on
+ * disk. If the main process cannot be reached, every routed key stays in
+ * Local Storage for this launch.
+ */
+export async function openDesktopPreferences(
+  bridge: DesktopPreferenceBridge,
+): Promise<void> {
+  const importReport = scanLocalStorage();
+  // Changes heard before the snapshot is installed are replayed into it; the
+  // snapshot's revision drops the ones it already holds.
+  const early: PreferenceChange[] = [];
+  let preferences: DesktopPreferences | null = null;
+  const subscription = bridge.onChange((change) => {
+    if (preferences === null) {
+      early.push(change);
+    } else {
+      preferences.receive(change);
+    }
+  });
+  let snapshot: PreferenceSnapshot;
+  try {
+    snapshot = await bridge.open({ requestId: newRequestId(), importReport });
+  } catch (error) {
+    subscription.dispose();
+    console.error(
+      "[preferences] could not open the desktop preferences; using Local Storage",
+      error,
+    );
+    return;
+  }
+  const opened = new DesktopPreferences(bridge, snapshot);
+  for (const change of early) opened.receive(change);
+  early.length = 0;
+  preferences = opened;
+  backend = opened;
+  for (const key of snapshot.retiredKeys) {
+    if (DEVICE_KEYS.has(key)) removeFromLocalStorage(key);
+  }
+}
+
+function scanLocalStorage(): PreferenceImportReport {
+  try {
+    const values: Record<string, string> = {};
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      const raw = window.localStorage.getItem(key);
+      if (raw !== null) values[key] = raw;
+    }
+    return { kind: "complete", values };
+  } catch {
+    return { kind: "failed" };
+  }
+}
+
+function editLocalStorageRecord(
+  key: string,
+  edit: (record: PreferenceJson | null) => PreferenceJson | null,
+): void {
+  const raw = window.localStorage.getItem(key);
+  const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
+  const next = edit(current);
+  if (next !== null) window.localStorage.setItem(key, JSON.stringify(next));
+}
+
+/**
+ * The record with one more seen mark, keeping the newest `cap`; `null` when
+ * the mark is already there. The main process applies the same rule.
+ */
+function withSeenMark(
+  record: PreferenceJson | null,
+  mark: PreferenceSeenMark,
+): PreferenceJson | null {
+  return updateStateMap(record, mark.version, "seen", (map) => {
+    if (Object.hasOwn(map, mark.markKey)) return;
+    const entries = Object.entries(map).filter(
+      (entry): entry is [string, number] => typeof entry[1] === "number",
+    );
+    const kept =
+      entries.length < mark.cap
+        ? entries
+        : entries
+            .toSorted((a, b) => a[1] - b[1])
+            .slice(entries.length - mark.cap + 1);
+    for (const markKey of Object.keys(map)) delete map[markKey];
+    for (const [markKey, at] of kept) map[markKey] = at;
+    map[mark.markKey] = mark.seenAt;
+  });
+}
+
+function withClearTime(
+  record: PreferenceJson | null,
+  time: PreferenceClearTime,
+): PreferenceJson | null {
+  return updateStateMap(record, time.version, "clearedAtByScope", (map) => {
+    map[time.scopeKey] = time.clearedAt;
+  });
+}
+
+/**
+ * Apply `edit` to the map at `state[field]` of a zustand record, creating the
+ * record at `version` when there is none; `null` when nothing changed.
+ */
+function updateStateMap(
+  current: PreferenceJson | null,
+  version: number,
+  field: string,
+  edit: (map: Record<string, PreferenceJson>) => void,
+): PreferenceJson | null {
+  const record = asObject(current) ?? { version };
+  const state = asObject(record.state ?? null) ?? {};
+  const before = asObject(state[field] ?? null) ?? {};
+  const map: Record<string, PreferenceJson> = { ...before };
+  edit(map);
+  if (JSON.stringify(map) === JSON.stringify(before)) return null;
+  return { ...record, state: { ...state, [field]: map } };
+}
+
+function asObject(
+  value: PreferenceJson | null,
+): { readonly [key: string]: PreferenceJson } | null {
+  if (value === null || typeof value !== "object" || isJsonArray(value)) {
+    return null;
+  }
+  return value;
+}
+
+function isJsonArray(
+  value: PreferenceJson,
+): value is readonly PreferenceJson[] {
+  return Array.isArray(value);
+}
+
+/** A stored string as a record, or `null` when it is not a JSON object. */
+function parseRecordValue(raw: string): PreferenceRecordValue | null {
+  const parsed = parsePreferenceJson(raw);
+  return parsed === undefined ? null : asObject(parsed);
+}
+
+/** A stored string as JSON, or `undefined` when it is not JSON. */
+function parsePreferenceJson(raw: string): PreferenceJson | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  return toPreferenceJson(parsed);
+}
+
+function toPreferenceJson(value: unknown): PreferenceJson | undefined {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (Array.isArray(value)) {
+    const items: PreferenceJson[] = [];
+    for (const item of value) {
+      const parsed = toPreferenceJson(item);
+      if (parsed === undefined) return undefined;
+      items.push(parsed);
+    }
+    return items;
+  }
+  if (typeof value === "object") {
+    const entries: Record<string, PreferenceJson> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const parsed = toPreferenceJson(item);
+      if (parsed === undefined) return undefined;
+      entries[key] = parsed;
+    }
+    return entries;
+  }
+  return undefined;
+}

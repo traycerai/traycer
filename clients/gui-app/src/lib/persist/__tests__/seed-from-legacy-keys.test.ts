@@ -20,6 +20,7 @@ function readRecord(key: string): unknown {
 
 function seed(): void {
   seedPersistedStateFromLegacyKeys({
+    storage: window.localStorage,
     name: NAME,
     legacyNames: [FIRST_LEGACY, SECOND_LEGACY],
     seedFrom: (legacyState) =>

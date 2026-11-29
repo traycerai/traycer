@@ -11,6 +11,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * The vertical tab strip's width and collapsed state. Global across windows
@@ -74,7 +75,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
     }),
     {
       ...basePersistOptions(SIDE_TAB_STRIP_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         widthPx: state.widthPx,
         collapsed: state.collapsed,

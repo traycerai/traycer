@@ -16,6 +16,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { isWithinDirectory } from "@/lib/workspace/workspace-file-list-tree";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 const PERSIST_KEY = persistKey(STORE_KEYS.fileTree);
 
@@ -178,7 +179,7 @@ export const useFileTreeStore = create<FileTreeStore>()(
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         selectedWorkspaceByEpicAndHost: state.selectedWorkspaceByEpicAndHost,
         expandedPathsByScope: state.expandedPathsByScope,

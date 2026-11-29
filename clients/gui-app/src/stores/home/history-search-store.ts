@@ -8,6 +8,7 @@ import {
   type HistorySearchPatch,
   type HistorySearchState,
 } from "@/lib/history-search";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Search / filter / sort state for the *ambient* history surfaces - the
@@ -45,7 +46,7 @@ export const useHistorySearchStore = create<HistorySearchStoreState>()(
     }),
     {
       ...basePersistOptions(HISTORY_SEARCH_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // Persist only the data; the actions come from the initializer on rehydrate.
       partialize: (state) => ({ search: state.search }),
       // The default shallow merge takes the persisted `search` verbatim, so a

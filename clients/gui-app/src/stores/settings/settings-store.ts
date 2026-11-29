@@ -12,7 +12,8 @@ import { create } from "zustand";
 // an import is and a bootstrap call is not.
 import "@/lib/layout/legacy-layout-records";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -680,8 +681,12 @@ export const useSettingsStore = create<SettingsState>()(
       soundtrackPaused: false,
       setTheme: makeSetter(set, "theme"),
       setThemePreset: (themePreset) => {
-        if (useThemeLibraryStore.getState().clearSelection())
-          set({ themePreset });
+        void useThemeLibraryStore
+          .getState()
+          .clearSelection()
+          .then((cleared) => {
+            if (cleared) set({ themePreset });
+          });
       },
       setDefaultPermission: makeSetter(set, "defaultPermission"),
       setComposerMode: makeSetter(set, "composerMode"),
@@ -854,6 +859,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.settings)),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: partializeSettingsState,
       // Defensive re-derivation of `worktreeBranchPrefix` on every rehydration
       // (mirrors `workspace-folders-store.ts`'s `merge`): a hand-edited or

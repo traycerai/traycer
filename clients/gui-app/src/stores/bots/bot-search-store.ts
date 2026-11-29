@@ -14,6 +14,7 @@ import {
   type BotRail,
 } from "@/stores/bots/bot-open-thread-store";
 import { botSearchHitKey, botSearchWordsOf } from "@/lib/bots/bot-search-model";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 export const BOT_SEARCH_RECENTS_LIMIT = 10;
 
@@ -239,7 +240,7 @@ export const useBotSearchStore = create<BotSearchState>()(
     }),
     {
       ...basePersistOptions(BOT_SEARCH_RECENTS_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ recents: state.recents }),
       // A record from another build, or hand-edited storage, reads as none.
       merge: (persistedState, currentState) => {

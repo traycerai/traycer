@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { TaskRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -139,6 +140,7 @@ export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.workspaceFolders)),
+      storage: createJSONStorage(() => preferenceStorage),
       version: 2,
       // v1 -> v2: the flat selection is partitioned into per-host buckets by
       // each row's existing `hostId` stamp; null-stamped rows (pre-stamping

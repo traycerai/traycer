@@ -6,6 +6,7 @@ import {
   seedPersistedStateFromLegacyKeys,
   STORE_KEYS,
 } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 interface WatchHostStoreState {
   /**
@@ -78,6 +79,7 @@ function readScopedHostName(value: unknown): string | null {
 // launch and a deliberate return to the active host could never stick. Both
 // legacy records are left intact; only this one field of theirs moved.
 seedPersistedStateFromLegacyKeys({
+  storage: preferenceStorage,
   name: WATCH_HOST_PERSIST_KEY,
   legacyNames: LEGACY_PICK_KEYS,
   seedFrom: (legacyState) => {
@@ -106,7 +108,7 @@ export const useWatchHostStore = create<WatchHostStoreState>()(
     }),
     {
       ...basePersistOptions(WATCH_HOST_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: (persistedState, currentState) => {
         if (persistedState === null || typeof persistedState !== "object") {
           return { ...currentState, scopedHostId: null, scopedHostName: null };

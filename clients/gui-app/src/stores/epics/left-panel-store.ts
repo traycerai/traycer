@@ -33,6 +33,7 @@ import {
   type SortField,
   type SortMode,
 } from "@/lib/epic-sort";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 // The two panels that own a root-create affordance and a reparent drop target
 // (the chat/agent tree and the artifact tree). Kept as a runtime tuple so DnD
@@ -1138,7 +1139,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
     {
       ...basePersistOptions(PERSIST_KEY),
       version: 3,
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         activePanelIdByTabId: getPersistedActivePanelIds(
           state.activePanelIdByTabId,

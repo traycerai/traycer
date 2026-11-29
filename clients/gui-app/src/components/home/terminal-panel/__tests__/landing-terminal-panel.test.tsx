@@ -901,7 +901,7 @@ describe("<LandingTerminalPanel />", () => {
 
   afterEach(() => {
     cleanup();
-    useThemeLibraryStore.getState().setAppearancePreference({
+    useThemeLibraryStore.setState({
       panelAnimations: true,
       panelAnimationDuration: 100,
     });
@@ -4932,7 +4932,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.activeHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
     mocks.probeData = listWith([runningSession("session-1")], "/Users/dev");
-    useThemeLibraryStore.getState().setAppearancePreference({
+    useThemeLibraryStore.setState({
       panelAnimations: false,
     });
     useLandingPanelStore.getState().addTab({

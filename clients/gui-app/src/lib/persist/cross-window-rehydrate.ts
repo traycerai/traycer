@@ -1,4 +1,8 @@
 import { recordMapStoragePrefix } from "@/lib/persist/keys";
+import {
+  isRoutedPreferenceKey,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 
 /**
  * Make a persisted store pick up ANOTHER window's writes to it.
@@ -27,6 +31,14 @@ export function installCrossWindowRehydrate(
   if (installedKeys.has(key)) return;
   if (typeof window === "undefined") return;
   installedKeys.add(key);
+  // A routed preference hears other windows through its storage, which on
+  // the desktop is the main process rather than Local Storage.
+  if (isRoutedPreferenceKey(key)) {
+    preferenceStorage.subscribe(key, () => {
+      void store.persist.rehydrate();
+    });
+    return;
+  }
   window.addEventListener("storage", (event) => {
     // A `null` key is `localStorage.clear()`, which is every key at once -
     // including this one. Ignoring it would leave the store holding values
