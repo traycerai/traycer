@@ -1,4 +1,7 @@
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  ArtifactBodyTakeoverSeed,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -506,6 +509,9 @@ export interface EpicReplicaRuntime {
   acceptArtifactBodyCarry(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
+  readArtifactBodyTakeoverSeed(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
   readArtifactBodyCarryManifest(includeSeedRequirements: boolean): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
     docKey: string,
@@ -2039,6 +2045,7 @@ export function createEpicReplicaRuntime(
     if (disposed || transportDetached) return;
     transportDetached = true;
     tier.cancelCarryWaiters();
+    rooms.cancelTakeoverSeedReads();
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
     delivery.batch(() => {
@@ -2349,6 +2356,10 @@ export function createEpicReplicaRuntime(
       );
       return covered && isCurrentAttachment();
     },
+    readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
+      disposed || transportDetached
+        ? Promise.resolve(null)
+        : rooms.readTakeoverSeed(artifactId, cursor),
     readArtifactBodyCarryManifest: (includeSeedRequirements) => {
       const manifest = tier.readCarryManifest(includeSeedRequirements);
       const root = recordsSink.read();

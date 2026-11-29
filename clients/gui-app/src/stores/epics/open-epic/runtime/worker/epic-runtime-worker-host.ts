@@ -32,6 +32,7 @@ import {
   inertMutationResult,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   type ArtifactBodyCarryManifest,
+  type ArtifactBodyTakeoverSeed,
   type RuntimeWorkerCallRequest,
   type ArtifactBodyReplaySource,
   type ArtifactBodySeedMode,
@@ -114,6 +115,9 @@ export interface EpicRuntimeWorkerCore {
    * Answers the lane's own `SendOutcome` unchanged - `queued` is not a failure
    * and must not be retried; only `dropped` is loss.
    */
+  readBodyTakeoverSeed?(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
@@ -440,6 +444,10 @@ export function startEpicRuntimeWorkerHost(
     },
     "body/accept-carry": async (request) => ({
       value: { covered: (await core?.acceptBodyCarry?.(request)) ?? false },
+      transfer: NO_TRANSFER,
+    }),
+    "body/takeover-seed": async (request) => ({
+      value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,
     }),
     "body/read-carry": (request) => ({

@@ -37,6 +37,7 @@ import type {
 import type {
   RuntimeWorkerCallRequest,
   ArtifactBodyCarryManifest,
+  ArtifactBodyTakeoverSeed,
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
@@ -67,6 +68,9 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  readBodyTakeoverSeed?(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
@@ -477,6 +481,8 @@ export function buildEpicRuntimeCorePorts(
           : Promise.resolve(null),
     },
     bodies: {
+      readTakeoverSeed: (input) =>
+        source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
       acceptCarry: (input) =>
         source.acceptBodyCarry?.(input) ?? Promise.resolve(false),
       readCarryManifest: (includeSeedRequirements) =>

@@ -24,6 +24,7 @@ import type {
   EpicArtifactRoomAvailability,
 } from "../types";
 import { EMPTY_ARTIFACT_ROOMS_SLICE } from "../types";
+import type { ArtifactBodyTakeoverSeed } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import type { EpicRoomsProjection } from "./epic-runtime-projection";
 import type {
@@ -107,6 +108,11 @@ export interface EpicRoomsReplica extends Replica<
    * has no rooms.
    */
   availabilityOfArtifact(artifactId: string): EpicArtifactRoomAvailability;
+  readTakeoverSeed(
+    artifactId: string,
+    cursor: number | null | "release",
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
+  cancelTakeoverSeedReads(): void;
   /**
    * Re-derive and publish the artifact-keyed slice without any room frame.
    *
@@ -192,6 +198,10 @@ export function createEpicRoomsReplica(
   const reconnectingByRoom = new Set<string>();
   const bodyGenerationByRoom = new Map<string, number>();
   let nextBodyGeneration = 1;
+  const takeoverSeeds = new Map<string, {
+    latest: ArtifactBodyTakeoverSeed | null;
+    resolve: ((seed: ArtifactBodyTakeoverSeed | null) => void) | null;
+  }>();
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
@@ -331,11 +341,38 @@ export function createEpicRoomsReplica(
     seedCoverageByRoom.clear();
     reconnectingByRoom.clear();
     bodyGenerationByRoom.clear();
+    for (const seed of takeoverSeeds.values()) seed.latest = null;
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
       artifactRooms: EMPTY_ARTIFACT_ROOMS_SLICE,
       bindingEpoch: bindingEpoch.current(),
+    });
+  }
+
+  function cancelTakeoverSeedReads(): void {
+    for (const watched of takeoverSeeds.values()) watched.resolve?.(null);
+    takeoverSeeds.clear();
+  }
+
+  function readTakeoverSeed(
+    artifactId: string,
+    cursor: number | null | "release",
+  ): Promise<ArtifactBodyTakeoverSeed | null> {
+    const held = takeoverSeeds.get(artifactId);
+    if (cursor === "release") {
+      held?.resolve?.(null);
+      takeoverSeeds.delete(artifactId);
+      return Promise.resolve(null);
+    }
+    const watch = held ?? { latest: null, resolve: null };
+    takeoverSeeds.set(artifactId, watch);
+    if (watch.latest !== null && watch.latest.generation !== cursor) {
+      return Promise.resolve(watch.latest);
+    }
+    watch.resolve?.(null);
+    return new Promise((resolve) => {
+      watch.resolve = resolve;
     });
   }
 
@@ -377,6 +414,26 @@ export function createEpicRoomsReplica(
       seed: event.seed,
       docGuid: event.docGuid,
     });
+    const watch = takeoverSeeds.get(event.artifactRoomId);
+    if (watch !== undefined && event.docGuid !== null) {
+      // A continuation includes the offered base. Read the authority-only
+      // doc at this frame, before later updates can change its rendered body.
+      const update = event.seed === "full"
+        ? event.update
+        : tier.encodeCoveredBody(event.artifactRoomId);
+      const generation = bodyGenerationByRoom.get(event.artifactRoomId);
+      if (update !== null && generation !== undefined) {
+        const seed = {
+          generation,
+          docGuid: event.docGuid,
+          update,
+          receipt: event.seedCoverage,
+        };
+        watch.latest = seed;
+        watch.resolve?.(seed);
+        watch.resolve = null;
+      }
+    }
     if (outcome === "filed-cold") {
       // Nothing materialised, so nothing is bound and nothing local can have
       // diverged. Availability alone.
@@ -425,6 +482,8 @@ export function createEpicRoomsReplica(
       readOnlyByRoom.delete(artifactRoomId);
       seedCoverageByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
+      const watch = takeoverSeeds.get(artifactRoomId);
+      if (watch !== undefined) watch.latest = null;
     }
     // No publish at all when nothing moved. The closure returned the previous
     // state object from its updater here, which zustand reads as "no change"
@@ -447,6 +506,8 @@ export function createEpicRoomsReplica(
     if (state === "reset" || state === "released") {
       seedCoverageByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
+      const watch = takeoverSeeds.get(artifactRoomId);
+      if (watch !== undefined) watch.latest = null;
       tier.abandonPendingReceipt(artifactRoomId);
     }
     if (state === "pending" || state === "reset") {
@@ -555,10 +616,13 @@ export function createEpicRoomsReplica(
     },
 
     dispose(): void {
+      cancelTakeoverSeedReads();
       tier.dispose();
     },
 
     invalidateBindings,
+    readTakeoverSeed,
+    cancelTakeoverSeedReads,
 
     scheduleBindingInvalidation(): void {
       if (isDisposed() || bindingBumpScheduled) return;
@@ -601,6 +665,7 @@ export function createEpicRoomsReplica(
       seedCoverageByRoom.clear();
       reconnectingByRoom.clear();
       bodyGenerationByRoom.clear();
+      for (const seed of takeoverSeeds.values()) seed.latest = null;
       if (!hadRoomState) return false;
       invalidateBindings();
       sink.publish({

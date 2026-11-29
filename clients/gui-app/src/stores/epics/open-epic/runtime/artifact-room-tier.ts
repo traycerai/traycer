@@ -155,7 +155,7 @@ export interface ArtifactRoomReplicaEntry {
   pendingReconcileUpdate: Uint8Array | null;
   /** The one named-lane batch waiting for its own docAck. */
   inFlightUpdate: Uint8Array | null;
-  /** Offered to this document's authority and not yet covered by its ack. */
+  /** Offered before attachment loss and still awaiting authority proof. */
   offeredUpdate: Uint8Array | null;
   /** Covered content at the same document lineage as outstanding local work. */
   coveredDoc: Y.Doc | null;
@@ -457,6 +457,7 @@ export interface ArtifactRoomTier {
    * forward-only treatment, quietly retiring its settle path.
    */
   statedDocGuid(artifactRoomId: string): string | null;
+  encodeCoveredBody(artifactRoomId: string): Uint8Array | null;
   readReplaySource(
     artifactRoomId: string,
     sourceDocGuid: string | null,
@@ -902,14 +903,15 @@ export function createArtifactRoomTier(
     if (docGuid === undefined) return { artifactId, receipt: null, coveredUpdate };
 
     let receipt: ArtifactSeedCoverage | null;
-    const offered = entry.offeredUpdate;
-    if (offered === null) {
+    const { inFlightUpdate, offeredUpdate } = entry;
+    if (inFlightUpdate === null && offeredUpdate === null) {
       receipt = encodeSeedCoverage(docGuid, covered);
     } else {
       const observed = new Y.Doc();
       try {
         Y.applyUpdate(observed, coveredUpdate);
-        Y.applyUpdate(observed, offered);
+        if (offeredUpdate !== null) Y.applyUpdate(observed, offeredUpdate);
+        if (inFlightUpdate !== null) Y.applyUpdate(observed, inFlightUpdate);
         receipt = encodeSeedCoverage(docGuid, observed);
       } finally {
         observed.destroy();
@@ -959,12 +961,7 @@ export function createArtifactRoomTier(
     const receipt = update.slice();
     entry.inFlightUpdate = receipt;
     const outcome = send({ kind: "room-update", artifactRoomId, update });
-    if (outcome.kind === "sent") {
-      entry.offeredUpdate =
-        entry.offeredUpdate === null
-          ? receipt
-          : Y.mergeUpdates([entry.offeredUpdate, receipt]);
-    } else if (entry.inFlightUpdate === receipt) {
+    if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
       entry.inFlightUpdate = null;
     }
     return outcome;
@@ -1933,6 +1930,11 @@ export function createArtifactRoomTier(
       );
     },
 
+    encodeCoveredBody(artifactRoomId) {
+      const covered = replicas.get(artifactRoomId)?.coveredDoc ?? null;
+      return covered === null ? null : Y.encodeStateAsUpdate(covered);
+    },
+
     statedDocGuid(artifactRoomId) {
       return docGuidByRoom.get(artifactRoomId) ?? null;
     },
@@ -2482,7 +2484,12 @@ export function createArtifactRoomTier(
       if (entry === undefined || entry.inFlightUpdate === null) return;
       // A reconnect snapshot will compute a single reconcile from the full
       // room. Retain the old batch through the gap even if its vector matches.
-      const pending = [entry.inFlightUpdate, ...takePendingRoomUpdates(entry)];
+      const offered = entry.inFlightUpdate;
+      entry.offeredUpdate =
+        entry.offeredUpdate === null
+          ? offered
+          : Y.mergeUpdates([entry.offeredUpdate, offered]);
+      const pending = [offered, ...takePendingRoomUpdates(entry)];
       entry.inFlightUpdate = null;
       for (const update of pending) pushPendingRoomUpdate(entry, update);
     },
