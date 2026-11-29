@@ -397,6 +397,22 @@ const SERVING_PATHS: Readonly<Record<string, ServingPath>> = {
       summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
     }),
   },
+  // Rows ride an answer from `@1.3` on (`copyDelta.rows`); the versions
+  // before it carry no entry, which the matrix below skips.
+  "host.notifications.indicatorState": {
+    registry: "rpc",
+    embed: (entry) => ({
+      epics: {},
+      chats: {},
+      complete: true,
+      copyDelta: {
+        rows: [entry],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 1,
+      },
+    }),
+  },
 };
 
 // ---- registry introspection --------------------------------------------- //
@@ -446,14 +462,16 @@ function carriesNotificationEntries(contract: unknown): boolean {
   const schemas = Object.entries(contract as Record<string, unknown>).filter(
     ([, value]) => value instanceof z.ZodType,
   );
-  return schemas.some(([, schema]) => {
-    const dump = JSON.stringify(
-      toCanonicalJsonSchema(schema as z.ZodType, { unrepresentable: "any" }),
-    );
-    return ALL_HOST_NOTIFICATION_KINDS.some((kind) =>
-      dump.includes(`"${kind}"`),
-    );
-  });
+  return schemas.some(([, schema]) =>
+    schemaCarriesNotificationEntries(schema as z.ZodType),
+  );
+}
+
+function schemaCarriesNotificationEntries(schema: z.ZodType): boolean {
+  const dump = JSON.stringify(
+    toCanonicalJsonSchema(schema, { unrepresentable: "any" }),
+  );
+  return ALL_HOST_NOTIFICATION_KINDS.some((kind) => dump.includes(`"${kind}"`));
 }
 
 function detectedEntryCarryingMethods(): string[] {
@@ -509,6 +527,10 @@ describe("notification kind ↔ surface conformance", () => {
         method,
         path,
       )) {
+        // A version whose wire has no place for an entry (an
+        // `indicatorState` answer before `@1.3`) strips an embedded one, so
+        // its parse says nothing about representability.
+        if (!schemaCarriesNotificationEntries(wireSchema)) continue;
         const visible = visibleHostNotificationKinds(surface, {
           major,
           minor,

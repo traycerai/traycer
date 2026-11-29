@@ -17,6 +17,7 @@ import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateRequestV11,
   HostNotificationsIndicatorStateResponse,
+  HostNotificationsIndicatorStateResponseV13,
 } from "@traycer/protocol/host/notifications/contracts";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -184,6 +185,20 @@ function createHarness(
   return createHarnessAnswering(hostResponse, () => hostResponse);
 }
 
+/** An `@1.2`-shaped answer as an `@1.3` host gives it to a client that
+ * reports no copy. */
+function withoutCopyDelta(
+  response:
+    | HostNotificationsIndicatorStateResponse
+    | Promise<HostNotificationsIndicatorStateResponse>,
+):
+  | HostNotificationsIndicatorStateResponseV13
+  | Promise<HostNotificationsIndicatorStateResponseV13> {
+  return response instanceof Promise
+    ? response.then((settled) => ({ ...settled, copyDelta: null }))
+    : { ...response, copyDelta: null };
+}
+
 /** A harness whose host answers each request through `answer`, for a case
  * where the requests of one surface are not answered alike. */
 function createHarnessAnswering(
@@ -220,7 +235,7 @@ function createHarnessAnswering(
         "host.notifications.indicatorState": (params) => {
           requestCount.value += 1;
           requests.push(params);
-          return answer(params);
+          return withoutCopyDelta(answer(params));
         },
         "host.notifications.cloudFeed.markRead": (params) => {
           cloudMarkRead.calls.push(params.entryId);
@@ -514,6 +529,7 @@ async function expectSingleLocalIndicatorRequest(
       {
         epicIds: input.epicIds,
         chatIds: input.chatIds,
+        copyVersion: null,
         home: "local",
       },
     ]);

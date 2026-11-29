@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  HostNotificationsIndicatorStateRequestV11,
+  HostNotificationsIndicatorStateRequestV13,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
@@ -185,13 +185,13 @@ export function indicatorRequests(
   chatIds: ReadonlyArray<string>,
   chatEpicIds: Readonly<Record<string, string>>,
   home: "local" | undefined,
-): ReadonlyArray<HostNotificationsIndicatorStateRequestV11> {
+): ReadonlyArray<HostNotificationsIndicatorStateRequestV13> {
   const epicChunks = chunkIds(epicIds);
   const chatChunks = chunkIds(chatIds);
   const request = (
     epicChunk: ReadonlyArray<string> | undefined,
     chatChunk: ReadonlyArray<string> | undefined,
-  ): HostNotificationsIndicatorStateRequestV11 => {
+  ): HostNotificationsIndicatorStateRequestV13 => {
     const chatIdsForRequest = [...(chatChunk ?? [])];
     const chatEpicIdsForRequest = Object.fromEntries(
       chatIdsForRequest.flatMap((chatId) => {
@@ -207,6 +207,7 @@ export function indicatorRequests(
     return {
       epicIds: [...(epicChunk ?? [])],
       chatIds: chatIdsForRequest,
+      copyVersion: null,
       ...(home === undefined ? {} : { home }),
       ...(Object.keys(chatEpicIdsForRequest).length === 0
         ? {}

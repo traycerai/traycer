@@ -227,7 +227,7 @@ describe("migrated condition paths", () => {
           cacheKeyIdentity: undefined,
           client: fixture.client,
           method: "host.notifications.indicatorState",
-          params: { epicIds: ["epic-a"], chatIds: [] },
+          params: { epicIds: ["epic-a"], chatIds: [], copyVersion: null },
           options: null,
         }),
       { wrapper: fixture.Wrapper },

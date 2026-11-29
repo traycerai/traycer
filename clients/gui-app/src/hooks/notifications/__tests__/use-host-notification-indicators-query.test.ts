@@ -10,6 +10,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
+  HostNotificationsIndicatorStateResponseV13,
 } from "@traycer/protocol/host/notifications/contracts";
 import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
@@ -116,6 +117,7 @@ describe("indicatorRequests", () => {
         chatChunks.map((chatChunk) => ({
           epicIds: epicChunk,
           chatIds: chatChunk,
+          copyVersion: null,
         })),
       ),
     );
@@ -160,6 +162,7 @@ describe("useHostNotificationIndicators recovery", () => {
             epics: {},
             chats: {},
             complete: true,
+            copyDelta: null,
           };
         },
       },
@@ -306,7 +309,10 @@ describe("useHostNotificationIndicators recovery", () => {
                 }),
               );
             }
-            return responseMode.value === "done" ? doneResponse : clearResponse;
+            return {
+              ...(responseMode.value === "done" ? doneResponse : clearResponse),
+              copyDelta: null,
+            };
           },
         },
       }),
@@ -445,6 +451,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
                 params.chatIds.map((chatId) => [chatId, counted(1)]),
               ),
               complete: requests.length === 1,
+              copyDelta: null,
             };
           },
         },
@@ -530,13 +537,14 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
           "host.notifications.indicatorState": (params) =>
             // The chunk holding the last id never answers.
             params.chatIds.includes(lastChatId)
-              ? new Promise<HostNotificationsIndicatorStateResponse>(
+              ? new Promise<HostNotificationsIndicatorStateResponseV13>(
                   () => undefined,
                 )
               : {
                   epics: {},
                   chats: { [answeredChatId]: answeredState },
                   complete: true,
+                  copyDelta: null,
                 },
         },
       }),
@@ -598,7 +606,7 @@ describe("useHostNotificationIndicators freshness modes over one key", () => {
         handlers: {
           "host.notifications.indicatorState": () => {
             requestCount.value += 1;
-            return { epics: {}, chats: {}, complete: true };
+            return { epics: {}, chats: {}, complete: true, copyDelta: null };
           },
         },
       }),

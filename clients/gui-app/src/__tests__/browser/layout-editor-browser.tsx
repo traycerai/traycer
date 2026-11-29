@@ -436,6 +436,7 @@ const dockMetricMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
     },

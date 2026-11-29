@@ -14,7 +14,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateRequest,
-  HostNotificationsIndicatorStateResponse,
+  HostNotificationsIndicatorStateResponseV13,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ChatIndicatorAttestedContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
@@ -144,13 +144,13 @@ function createHarness(ownedEntries: OwnedIndicatorRows): Harness {
         handlers: {
           "host.notifications.indicatorState": (
             params: HostNotificationsIndicatorStateRequest,
-          ): HostNotificationsIndicatorStateResponse => {
+          ): HostNotificationsIndicatorStateResponseV13 => {
             stub.asked.push([...params.chatIds]);
             const chats: Record<string, HostNotificationsIndicatorState> = {};
             for (const chatId of params.chatIds) {
               if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
             }
-            return { epics: {}, chats, complete: true };
+            return { epics: {}, chats, complete: true, copyDelta: null };
           },
         },
       }),

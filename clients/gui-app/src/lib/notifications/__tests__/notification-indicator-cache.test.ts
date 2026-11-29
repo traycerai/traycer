@@ -37,6 +37,7 @@ function indicatorKey(input: {
     >(input.hostId, "host.notifications.indicatorState", {
       epicIds: [...input.epicIds],
       chatIds: [...input.chatIds],
+      copyVersion: null,
     }),
     notificationsQueryKeys.indicatorIdentity(input.userId),
   ] as const;
@@ -72,7 +73,10 @@ function createIndicatorClient(
           const deferred =
             createDeferred<HostNotificationsIndicatorStateResponse>();
           requests.push(deferred);
-          return deferred.promise;
+          return deferred.promise.then((response) => ({
+            ...response,
+            copyDelta: null,
+          }));
         },
       },
     }),
@@ -343,6 +347,7 @@ describe("notification indicator cache invalidation", () => {
               client.request("host.notifications.indicatorState", {
                 epicIds: ["epic-a"],
                 chatIds: ["chat-a"],
+                copyVersion: null,
               }),
           }),
         ),
@@ -407,6 +412,7 @@ describe("notification indicator cache invalidation", () => {
         },
         chats: {},
         complete: true,
+        copyDelta: null,
       });
     });
   });
