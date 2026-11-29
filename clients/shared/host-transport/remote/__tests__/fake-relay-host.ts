@@ -114,6 +114,7 @@ export interface ObservedRemoteOpen {
   readonly bearer: string;
   readonly authz: unknown;
   readonly clientIdentity: unknown;
+  readonly windowLineageId?: string;
 }
 
 /** Barriers on what a fake host receives from its client. */
@@ -167,6 +168,7 @@ export class FakeRelayHost {
   readonly openGrants: string[] = [];
   /** Raw: an absent field must read as a missing key, not a shape mismatch. */
   readonly openIdentities: unknown[] = [];
+  readonly openLineageIds: Array<string | undefined> = [];
   readonly openAuthz: unknown[] = [];
   readonly openDecisions: OpenDecision[] = [];
   readonly subscribeParams: unknown[] = [];
@@ -624,10 +626,14 @@ export class FakeRelayHost {
       bearer,
       authz: message.json?.authz,
       clientIdentity: message.json?.clientIdentity,
+      ...(typeof message.json?.windowLineageId === "string"
+        ? { windowLineageId: message.json.windowLineageId }
+        : {}),
     };
     this.openBearers.push(bearer);
     this.openGrants.push(grant);
     this.openIdentities.push(open.clientIdentity);
+    this.openLineageIds.push(open.windowLineageId);
     this.openAuthz.push(open.authz);
     if (this.stallOpens || this.stallOpenIndex === openIndex) {
       // The host decides on the token in `authz`.
