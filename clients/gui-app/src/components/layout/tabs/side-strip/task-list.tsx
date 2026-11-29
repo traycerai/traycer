@@ -47,6 +47,10 @@ import {
   useNeedsYouItems,
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
+import {
+  useMergedNotificationRows,
+  type MergedNotificationRow,
+} from "@/stores/notifications/merged-notifications";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
@@ -93,6 +97,8 @@ interface RowContext {
   readonly handlers: SideStripHandlers;
   readonly needsYouByEpic: ReadonlyMap<string, number>;
   readonly workingById: ReadonlyMap<string, number>;
+  /** When each task's last finished turn failed, for a task whose last one did. */
+  readonly stoppedAtByEpic: ReadonlyMap<string, number>;
   /** Tabs drawn before each item, for its Alt-digit badge. */
   readonly memberOffsets: ReadonlyMap<string, number>;
   /** The computer the list was read from, which serves a task it opens. */
@@ -204,6 +210,12 @@ export function TaskList(props: {
     () => needsYouConversationsByEpic(needsYouItems, selectedAncestry),
     [needsYouItems, selectedAncestry],
   );
+  const notificationRows = useMergedNotificationRows();
+  const stoppedAtByEpic = useMemo(
+    () =>
+      lastTurnFailedAtByEpic(notificationRows, openEpicIds, selectedAncestry),
+    [notificationRows, openEpicIds, selectedAncestry],
+  );
   const workingCounts = useEpicsWorkingCounts(openEpicIds);
   const workingById = useMemo(() => {
     const map = new Map<string, number>();
@@ -247,6 +259,7 @@ export function TaskList(props: {
     handlers,
     needsYouByEpic,
     workingById,
+    stoppedAtByEpic,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
     panelExpanded: activeTabId !== null && !panelCollapsed,
@@ -573,6 +586,7 @@ function TaskListRowItem(props: {
       handlers={context.handlers}
       needsYouCount={context.needsYouByEpic.get(row.id) ?? 0}
       workingCount={context.workingById.get(row.id) ?? 0}
+      stoppedAt={context.stoppedAtByEpic.get(row.id) ?? null}
       panelExpanded={isActive ? context.panelExpanded : false}
       onTogglePanel={isActive ? context.onTogglePanel : null}
       listHostId={context.listHostId}
@@ -626,18 +640,7 @@ function needsYouConversationsByEpic(
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
   for (const [epicId, group] of groupNeedsYouByEpic(items)) {
-    const ancestry =
-      selected !== null && selected.epicId === epicId
-        ? selected
-        : openTaskAncestry(epicId);
-    const census =
-      ancestry === null
-        ? null
-        : censusOf({
-            chatIds: ancestry.chats.allIds,
-            terminalAgentIds: ancestry.terminalAgents.allIds,
-            artifactIds: null,
-          });
+    const { ancestry, census } = conversationLookupOf(epicId, selected);
     const conversations = new Set<string>();
     group.forEach((item, index) => {
       const chatId = needsYouItemChatId(item);
@@ -650,6 +653,80 @@ function needsYouConversationsByEpic(
     counts.set(epicId, conversations.size);
   }
   return counts;
+}
+
+/**
+ * When each task's last finished conversation turn failed, for the tasks
+ * whose last one did: what its row's Stopped stands for. A chat's newest
+ * agent-stopped row is the outcome of its last turn, as the panel reads it.
+ * Where the task is open, only a bot's or a thread's own turns count, as in
+ * the panel's bot state: an agent's turn ends inside the turn that started it.
+ */
+function lastTurnFailedAtByEpic(
+  rows: ReadonlyArray<MergedNotificationRow>,
+  epicIds: ReadonlyArray<string>,
+  selected: TaskAncestry | null,
+): ReadonlyMap<string, number> {
+  const listed = new Set(epicIds);
+  const lookups = new Map<string, ConversationLookup>();
+  const newest = new Map<string, MergedNotificationRow>();
+  for (const row of rows) {
+    if (row.hostKind !== "agent.stopped") continue;
+    const payload = row.payload;
+    if (payload?.kind !== "chat" || !listed.has(payload.epicId)) continue;
+    const { epicId, chatId } = payload;
+    if (chatId === undefined) continue;
+    const seen = newest.get(epicId);
+    if (seen !== undefined && seen.createdAt >= row.createdAt) continue;
+    const lookup =
+      lookups.get(epicId) ?? conversationLookupOf(epicId, selected);
+    lookups.set(epicId, lookup);
+    if (!isConversationTurn(chatId, lookup)) continue;
+    newest.set(epicId, row);
+  }
+  const failedAt = new Map<string, number>();
+  for (const [epicId, row] of newest) {
+    if (row.outcome === "errored") failedAt.set(epicId, row.createdAt);
+  }
+  return failedAt;
+}
+
+/** Whether a chat's turn is a bot's or a thread's own; any chat, where the task is not open. */
+function isConversationTurn(
+  chatId: string,
+  lookup: ConversationLookup,
+): boolean {
+  const { ancestry, census } = lookup;
+  if (ancestry === null) return true;
+  return (
+    Object.hasOwn(ancestry.chats.byId, chatId) &&
+    conversationOf(chatId, ancestry, census) === chatId
+  );
+}
+
+/** What finds a chat's conversation in a task: nothing where the task is not open. */
+interface ConversationLookup {
+  readonly ancestry: TaskAncestry | null;
+  readonly census: TaskChatCensus | null;
+}
+
+function conversationLookupOf(
+  epicId: string,
+  selected: TaskAncestry | null,
+): ConversationLookup {
+  const ancestry =
+    selected !== null && selected.epicId === epicId
+      ? selected
+      : openTaskAncestry(epicId);
+  if (ancestry === null) return { ancestry: null, census: null };
+  return {
+    ancestry,
+    census: censusOf({
+      chatIds: ancestry.chats.allIds,
+      terminalAgentIds: ancestry.terminalAgents.allIds,
+      artifactIds: null,
+    }),
+  };
 }
 
 function openTaskAncestry(epicId: string): TaskAncestry | null {

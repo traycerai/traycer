@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { useCompactRelativeTime } from "@/lib/relative-time";
+import { panelTimeLabel } from "@/components/task-bots/task-panel/task-thread-state";
+import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import {
@@ -25,12 +26,21 @@ import {
 } from "./side-tab-row";
 
 /**
- * One open tab in the task list, as paint only: the tab's behaviour (activate,
- * drag, middle-click close, long-press menu) arrives through `frame`. The
- * selected row adds its summary line, whose chevron opens the task panel.
+ * One open tab in the task list, as paint only. The row holds the tab element,
+ * its title line, whose behaviour (activate, drag, middle-click close,
+ * long-press menu) arrives through `frame`; the selected row adds its summary
+ * line beside it, a control of its own whose chevron opens the task panel. A
+ * press on the summary line reaches none of the tab's handlers, so it neither
+ * activates nor drags the tab.
  */
 export function TaskListRow(props: {
+  /** The tab element's own props: role, aria, handlers, drag listeners. */
   readonly frame: SideRowFrame;
+  /**
+   * The whole row's: the ref that measures it as the drag's source and
+   * target and anchors the panel join, and the join's attributes.
+   */
+  readonly shell: SideRowFrame;
   readonly row: TaskListGroupInput;
   /** The tab's name, or its rename input while it is being renamed. */
   readonly title: ReactNode;
@@ -39,6 +49,8 @@ export function TaskListRow(props: {
   readonly draft: boolean;
   readonly needsYouCount: number;
   readonly workingCount: number;
+  /** When the task's last finished turn failed; `null` while it did not. */
+  readonly stoppedAt: number | null;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /** The task's bots, leading the selected row's summary line. */
@@ -61,21 +73,30 @@ export function TaskListRow(props: {
   readonly cardEnabled: boolean;
 }): ReactNode {
   const { frame } = props;
-  const mark = rowMark(props.needsYouCount, props.workingCount);
+  const mark = rowMark(
+    props.needsYouCount,
+    props.workingCount,
+    props.stoppedAt,
+  );
   const body = (
     <div
-      {...frame}
+      {...props.shell}
       data-task-list-row={props.row.id}
       data-selected={props.selected ? true : undefined}
       className={cn(
-        "group/side-tab relative flex flex-col rounded-lg outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "group/side-tab relative flex flex-col rounded-lg select-none",
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
         props.dragSource && "opacity-0",
-        frame.className,
       )}
     >
       <SideTabAccent variant="expanded" color={props.accentColor} />
-      <div className="flex h-8 min-w-0 items-center gap-2 px-2 text-start">
+      <div
+        {...frame}
+        className={cn(
+          "flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          frame.className,
+        )}
+      >
         {props.row.kind === "factory" ? (
           <FactoryBadge color={props.row.badgeColor} className={undefined} />
         ) : null}
@@ -104,10 +125,9 @@ export function TaskListRow(props: {
       {props.selected ? (
         <button
           type="button"
-          className="flex min-w-0 items-center gap-1.5 px-2 pb-1.5 text-start text-ui-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 pb-1.5 text-start text-ui-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           aria-expanded={props.panelExpanded}
-          onClick={(event) => {
-            event.stopPropagation();
+          onClick={() => {
             props.onTogglePanel?.();
           }}
         >
@@ -224,11 +244,17 @@ export function TaskListFoldMark(props: {
 type RowMarkKind =
   | { readonly kind: "needs-you"; readonly count: number }
   | { readonly kind: "working"; readonly count: number }
+  | { readonly kind: "stopped"; readonly at: number }
   | { readonly kind: "time" };
 
-function rowMark(needsYouCount: number, workingCount: number): RowMarkKind {
+function rowMark(
+  needsYouCount: number,
+  workingCount: number,
+  stoppedAt: number | null,
+): RowMarkKind {
   if (needsYouCount > 0) return { kind: "needs-you", count: needsYouCount };
   if (workingCount > 0) return { kind: "working", count: workingCount };
+  if (stoppedAt !== null) return { kind: "stopped", at: stoppedAt };
   return { kind: "time" };
 }
 
@@ -244,6 +270,7 @@ function RowMark(props: {
 }): ReactNode {
   if (props.mark.kind === "needs-you") return <NeedsYouDot />;
   if (props.mark.kind === "working") return <WorkingDots />;
+  if (props.mark.kind === "stopped") return <StoppedDot />;
   if (props.draft) return <DraftMark />;
   if (!knownTime(props.recentAt)) return null;
   return <TaskListWhen at={props.recentAt} />;
@@ -260,6 +287,7 @@ function SummaryMark(props: {
       <>
         {props.mark.kind === "needs-you" ? <NeedsYouDot /> : null}
         {props.mark.kind === "working" ? <WorkingDots /> : null}
+        {props.mark.kind === "stopped" ? <StoppedDot /> : null}
         <span className="min-w-0 truncate">{props.statusLine}</span>
       </>
     );
@@ -286,8 +314,35 @@ function SummaryMark(props: {
       </>
     );
   }
+  if (props.mark.kind === "stopped") {
+    return (
+      <>
+        <StoppedDot />
+        <StoppedLine at={props.mark.at} />
+      </>
+    );
+  }
   if (props.draft) return <span className="min-w-0 truncate">Draft</span>;
   return props.idleLine;
+}
+
+function StoppedDot(): ReactNode {
+  return (
+    <span
+      aria-hidden
+      className="size-1.5 shrink-0 rounded-full bg-destructive"
+    />
+  );
+}
+
+/** The panel's words for a stopped bot. Its own leaf, so the clock does not repaint the row. */
+function StoppedLine(props: { readonly at: number }): ReactNode {
+  const now = useSampledNow();
+  return (
+    <span className="min-w-0 truncate text-destructive">
+      {`Stopped · ${panelTimeLabel(props.at, now)}`}
+    </span>
+  );
 }
 
 export function NeedsYouDot(): ReactNode {

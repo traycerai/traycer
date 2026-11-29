@@ -51,6 +51,8 @@ export function TaskListTabItem(props: {
   readonly handlers: SideStripHandlers;
   readonly needsYouCount: number;
   readonly workingCount: number;
+  /** When the task's last finished turn failed; `null` while it did not. */
+  readonly stoppedAt: number | null;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
   /** The computer the list was read from, which serves a task it opens. */
@@ -124,10 +126,9 @@ export function TaskListTabItem(props: {
             frame={{
               ...item.dragListeners,
               ...item.rootProps,
-              ...joinedAttribute(joined),
-              ref: bindRow,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
             }}
+            shell={{ ...joinedAttribute(joined), ref: bindRow }}
             row={row}
             title={
               item.rename.isEditing ? (
@@ -144,6 +145,7 @@ export function TaskListTabItem(props: {
             draft={row.draft}
             needsYouCount={props.needsYouCount}
             workingCount={props.workingCount}
+            stoppedAt={props.stoppedAt}
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
             mascots={summary.mascots}
