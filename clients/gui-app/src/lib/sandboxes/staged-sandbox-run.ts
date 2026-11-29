@@ -13,6 +13,7 @@ import {
   type SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
+  SANDBOX_REFUSAL_CODE_BUSY,
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -994,7 +995,10 @@ const releasingOwnStages = new Set<string>();
  * Cancel or a rest left it in and wherever the window's pin points since:
  * once the window was given the sandbox, it can carry tasks the app cannot
  * see from here. Its entry is only removed. A sandbox a later fresh create
- * made under the same key was never handed off, and is stopped.
+ * made under the same key was never handed off, and is stopped. A stop the
+ * server refuses as busy (a turn, a live shell, or a guest it could not read)
+ * finds the sandbox in use, so it is held the same way: the entry is removed
+ * and no further stop is sent.
  */
 async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
@@ -1144,11 +1148,12 @@ function sandboxMayBeUp(row: SandboxSummary): boolean {
 
 /**
  * Whether a stop's answer leaves the sandbox up for another try: the row
- * moved under it, the control plane did not answer, or it refused the bearer.
- * A bearer that expired while its refresh keeps failing is refused until the
- * refresh lands, and a session that lost its refresh token sends none until
- * the person signs in again; either can end inside the budget. A stop that
- * took, a row that is gone or frozen, and any other refusal end the release.
+ * moved under it (still creating or booting), the control plane did not
+ * answer, or it refused the bearer. A bearer that expired while its refresh
+ * keeps failing is refused until the refresh lands, and a session that lost
+ * its refresh token sends none until the person signs in again; either can
+ * end inside the budget. A stop that took, a row that is gone or frozen, a
+ * guest the server finds busy, and any other refusal end the release.
  */
 function stopAnswerRetries(answer: SandboxLifecycleVerbFetchResult): boolean {
   if (answer.kind === "network-error" || answer.kind === "unauthorized")
@@ -1157,6 +1162,7 @@ function stopAnswerRetries(answer: SandboxLifecycleVerbFetchResult): boolean {
   return (
     answer.code !== SANDBOX_REFUSAL_CODE_NOT_FOUND &&
     answer.code !== SANDBOX_REFUSAL_CODE_FROZEN &&
+    answer.code !== SANDBOX_REFUSAL_CODE_BUSY &&
     (answer.status === 409 || answer.status >= 500)
   );
 }

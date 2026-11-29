@@ -2101,7 +2101,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
     ]);
   });
 
-  it("sends the stop again when the control plane refused the bearer, as a 409 or 5xx would", async () => {
+  it("sends the stop again when the control plane refused the bearer, as a transition conflict or 5xx would", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);
     const { auth, deps } = harness(
       {
@@ -2123,6 +2123,24 @@ describe("a setup draft's own stage once its draft is gone", () => {
       { sandboxId: SANDBOX_ID, verb: "stop" },
       { sandboxId: SANDBOX_ID, verb: "stop" },
     ]);
+  });
+
+  it("sends one stop and removes the stage when the server answers the stop busy: a sandbox in use is held", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps, clock } = harness(
+      { lists: [SETTINGS_FAILED], verbs: [refusal(409, "sandbox_busy")] },
+      true,
+    );
+    await runOwnStage(deps);
+    const sleepsBefore = clock.sleeps;
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    // The release never waited a poll interval for another stop.
+    expect(clock.sleeps).toBe(sleepsBefore);
   });
 
   it("never stops a sandbox the stage handed off: when the draft's resubmit is refused and its tab closes, the stage is removed with no stop and the window stays pinned to it", async () => {
