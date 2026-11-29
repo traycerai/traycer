@@ -494,7 +494,9 @@ function BrowserDialogOverlay(props: {
     props.onRespond(
       props.dialog.generation,
       accept,
-      accept && isPrompt ? promptText : null,
+      // Bounded again here: the route can turn out to be native after the
+      // answer was typed, and the answer sent is what the route must take.
+      accept && isPrompt ? bounded(promptText) : null,
     );
   };
   const promptInput = (className: string): ReactElement | null =>
@@ -505,7 +507,7 @@ function BrowserDialogOverlay(props: {
           "rounded border border-input bg-background px-3 py-2 text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
           className,
         )}
-        value={promptText}
+        value={bounded(promptText)}
         {...(maxChars === null ? {} : { maxLength: maxChars })}
         onChange={(event) => setPromptText(bounded(event.currentTarget.value))}
       />

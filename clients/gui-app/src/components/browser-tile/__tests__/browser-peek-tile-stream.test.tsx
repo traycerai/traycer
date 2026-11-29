@@ -1,6 +1,7 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
+import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -189,6 +190,99 @@ function peekSessions(boundWindowId: string | null): BrowserSessionsState {
     attachTab: () => Promise.resolve(),
     moveTab: () => Promise.resolve(),
   };
+}
+
+function peekTileElement(): ReactElement {
+  return (
+    <BrowserPeekTile
+      scope={{ kind: "epic", epicId: "epic-1" }}
+      visible={hookState.visible}
+      onConvertToPip={() => {}}
+      onRequestNewTab={null}
+      onRequestCloseTab={null}
+      node={PEEK_NODE}
+      completeMeans="ended"
+    />
+  );
+}
+
+/**
+ * Keeps one tile mounted while the sessions value changes, so an open dialog
+ * (keyed by generation) is the same instance after the tab becomes native.
+ */
+function NativeBoundFlip(props: {
+  readonly initial: BrowserSessionsState | null;
+  readonly bindRef: { current: (() => void) | null };
+}): ReactElement {
+  const [sessions, setSessions] = useState(props.initial);
+  const { bindRef } = props;
+  useEffect(() => {
+    bindRef.current = () => {
+      setSessions(peekSessions("native-window"));
+    };
+  });
+  return (
+    <BrowserSessionsContext.Provider value={sessions}>
+      {peekTileElement()}
+    </BrowserSessionsContext.Provider>
+  );
+}
+
+function promptResponseInput(): HTMLInputElement {
+  const prompt = screen.getByRole("textbox", { name: "Prompt response" });
+  if (!(prompt instanceof HTMLInputElement)) {
+    throw new Error("expected prompt input");
+  }
+  return prompt;
+}
+
+/**
+ * Types `MAX + 10` while the route is unbounded, then marks the same dialog's
+ * tab native. The returned input is that same node, now under the bound.
+ */
+function expectBoundAfterNative(
+  initial: BrowserSessionsState | null,
+  generation: number,
+): {
+  readonly prompt: HTMLInputElement;
+  readonly stream: FakeStreamSession;
+  readonly answer: string;
+} {
+  const bindRef: { current: (() => void) | null } = { current: null };
+  renderPeekTile(<NativeBoundFlip initial={initial} bindRef={bindRef} />);
+  const stream = liveStream();
+  armPeekTile(stream);
+  const answer = overLongPrompt();
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "prompt",
+        message: "Prompt message",
+        defaultValue: "initial value",
+      },
+      null,
+    );
+  });
+  const drafted = promptResponseInput();
+  fireEvent.change(drafted, { target: { value: answer } });
+  if (drafted.value !== answer) {
+    throw new Error("expected the draft to keep every typed character");
+  }
+  const bindNow = bindRef.current;
+  if (bindNow === null) {
+    throw new Error("expected the native bind");
+  }
+  act(() => {
+    bindNow();
+  });
+  const prompt = promptResponseInput();
+  if (prompt !== drafted) {
+    throw new Error("expected the same prompt dialog");
+  }
+  return { prompt, stream, answer };
 }
 
 function renderBoundPeek(boundWindowId: string | null): FakeStreamSession {
@@ -956,6 +1050,34 @@ describe("BrowserPeekTile", () => {
     expect(defaultText.length).toBe(answer.length);
     expect(defaultText).toBe(answer);
     expect(untouched.getAttribute("maxlength")).toBeNull();
+  });
+
+  it("bounds a prompt draft once a headless tab becomes native", () => {
+    const bound = expectBoundAfterNative(peekSessions(null), 18);
+    expect(bound.prompt.value.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(bound.prompt.value).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const promptText = latestPromptText(bound.stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+  });
+
+  it("bounds a prompt draft once a tab with no sessions context becomes native", () => {
+    const bound = expectBoundAfterNative(null, 19);
+    expect(bound.prompt.value.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(bound.prompt.value).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const promptText = latestPromptText(bound.stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
   });
 
   it("drops stale dialog generations before presenting or responding", () => {
