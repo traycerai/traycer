@@ -3,6 +3,9 @@ import type {
   CreateChatRequestV16,
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { displayTitle } from "@/lib/display-title";
@@ -15,6 +18,7 @@ import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
+import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -170,6 +174,8 @@ export function createBotThread(
       anchorAt:
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
+    // The host gives a thread its bot's folders.
+    workspaceMode: null,
     failure: "Couldn't create the thread.",
     created: (createdChatId, ownerUserId) => {
       openCreatedThread({
@@ -190,6 +196,11 @@ export function createBotThread(
  * from this window.
  */
 const freshBots = new Set<string>();
+
+/** Whether this window added the bot `chatId`. */
+export function isFreshBot(chatId: string): boolean {
+  return freshBots.has(chatId);
+}
 
 /**
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
@@ -219,6 +230,7 @@ export function createTaskBot(taskId: string): void {
     hostId,
     parentId: null,
     thread: undefined,
+    workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     created: (chatId, ownerUserId) => {
       recordChatGreeting({ chatId, taskId, script: "bot", at: greetedAt });
@@ -239,6 +251,22 @@ export function createTaskBot(taskId: string): void {
 }
 
 /**
+ * How a new top-level chat of `taskId` takes the task's folders, decided as
+ * the new-conversation modal decides it: it runs in them when the task has
+ * any, and folderless when it has none. A chat with neither a binding nor a
+ * task folder cannot send.
+ */
+async function taskWorkspaceMode(
+  client: HostClient<HostRpcRegistry>,
+  taskId: string,
+): Promise<WorktreeBindingWorkspaceMode> {
+  const listing = await client.request("worktree.listBindingsForEpic", {
+    epicId: taskId,
+  });
+  return deriveWorkspaceMode(listing.rows.length, null);
+}
+
+/**
  * Create an untitled chat of the task on `hostId`, show it in the task at
  * once, and hand `created` the chat and its owner. `key` is held from now
  * until `created` has run and the chat is in the task's rows, or the create
@@ -251,6 +279,12 @@ function sendTaskChatCreate(input: {
   readonly parentId: string | null;
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
+  /** Reads how the chat takes the task's folders, or `null` to let the host decide. */
+  readonly workspaceMode:
+    | ((
+        client: HostClient<HostRpcRegistry>,
+      ) => Promise<WorktreeBindingWorkspaceMode>)
+    | null;
   readonly failure: string;
   readonly created: (chatId: string, ownerUserId: string | null) => void;
 }): void {
@@ -272,8 +306,17 @@ function sendTaskChatCreate(input: {
   const release = (): void => {
     creating.delete(key);
   };
-  client
-    .request("epic.createChat", request)
+  const workspaceMode =
+    input.workspaceMode === null
+      ? Promise.resolve(null)
+      : input.workspaceMode(client);
+  workspaceMode
+    .then((mode) =>
+      client.request(
+        "epic.createChat",
+        mode === null ? request : { ...request, workspaceMode: mode },
+      ),
+    )
     .then((response) => {
       if (response.refusal !== undefined) {
         release();

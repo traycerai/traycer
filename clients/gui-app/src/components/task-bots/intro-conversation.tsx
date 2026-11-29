@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, type ReactNode } from "react";
+import { use, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
 import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
@@ -22,7 +22,7 @@ import { FactoryBadge } from "./factory-badge";
 import {
   chooseIntroChoice,
   chooseSomethingElse,
-  clearSomethingElse,
+  useIntroGreetingShown,
   useSomethingElseChosen,
 } from "./intro-choices";
 import type { IntroDraft } from "./intro-drafts";
@@ -266,12 +266,7 @@ function IntroChoices(props: {
 }): ReactNode {
   const { composerKey } = props;
   const somethingElse = useSomethingElseChosen(composerKey);
-  useEffect(
-    () => () => {
-      clearSomethingElse(composerKey);
-    },
-    [composerKey],
-  );
+  useIntroGreetingShown(composerKey);
   return (
     <div
       data-testid="intro-choices"

@@ -698,6 +698,13 @@ export function LandingComposer(props: LandingComposerProps) {
       runPendingImageJob: paste.runPendingImageJob,
       draftId,
     });
+  // Counts editor-ready transitions, so a greeting's choice made before the
+  // editor was ready is taken once it is.
+  const [editorReadyTick, setEditorReadyTick] = useState(0);
+  const handleEditorReady = useCallback((): void => {
+    reingestPendingImages();
+    setEditorReadyTick((tick) => tick + 1);
+  }, [reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
@@ -1252,6 +1259,7 @@ export function LandingComposer(props: LandingComposerProps) {
     key: props.draftId,
     editorRef,
     canSubmit,
+    editorReadyTick,
     sendGate: null,
     submit: handleSubmit,
   });
@@ -1467,7 +1475,7 @@ export function LandingComposer(props: LandingComposerProps) {
         paste={paste}
         hasPastedImageBytes={hasLandingImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        onEditorReady={reingestPendingImages}
+        onEditorReady={handleEditorReady}
         // No tab yet, but a placement all the same: the composer creates on its
         // window-keyed surface pin's resolved host. `null` reaches here
         // only in the ∅ case - nothing usable to create on - which submit
