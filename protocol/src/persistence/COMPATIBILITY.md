@@ -678,9 +678,10 @@ no promised notification fallback or inline Send action.
 ### Sandbox setup proposal stamps (chat-sync 1.16)
 
 The ordinary tool-call leaf accepts an optional `sandboxSetupProposal` with
-the version and environment identifiers. Pre-existing blocks omit it. A
-reader with the previous interpreted schema strips the key and renders the
-ordinary tool call.
+the version and environment identifiers and the ordered repository names.
+Checkout paths are execution inputs and are not persisted in the stamp or the
+tool input detail. Pre-existing blocks omit the stamp. A reader with the
+previous interpreted schema strips the key and renders the ordinary tool call.
 
 Chat-sync 1.16 records the stamp on the ordinary block. Head and shard move
 together, and the minimum reader floor stays unchanged. An older reader's

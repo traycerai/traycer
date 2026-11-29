@@ -116,12 +116,7 @@ export const sandboxSetupRecordTaskStartedRequest = {
   repository: sandboxSetupRepository,
 } satisfies SandboxSetupRecordTaskStartedRequest;
 
-export const sandboxSetupProposalStamp = {
-  versionId: sandboxSetupVersionId,
-  environmentId: sandboxSetupEnvironmentId,
-};
-
-export const sandboxSetupProposalRepositories = [
+const sandboxSetupProposalRepositories = [
   { ...sandboxSetupRepository, path: "/workspace/traycer" },
   {
     owner: "traycerai",
@@ -129,6 +124,15 @@ export const sandboxSetupProposalRepositories = [
     path: "/workspace/traycer-website",
   },
 ] as const;
+
+export const sandboxSetupProposalStamp = {
+  versionId: sandboxSetupVersionId,
+  environmentId: sandboxSetupEnvironmentId,
+  repositories: sandboxSetupProposalRepositories.map(({ owner, repo }) => ({
+    owner,
+    repo,
+  })),
+};
 
 /** The harness's raw Propose input; the accumulator derives persisted display data. */
 export const sandboxSetupProposeInput = {

@@ -53,7 +53,9 @@ export type SandboxSetupTaskCard = z.infer<typeof taskCardSchema>;
 
 /** Checkout paths travel as ordinary Propose input. The account write takes repository identities. */
 export const sandboxSetupProposalRepositoriesToolInputSchema = lazySchema(() =>
-  z.array(sandboxSetupRepositorySchema.extend({ path: z.string().min(1) })),
+  z
+    .array(sandboxSetupRepositorySchema.extend({ path: z.string().min(1) }))
+    .min(1),
 );
 export type SandboxSetupProposalRepositoriesToolInput = z.infer<
   typeof sandboxSetupProposalRepositoriesToolInputSchema
