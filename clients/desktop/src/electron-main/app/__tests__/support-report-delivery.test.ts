@@ -2110,7 +2110,7 @@ describe("DesktopSupportService - fingerprint sightings on freeze", () => {
   });
 
   it("records ONE sighting across StrictMode freeze → discard → freeze of the same key", async () => {
-    // Real renderer mounts under <StrictMode> (renderer-shell/main.tsx):
+    // Real renderer mounts under <StrictMode> (renderer-shell/renderer-app.tsx):
     // setup freezes, cleanup discards, setup freezes again with the SAME
     // draftId/key. The live freeze-map alone is not enough - discard clears
     // it between the two setups. A short-TTL recentSightingKeys set must

@@ -2,6 +2,7 @@ import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Global, persisted "whose subscription am I looking at" selector. Mirrors the
@@ -45,7 +46,7 @@ export const useAccountContextStore = create<AccountContextStoreState>()(
     }),
     {
       name: ACCOUNT_CONTEXT_PERSIST_KEY,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // Persist only the selection; actions come from the initializer on rehydrate.
       partialize: (state) => ({ accountContext: state.accountContext }),
     },

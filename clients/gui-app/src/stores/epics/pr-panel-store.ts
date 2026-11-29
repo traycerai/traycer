@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { PrState } from "@traycer/protocol/host/pr-schemas";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /** Which pull requests the panel lists: one wire state, or every row. */
 export type PrStateFilter = PrState | "all";
@@ -97,7 +98,7 @@ export const usePrPanelStore = create<PrPanelStore>()(
     {
       ...basePersistOptions(PR_PANEL_PERSIST_KEY),
       version: PR_PANEL_PERSIST_VERSION,
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state): PrPanelPersistedState => ({
         stateFilter: state.stateFilter,
       }),

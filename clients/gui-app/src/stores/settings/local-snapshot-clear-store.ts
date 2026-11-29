@@ -1,6 +1,15 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { createJSONStorage, persist } from "zustand/middleware";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
+import {
+  memberWrittenPreferenceStorage,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 
 export const LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY = persistKey(
   STORE_KEYS.localSnapshotClear,
@@ -18,25 +27,27 @@ type PersistedLocalSnapshotClearState = Pick<
 
 export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       clearedAtByScope: {},
       markCleared: (userId, hostId, clearedAt) => {
-        set((state) => {
-          const key = localSnapshotClearScopeKey(userId, hostId);
-          if ((state.clearedAtByScope[key] ?? null) === clearedAt) {
-            return state;
-          }
-          return {
-            clearedAtByScope: {
-              ...state.clearedAtByScope,
-              [key]: clearedAt,
-            },
-          };
+        const key = localSnapshotClearScopeKey(userId, hostId);
+        if ((get().clearedAtByScope[key] ?? null) === clearedAt) return;
+        // Only this scope's time is written, so another window's clear of
+        // another scope is never overwritten or brought back.
+        preferenceStorage.setClearTime({
+          key: LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY,
+          version: CURRENT_PERSIST_VERSION,
+          scopeKey: key,
+          clearedAt,
         });
+        set((state) => ({
+          clearedAtByScope: { ...state.clearedAtByScope, [key]: clearedAt },
+        }));
       },
     }),
     {
       ...basePersistOptions(LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY),
+      storage: createJSONStorage(() => memberWrittenPreferenceStorage),
       partialize: (state): PersistedLocalSnapshotClearState => ({
         clearedAtByScope: state.clearedAtByScope,
       }),

@@ -27,7 +27,7 @@ export function AppearanceFontRows() {
             <FontPicker
               value={preferences.promptFontFamily}
               onChange={(promptFontFamily) =>
-                preferences.setAppearancePreference({ promptFontFamily })
+                void preferences.setAppearancePreference({ promptFontFamily })
               }
               options={fonts.data ?? []}
               defaultLabel="Same as interface"
@@ -37,7 +37,7 @@ export function AppearanceFontRows() {
             <SettingsNumberInput
               value={preferences.promptFontSize}
               onChange={(promptFontSize) =>
-                preferences.setAppearancePreference({ promptFontSize })
+                void preferences.setAppearancePreference({ promptFontSize })
               }
               min={10}
               max={24}
@@ -55,7 +55,7 @@ export function AppearanceFontRows() {
           <Switch
             checked={preferences.fontLigatures}
             onCheckedChange={(fontLigatures) =>
-              preferences.setAppearancePreference({ fontLigatures })
+              void preferences.setAppearancePreference({ fontLigatures })
             }
             aria-label="Use font ligatures"
           />
@@ -86,7 +86,7 @@ export function AppearanceMotionRows() {
           <Switch
             checked={preferences.panelAnimations}
             onCheckedChange={(panelAnimations) =>
-              preferences.setAppearancePreference({ panelAnimations })
+              void preferences.setAppearancePreference({ panelAnimations })
             }
             aria-label="Panel animations"
           />
@@ -102,7 +102,7 @@ export function AppearanceMotionRows() {
             <SettingsNumberInput
               value={preferences.panelAnimationDuration}
               onChange={(panelAnimationDuration) =>
-                preferences.setAppearancePreference({
+                void preferences.setAppearancePreference({
                   panelAnimationDuration,
                 })
               }
@@ -130,7 +130,7 @@ export function AppearanceMotionRows() {
               max={130}
               value={preferences.contrast}
               onChange={(event) =>
-                preferences.setAppearancePreference({
+                void preferences.setAppearancePreference({
                   contrast: Number(event.target.value),
                 })
               }
@@ -140,7 +140,7 @@ export function AppearanceMotionRows() {
               variant="ghost"
               size="sm"
               onClick={() =>
-                preferences.setAppearancePreference({ contrast: 100 })
+                void preferences.setAppearancePreference({ contrast: 100 })
               }
             >
               Reset

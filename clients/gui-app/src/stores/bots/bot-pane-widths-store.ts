@@ -6,6 +6,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /** A pane of a bot tab whose width the person sets by dragging its inner edge. */
 export type BotPane = "sidebar" | "thread";
@@ -90,7 +91,7 @@ export const useBotPaneWidthsStore = create<BotPaneWidthsState>()(
     }),
     {
       ...basePersistOptions(BOT_PANE_WIDTHS_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ widthPx: state.widthPx }),
       // Pane by pane: a record from another build, or hand-edited storage,
       // cannot put an out-of-range width in the store.

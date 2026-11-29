@@ -5,6 +5,7 @@ import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 interface NotificationsPopoverState {
   readonly open: boolean;
@@ -114,7 +115,7 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
     }),
     {
       ...basePersistOptions(NOTIFICATIONS_FILTER_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // A `Set` does not survive JSON, so the persisted record carries the
       // categories as an array; `merge` rebuilds the Set (validating each
       // entry) on rehydrate. Only the filter slice persists - open-cycle

@@ -13,12 +13,9 @@ import {
   keyedSeen,
 } from "@/lib/persist/keyed-seen-store";
 
-let storageKeyCounter = 0;
-
-function uniqueStorageKey(): string {
-  storageKeyCounter += 1;
-  return `test:keyed-seen-store:${String(storageKeyCounter)}`;
-}
+// The store writes through the preference storage, which takes routed keys
+// only; `beforeEach` empties it, so each test starts from no record.
+const STORAGE_KEY = "traycer-gui-app:claim-notices-told";
 
 /**
  * Writes another window's mark straight into storage, in the shape the store
@@ -73,7 +70,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("keeps this window's memory when storage has been emptied under it", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 10);
 
     store.getState().markSeen("v", "a");
@@ -86,7 +83,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("unions another window's mark with this window's own", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 10);
 
     store.getState().markSeen("v", "a");
@@ -100,7 +97,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("holds the cap: three distinct marks under a cap of two keep only the two newest", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 2);
 
     store.getState().markSeen("v", "a");
@@ -115,7 +112,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("holds the cap with the union: an older foreign mark is the one dropped", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 2);
 
     store.getState().markSeen("v", "a");
@@ -130,7 +127,7 @@ describe("createKeyedSeenStore", () => {
   });
 
   it("holds the cap when storage was emptied between marks: memory is the union's base", () => {
-    const storageKey = uniqueStorageKey();
+    const storageKey = STORAGE_KEY;
     const store = createKeyedSeenStore(storageKey, 2);
 
     store.getState().markSeen("v", "a");

@@ -108,6 +108,11 @@ export default defineConfig((): UserConfig => {
     resolve: {
       alias: {
         "@": resolve(guiAppRoot, "src"),
+        // Before the bare entry: vite takes the first alias that matches.
+        "@traycer-clients/gui-app/preferences": resolve(
+          guiAppRoot,
+          "preferences.ts",
+        ),
         "@traycer-clients/gui-app": resolve(guiAppRoot, "index.ts"),
         "@traycer-clients/shared": sharedRoot,
         // Cross-workspace imports that gui-app makes at runtime - the

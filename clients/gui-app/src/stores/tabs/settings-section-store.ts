@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Active section of the Settings *modal* overlay.
@@ -41,7 +42,7 @@ export const useSettingsSectionStore = create<SettingsSectionStoreState>()(
     }),
     {
       ...basePersistOptions(SETTINGS_SECTION_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ section: state.section }),
     },
   ),

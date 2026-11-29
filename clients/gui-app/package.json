@@ -7,7 +7,8 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "exports": {
-    ".": "./index.ts"
+    ".": "./index.ts",
+    "./preferences": "./preferences.ts"
   },
   "scripts": {
     "cn:build": "cn build --full --config cn.config.mjs -o src/lib/cn-tables.ts",

@@ -26,7 +26,7 @@
  * proven to be ours, none of them go. `browser`, `gpu` and `utility` dumps
  * still upload - no guest page memory ever lived in those processes - and the
  * app shell's own JavaScript errors still report in full through the renderer
- * SDK (`renderer-shell/main.tsx`), which is where its crashes are actionable
+ * SDK (`renderer-shell/renderer-app.tsx`), which is where its crashes are actionable
  * anyway.
  *
  * Deliberately not keyed on the URL: `crashed_url` is page-controlled text.

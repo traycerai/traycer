@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 const HOST_UPDATE_BANNER_PERSIST_KEY = persistKey(STORE_KEYS.hostUpdateBanner);
 
@@ -109,6 +110,7 @@ export const useHostUpdateBannerStore = create<HostUpdateBannerState>()(
     }),
     {
       ...basePersistOptions(HOST_UPDATE_BANNER_PERSIST_KEY),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state): PersistedHostUpdateBannerState => ({
         snoozeUntilByVersion: state.snoozeUntilByVersion,
         landingDismissedAttemptIds: state.landingDismissedAttemptIds,

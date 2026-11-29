@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 /**
@@ -34,6 +35,7 @@ export const useProvidersWorkspaceSelectionStore =
         ...basePersistOptions(
           persistKey(STORE_KEYS.providersWorkspaceSelection),
         ),
+        storage: createJSONStorage(() => preferenceStorage),
         partialize: (state) => ({
           selectedByHostId: state.selectedByHostId,
         }),

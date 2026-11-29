@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 export interface GitPanelEpicState {
   readonly selectedRepo: GitPanelSelectedRepo | null;
@@ -207,7 +208,7 @@ export const useGitPanelStore = create<GitPanelStore>()(
       // `selectedRepo` (and retyped it); bump + migrate so a v1 blob is rebuilt
       // rather than rehydrating an entry whose `selectedRepo` is `undefined`.
       version: 2,
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         stateByEpicId: Object.entries(state.stateByEpicId).reduce<
           Record<string, unknown>
