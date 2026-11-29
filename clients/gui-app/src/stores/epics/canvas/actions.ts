@@ -88,10 +88,25 @@ function createEmptyPane(): TilePane {
   };
 }
 
+/** Give a canvas with no layout its empty opener pane, marked seeded. */
 export function ensureEmptyCanvasPane(state: EpicCanvasState): EpicCanvasState {
   if (state.root !== null) return state;
-  const root = createEmptyPane();
+  const root: TilePane = { ...createEmptyPane(), seededOpener: true };
   return { ...state, root, activePaneId: root.id };
+}
+
+/** Take the seeded mark off the canvas's opener pane, wherever it now is. */
+export function withoutSeededOpener(state: EpicCanvasState): EpicCanvasState {
+  if (state.root === null) return state;
+  const seeded = collectPanes(state.root).find(
+    (pane) => pane.seededOpener === true,
+  );
+  if (seeded === undefined) return state;
+  const root = replacePane(state.root, seeded.id, (current) => {
+    const { seededOpener: _retired, ...pane } = current;
+    return pane;
+  });
+  return { ...state, root };
 }
 
 function createPaneWithTab(

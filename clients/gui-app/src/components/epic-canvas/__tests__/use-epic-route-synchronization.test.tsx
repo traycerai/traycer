@@ -21,6 +21,11 @@ import type {
   TileLayoutNode,
 } from "@/stores/epics/canvas/types";
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  findPaneByRole,
+  seededOpenerPaneId,
+} from "@/stores/epics/canvas/tile-tree";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
@@ -62,7 +67,6 @@ type CanvasStoreSlice = Pick<
   | "closeCanvasTab"
   | "retireSeededOpenerPane"
   | "closedTilePayloadsByTabId"
-  | "seededOpenerPaneIdByTabId"
   | "pendingCreateArtifactIds"
   | "stampLegacyTaskPanesInTab"
 >;
@@ -151,7 +155,6 @@ const testState = vi.hoisted<TestState>(() => ({
     closeCanvasTab: vi.fn(),
     retireSeededOpenerPane: vi.fn(),
     closedTilePayloadsByTabId: {},
-    seededOpenerPaneIdByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
     stampLegacyTaskPanesInTab: vi.fn(),
   },
@@ -499,6 +502,10 @@ function resetStores(): void {
   });
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
   testState.openEpicState.setLastFocusedThreadId.mockClear();
+  testState.openEpicState = {
+    ...testState.openEpicState,
+    chats: { byId: {}, allIds: [] },
+  };
   useTabRecoveryHistory.setState({ entries: [], ready: true });
 }
 
@@ -599,6 +606,7 @@ interface RealCanvasHarness {
   readonly tabId: string;
   readonly mount: (intent: EpicRouteFocusIntent) => {
     readonly rerender: (intent: EpicRouteFocusIntent) => void;
+    readonly unmount: () => void;
   };
 }
 
@@ -626,6 +634,67 @@ function openedTileIds(): ReadonlyArray<string> {
   return tileNavigationMocks.openTile.mock.calls.map(([intent]) => {
     const { node } = intent as { readonly node: EpicCanvasTileRef };
     return node.id;
+  });
+}
+
+function settledBotChat(id: string): ChatProjection {
+  return {
+    id,
+    title: id,
+    parentId: null,
+    creatorOrigin: "person",
+    createdAt: 1,
+    updatedAt: 1,
+    userId: "user-1",
+    ownedByViewer: true,
+    hostId: "host-1",
+    isTitleEditedByUser: false,
+    docResident: false,
+    settings: null,
+    archivedAt: null,
+  };
+}
+
+/** The task's chat records as the open task's store holds them. */
+function holdTaskChats(chats: ReadonlyArray<ChatProjection>): void {
+  testState.openEpicState = {
+    ...testState.openEpicState,
+    chats: {
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      allIds: chats.map((chat) => chat.id),
+    },
+  };
+}
+
+/** The chats open in the tab's bots pane, or `null` when it has none. */
+function botsPaneChatIds(
+  store: RealCanvasStore,
+  tabId: string,
+): ReadonlyArray<string> | null {
+  const canvas = store.getState().canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const pane = findPaneByRole(canvas.root, "bots");
+  if (pane === null) return null;
+  return pane.tabInstanceIds.map(
+    (instanceId) => canvas.tilesByInstanceId[instanceId]?.id ?? instanceId,
+  );
+}
+
+/**
+ * A reload as the store itself lives through it: the persisted slice, through
+ * JSON, merged over a fresh initial state, so whatever the store does not
+ * persist returns to its initial value.
+ */
+function reloadCanvasStore(store: RealCanvasStore): void {
+  const { partialize, merge } = store.persist.getOptions();
+  if (partialize === undefined || merge === undefined) {
+    throw new Error("Expected the canvas store to persist and merge a slice");
+  }
+  const persisted: unknown = JSON.parse(
+    JSON.stringify(partialize(store.getState())),
+  );
+  act(() => {
+    store.setState(merge(persisted, store.getInitialState()), true);
   });
 }
 
@@ -1620,9 +1689,9 @@ describe("useEpicRouteSynchronization", () => {
         store.getState().ensureEmptyPaneInTab(tabId);
       });
       const seededPaneId = activePaneIdOf(store, tabId);
-      expect(store.getState().seededOpenerPaneIdByTabId[tabId]).toBe(
-        seededPaneId,
-      );
+      expect(
+        seededOpenerPaneId(store.getState().canvasByTabId[tabId]?.root ?? null),
+      ).toBe(seededPaneId);
       const hook = mount(routeIntent(tabId, seededPaneId, undefined));
 
       const splitTarget = store
@@ -1651,7 +1720,9 @@ describe("useEpicRouteSynchronization", () => {
       });
 
       expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
-      expect(store.getState().seededOpenerPaneIdByTabId[tabId]).toBeUndefined();
+      expect(store.getState().canvasByTabId[tabId]?.root).not.toHaveProperty(
+        "seededOpener",
+      );
     });
   });
 
@@ -1691,6 +1762,60 @@ describe("useEpicRouteSynchronization", () => {
         );
       });
       expect(tileNavigationMocks.openTile).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("seeds the bots pane when the task's bots arrive after the empty opener pane was seeded", async () => {
+    await withRealCanvas("First task", async ({ store, tabId, mount }) => {
+      testState.records = [];
+      act(() => {
+        store.getState().ensureEmptyPaneInTab(tabId);
+      });
+      const seededPaneId = activePaneIdOf(store, tabId);
+      const hook = mount(routeIntent(tabId, seededPaneId, undefined));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(botsPaneChatIds(store, tabId)).toBeNull();
+
+      holdTaskChats([settledBotChat("bot-1")]);
+      testState.records = [landingRecord("bot-1", "chat")];
+      hook.rerender(routeIntent(tabId, seededPaneId, undefined));
+
+      expect(botsPaneChatIds(store, tabId)).toEqual(["bot-1"]);
+    });
+  });
+
+  // The seeded pane is restored from storage, so a task reloaded before its
+  // records answered must still land its bots there.
+  it("seeds the bots pane when the app reloads between the seeded opener pane and the task's records", async () => {
+    await withRealCanvas("First task", async ({ store, tabId, mount }) => {
+      testState.records = [];
+      testState.chatRecordListAuthoritative = false;
+      act(() => {
+        store.getState().ensureEmptyPaneInTab(tabId);
+      });
+      const seededPaneId = activePaneIdOf(store, tabId);
+      const beforeReload = mount(routeIntent(tabId, seededPaneId, undefined));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(botsPaneChatIds(store, tabId)).toBeNull();
+
+      beforeReload.unmount();
+      reloadCanvasStore(store);
+      expect(store.getState().canvasByTabId[tabId]?.root).toMatchObject({
+        kind: "pane",
+        id: seededPaneId,
+        tabInstanceIds: [],
+      });
+
+      testState.chatRecordListAuthoritative = true;
+      holdTaskChats([settledBotChat("bot-1")]);
+      testState.records = [landingRecord("bot-1", "chat")];
+      mount(routeIntent(tabId, seededPaneId, undefined));
+
+      expect(botsPaneChatIds(store, tabId)).toEqual(["bot-1"]);
     });
   });
 
