@@ -53,6 +53,7 @@ import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
 import {
   readWriteCommandIntent,
   type EpicWriteCommandIntent,
+  type EpicWriteCommandSendReceipt,
 } from "../runtime/epic-write-command";
 
 export interface OpenStoreForTestOptions {
@@ -73,7 +74,7 @@ export interface OpenStoreForTestOptions {
     | ((
         commandId: string,
         intent: EpicWriteCommandIntent,
-      ) => Promise<{ readonly hostId: string } | CommandSendFailure>)
+      ) => Promise<EpicWriteCommandSendReceipt | CommandSendFailure>)
     | null;
 }
 
@@ -254,7 +255,7 @@ function openStoreOver(
         };
       }
       const sent = await options.writeCommand(commandId, narrowed);
-      if ("hostId" in sent) return { ok: true, hostId: sent.hostId };
+      if ("hostId" in sent) return { ok: true, ...sent };
       return { ok: false, failure: sent };
     },
     // UNREACHABLE in this harness, and answered rather than defaulted so it

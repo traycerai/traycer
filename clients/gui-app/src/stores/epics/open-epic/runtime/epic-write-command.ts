@@ -184,12 +184,17 @@ export function readWriteCommandIntent(
   return readArtifactIntent(value, kind);
 }
 
+export interface EpicWriteCommandSendReceipt {
+  readonly hostId: string;
+  readonly deleted?: boolean;
+}
+
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
   send(
     commandId: string,
     intent: EpicWriteCommandIntent,
-  ): Promise<{ readonly hostId: string }>;
+  ): Promise<EpicWriteCommandSendReceipt>;
 }
 
 export class EpicWriteCommandTransportUnavailableError extends Error {

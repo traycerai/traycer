@@ -27,7 +27,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { EpicWriteCommandIntent } from "./epic-write-command";
+import type {
+  EpicWriteCommandIntent,
+  EpicWriteCommandSendReceipt,
+} from "./epic-write-command";
 import {
   EpicWriteCommandTransportUnavailableError,
   RelayedWriteCommandFailureError,
@@ -47,14 +50,14 @@ export function dispatchEpicWriteCommand(
   options: EpicWriteCommandDispatchOptions,
   commandId: string,
   intent: EpicWriteCommandIntent,
-): Promise<{ readonly hostId: string }> {
+): Promise<EpicWriteCommandSendReceipt> {
   const requester = options.requester();
   const hostId = requester?.getActiveHostId() ?? null;
   if (requester === null || hostId === null) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
   return send(options.epicId, requester, commandId, intent).then(
-    () => ({ hostId }),
+    (deleted) => (deleted === undefined ? { hostId } : { hostId, deleted }),
     (error: unknown) => {
       if (hostId === POOL_HOST_ID && error instanceof HostRpcError) {
         const outcome = hostWriteFailureOutcome(error, hostId);
@@ -90,7 +93,7 @@ async function send(
   requester: HostRequester<HostRpcRegistry>,
   commandId: string,
   intent: EpicWriteCommandIntent,
-): Promise<void> {
+): Promise<boolean | undefined> {
   switch (intent.kind) {
     case "rename-artifact":
       await requester.requestWithIdempotencyKey(
@@ -99,13 +102,14 @@ async function send(
         commandId,
       );
       return;
-    case "delete-artifact":
-      await requester.requestWithIdempotencyKey(
+    case "delete-artifact": {
+      const receipt = await requester.requestWithIdempotencyKey(
         "epic.deleteArtifact",
         { epicId, artifactId: intent.artifactId },
         commandId,
       );
-      return;
+      return receipt.deleted;
+    }
     case "reparent-artifact":
       await requester.requestWithIdempotencyKey(
         "epic.reparentArtifact",
