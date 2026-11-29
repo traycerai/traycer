@@ -87,7 +87,7 @@ describe("outgoing body seed coverage", () => {
         const requirement: ArtifactSeedRequirement = {
           artifactId: "spec",
           sourceDocGuid: "source-guid",
-          receipt: null,
+          receipt: coverage("source-guid", outgoing),
           coveredUpdate: Y.encodeStateAsUpdate(outgoing),
         };
         const candidate =
@@ -105,4 +105,47 @@ describe("outgoing body seed coverage", () => {
       }
     },
   );
+
+  it("requires a same-origin delete set even when the state vectors match", () => {
+    const covered = paragraphDoc("spec", "delete me", 701);
+    const candidateSeed = new Y.Doc();
+    Y.applyUpdate(candidateSeed, Y.encodeStateAsUpdate(covered));
+    const paragraph = covered
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected the body paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected paragraph text");
+    }
+    text.delete(0, text.length);
+    try {
+      const required = coverage("source-guid", covered);
+      const candidate = coverage("source-guid", candidateSeed);
+      expect(Array.from(Y.encodeStateVector(covered))).toEqual(
+        Array.from(Y.encodeStateVector(candidateSeed)),
+      );
+      expect(compareArtifactSeedCoverage(candidate, required)).toBe(
+        "insufficient",
+      );
+      const requirement: ArtifactSeedRequirement = {
+        artifactId: "spec",
+        sourceDocGuid: "source-guid",
+        receipt: required,
+        coveredUpdate: Y.encodeStateAsUpdate(covered),
+      };
+      expect(
+        seedCoversOutgoingBody(
+          requirement,
+          candidate,
+          Y.encodeStateAsUpdate(candidateSeed),
+        ),
+      ).toBe(false);
+    } finally {
+      covered.destroy();
+      candidateSeed.destroy();
+    }
+  });
 });
