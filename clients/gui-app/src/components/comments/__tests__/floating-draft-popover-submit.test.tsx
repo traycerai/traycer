@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -74,6 +75,7 @@ let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
 let hostClient: HostClient<HostRpcRegistry>;
 let artifactEditor: Editor;
+let bodyDoc: Y.Doc;
 let artifactElement: HTMLElement;
 let creates: RecordedCreate[];
 const onCreated = vi.fn<(threadId: string) => void>();
@@ -128,6 +130,7 @@ beforeEach(() => {
   epicHandle.store.setState({ durabilityStatus: null });
 
   artifactElement = document.createElement("div");
+  bodyDoc = new Y.Doc();
   document.body.appendChild(artifactElement);
   artifactEditor = new Editor({
     element: artifactElement,
@@ -143,6 +146,7 @@ beforeEach(() => {
     draftId: "draft-1",
     tileId: TILE_ID,
     artifactId: ARTIFACT_ID,
+    bodyDoc,
     from: DRAFT_FROM,
     to: DRAFT_TO,
     quotedText: "commentable",
@@ -384,6 +388,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
         draftId: "draft-2",
         tileId: TILE_ID,
         artifactId: ARTIFACT_ID,
+        bodyDoc,
         from: 19,
         to: 24,
         quotedText: "world",
@@ -447,6 +452,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
         draftId: "draft-2",
         tileId: TILE_ID,
         artifactId: ARTIFACT_ID,
+        bodyDoc,
         from: 19,
         to: 24,
         quotedText: "world",

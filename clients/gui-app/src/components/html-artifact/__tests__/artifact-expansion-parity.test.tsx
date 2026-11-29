@@ -24,6 +24,14 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import {
   afterEach,
   beforeEach,
@@ -83,6 +91,7 @@ import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 
 /**
  * Expanding an html artifact raises the instance the tile rendered. These
@@ -122,7 +131,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   },
 }));
 const host = vi.hoisted(() => ({
-  client: null as { readonly getActiveHostId: () => string } | null,
+  client: null as HostClient<HostRpcRegistry> | null,
   createThread: vi.fn<
     (request: { readonly anchor: unknown }) => Promise<{
       readonly threadId: string;
@@ -260,9 +269,33 @@ function PickerControl(props: {
 function Providers(props: { readonly children: ReactNode }) {
   return (
     <QueryClientProvider client={new QueryClient()}>
-      <TooltipProvider>{props.children}</TooltipProvider>
+      <EpicSessionHostClientContext.Provider value={host.client}>
+        <TooltipProvider>{props.children}</TooltipProvider>
+      </EpicSessionHostClientContext.Provider>
     </QueryClientProvider>
   );
+}
+
+function commentHostClient(): HostClient<HostRpcRegistry> {
+  const entry = { ...mockLocalHostEntry, hostId: "host-1" };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "expansion-parity",
+      handlers: {},
+    }),
+  });
+  const client = spine.createRequester(entry);
+  client.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "tok-test",
+    }),
+  );
+  return client;
 }
 
 function commentTile(onDownload: () => void) {
@@ -877,7 +910,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
   }
 
   it("keeps the draft and its text through a failed create, and posts on the stamped element when the reader retries", async () => {
-    host.client = { getActiveHostId: () => "host-1" };
+    host.client = commentHostClient();
     recordNegotiatedHostManifest("host-1", {
       "epic.createCommentThread": { major: 1, minor: 2 },
     });
@@ -1482,7 +1515,7 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("leaves another view's draft alone while it is posting, even when the reader would discard it", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-      host.client = { getActiveHostId: () => "host-1" };
+      host.client = commentHostClient();
       recordNegotiatedHostManifest("host-1", {
         "epic.createCommentThread": { major: 1, minor: 3 },
       });
@@ -1556,7 +1589,7 @@ describe("a card whose draft a blocker has parked", () => {
     });
 
     it("opens nothing new when a view pins again while its own pin is posting", async () => {
-      host.client = { getActiveHostId: () => "host-1" };
+      host.client = commentHostClient();
       recordNegotiatedHostManifest("host-1", {
         "epic.createCommentThread": { major: 1, minor: 3 },
       });
