@@ -18,6 +18,7 @@ import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
 import {
   chooseIntroChoice,
+  chooseIntroChoiceOnceNamed,
   chooseSomethingElse,
   useIntroGreetingShown,
   useSomethingElseChosen,
@@ -81,14 +82,17 @@ export function NewBotIntro(props: {
   const { composerKey } = props.greeting;
   const nameBot = useNameNewBot(composerKey);
   const naming = useRef(false);
-  // The bot is named after the choice before the choice is sent, so the host
-  // never titles it from the message.
+  // The choice goes in the box at once and is sent once the bot is named
+  // after it, so the host does not title the bot from the message.
   const choose = (choice: IntroChoice): void => {
     if (naming.current) return;
     naming.current = true;
-    void nameBot(choice).finally(() => {
+    void chooseIntroChoiceOnceNamed(
+      composerKey,
+      choice.label,
+      nameBot(choice),
+    ).then(() => {
       naming.current = false;
-      chooseIntroChoice(composerKey, choice.label);
     });
   };
   return (

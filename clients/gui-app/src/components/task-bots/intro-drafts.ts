@@ -327,6 +327,7 @@ export function landIntroDraft(input: {
     taskId: input.epicId,
     script: intro.kind,
     at: intro.openedAt,
+    opensInTabId: null,
   });
   if (intro.kind !== "factory") return;
   landFactory({
@@ -358,6 +359,7 @@ export function landIntroDraftWithoutChat(input: {
       taskId: input.epicId,
       script: intro.kind,
       at: intro.openedAt,
+      opensInTabId: null,
     });
   });
   if (intro.kind !== "factory") return;

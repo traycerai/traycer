@@ -25,11 +25,11 @@ import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
+  forgetChatGreeting,
+  markChatGreetingOpened,
   readChatGreeting,
   recordChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
@@ -52,6 +52,7 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
+import { readChatUse, whenChatUseKnown } from "./unused-chat";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -132,11 +133,15 @@ export function threadDisplayTitle(
 }
 
 /**
- * Threads being created, by task, bot and anchor, from the click until the
- * created thread is in the task's rows or the create fails. A second click in
- * that window would make a second thread the person did not ask for.
+ * Bots and threads being created, by task, bot and anchor, from the click
+ * until the created chat is in the task's rows or the create fails, and while
+ * a click waits to learn whether an open new one is unused. A second click in
+ * that window would make a second chat the person did not ask for.
  */
 const creating = new Set<string>();
+
+/** How long a click waits on an open new chat's conversation before leaving it to load. */
+const REUSE_WAIT_MS = 15_000;
 
 function creationKey(
   taskId: string,
@@ -191,9 +196,11 @@ export function createBotThread(
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return;
   const name = anchor === null ? "" : threadNameFromAnchor(anchor.text);
+  const chatId = uuidv4();
   sendTaskChatCreate({
     handle,
     key,
+    chatId,
     hostId,
     title: name,
     // The host files a thread under its bot either way; naming the bot here
@@ -208,10 +215,11 @@ export function createBotThread(
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
-    created: (createdChatId, ownerUserId) => {
+    failed: () => undefined,
+    created: (ownerUserId) => {
       openCreatedThread({
         taskId,
-        chatId: createdChatId,
+        chatId,
         name,
         ownerHostId: hostId,
         ownerUserId,
@@ -222,9 +230,8 @@ export function createBotThread(
 }
 
 /**
- * New bots this window added, by chat id. Its composer mounts with its
- * conversation, so until that loads here nothing can have been written in one
- * from this window.
+ * New bots this window added, by chat id: their greeting is drawn while their
+ * conversation loads. Never read to decide whether a bot is unused.
  */
 const freshBots = new Set<string>();
 
@@ -237,10 +244,10 @@ export function isFreshBot(chatId: string): boolean {
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
  * computer, opened as a tab in its bots pane. Its empty chat greets the
  * person, and its first message titles it. A new bot of this device's whose
- * tab is open with nothing written in it, or one this window added that is
- * still loading, is focused instead of making another. A task closed before
- * the host answers stays closed: the new bot waits as the front tab of its
- * bots pane for the task to be opened again.
+ * tab is open and unused is focused instead of making another, and one whose
+ * conversation is still loading is focused and waited on. A task closed
+ * before the host answers stays closed: the new bot waits as the front tab of
+ * its bots pane for the task to be opened again.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
  * live session.
@@ -248,27 +255,48 @@ export function isFreshBot(chatId: string): boolean {
 export function createTaskBot(taskId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const reusable = openUnwrittenNewBot(handle, taskId);
-  if (reusable !== null) {
-    openInBotsPane(taskId, reusable);
-    return;
-  }
   const key = creationKey(taskId, null, null);
   if (creating.has(key)) return;
+  const reused = reuseNewChat({
+    taskId,
+    key,
+    matches: (chatId) => readChatGreeting(chatId)?.script === "bot",
+    open: (ref) => {
+      openInBotsPane(taskId, ref);
+    },
+    retry: () => {
+      createTaskBot(taskId);
+    },
+  });
+  if (reused) return;
   const hostId = handle.hostId;
-  const greetedAt = Date.now();
+  const chatId = uuidv4();
+  // Recorded before the create leaves, so the bot is known as this device's
+  // new bot, and the tab that asked for it opens it, even when a reload loses
+  // the create's answer.
+  recordChatGreeting({
+    chatId,
+    taskId,
+    script: "bot",
+    at: Date.now(),
+    opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
+  });
   sendTaskChatCreate({
     handle,
     key,
+    chatId,
     hostId,
     title: "",
     parentId: null,
     thread: undefined,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
-    created: (chatId, ownerUserId) => {
-      recordChatGreeting({ chatId, taskId, script: "bot", at: greetedAt });
+    failed: () => {
+      forgetChatGreeting(chatId);
+    },
+    created: (ownerUserId) => {
       freshBots.add(chatId);
+      markChatGreetingOpened(chatId);
       openInBotsPaneOnLeft(
         taskId,
         taskChatTileRef({
@@ -282,6 +310,32 @@ export function createTaskBot(taskId: string): void {
       );
     },
   });
+}
+
+/**
+ * Open the new bot `chatId` of `taskId`, which a click asked for in a tab
+ * whose window then lost the create's answer, once its record is in the task.
+ * A closed task stays closed, with the bot as the front tab of its bots pane.
+ */
+export function openAskedNewBot(taskId: string, chatId: string): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const chats = handle.store.getState().chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return;
+  const chat = chats[chatId];
+  markChatGreetingOpened(chatId);
+  if (!chat.ownedByViewer || chat.archivedAt !== null) return;
+  openInBotsPaneOnLeft(
+    taskId,
+    taskChatTileRef({
+      taskId,
+      chatId,
+      name: displayTitle(chat.title, "bot"),
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      sessionHostId: handle.hostId,
+    }),
+  );
 }
 
 /**
@@ -301,14 +355,17 @@ async function taskWorkspaceMode(
 }
 
 /**
- * Create a chat of the task titled `title` (`""` for untitled) on `hostId`,
- * show it in the task at once, and hand `created` the chat and its owner. `key` is held from now
- * until `created` has run and the chat is in the task's rows, or the create
- * fails, so the same click cannot create twice.
+ * Create the chat `chatId` of the task titled `title` (`""` for untitled) on
+ * `hostId`, show it in the task at once, and hand `created` its owner, or run
+ * `failed` when the create cannot be sent, is refused or gets no answer. `key`
+ * is held from now until `created` has run and the chat is in the task's
+ * rows, or the create fails, so the same click cannot create twice.
  */
 function sendTaskChatCreate(input: {
   readonly handle: OpenEpicStoreHandle;
   readonly key: string;
+  /** The host makes the chat under this caller-minted id. */
+  readonly chatId: string;
   readonly hostId: string;
   readonly title: string;
   readonly parentId: string | null;
@@ -321,13 +378,16 @@ function sendTaskChatCreate(input: {
       ) => Promise<WorktreeBindingWorkspaceMode>)
     | null;
   readonly failure: string;
-  readonly created: (chatId: string, ownerUserId: string | null) => void;
+  readonly failed: () => void;
+  readonly created: (ownerUserId: string | null) => void;
 }): void {
-  const { handle, key, hostId, title, parentId, thread } = input;
+  const { handle, key, chatId, hostId, title, parentId, thread } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-  if (client === null) return;
+  if (client === null) {
+    input.failed();
+    return;
+  }
   const taskId = handle.epicId;
-  const chatId = uuidv4();
   const request: CreateChatRequestV16 = {
     epicId: taskId,
     parentId,
@@ -355,23 +415,25 @@ function sendTaskChatCreate(input: {
     .then((response) => {
       if (response.refusal !== undefined) {
         release();
+        input.failed();
         reportEpicCreateRefusal(response.refusal, hostId);
         return;
       }
       beginPendingChatCreation(taskId, {
-        chatId: response.chatId,
+        chatId,
         hostId,
         parentChatId: parentId,
         title,
         ownerUserId,
         thread,
       });
-      input.created(response.chatId, ownerUserId);
-      releaseOnceProjected(handle, response.chatId, release);
+      input.created(ownerUserId);
+      releaseOnceProjected(handle, chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
     })
     .catch((error: unknown) => {
       release();
+      input.failed();
       clearPendingChatCreation(taskId, chatId);
       toastFromHostErrorWithDetail(
         toHostRpcError(error, "epic.createChat"),
@@ -398,41 +460,84 @@ function releaseOnceProjected(
 
 /**
  * Open a thread of `botChatId` with no anchor. A fresh thread of the same bot
- * whose tab is open and still has nothing written in it is focused instead of
- * making another; once its tab is closed, the plus makes a new one.
+ * whose tab is open and unused is focused instead of making another, and one
+ * whose conversation is still loading is focused and waited on; once its tab
+ * is closed, the plus makes a new one.
  */
 export function startFreshThread(taskId: string, botChatId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const reusable = openUnwrittenFreshThread(handle, taskId, botChatId);
-  if (reusable !== null) {
-    openInSidePane(taskId, reusable);
-    return;
-  }
+  const key = creationKey(taskId, botChatId, null);
+  if (creating.has(key)) return;
+  const reused = reuseNewChat({
+    taskId,
+    key,
+    matches: (chatId) => {
+      const chats = handle.store.getState().chats.byId;
+      return (
+        Object.hasOwn(chats, chatId) &&
+        isViewersThread(chats[chatId], botChatId, null)
+      );
+    },
+    open: (ref) => {
+      openInSidePane(taskId, ref);
+    },
+    retry: () => {
+      startFreshThread(taskId, botChatId);
+    },
+  });
+  if (reused) return;
   createBotThread(taskId, botChatId, null);
 }
 
-function openUnwrittenFreshThread(
-  handle: OpenEpicStoreHandle,
-  taskId: string,
-  botChatId: string,
-): EpicCanvasTileRef | null {
+/**
+ * Focus the open tab of a new chat of the viewer's that `matches` and is
+ * unused, rather than make another. When none is but one has not said yet, it
+ * is focused and waited on under `key`, and `retry` runs the click again once
+ * it turns out to be in use. Returns whether a tab was focused.
+ */
+function reuseNewChat(input: {
+  readonly taskId: string;
+  readonly key: string;
+  readonly matches: (chatId: string) => boolean;
+  readonly open: (ref: EpicCanvasTileRef) => void;
+  readonly retry: () => void;
+}): boolean {
+  const { taskId, key } = input;
   const canvasStore = useEpicCanvasStore.getState();
   const tabId = canvasStore.resolveTabIdForEpic(taskId);
-  if (tabId === null) return null;
-  const canvas = canvasStore.canvasByTabId[tabId];
-  if (canvas === undefined) return null;
-  const chats = handle.store.getState().chats.byId;
-  const sessions = getChatSessionRegistry();
+  const canvas = tabId === null ? undefined : canvasStore.canvasByTabId[tabId];
+  if (canvas === undefined) return false;
+  let loading: {
+    readonly ref: EpicCanvasTileRef;
+    readonly chatId: string;
+    readonly hostId: string;
+  } | null = null;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref?.type !== "chat" || !Object.hasOwn(chats, ref.id)) continue;
-    if (!isViewersThread(chats[ref.id], botChatId, null)) continue;
-    const session = sessions.peek(taskId, ref.id, ref.hostId);
-    if (session !== null && isUnwritten(session.store.getState())) {
-      return ref;
+    if (ref?.type !== "chat" || !input.matches(ref.id)) continue;
+    const use = readChatUse(taskId, ref.id, ref.hostId);
+    if (use === "unused") {
+      input.open(ref);
+      return true;
+    }
+    if (use === "unknown" && loading === null) {
+      loading = { ref, chatId: ref.id, hostId: ref.hostId };
     }
   }
-  return null;
+  if (loading === null) return false;
+  input.open(loading.ref);
+  creating.add(key);
+  whenChatUseKnown({
+    taskId,
+    chatId: loading.chatId,
+    sessionHostId: loading.hostId,
+    timeoutMs: REUSE_WAIT_MS,
+    answered: (use) => {
+      creating.delete(key);
+      if (use === "kept") input.retry();
+    },
+  });
+  return true;
 }
 
 /**
@@ -463,48 +568,5 @@ function isViewersThread(
     (chat.anchorMessageId ?? null) === anchorMessageId &&
     chat.ownedByViewer &&
     chat.archivedAt === null
-  );
-}
-
-/**
- * The open tab of a new bot this device added to the task with nothing
- * written in it: its conversation loaded and empty, or added from this window
- * and not loaded yet. `null` when there is none.
- */
-function openUnwrittenNewBot(
-  handle: OpenEpicStoreHandle,
-  taskId: string,
-): EpicCanvasTileRef | null {
-  const canvasStore = useEpicCanvasStore.getState();
-  const tabId = canvasStore.resolveTabIdForEpic(taskId);
-  if (tabId === null) return null;
-  const canvas = canvasStore.canvasByTabId[tabId];
-  if (canvas === undefined) return null;
-  const chats = handle.store.getState().chats.byId;
-  const sessions = getChatSessionRegistry();
-  for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref?.type !== "chat" || !Object.hasOwn(chats, ref.id)) continue;
-    const chat = chats[ref.id];
-    if (!chat.ownedByViewer || chat.archivedAt !== null) continue;
-    if (readChatGreeting(ref.id)?.script !== "bot") continue;
-    const session = sessions.peek(taskId, ref.id, ref.hostId);
-    const conversation = session === null ? null : session.store.getState();
-    if (conversation === null || !conversation.snapshotLoaded) {
-      if (freshBots.has(ref.id)) return ref;
-      continue;
-    }
-    if (isUnwritten(conversation)) return ref;
-    freshBots.delete(ref.id);
-  }
-  return null;
-}
-
-/** A loaded conversation with nothing in it and nothing waiting to be sent. */
-export function isUnwritten(state: ChatSessionState): boolean {
-  return (
-    state.snapshotLoaded &&
-    state.messages.length === 0 &&
-    state.transcriptWindow.rowCount === 0 &&
-    state.queue.items.length === 0
   );
 }

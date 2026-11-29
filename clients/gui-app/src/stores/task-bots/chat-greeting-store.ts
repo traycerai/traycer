@@ -22,6 +22,12 @@ export interface ChatGreeting {
   readonly at: number;
   /** When this device recorded it. */
   readonly recordedAt: number;
+  /**
+   * The canvas tab that asked for the chat and has not opened it yet: the
+   * greeting is recorded before the chat is created, and a reload can lose the
+   * create's answer. `null` once opened, or when no tab asked.
+   */
+  readonly opensInTabId: string | null;
 }
 
 interface ChatGreetingState {
@@ -59,15 +65,29 @@ export function recordChatGreeting(input: {
   readonly taskId: string;
   readonly script: ChatGreetingScript;
   readonly at: number;
+  readonly opensInTabId: string | null;
 }): void {
   const greeting: ChatGreeting = {
     taskId: input.taskId,
     script: input.script,
     at: input.at,
     recordedAt: Date.now(),
+    opensInTabId: input.opensInTabId,
   };
   useChatGreetingStore.setState((state) => ({
     byChatId: newestGreetings({ ...state.byChatId, [input.chatId]: greeting }),
+  }));
+}
+
+/** The chat `chatId` has opened in the tab that asked for it. */
+export function markChatGreetingOpened(chatId: string): void {
+  const greeting = readChatGreeting(chatId);
+  if (greeting === null || greeting.opensInTabId === null) return;
+  useChatGreetingStore.setState((state) => ({
+    byChatId: {
+      ...state.byChatId,
+      [chatId]: { ...greeting, opensInTabId: null },
+    },
   }));
 }
 
@@ -147,22 +167,34 @@ function readPersistedGreetings(
   if (typeof byChatId !== "object" || byChatId === null) return {};
   const pairs: ReadonlyArray<[string, unknown]> = Object.entries(byChatId);
   const greetings: Record<string, ChatGreeting> = {};
-  for (const [chatId, greeting] of pairs) {
-    if (isChatGreeting(greeting)) greetings[chatId] = greeting;
+  for (const [chatId, value] of pairs) {
+    const greeting = persistedGreeting(value);
+    if (greeting !== null) greetings[chatId] = greeting;
   }
   return greetings;
 }
 
-function isChatGreeting(value: unknown): value is ChatGreeting {
-  if (typeof value !== "object" || value === null) return false;
+function persistedGreeting(value: unknown): ChatGreeting | null {
+  if (typeof value !== "object" || value === null) return null;
   const taskId: unknown = Reflect.get(value, "taskId");
   const script: unknown = Reflect.get(value, "script");
   const at: unknown = Reflect.get(value, "at");
   const recordedAt: unknown = Reflect.get(value, "recordedAt");
-  return (
-    typeof taskId === "string" &&
-    (script === "task" || script === "factory" || script === "bot") &&
-    typeof at === "number" &&
-    typeof recordedAt === "number"
-  );
+  const opensInTabId: unknown = Reflect.get(value, "opensInTabId");
+  if (
+    typeof taskId !== "string" ||
+    (script !== "task" && script !== "factory" && script !== "bot") ||
+    typeof at !== "number" ||
+    typeof recordedAt !== "number"
+  ) {
+    return null;
+  }
+  return {
+    taskId,
+    script,
+    at,
+    recordedAt,
+    // An entry that names no tab waits to open in none.
+    opensInTabId: typeof opensInTabId === "string" ? opensInTabId : null,
+  };
 }
