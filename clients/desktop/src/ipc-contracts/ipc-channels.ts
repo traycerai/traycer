@@ -302,6 +302,17 @@ export const RunnerHostInvoke = {
   appUpdateResolveCompatRecovery: "runnerHost:appUpdate:resolveCompatRecovery",
   globalShortcutsGetSnapshot: "runnerHost:globalShortcuts:getSnapshot",
   globalShortcutsSet: "runnerHost:globalShortcuts:set",
+  // The person's choices kept in files by the main process
+  // (`desktop-state-types.ts`): one invoke per operation. Each operation
+  // that changes state runs whole, file work included, in arrival order.
+  desktopStateOpen: "runnerHost:desktopState:open",
+  desktopStateSetItem: "runnerHost:desktopState:setItem",
+  desktopStateRemoveItem: "runnerHost:desktopState:removeItem",
+  desktopStateSaveConfirmed: "runnerHost:desktopState:saveConfirmed",
+  desktopStateSetPins: "runnerHost:desktopState:setPins",
+  desktopStateSetClearTime: "runnerHost:desktopState:setClearTime",
+  desktopStateMarkSeen: "runnerHost:desktopState:markSeen",
+  desktopStateClear: "runnerHost:desktopState:clear",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:
@@ -656,6 +667,9 @@ export const RunnerHostEvent = {
   // Native-tab PiP capture frames (`started` / `frame` / `stalled`).
   pipCaptureFrame: "runnerHost:event:pipCapture:frame",
   globalShortcutsChange: "runnerHost:event:globalShortcuts:change",
+  // Every applied desktop state change; an account's records only to the
+  // windows bound to that account.
+  desktopStateChange: "runnerHost:event:desktopState:change",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally
   // orders all three (see `selection-authority-ipc.ts`).

@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
+import { syncDirectory, writeFileDurably } from "./durable-file-write";
 import { log } from "./logger";
 
 /**
@@ -36,11 +37,11 @@ export function createJsonFileStore<T>(
       dirEnsured = true;
     }
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, JSON.stringify(value, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    await writeFileDurably(tmp, JSON.stringify(value, null, 2), 0o600);
     await rename(tmp, filePath);
+    // Until the folder is synced the rename may not survive power loss, so a
+    // strict save rejects on it; a best-effort save logs it like any failure.
+    await syncDirectory(dirname(filePath));
   }
 
   return {
