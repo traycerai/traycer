@@ -2138,10 +2138,14 @@ describe("sandbox setup Settings boundary", () => {
    */
   async function approvedCardReadsRendered(client: QueryClient): Promise<void> {
     const stampEnvironmentId = sandboxSetupProposalStamp.environmentId;
-    const settingsKey = sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
-      environmentId: stampEnvironmentId,
-      os: "linux",
-    });
+    const settingsKey = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      {
+        environmentId: stampEnvironmentId,
+        os: "linux",
+      },
+    );
     const buildsKey = sandboxSetupQueryKeys.builds(
       state.auth,
       "setup-user",
@@ -2181,7 +2185,9 @@ describe("sandbox setup Settings boundary", () => {
     await approvedCardReadsRendered(client);
 
     expect(
-      screen.getByText("Setup for traycerai/traycer, traycerai/traycer-website"),
+      screen.getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
     ).toBeTruthy();
     expect(screen.queryByText("Building")).toBeNull();
     expect(screen.queryByText("Image ready")).toBeNull();
