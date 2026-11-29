@@ -1256,6 +1256,42 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 });
 
 describe("a sandbox setup Fix file", () => {
+  /**
+   * The Fix file's preparation takes two steps on real time, which the fake
+   * clock that waitFor advances cannot hurry: WebCrypto hashes the log on
+   * Node's thread pool, and jsdom's FileReader encodes it in setImmediate
+   * tasks. waitFor spends its 1 s of fake time in a few real milliseconds, so
+   * on a loaded runner the digest outlasted it. Each step is recorded here so
+   * the case awaits it instead of racing it.
+   */
+  function recordRealTimeSteps(): Array<Promise<unknown>> {
+    const steps: Array<Promise<unknown>> = [];
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const digestSpy = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockImplementation((algorithm, data) => {
+        const answer = digest(algorithm, data);
+        steps.push(answer);
+        return answer;
+      });
+    const Reader = globalThis.FileReader;
+    globalThis.FileReader = class extends Reader {
+      override readAsDataURL(blob: Blob): void {
+        steps.push(
+          new Promise((resolve) => {
+            this.addEventListener("loadend", resolve, { once: true });
+          }),
+        );
+        super.readAsDataURL(blob);
+      }
+    };
+    onTestFinished(() => {
+      digestSpy.mockRestore();
+      globalThis.FileReader = Reader;
+    });
+    return steps;
+  }
+
   it.each(["rehydrated", "removed", "changed bytes", "refused put"] as const)(
     "handles a %s file before the receiving sandbox's first turn",
     async (scenario) => {
@@ -1312,7 +1348,23 @@ describe("a sandbox setup Fix file", () => {
         "drafts.putBlob": { major: 1, minor: 2 },
       });
       answerHost(SANDBOX_HOST, CODEX_READY);
+      const realTimeSteps = recordRealTimeSteps();
       mount();
+      // A removed chip reads nothing; a changed one is hashed and refused; one
+      // that is uploaded is hashed and then encoded, before the outcome.
+      const stepCounts = {
+        removed: 0,
+        "changed bytes": 1,
+        rehydrated: 2,
+        "refused put": 2,
+      };
+      const stepCount = stepCounts[scenario];
+      for (let step = 0; step < stepCount; step += 1) {
+        await waitFor(() => expect(realTimeSteps.length).toBeGreaterThan(step));
+        await act(async () => {
+          await realTimeSteps[step];
+        });
+      }
 
       const expectedPut = {
         hostId: SANDBOX_HOST,
