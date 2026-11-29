@@ -62,11 +62,15 @@ import {
 import { cn } from "@/lib/utils";
 import {
   CourierBotBubble,
+  CourierPullRequestCard,
   CourierSettledApprovalCard,
 } from "@/components/courier/courier-cards";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
+import {
+  CourierPullRequestCardsContext,
+  useCourierThreadMarks,
+} from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
@@ -601,7 +605,8 @@ export function AssistantMessageBody({
 
 /**
  * A text block in a bot's conversation: the bot's bubble, the thread opened
- * from it, and the line under them with its time and its actions.
+ * from it, the pull requests opened just before it, and the line under them
+ * with its time and its actions.
  */
 function CourierTextItem({
   id,
@@ -619,13 +624,16 @@ function CourierTextItem({
 }) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
-  const time =
-    marks?.botBubbleTime.get(courierSegmentKey(messageId, segment.id)) ?? null;
+  const pullRequestCards = use(CourierPullRequestCardsContext);
+  const key = courierSegmentKey(messageId, segment.id);
+  const time = marks?.botBubbleTime.get(key) ?? null;
+  const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
+        moreItems={null}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,
@@ -654,6 +662,15 @@ function CourierTextItem({
             anchorText={segment.markdown}
           />
         )}
+        {pullRequestCards === null
+          ? null
+          : pullRequests.map((pr) => (
+              <CourierPullRequestCard
+                key={pr.prUrl}
+                pr={pr}
+                onOpen={pullRequestCards.open}
+              />
+            ))}
       </div>
       <CourierBubbleLine
         side="bot"

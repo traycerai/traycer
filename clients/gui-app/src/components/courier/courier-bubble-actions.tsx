@@ -85,12 +85,13 @@ export function CourierBubbleLine(props: {
 /**
  * The actions on a bubble, the bot's or the person's, for the line under it:
  * reply with a quote that names `author`, start a thread from it or open the
- * one it has, and copy its text.
+ * one it has, and More: `moreItems`, or copying its text when that is `null`.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
+  readonly moreItems: ReactNode;
 }): ReactNode {
   const { scope, anchor } = props;
   const { copy } = useClipboardCopy({
@@ -145,13 +146,15 @@ export function CourierBubbleActions(props: {
           </DropdownMenuTrigger>
         </TooltipWrapper>
         <DropdownMenuContent align="start">
-          <DropdownMenuItem
-            onSelect={() => {
-              copy(anchor.text);
-            }}
-          >
-            Copy text
-          </DropdownMenuItem>
+          {props.moreItems ?? (
+            <DropdownMenuItem
+              onSelect={() => {
+                copy(anchor.text);
+              }}
+            >
+              Copy text
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </>

@@ -6,7 +6,10 @@ import {
   CourierThreadContext,
   type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import {
+  courierSegmentKey,
+  courierThreadMarks,
+} from "@/components/courier/courier-thread-marks";
 import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
@@ -14,10 +17,18 @@ import { useSampledNow } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
-const NO_PULL_REQUEST_CARDS: ReadonlyMap<
-  string,
-  ReadonlyArray<PrLightItem>
-> = new Map();
+type PullRequestsByAnchor = ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
+
+/** Where the chat's pull request cards go, by bubble or by turn. */
+interface PullRequestPlacement {
+  readonly byBubble: PullRequestsByAnchor;
+  readonly byMessageId: PullRequestsByAnchor;
+}
+
+const NO_PULL_REQUEST_CARDS: PullRequestPlacement = {
+  byBubble: new Map(),
+  byMessageId: new Map(),
+};
 
 /**
  * A bot chat's groups and separators over the rows the list draws, and
@@ -55,13 +66,13 @@ export function CourierThreadProvider(props: {
   const open = useCallback(() => {
     showTaskPanel(epicId, "changes", null);
   }, [epicId]);
-  const byMessageId = useMemo(
+  const placement = useMemo(
     () => pullRequestAnchors(sourceRows, rows, pullRequests),
     [sourceRows, rows, pullRequests],
   );
   const cards = useMemo<CourierPullRequestCards>(
-    () => ({ byMessageId, open }),
-    [byMessageId, open],
+    () => ({ ...placement, open }),
+    [placement, open],
   );
   return (
     <CourierThreadContext value={marks}>
@@ -91,46 +102,99 @@ function opensPullRequest(segment: MessageSegment): boolean {
   return OPENS_PULL_REQUEST.test(command);
 }
 
+/** A card's place: after a bubble, by its segment key, or at a turn's end. */
+interface PullRequestAnchor {
+  readonly under: "bubble" | "turn";
+  readonly key: string;
+}
+
+/** The bot turns the list draws, and the bubbles they draw. */
+interface DrawnTurns {
+  readonly turns: ReadonlySet<string>;
+  readonly bubbles: ReadonlySet<string>;
+}
+
+function drawnTurns(rows: ReadonlyArray<TranscriptListRow>): DrawnTurns {
+  const turns = new Set<string>();
+  const bubbles = new Set<string>();
+  for (const row of rows) {
+    if (row.kind === "placeholder" || row.model.role !== "assistant") continue;
+    turns.add(row.model.id);
+    for (const segment of row.model.segments) {
+      if (segment.kind === "text" && segment.browserSession === undefined) {
+        bubbles.add(courierSegmentKey(row.model.id, segment.id));
+      }
+    }
+  }
+  return { turns, bubbles };
+}
+
 /**
- * Where each pull request's card goes: under the first drawn bot turn at or
- * after the turn whose call opened it, matching calls to pull requests in
- * order of their numbers. A pull request with no such call loaded, or more
- * than there are calls, goes under the newest such turn, or the newest drawn
- * bot turn when none of the loaded turns opened one.
+ * One place per call that opened a pull request, in order: the first drawn
+ * bubble after the call, or, when no bubble follows it, the end of the first
+ * drawn turn at or after its own. A call no drawn turn follows has none.
+ */
+function callAnchors(
+  sourceRows: ReadonlyArray<ChatMessage>,
+  drawn: DrawnTurns,
+): PullRequestAnchor[] {
+  const anchors: PullRequestAnchor[] = [];
+  // Calls no bubble has followed yet, each with the first drawn turn at or after it.
+  const waiting: Array<string | null> = [];
+  for (const message of sourceRows) {
+    if (message.role !== "assistant") continue;
+    const shown = drawn.turns.has(message.id);
+    for (const segment of message.segments) {
+      if (opensPullRequest(segment)) {
+        waiting.push(shown ? message.id : null);
+        continue;
+      }
+      const key = courierSegmentKey(message.id, segment.id);
+      if (waiting.length === 0 || !drawn.bubbles.has(key)) continue;
+      const bubble: PullRequestAnchor = { under: "bubble", key };
+      anchors.push(...waiting.map(() => bubble));
+      waiting.length = 0;
+    }
+    if (!shown) continue;
+    for (let i = 0; i < waiting.length; i += 1) waiting[i] ??= message.id;
+  }
+  for (const turn of waiting) {
+    if (turn !== null) anchors.push({ under: "turn", key: turn });
+  }
+  return anchors;
+}
+
+/**
+ * Where each pull request's card goes: after the bubble that follows the call
+ * that opened it, matching calls to pull requests in order of their numbers.
+ * A pull request with no such call loaded, or more than there are calls, goes
+ * where the newest call's card does, or at the end of the newest drawn bot
+ * turn when none of the loaded turns opened one.
  */
 function pullRequestAnchors(
   sourceRows: ReadonlyArray<ChatMessage>,
   rows: ReadonlyArray<TranscriptListRow>,
   pullRequests: ReadonlyArray<PrLightItem>,
-): ReadonlyMap<string, ReadonlyArray<PrLightItem>> {
+): PullRequestPlacement {
   if (pullRequests.length === 0) return NO_PULL_REQUEST_CARDS;
-  const drawn = new Set<string>();
-  for (const row of rows) {
-    if (row.kind === "placeholder") continue;
-    if (row.model.role === "assistant") drawn.add(row.model.id);
-  }
-  if (drawn.size === 0) return NO_PULL_REQUEST_CARDS;
-  const anchors: string[] = [];
-  let lastDrawn: string | null = null;
-  let waiting = 0;
-  for (const message of sourceRows) {
-    if (message.role !== "assistant") continue;
-    if (message.segments.some(opensPullRequest)) waiting += 1;
-    if (!drawn.has(message.id)) continue;
-    lastDrawn = message.id;
-    for (; waiting > 0; waiting -= 1) anchors.push(message.id);
-  }
-  if (lastDrawn === null) return NO_PULL_REQUEST_CARDS;
-  const newest = lastDrawn;
+  const drawn = drawnTurns(rows);
+  const newest = sourceRows.findLast(
+    (message) => message.role === "assistant" && drawn.turns.has(message.id),
+  );
+  if (newest === undefined) return NO_PULL_REQUEST_CARDS;
+  const anchors = callAnchors(sourceRows, drawn);
+  const fallback: PullRequestAnchor = { under: "turn", key: newest.id };
   const ordered = pullRequests.toSorted(
     (a, b) => (a.base?.prNumber ?? 0) - (b.base?.prNumber ?? 0),
   );
+  const byBubble = new Map<string, PrLightItem[]>();
   const byMessageId = new Map<string, PrLightItem[]>();
   ordered.forEach((pr, index) => {
-    const anchor = anchors.at(Math.min(index, anchors.length - 1)) ?? newest;
-    const list = byMessageId.get(anchor);
-    if (list === undefined) byMessageId.set(anchor, [pr]);
+    const anchor = anchors.at(Math.min(index, anchors.length - 1)) ?? fallback;
+    const map = anchor.under === "bubble" ? byBubble : byMessageId;
+    const list = map.get(anchor.key);
+    if (list === undefined) map.set(anchor.key, [pr]);
     else list.push(pr);
   });
-  return byMessageId;
+  return { byBubble, byMessageId };
 }

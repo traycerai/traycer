@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import {
@@ -81,6 +82,14 @@ interface ChatTimelineRowSharedState {
   ) => ChatMessageActions | null;
   readonly nextStepActions: NextStepActionHandler | null;
   readonly onRowMount: ((messageId: string) => void) | undefined;
+  /**
+   * The conversation's header (a greeting, a thread's start) while the list
+   * anchors the conversation to the bottom, drawn above the first row: the
+   * list keeps its own header at the top, above the anchoring gap, where it
+   * would stand apart from the conversation it opens. `null` while the list's
+   * header carries it.
+   */
+  readonly leadingHeader: ReactNode;
 }
 
 const ChatTimelineRowCtx = createContext<ChatTimelineRowSharedState | null>(
@@ -367,6 +376,9 @@ export const ChatTimeline = memo(function ChatTimeline({
     [header],
   );
 
+  // Whether the list anchors a bot's conversation to the bottom; the effect
+  // that switches it is with the pad it brings, below.
+  const [alignAtEnd, setAlignAtEnd] = useState(false);
   const sharedState = useMemo<ChatTimelineRowSharedState>(
     () => ({
       taskTitle,
@@ -374,6 +386,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       getMessageActions,
       nextStepActions,
       onRowMount,
+      leadingHeader: alignAtEnd ? header : null,
     }),
     [
       taskTitle,
@@ -381,6 +394,8 @@ export const ChatTimeline = memo(function ChatTimeline({
       getMessageActions,
       nextStepActions,
       onRowMount,
+      alignAtEnd,
+      header,
     ],
   );
 
@@ -401,20 +416,24 @@ export const ChatTimeline = memo(function ChatTimeline({
   // shared state from ChatTimelineRowCtx, which propagates through
   // LegendList's memo.
   const renderItem = useCallback(
-    ({ item }: { item: TranscriptListRow }) =>
-      item.kind === "placeholder" ? (
-        <ChatTranscriptPlaceholderRow
-          entry={item.entry}
-          ordinal={item.ordinal}
-          heightMemory={rowHeightMemory}
-        />
-      ) : (
-        <ChatTimelineRow
-          rowKey={item.key}
-          message={item.model}
-          part={item.part}
-        />
-      ),
+    ({ item, index }: { item: TranscriptListRow; index: number }) => (
+      <>
+        {index === 0 ? <ChatTimelineLeadingHeader /> : null}
+        {item.kind === "placeholder" ? (
+          <ChatTranscriptPlaceholderRow
+            entry={item.entry}
+            ordinal={item.ordinal}
+            heightMemory={rowHeightMemory}
+          />
+        ) : (
+          <ChatTimelineRow
+            rowKey={item.key}
+            message={item.model}
+            part={item.part}
+          />
+        )}
+      </>
+    ),
     [rowHeightMemory],
   );
 
@@ -494,12 +513,12 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   // A bot's short conversation sits at the bottom of its pane, above the
   // message box, where a long one ends once it fills the pane. The list pads
-  // above its header for that and every restore and landing re-adds the pad,
+  // between its header and its rows for that, so the conversation's own
+  // header moves to the first row. Every restore and landing re-adds the pad,
   // so the list computes it and the timeline reports what the list says. The
   // list announces only changes, and measures before this effect could
   // listen, so the pad is switched on here once listening: its first value
   // then arrives as a change.
-  const [alignAtEnd, setAlignAtEnd] = useState(false);
   const hasRows = rows.length > 0;
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -736,7 +755,9 @@ export const ChatTimeline = memo(function ChatTimeline({
             className,
           )}
           {...TRANSCRIPT_LAYOUT_PASSIVE}
-          ListHeaderComponent={listHeader}
+          ListHeaderComponent={
+            alignAtEnd ? CHAT_TIMELINE_LIST_HEADER : listHeader
+          }
           ListFooterComponent={courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
           alignItemsAtEnd={alignAtEnd}
           {...rest}
@@ -927,6 +948,11 @@ function useCommittedKeySequenceChanged(
  * So LegendList's measured heights survive the freeze untouched and one
  * reflow on release restores content at the final width.
  */
+/** The header the first row draws while the list anchors to the bottom. */
+function ChatTimelineLeadingHeader(): ReactNode {
+  return use(ChatTimelineRowCtx)?.leadingHeader ?? null;
+}
+
 const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
   message,
@@ -1025,9 +1051,9 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
 
 /**
  * One row of a bot's conversation: the reading column, the day separator that
- * opens a day, the pull requests its turn opened, and the time under a run of
- * cards it ends. A row inside a run sits 8px from the next; a run's last row
- * 18px.
+ * opens a day, the pull requests its turn opened that no bubble followed, and
+ * the time under a run of cards it ends. A row inside a run sits 8px from the
+ * next; a run's last row 18px.
  *
  * The column is the message box's: the reading width caps the row's content
  * box, inside the same 1rem gutter the box keeps from the pane's edges, so
