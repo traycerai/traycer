@@ -71,6 +71,9 @@ export const COURIER_PERSON_FILL = "bg-foreground/12";
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
  * click or tap, not from Tab: holding focus is what shows the actions in the
  * line under it where there is no hover.
+ *
+ * Inline code is one box, so a path moves to the next line whole and is split
+ * only when it alone is wider than the bubble.
  */
 export function CourierBotBubble(props: {
   readonly focusable: boolean;
@@ -80,7 +83,7 @@ export function CourierBotBubble(props: {
     <div
       tabIndex={props.focusable ? -1 : undefined}
       className={cn(
-        "w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere]",
+        "w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere] [&_:not(pre)>code]:inline-block [&_:not(pre)>code]:max-w-full [&_:not(pre)>code]:leading-normal",
         COURIER_BOT_FILL,
       )}
     >
