@@ -159,8 +159,10 @@ function restoreTarget(hostId: string, chatId: string) {
 }
 
 /**
- * A removed bot, with Restore: the bot first, then its archived threads, the
- * reverse of Remove bot's order, so a thread never comes back without its bot.
+ * An archived bot, with Restore: the bot first, then its archived threads, the
+ * reverse of Archive bot's order, so a thread never comes back without its bot.
+ * Its name wraps rather than truncates: the name is how the person tells which
+ * bot to bring back.
  */
 function ArchivedBotRow(props: {
   readonly epicId: string;
@@ -203,7 +205,7 @@ function ArchivedBotRow(props: {
         size="sm"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
-        <span className="truncate text-ui-sm text-muted-foreground">
+        <span className="text-ui-sm wrap-anywhere text-muted-foreground">
           {displayTitle(bot.chat.title, "bot")}
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">
@@ -213,7 +215,7 @@ function ArchivedBotRow(props: {
       {canRestore ? (
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
           size="xs"
           disabled={restore.isPending}
           onClick={() => {
@@ -423,7 +425,7 @@ function ArchivedThreadsRow(props: {
       {canRestore ? (
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
           size="xs"
           disabled={restore.isPending}
           onClick={() => {
