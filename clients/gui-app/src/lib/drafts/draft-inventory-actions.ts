@@ -77,7 +77,11 @@ type DraftClient = HostRequester<HostRpcRegistry> | null;
  */
 export type DraftRowDeleteOutcome =
   | { readonly deleted: false }
-  | { readonly deleted: true; readonly undo: (() => boolean) | null };
+  | {
+      readonly deleted: true;
+      readonly undo: (() => boolean) | null;
+      readonly computerAcknowledged?: Promise<boolean>;
+    };
 
 /**
  * Open a chat row: activate its epic's header tab and land the chat tile on
@@ -308,33 +312,25 @@ export function deleteComposerDraftRow(
         restoreComposerDraft(row.chatId, before, row.ownerHostId, client);
         return true;
       };
-  if (routeHostId === null) return { deleted: true, undo };
-  if (row.foreign) {
+  const deleted = { deleted: true, undo } as const;
+  if (routeHostId === null) return deleted;
+  if (row.foreign)
     store.recordPendingSubmittedDraftRetract(row.draftId, routeHostId);
-    if (hasDraftMirrorSession(routeHostId)) {
-      void retrySubmittedDraftDelete(row.draftId);
-    } else if (client !== null) {
-      settleComposerDelete(
-        client.request("drafts.retract", { draftId: row.draftId }),
-        row.draftId,
-      );
-    }
-    return { deleted: true, undo };
-  }
   if (hasDraftMirrorSession(routeHostId)) {
-    // A mounted session is preferred for the same reason a landing delete
-    // prefers one: it serializes the tombstone behind this host's in-flight
-    // upserts. The receipt this fence recorded is what it acts on.
-    void retrySubmittedDraftDelete(row.draftId);
-    return { deleted: true, undo };
+    // The session orders the tombstone behind its in-flight upserts.
+    return {
+      ...deleted,
+      computerAcknowledged: retrySubmittedDraftDelete(row.draftId),
+    };
   }
-  if (client !== null) {
-    settleComposerDelete(
-      client.request("drafts.delete", { draftId: row.draftId }),
-      row.draftId,
-    );
-  }
-  return { deleted: true, undo };
+  if (client === null) return deleted;
+  const request = row.foreign
+    ? client.request("drafts.retract", { draftId: row.draftId })
+    : client.request("drafts.delete", { draftId: row.draftId });
+  return {
+    ...deleted,
+    computerAcknowledged: settleComposerDelete(request, row.draftId),
+  };
 }
 
 /**
@@ -433,19 +429,24 @@ async function publishRestoredDraft(
  * nothing to owe; anything else leaves the receipt pending, for whichever
  * session for that host mounts next to retry.
  */
-function settleComposerDelete(answer: Promise<unknown>, draftId: string): void {
-  void answer.then(
+function settleComposerDelete(
+  answer: Promise<unknown>,
+  draftId: string,
+): Promise<boolean> {
+  return answer.then(
     () => {
       useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+      return true;
     },
     (error: unknown) => {
       if (isDraftsCapabilityMissing(error)) {
         useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
-        return;
+        return false;
       }
       appLogger.warn("[drafts] direct chat draft delete failed", {
         error: describeLogError(error),
       });
+      return false;
     },
   );
 }

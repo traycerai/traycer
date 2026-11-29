@@ -11,10 +11,7 @@ import {
   migratedLegacyComposerDraftId,
   mintDraftId,
 } from "@/lib/drafts/draft-ids";
-import {
-  composerDraftEditStamp,
-  notifyDraftLocalEdit,
-} from "@/lib/drafts/draft-local-edits";
+import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import {
   collectDraftAnnotationImageHashes,
   mergeBrowserAnnotationRecords,
@@ -26,11 +23,6 @@ import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budge
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
-import {
-  admitsLocalPlane,
-  useAuthStore,
-  type AuthState,
-} from "@/stores/auth/auth-store";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
   pendingSandboxSendStillStored,
@@ -41,7 +33,6 @@ import {
   readWindowCanvasAnnotations,
   restoreReturnedCanvasAnnotations,
   persistedCanvasAnnotationImageHashes,
-  type WindowCanvasAnnotations,
 } from "./composer-canvas-persistence";
 
 export interface DraftSelection {
@@ -54,7 +45,6 @@ export interface DraftState {
   readonly selection: DraftSelection | null;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly returnedSendId?: string;
-  readonly poolDraftAccountId?: string;
   /**
    * Bumped only when the draft is replaced from outside the editor
    * (queue-edit restore, failed-send handoff, submit-clear). The composer
@@ -128,12 +118,8 @@ export interface PendingSubmittedDraftDelete {
   readonly retract: boolean;
 }
 
-type ComposerDraftRows = Partial<Record<string, DraftState>>;
-type PoolDraftsByAccount = Readonly<Record<string, ComposerDraftRows>>;
-
 interface ComposerDraftStore {
-  readonly drafts: ComposerDraftRows;
-  readonly parkedPoolDrafts: PoolDraftsByAccount;
+  readonly drafts: Partial<Record<string, DraftState>>;
   readonly pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
   >;
@@ -320,117 +306,6 @@ function hasDraftMap(value: unknown): value is Record<string, unknown> & {
   return isRecord(value) && isRecord(value.drafts);
 }
 
-function poolDraftAccount(state: AuthState): string | null {
-  return admitsLocalPlane(state.status)
-    ? (state.contextMetadata?.userId ?? null)
-    : null;
-}
-
-function placeComposerPoolDrafts(
-  drafts: ComposerDraftRows,
-  parkedPoolDrafts: PoolDraftsByAccount,
-  account: string | null,
-): Pick<ComposerDraftStore, "drafts" | "parkedPoolDrafts"> {
-  const ordinary: ComposerDraftRows = {};
-  const byAccount = new Map(
-    Object.entries(parkedPoolDrafts).map(([id, rows]) => [id, { ...rows }]),
-  );
-  for (const [chatId, draft] of Object.entries(drafts)) {
-    const owner = draft?.poolDraftAccountId;
-    if (owner === undefined) {
-      ordinary[chatId] = draft;
-      continue;
-    }
-    const owned = byAccount.get(owner) ?? {};
-    owned[chatId] = draft;
-    byAccount.set(owner, owned);
-  }
-  const admitted = account === null ? undefined : byAccount.get(account);
-  if (account !== null) byAccount.delete(account);
-  return {
-    drafts: { ...ordinary, ...admitted },
-    parkedPoolDrafts: Object.fromEntries(byAccount),
-  };
-}
-
-function projectComposerDrafts(drafts: ComposerDraftRows, mobile: boolean) {
-  return Object.fromEntries(
-    Object.entries(drafts).flatMap(([chatId, draft]) =>
-      draft === undefined
-        ? []
-        : [
-            [
-              chatId,
-              {
-                ...draft,
-                browserAnnotations: mobile
-                  ? draft.browserAnnotations
-                  : draft.browserAnnotations.filter(
-                      (record) => record.source.kind === "browser",
-                    ),
-                ...stripBase64ImageNodesWithSelection(
-                  draft.content,
-                  draft.selection,
-                ),
-              },
-            ],
-          ],
-    ),
-  );
-}
-
-function parseComposerPoolDrafts(
-  raw: unknown,
-  mobile: boolean,
-): PoolDraftsByAccount {
-  if (!isRecord(raw)) return {};
-  return Object.fromEntries(
-    Object.entries(raw).flatMap(([account, rows]) => {
-      if (!isRecord(rows)) return [];
-      const drafts = parsePersistedComposerDrafts(rows, mobile);
-      return [
-        [
-          account,
-          Object.fromEntries(
-            Object.entries(drafts).filter(
-              ([, draft]) => draft?.poolDraftAccountId === account,
-            ),
-          ),
-        ],
-      ];
-    }),
-  );
-}
-
-function mergeComposerCanvasAnnotations(
-  drafts: ComposerDraftRows,
-  pooled: PoolDraftsByAccount,
-  windowAnnotations: WindowCanvasAnnotations,
-): void {
-  for (const [chatId, annotations] of Object.entries(
-    windowAnnotations.drafts,
-  )) {
-    if (annotations === undefined || annotations.length === 0) continue;
-    const draft = drafts[chatId] ?? EMPTY_COMPOSER_DRAFT;
-    drafts[chatId] = {
-      ...draft,
-      browserAnnotations: [...draft.browserAnnotations, ...annotations],
-    };
-  }
-  for (const [account, rows] of Object.entries(pooled)) {
-    const sidecar = windowAnnotations.poolDraftsByAccount.get(account);
-    if (sidecar === undefined) continue;
-    for (const [chatId, draft] of Object.entries(rows)) {
-      const annotations = sidecar[chatId];
-      if (draft === undefined || annotations === undefined) continue;
-      rows[chatId] = {
-        ...draft,
-        browserAnnotations: [...draft.browserAnnotations, ...annotations],
-      };
-    }
-  }
-}
-
 function isDraftSelection(value: unknown): value is DraftSelection {
   return (
     isRecord(value) &&
@@ -465,7 +340,6 @@ export const useComposerDraftStore = createComposerDraftStore(
   persist(
     (set, get) => ({
       drafts: {},
-      parkedPoolDrafts: {},
       pendingSubmittedDraftDeletes: {},
       setSnapshot: (chatId, content, selection) => {
         const draftId = touchLocalComposerDraft(chatId, {
@@ -756,31 +630,29 @@ export const useComposerDraftStore = createComposerDraftStore(
       // rebased.
       partialize: (state) => {
         const mobile = isMobileApp();
-        const snapshot = placeComposerPoolDrafts(
-          state.drafts,
-          state.parkedPoolDrafts,
-          null,
-        );
-        if (!mobile)
-          persistWindowCanvasAnnotations(
-            snapshot.drafts,
-            snapshot.parkedPoolDrafts,
-          );
-        const pooled = Object.entries(snapshot.parkedPoolDrafts);
+        if (!mobile) persistWindowCanvasAnnotations(state.drafts);
         return {
           ...(mobile ? { mobileCanvasInDraft: true } : {}),
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
-          drafts: projectComposerDrafts(snapshot.drafts, mobile),
-          ...(pooled.length === 0
-            ? {}
-            : {
-                poolDraftsByAccount: Object.fromEntries(
-                  pooled.map(([account, drafts]) => [
-                    account,
-                    projectComposerDrafts(drafts, mobile),
-                  ]),
-                ),
-              }),
+          drafts: Object.fromEntries(
+            Object.entries(state.drafts).map(([chatId, draft]) => [
+              chatId,
+              draft === undefined
+                ? draft
+                : {
+                    ...draft,
+                    browserAnnotations: mobile
+                      ? draft.browserAnnotations
+                      : draft.browserAnnotations.filter(
+                          (record) => record.source.kind === "browser",
+                        ),
+                    ...stripBase64ImageNodesWithSelection(
+                      draft.content,
+                      draft.selection,
+                    ),
+                  },
+            ]),
+          ),
         };
       },
       // Synchronous localStorage hydration can finish during `create(...)`,
@@ -794,20 +666,21 @@ export const useComposerDraftStore = createComposerDraftStore(
         const windowAnnotations = readWindowCanvasAnnotations(mobile);
         if (
           !hasDraftMap(persistedState) &&
-          Object.keys(windowAnnotations.drafts).length === 0
+          Object.keys(windowAnnotations).length === 0
         )
           return currentState;
         const savedDrafts = hasDraftMap(persistedState)
           ? persistedState.drafts
           : {};
         const drafts = parsePersistedComposerDrafts(savedDrafts, mobile);
-        const pooled = parseComposerPoolDrafts(
-          isRecord(persistedState)
-            ? persistedState.poolDraftsByAccount
-            : undefined,
-          mobile,
-        );
-        mergeComposerCanvasAnnotations(drafts, pooled, windowAnnotations);
+        for (const [chatId, annotations] of Object.entries(windowAnnotations)) {
+          if (annotations === undefined || annotations.length === 0) continue;
+          const draft = drafts[chatId] ?? EMPTY_COMPOSER_DRAFT;
+          drafts[chatId] = {
+            ...draft,
+            browserAnnotations: [...draft.browserAnnotations, ...annotations],
+          };
+        }
         const pendingSubmittedDraftDeletes: Partial<
           Record<string, PendingSubmittedDraftDelete>
         > = {};
@@ -831,35 +704,11 @@ export const useComposerDraftStore = createComposerDraftStore(
             };
           }
         }
-        return {
-          ...currentState,
-          ...placeComposerPoolDrafts(
-            drafts,
-            pooled,
-            poolDraftAccount(useAuthStore.getState()),
-          ),
-          pendingSubmittedDraftDeletes,
-        };
+        return { ...currentState, drafts, pendingSubmittedDraftDeletes };
       },
     },
   ),
 );
-
-useAuthStore.subscribe((state, previous) => {
-  const account = poolDraftAccount(state);
-  if (account === poolDraftAccount(previous)) return;
-  const { drafts, parkedPoolDrafts } = useComposerDraftStore.getState();
-  if (
-    Object.keys(parkedPoolDrafts).length === 0 &&
-    !Object.values(drafts).some(
-      (draft) => draft?.poolDraftAccountId !== undefined,
-    )
-  )
-    return;
-  useComposerDraftStore.setState(
-    placeComposerPoolDrafts(drafts, parkedPoolDrafts, account),
-  );
-});
 
 function parsePersistedComposerDrafts(
   savedDrafts: Record<string, unknown>,
@@ -883,12 +732,6 @@ function parsePersistedComposerDraft(
   if (value.selection !== null && !isDraftSelection(value.selection)) {
     return undefined;
   }
-  const poolAccount =
-    typeof value.poolDraftAccountId === "string"
-      ? value.poolDraftAccountId
-      : undefined;
-  const generation =
-    poolAccount === undefined ? 1 : normalizedNonNegative(value.generation);
   return {
     content: value.content,
     selection: value.selection,
@@ -898,7 +741,6 @@ function parsePersistedComposerDraft(
     ...(typeof value.returnedSendId === "string"
       ? { returnedSendId: value.returnedSendId }
       : {}),
-    ...(poolAccount === undefined ? {} : { poolDraftAccountId: poolAccount }),
     resetEpoch: normalizedLegacyResetEpoch(value) + 1,
     revision: normalizedLegacyRevision(value),
     // Deterministic, not minted: this merged state is not persisted
@@ -919,11 +761,8 @@ function parsePersistedComposerDraft(
     hostRevision: normalizedNonNegative(value.hostRevision),
     targetEpicId: normalizedNullableId(value.targetEpicId),
     lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
-    generation,
-    syncedGeneration:
-      poolAccount === undefined
-        ? 0
-        : Math.min(generation, normalizedNonNegative(value.syncedGeneration)),
+    generation: 1,
+    syncedGeneration: 0,
     ownerHostId: normalizedNullableId(value.ownerHostId),
     origin: normalizedOrigin(value.origin),
     supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
@@ -974,51 +813,20 @@ export function readComposerDraftSnapshot(
   return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
 }
 
-interface StoredComposerSnapshot extends Record<string, unknown> {
-  readonly drafts: Record<string, unknown>;
-}
-
-function readStoredComposerSnapshot(): StoredComposerSnapshot | null {
-  const value: unknown = JSON.parse(
+function readPersistedComposerBox(chatId: string): DraftState | undefined {
+  const raw: unknown = JSON.parse(
     localStorage.getItem(persistKey(STORE_KEYS.composerDraft)) ?? "null",
   );
-  if (value === null) return null;
-  if (!isRecord(value) || !hasDraftMap(value.state))
+  if (raw !== null && (!isRecord(raw) || !hasDraftMap(raw.state)))
     throw new Error("Invalid stored composer drafts");
-  return value.state;
-}
-
-function storedComposerRow(
-  state: StoredComposerSnapshot | null,
-  chatId: string,
-): unknown {
-  const pool = state?.poolDraftsByAccount;
-  if (pool !== undefined && !isRecord(pool))
-    throw new Error("Invalid stored pool composer drafts");
-  const account = poolDraftAccount(useAuthStore.getState());
-  const accountRows =
-    account !== null && isRecord(pool) ? pool[account] : undefined;
-  if (accountRows !== undefined && !isRecord(accountRows))
-    throw new Error("Invalid stored account composer drafts");
-  return accountRows?.[chatId] ?? state?.drafts[chatId];
-}
-
-function readPersistedComposerBox(chatId: string): DraftState | undefined {
-  const state = readStoredComposerSnapshot();
-  const stored = storedComposerRow(state, chatId);
+  const state = isRecord(raw) && hasDraftMap(raw.state) ? raw.state : null;
+  const stored = state?.drafts[chatId];
   const saved = parsePersistedComposerDraft(chatId, stored, true);
   if (stored !== undefined && saved === undefined)
     throw new Error("Invalid stored composer draft");
-  if (saved !== undefined && !composerPoolDraftBelongsToCurrentAccount(saved))
-    return undefined;
-  const sidecar = readWindowCanvasAnnotations(
+  const canvas = readWindowCanvasAnnotations(
     state?.mobileCanvasInDraft === true,
-  );
-  const owner = saved?.poolDraftAccountId;
-  const canvas =
-    owner === undefined
-      ? sidecar.drafts[chatId]
-      : sidecar.poolDraftsByAccount.get(owner)?.[chatId];
+  )[chatId];
   return canvas?.length
     ? {
         ...(saved ?? EMPTY_COMPOSER_DRAFT),
@@ -1108,7 +916,7 @@ function replayReturnedComposerDraft(
           !hasReturnedComposerCards(saved, [record]),
       );
   if (missing.length > 0) {
-    restoreReturnedCanvasAnnotations(chatId, missing, saved.poolDraftAccountId);
+    restoreReturnedCanvasAnnotations(chatId, missing);
     const restored = readPersistedComposerBox(chatId);
     if (
       restored?.returnedSendId !== returned.id ||
@@ -1226,7 +1034,7 @@ function touchLocalComposerDraft(
           content: patch.content,
           selection: patch.selection,
           draftId,
-          lastTouchedAt: composerDraftEditStamp(draftId, current.lastTouchedAt),
+          lastTouchedAt: Date.now(),
           generation: current.generation + 1,
           revision: patch.bumpRevision
             ? current.revision + 1
@@ -1241,15 +1049,9 @@ function touchLocalComposerDraft(
   return draftId;
 }
 
-function composerPoolDraftBelongsToCurrentAccount(draft: DraftState): boolean {
-  if (draft.poolDraftAccountId === undefined) return true;
-  return poolDraftAccount(useAuthStore.getState()) === draft.poolDraftAccountId;
-}
-
 export function composerDraftIsDirty(draftId: string): boolean {
   const draft = findComposerDraftById(draftId);
-  if (draft === null || !composerPoolDraftBelongsToCurrentAccount(draft))
-    return false;
+  if (draft === null) return false;
   return draft.generation > draft.syncedGeneration;
 }
 
@@ -1301,11 +1103,7 @@ export function composerDraftRememberSynced(
   if (found === null) return;
   useComposerDraftStore.setState((state) => {
     const current = state.drafts[found];
-    if (
-      current === undefined ||
-      !composerPoolDraftBelongsToCurrentAccount(current)
-    )
-      return state;
+    if (current === undefined) return state;
     const clearDirty = collectedGeneration >= current.generation;
     // The lookup above matched on `draftId`, so this row is the same draft
     // line the ACK names; clamping is safe within it and only within it. A
@@ -1359,9 +1157,7 @@ export function composerDraftRememberSynced(
  * took it: an id the row no longer carries, or an id fenced by a submit, is
  * rejected without touching the row.
  */
-export function applyComposerHostDocument(
-  document: DraftDocument & { readonly poolDraftAccountId?: string },
-): boolean {
+export function applyComposerHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "chat-composer") return false;
   const chatId = document.target.chatId;
   if (chatId === null) return false;
@@ -1370,14 +1166,7 @@ export function applyComposerHostDocument(
   // already in flight; the host only ever echoes ids this client minted.
   // The one echo allowed to move the row's id is a host re-mint that names
   // the id it replaces.
-  const held = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
-  const before = composerPoolDraftBelongsToCurrentAccount(held)
-    ? held
-    : {
-        ...EMPTY_COMPOSER_DRAFT,
-        resetEpoch: held.resetEpoch,
-        revision: held.revision,
-      };
+  const before = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
   if (
     before.generation <= before.syncedGeneration &&
     composerReturnStillPending(chatId) &&
@@ -1414,18 +1203,7 @@ export function applyComposerHostDocument(
     return false;
   }
   useComposerDraftStore.setState((state) => {
-    const current = before;
-    const hostRevision =
-      document.revision === 0 &&
-      current.draftId === document.draftId &&
-      current.ownerHostId === document.ownerHostId
-        ? current.hostRevision
-        : document.revision;
-    const poolDraftAccountId =
-      document.poolDraftAccountId ??
-      (current.draftId === document.draftId
-        ? current.poolDraftAccountId
-        : undefined);
+    const current = ensureDraft(state.drafts, chatId);
     if (current.generation > current.syncedGeneration) {
       return {
         drafts: {
@@ -1433,8 +1211,7 @@ export function applyComposerHostDocument(
           [chatId]: {
             ...current,
             draftId: document.draftId,
-            poolDraftAccountId,
-            hostRevision,
+            hostRevision: document.revision,
             targetEpicId: document.target.epicId ?? current.targetEpicId,
             ownerHostId: document.ownerHostId,
             origin: document.origin,
@@ -1451,8 +1228,7 @@ export function applyComposerHostDocument(
           content: document.portable.content,
           selection: document.portable.selection,
           draftId: document.draftId,
-          poolDraftAccountId,
-          hostRevision,
+          hostRevision: document.revision,
           targetEpicId: document.target.epicId ?? current.targetEpicId,
           lastTouchedAt: document.lastTouchedAt,
           resetEpoch: current.resetEpoch + 1,
@@ -1469,45 +1245,30 @@ export function applyComposerHostDocument(
   return true;
 }
 
-export function applyComposerHostDelete(
-  draftId: string,
-  detach: boolean,
-): void {
+export function applyComposerHostDelete(draftId: string): void {
   const chatId = findComposerChatIdByDraftId(draftId);
   if (chatId === null || composerReturnStillPending(chatId)) return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, chatId);
-    if (!composerPoolDraftBelongsToCurrentAccount(current)) return state;
-    const keepEdit = detach && current.generation > current.syncedGeneration;
     return {
       drafts: {
         ...state.drafts,
         [chatId]: {
           ...current,
-          content: keepEdit ? current.content : EMPTY_COMPOSER_CONTENT,
-          selection: keepEdit ? current.selection : EMPTY_COMPOSER_SELECTION,
+          content: EMPTY_COMPOSER_CONTENT,
+          selection: EMPTY_COMPOSER_SELECTION,
           resetEpoch: current.resetEpoch + 1,
           revision: current.revision + 1,
           generation: current.generation,
           syncedGeneration: current.generation,
           hostRevision: 0,
-          ...(detach
-            ? {
-                draftId: null,
-                ownerHostId: null,
-                publication: null,
-                origin: null,
-              }
-            : {}),
         },
       },
     };
   });
 }
 
-export function collectComposerDirtyWrites(
-  writesReplica: ((draft: DraftState) => boolean) | undefined,
-): ReadonlyArray<{
+export function collectComposerDirtyWrites(): ReadonlyArray<{
   readonly chatId: string;
   readonly draft: DraftState;
 }> {
@@ -1515,13 +1276,13 @@ export function collectComposerDirtyWrites(
     [];
   const drafts = useComposerDraftStore.getState().drafts;
   for (const [chatId, draft] of Object.entries(drafts)) {
-    if (draft === undefined || !composerPoolDraftBelongsToCurrentAccount(draft))
-      continue;
+    if (draft === undefined) continue;
     if (draft.generation <= draft.syncedGeneration) continue;
     if (draft.draftId === null) continue;
-    // Chat tiles fork replica edits. An explicit edit in Drafts can update
-    // the same row through the pool, which checks the bound computer's floor.
-    if (draft.origin === "replica" && writesReplica?.(draft) !== true) continue;
+    // A replica is never upserted under the owner's identity: an edit
+    // re-keys it first (`detachDraftIdentity`), so a dirty replica is a row
+    // whose content the fresh id already carries.
+    if (draft.origin === "replica") continue;
     if (isNeverTypedEmptyComposerDraft(draft)) continue;
     // A pending inline image node means its hash rewrite has not landed yet.
     // Publishing NOW would put the whole base64 snapshot on the wire - the

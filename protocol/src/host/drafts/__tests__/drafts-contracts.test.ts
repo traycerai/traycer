@@ -13,6 +13,7 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   draftDialectKindOf,
   draftDocumentSchema,
+  draftsDeleteRequestSchema,
   draftsDeleteV10,
   draftsListRequestSchema,
   draftsListResponseSchema,
@@ -36,6 +37,7 @@ import {
   draftSubscribeFrameApplies,
   draftSurfaceKindOf,
   draftWriteSchema,
+  wholeDraftMutationSchema,
 } from "@traycer/protocol/host/drafts/index";
 
 const UNARY_METHODS = [
@@ -240,11 +242,8 @@ describe("drafts wire documents", () => {
     expect(draftDocumentSchema.parse(STASH_DOCUMENT)).toEqual(STASH_DOCUMENT);
   });
 
-  it("accepts an upsert write and a host-scoped empty list request", () => {
+  it("accepts a draft write and a host-scoped empty list request", () => {
     expect(draftWriteSchema.parse(LANDING_WRITE)).toEqual(LANDING_WRITE);
-    expect(draftsUpsertRequestSchema.parse({ draft: LANDING_WRITE })).toEqual({
-      draft: LANDING_WRITE,
-    });
     expect(draftsListRequestSchema.parse({})).toEqual({});
     expect(
       draftsListResponseSchema.parse({
@@ -266,6 +265,63 @@ describe("drafts wire documents", () => {
         drafts: [LANDING_DOCUMENT],
         snapshotSeq: 10,
       }).success,
+    ).toBe(false);
+  });
+
+  it("preserves optional scopes on upsert, delete, and retract requests", () => {
+    const scopeId = "scp_testdraftsscopeid000001";
+    const upsert = { draft: LANDING_WRITE, scopeId };
+    expect(draftsUpsertRequestSchema.parse(upsert)).toEqual(upsert);
+    expect(
+      draftsUpsertRequestSchema.safeParse({
+        draft: LANDING_WRITE,
+        scopeId: "",
+      }).success,
+    ).toBe(false);
+    expect(draftsUpsertRequestSchema.parse({ draft: LANDING_WRITE })).toEqual({
+      draft: LANDING_WRITE,
+    });
+
+    const deletion = { draftId: LANDING_WRITE.draftId, scopeId };
+    expect(draftsDeleteRequestSchema.parse(deletion)).toEqual(deletion);
+    expect(
+      draftsDeleteRequestSchema.safeParse({
+        draftId: LANDING_WRITE.draftId,
+        scopeId: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      draftsDeleteRequestSchema.parse({ draftId: LANDING_WRITE.draftId }),
+    ).toEqual({ draftId: LANDING_WRITE.draftId });
+
+    const retraction = { draftId: LANDING_WRITE.draftId, scopeId };
+    expect(draftsRetractRequestSchema.parse(retraction)).toEqual(retraction);
+    expect(
+      draftsRetractRequestSchema.safeParse({
+        draftId: LANDING_WRITE.draftId,
+        scopeId: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      draftsRetractRequestSchema.parse({ draftId: LANDING_WRITE.draftId }),
+    ).toEqual({ draftId: LANDING_WRITE.draftId });
+  });
+
+  it("requires a nonempty scope on whole-draft deletes", () => {
+    const deletion = {
+      kind: "delete" as const,
+      draftId: "d46622f5-9abe-43f5-97f0-d1511f5976b0",
+      scopeId: "scp_testdraftsscopeid000001",
+    };
+    expect(wholeDraftMutationSchema.parse(deletion)).toEqual(deletion);
+    expect(
+      wholeDraftMutationSchema.safeParse({
+        kind: "delete",
+        draftId: deletion.draftId,
+      }).success,
+    ).toBe(false);
+    expect(
+      wholeDraftMutationSchema.safeParse({ ...deletion, scopeId: "" }).success,
     ).toBe(false);
   });
 
@@ -358,9 +414,6 @@ describe("drafts wire documents", () => {
 
   it("keeps the claim method out of the registry and shapes retract as a boolean", () => {
     expect("drafts.claim" in hostRpcRegistry).toBe(false);
-    expect(draftsRetractRequestSchema.parse({ draftId: "draft-1" })).toEqual({
-      draftId: "draft-1",
-    });
     expect(draftsRetractRequestSchema.safeParse({ draftId: "" }).success).toBe(
       false,
     );

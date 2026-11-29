@@ -1,4 +1,7 @@
-import { wholeDraftWasDeleted } from "@/lib/drafts/landing-draft-retirement";
+import {
+  acceptedWholeDraftScope,
+  wholeDraftWasDeleted,
+} from "@/lib/drafts/landing-draft-retirement";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import {
@@ -14,6 +17,10 @@ import {
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import {
+  capturePoolDraftViewer,
+  readPoolDraftScope,
+} from "@/lib/drafts/pool-draft-client";
 import {
   installAcknowledgedWholeDraft,
   prepareUnsentWholeDraft,
@@ -1022,10 +1029,20 @@ async function sealWholeSandboxMessage(
 ): Promise<NonNullable<PendingSandboxReturnIntent["save"]> | null> {
   const requestedSource =
     send.request.kind === "chat" ? send.request.sourceWholeDraftId : undefined;
+  const sourceWitness =
+    send.request.kind === "chat"
+      ? send.request.sourceWholeDraftWitness
+      : undefined;
   const draftId =
     requestedSource !== undefined &&
     send.userId !== null &&
-    !wholeDraftWasDeleted(requestedSource, send.userId)
+    !wholeDraftWasDeleted(
+      requestedSource,
+      send.userId,
+      sourceWitness === undefined
+        ? undefined
+        : acceptedWholeDraftScope(sourceWitness),
+    )
       ? requestedSource
       : recoveryId;
   const head = await prepareUnsentWholeDraft(
@@ -1049,6 +1066,31 @@ async function sealWholeSandboxMessage(
     : null;
 }
 
+/**
+ * A Return saves without an edit precondition. Bind its local editable copy
+ * only if the same account scope is observed on both sides of the save.
+ */
+async function saveReturnedWholeDraft(
+  save: NonNullable<PendingSandboxReturnIntent["save"]>,
+  userId: string | null,
+  stillCurrent: () => boolean,
+): Promise<
+  (WholeDraftSaveResult & { readonly scopeId: string | null }) | null
+> {
+  const viewer = userId === null ? null : capturePoolDraftViewer(userId);
+  if (viewer === null) return null;
+  const current = () => viewer.current() && stillCurrent();
+  const readScope = () =>
+    readPoolDraftScope(viewer, undefined).catch(() => null);
+  const before = await readScope();
+  if (!current()) return null;
+  const saved = await saveUnsentWholeDraft(save, userId, current);
+  if (saved === null || !current()) return null;
+  const scopeId =
+    before !== null && (await readScope()) === before ? before : null;
+  return current() ? { ...saved, scopeId } : null;
+}
+
 async function restoreWholeSandboxMessage(
   send: PendingSandboxSend,
   intent: PendingSandboxReturnIntent,
@@ -1059,7 +1101,7 @@ async function restoreWholeSandboxMessage(
     intent.save ??
     (await sealWholeSandboxMessage(send, intent, recoveryId, stillCurrent));
   if (save === null) return { kind: "none" };
-  let result = await saveUnsentWholeDraft(save, send.userId, stillCurrent);
+  let result = await saveReturnedWholeDraft(save, send.userId, stillCurrent);
   if (result === null || !stillCurrent()) return { kind: "none" };
   if (wholeSaveKeptAnotherHead(result, save.head)) {
     // A retry may be seeing an edit of an earlier save whose reply was lost.
@@ -1077,7 +1119,7 @@ async function restoreWholeSandboxMessage(
         )
     )
       return { kind: "none" };
-    result = await saveUnsentWholeDraft(save, send.userId, stillCurrent);
+    result = await saveReturnedWholeDraft(save, send.userId, stillCurrent);
     if (
       result === null ||
       !stillCurrent() ||
@@ -1099,7 +1141,7 @@ async function restoreWholeSandboxMessage(
     !installAcknowledgedWholeDraft(save.draftId, head, {
       sha256,
       settings,
-      scopeId: undefined,
+      scopeId: result.scopeId,
     })
   )
     return { kind: "none" };

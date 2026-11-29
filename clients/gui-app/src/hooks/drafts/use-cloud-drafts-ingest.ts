@@ -1,11 +1,9 @@
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
-import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
-import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -14,10 +12,7 @@ import {
 } from "@/stores/auth/auth-store";
 import {
   readCloudDraft,
-  readCloudWholeDraft,
   type CloudDraftReadOutcome,
-  type ReadCloudDraftOptions,
-  type CloudWholeDraftHead,
 } from "@/lib/drafts/cloud-draft-reader";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { draftDocumentFromCloudHead } from "@/lib/drafts/cloud-draft-apply";
@@ -27,11 +22,8 @@ import {
   cloudDraftHeadKey,
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
-  cloudDraftHeadSettledForPool,
-  draftsCloudScopeId,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
-  ingestCloudWholeDraftSummary,
   noteCloudDraftHeadHost,
   releaseCloudDraftHeadRead,
   reserveCloudDraftIngestFence,
@@ -64,32 +56,8 @@ import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
  * whose owner differs from the listing is a different row under the same id,
  * and a different coordinator key.
  */
-function guardMaySkip(summary: CloudChatSummary, hostId: string): boolean {
-  return (
-    summary.headSha256 === null ||
-    (hostId === POOL_HOST_ID
-      ? cloudDraftHeadSettledForPool(summary)
-      : cloudDraftHeadSettled(summary))
-  );
-}
-
-type ListedDraftHead =
-  | CloudDraftReadOutcome
-  | { readonly kind: "whole"; readonly whole: CloudWholeDraftHead };
-
-function readListedDraftHead(
-  summary: CloudChatSummary,
-  options: ReadCloudDraftOptions,
-): Promise<ListedDraftHead> {
-  if (summary.ownerHostId !== POOL_HOST_ID) {
-    return readCloudDraft({
-      ...options,
-      expectedHeadSha256: summary.headSha256 ?? undefined,
-    });
-  }
-  return readCloudWholeDraft(options).then((whole) =>
-    whole === null ? { kind: "unpublished" } : { kind: "whole", whole },
-  );
+function guardMaySkip(summary: CloudChatSummary): boolean {
+  return summary.headSha256 === null || cloudDraftHeadSettled(summary);
 }
 
 /** Attempts per head, including the first. Bounded, with exponential spacing. */
@@ -106,15 +74,6 @@ export function useCloudDraftsIngest(
   hostId: string | null,
 ): void {
   const directory = useCloudDraftsDirectory(client, hostId);
-  const hostDirectory = useHostBinding()?.directory ?? null;
-  const [directoryEpoch, setDirectoryEpoch] = useState(0);
-  useEffect(() => {
-    if (hostId !== POOL_HOST_ID || hostDirectory === null) return;
-    const subscription = hostDirectory.onChange(() =>
-      setDirectoryEpoch((epoch) => epoch + 1),
-    );
-    return () => subscription.dispose();
-  }, [hostDirectory, hostId]);
   // Destructured so the effect depends on the (stable) reader, not on the
   // directory object a method call would otherwise bind.
   const { snapshotIngestSeq } = directory;
@@ -132,24 +91,18 @@ export function useCloudDraftsIngest(
   }, [directory.scopeId]);
   useEffect(() => {
     if (!directory.visible || client === null || hostId === null) return;
-    if (
-      hostId === POOL_HOST_ID &&
-      directory.scopeId !== draftsCloudScopeId(hostId)
-    )
-      return;
-    // Abort the old head's waiter on teardown so a newer listing cannot
-    // join the transport's identical, still-pending resolve request.
-    const scope = new AbortController();
+    // The verdict is re-read by the port before every head and part request,
+    // as `use-cloud-chat-queries` does: a session demoted mid-ingest stops the
+    // next read rather than the reads already in flight.
     const port = createHostCloudChatReadPort(
       client,
       () => authorizesCloudCapability(useAuthStore.getState().status),
-      (identity) =>
-        client.requestWithSignal(
-          "epic.resolveCloudChatHead",
-          identity,
-          scope.signal,
-        ),
+      undefined,
     );
+    // The reads below are detached, so a host or scope change while one is in
+    // flight would otherwise let it hand a stale record to the global draft
+    // stores. `ingestCloudDraftSummary` validates neither.
+    const scope = new AbortController();
     // Two teardown obligations, and both exist because a head is claimed in
     // the coordinator BEFORE the work that settles it finishes:
     //   - a pending retry is waiting on a timer, and
@@ -182,18 +135,9 @@ export function useCloudDraftsIngest(
     const exhaustedKeyOf = (summary: CloudChatSummary): string =>
       `${cloudDraftHeadKey(summary)}@${summary.publishedAt ?? "unpublished"}`;
     const tornDown = (): boolean => scope.signal.aborted;
-    const pool = readProcessHostRpcTierPlan().pool;
-    const foreign = directory.chats.filter((chat) => {
-      if (chat.ownerHostId === POOL_HOST_ID) return hostId === POOL_HOST_ID;
-      if (chat.ownerHostId === hostId) return false;
-      // An offline owner may have a chat draft that only the pool can apply.
-      const owner = hostDirectory?.findById(chat.ownerHostId);
-      return (
-        hostId === POOL_HOST_ID ||
-        pool === null ||
-        owner?.transportDialability === "dialable"
-      );
-    });
+    const foreign = directory.chats.filter(
+      (chat) => chat.ownerHostId !== hostId,
+    );
     // A replica whose row the directory no longer lists was deleted on its
     // owner; drop the mirror so it leaves the list here too. Only against a
     // fetched directory - an empty pending one lists nothing. The absence
@@ -301,7 +245,7 @@ export function useCloudDraftsIngest(
         // again rather than leaving the head to nobody. The first attempt
         // holds the claim it just made.
         if (attempt > 0 && !cloudDraftHeadReading(summary)) {
-          if (guardMaySkip(summary, hostId)) {
+          if (cloudDraftHeadSettled(summary)) {
             settle();
             return;
           }
@@ -317,9 +261,9 @@ export function useCloudDraftsIngest(
         // reads the new one and installs that text under it. The request knows
         // whose it is; its continuation does not.
         const readOwner = currentDraftBlobOwnerId();
-        let outcome: ListedDraftHead;
+        let outcome: CloudDraftReadOutcome;
         try {
-          outcome = await readListedDraftHead(summary, {
+          outcome = await readCloudDraft({
             identity: summary.identity,
             port,
             sha256Hex: webCryptoSha256Hex,
@@ -370,11 +314,8 @@ export function useCloudDraftsIngest(
         // the change that resolves the precedence - a row of the viewer's
         // published, retracted or re-owned - is itself a directory change,
         // so the delivery that carries it is the right time to ask.
-        if (outcome.kind !== "ok" && outcome.kind !== "whole") {
-          if (
-            outcome.kind === "ambiguous-identity" ||
-            outcome.kind === "moved"
-          ) {
+        if (outcome.kind !== "ok") {
+          if (outcome.kind === "ambiguous-identity") {
             releaseCloudDraftHeadRead(summary);
           } else {
             settleCloudDraftHeadWithoutApply(summary);
@@ -382,23 +323,16 @@ export function useCloudDraftsIngest(
           settle();
           return;
         }
+        const document = draftDocumentFromCloudHead(summary, outcome.record);
         // The key stays unsettled through the apply, so a teardown that
         // interrupts it still abandons the claim.
         try {
-          if (outcome.kind === "whole") {
-            await ingestCloudWholeDraftSummary({
-              summary,
-              whole: outcome.whole,
-              readOwner,
-            });
-          } else {
-            await ingestCloudDraftSummary({
-              hostId,
-              summary,
-              document: draftDocumentFromCloudHead(summary, outcome.record),
-              readOwner,
-            });
-          }
+          await ingestCloudDraftSummary({
+            hostId,
+            summary,
+            document,
+            readOwner,
+          });
           settle();
         } catch (error: unknown) {
           // Re-read through the scope: the earlier check narrowed the
@@ -433,7 +367,7 @@ export function useCloudDraftsIngest(
       void attemptRead(0);
     };
     for (const summary of foreign) {
-      if (guardMaySkip(summary, hostId)) {
+      if (guardMaySkip(summary)) {
         // Skipped, but this host still registers as a source for the head's
         // images (once per host; a no-op for a head without any, or one this
         // host already ingested), and is remembered on the row so a stash
@@ -487,7 +421,7 @@ export function useCloudDraftsIngest(
         // walk and read each once. A mount torn down alone (a tab closed)
         // still wakes the survivors, one microtask later.
         queueMicrotask(() => {
-          if (tornDown() || ignored() || guardMaySkip(listed, hostId)) return;
+          if (tornDown() || ignored() || guardMaySkip(listed)) return;
           startRead(listed);
         });
       },
@@ -507,12 +441,9 @@ export function useCloudDraftsIngest(
   }, [
     client,
     directory.chats,
-    directory.scopeId,
     directory.settled,
     directory.visible,
-    directoryEpoch,
     hostId,
-    hostDirectory,
     snapshotIngestSeq,
   ]);
 }

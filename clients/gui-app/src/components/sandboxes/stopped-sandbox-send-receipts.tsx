@@ -3,6 +3,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode,
@@ -38,6 +39,11 @@ import {
   stoppedSandboxLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { draftTabIntent } from "@/lib/tab-navigation";
+import {
+  readReturnedLandingDraft,
+  restoreLandingDraftForOpen,
+} from "@/lib/drafts/open-landing-draft";
+import { readPoolWholeDraftById } from "@/lib/drafts/pool-drafts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   type StagedSandbox,
@@ -53,6 +59,7 @@ import {
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 import {
+  returnedWholeDraftMatches,
   stoppedReceiptPicks,
   stoppedReceiptStripKey,
   useStoppedSandboxSendReceiptStore,
@@ -327,9 +334,8 @@ function ReturnedSendReceipt(props: {
       ? (state.drafts[receipt.returned.chatId]?.revision ?? null)
       : null,
   );
-  const returnedDraftId = receipt.returned.draftId;
-  const savedDraftPresent = useLandingDraftStore((state) =>
-    state.drafts.some((draft) => draft.id === returnedDraftId),
+  const localReturnPresent = useLandingDraftStore((state) =>
+    state.drafts.some(({ id }) => id === receipt.returned.draftId),
   );
   const sandboxList = useSandboxList();
   const taskReturned = useNewConversationModalStore(
@@ -357,8 +363,8 @@ function ReturnedSendReceipt(props: {
     !returnedMessagePresent(
       receipt.returned,
       taskDraftId,
-      savedDraftPresent,
       chatDraftRevision,
+      localReturnPresent,
     ) ||
     Object.values(sends).some(
       (send) =>
@@ -384,19 +390,79 @@ function ReturnedSendReceipt(props: {
       hostId: null,
     });
   }, [receipt, props.tabId]);
+  const openingDraft = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => openingDraft.current?.abort(),
+    [receipt, router, props.tabId],
+  );
   const openDraft = useCallback((): void => {
-    if ((useAuthStore.getState().profile?.userId ?? null) !== receipt.userId)
-      return;
-    dismissReceipt(receipt.id);
-    if (receipt.returned.kind === "landing-draft") {
-      useLandingDraftStore.getState().openDraft(receipt.returned.draftId);
-      router?.navigateToTabIntent(draftTabIntent(receipt.returned.draftId));
-    } else if (receipt.returned.kind === "task" && props.tabId !== null) {
+    const auth = useAuthStore.getState();
+    if ((auth.profile?.userId ?? null) !== receipt.userId) return;
+    const returned = receipt.returned;
+    if (returned.kind === "landing-draft") {
+      if (openingDraft.current?.signal.aborted === false) return;
+      const activate = () => {
+        useLandingDraftStore.getState().openDraft(returned.draftId);
+        if (useLandingDraftStore.getState().activeDraftId !== returned.draftId)
+          return;
+        router?.navigateToTabIntent(draftTabIntent(returned.draftId));
+        dismissReceipt(receipt.id);
+      };
+      const local = readReturnedLandingDraft(returned.draftId, receipt.userId);
+      const proof = returned.verifiedWholeDraft;
+      if (
+        local !== undefined &&
+        returnedWholeDraftMatches(
+          proof,
+          local.wholeDraftScopeId,
+          local.wholeDraftHeadSha256,
+        )
+      ) {
+        activate();
+        return;
+      }
+      const account = receipt.userId;
+      if (!returned.wholeDraft || account === null) return;
+      const request = new AbortController();
+      openingDraft.current = request;
+      const stillCurrent = () =>
+        !request.signal.aborted &&
+        useAuthStore.getState().contextMetadata === auth.contextMetadata &&
+        (useAuthStore.getState().profile?.userId ?? null) === account &&
+        useStoppedSandboxSendReceiptStore.getState().receipts[receipt.id] ===
+          receipt;
+      void (async () => {
+        const opened = await readPoolWholeDraftById(account, returned.draftId);
+        if (
+          opened !== null &&
+          opened.row.identity.accountId === account &&
+          opened.row.identity.draftId === returned.draftId &&
+          returnedWholeDraftMatches(
+            proof,
+            opened.row.identity.scopeId,
+            opened.sha256,
+          ) &&
+          stillCurrent() &&
+          restoreLandingDraftForOpen(opened)
+        ) {
+          activate();
+        } else if (stillCurrent()) {
+          toast.error("Could not open draft");
+        }
+      })()
+        .catch(() => {
+          if (stillCurrent()) toast.error("Could not open draft");
+        })
+        .finally(() => {
+          if (openingDraft.current === request) openingDraft.current = null;
+        });
+    } else if (returned.kind === "task" && props.tabId !== null) {
+      dismissReceipt(receipt.id);
       useNewConversationModalOpenStore.getState().open({
         epicId: receipt.epicId,
         tabId: props.tabId,
-        placement: receipt.returned.placement,
-        parentId: receipt.returned.parentId,
+        placement: returned.placement,
+        parentId: returned.parentId,
         hostId: null,
       });
     }
@@ -568,10 +634,10 @@ function rowOutlivedReceipt(
 function returnedMessagePresent(
   returned: StoppedSandboxSendReceipt["returned"],
   taskDraftId: string | null,
-  savedDraftPresent: boolean,
   chatRevision: number | null,
+  localReturnPresent: boolean,
 ): boolean {
   if (returned.kind === "task") return taskDraftId === returned.draftId;
   if (returned.kind === "chat") return chatRevision === returned.revision;
-  return savedDraftPresent;
+  return returned.wholeDraft || localReturnPresent;
 }

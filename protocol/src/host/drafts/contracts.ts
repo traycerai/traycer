@@ -64,7 +64,11 @@ export const wholeDraftMutationSchema = lazySchema(() =>
       head: draftComposerHeadSchemaV11,
       editScopeId: z.string().min(1).optional(),
     }),
-    z.strictObject({ kind: z.literal("delete"), draftId: z.uuid() }),
+    z.strictObject({
+      kind: z.literal("delete"),
+      draftId: z.uuid(),
+      scopeId: z.string().min(1),
+    }),
   ]),
 );
 export type WholeDraftMutation = z.infer<typeof wholeDraftMutationSchema>;

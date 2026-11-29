@@ -254,6 +254,8 @@ export type DraftWrite = z.infer<typeof draftWriteSchema>;
 export const draftsUpsertRequestSchema = lazySchema(() =>
   z.object({
     draft: draftWriteSchema,
+    /** Required by the addressed pool and omitted by computer callers. */
+    scopeId: z.string().min(1).optional(),
   }),
 );
 export type DraftsUpsertRequest = z.infer<typeof draftsUpsertRequestSchema>;
@@ -278,6 +280,7 @@ export type DraftsUpsertResponseV10 = z.infer<
 export const draftsDeleteRequestSchema = lazySchema(() =>
   z.object({
     draftId: z.string().min(1),
+    scopeId: z.string().min(1).optional(),
   }),
 );
 export type DraftsDeleteRequest = z.infer<typeof draftsDeleteRequestSchema>;
@@ -380,6 +383,7 @@ export type DraftsListResponseV10 = z.infer<typeof draftsListResponseSchemaV10>;
 export const draftsRetractRequestSchema = lazySchema(() =>
   z.object({
     draftId: z.string().min(1),
+    scopeId: z.string().min(1).optional(),
   }),
 );
 export type DraftsRetractRequest = z.infer<typeof draftsRetractRequestSchema>;

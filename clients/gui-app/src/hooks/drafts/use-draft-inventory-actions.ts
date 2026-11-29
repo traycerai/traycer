@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -21,9 +21,22 @@ import {
   openNewChatDraftRow,
   type DraftRowDeleteOutcome,
 } from "@/lib/drafts/draft-inventory-actions";
-import { cloudDraftServingHostId } from "@/lib/drafts/draft-mirror-coordinator";
-import { deleteWholeLandingDraft } from "@/lib/drafts/whole-landing-draft-mirror";
-import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
+import {
+  openLandingDraft,
+  restoreLandingDraftForOpen,
+} from "@/lib/drafts/open-landing-draft";
+import {
+  deletePoolDraft,
+  invalidatePoolDraft,
+  readPoolDraft,
+  samePoolDraftIdentity,
+  type PoolDraftOpen,
+} from "@/lib/drafts/pool-drafts";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  draftInventoryAccount,
+  type DraftInventory,
+} from "./use-draft-inventory";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -45,7 +58,7 @@ export interface DraftInventoryActions {
   readonly deleteRow: (
     row: DraftInventoryRow,
     input: AnalyticsDraftInput,
-  ) => void;
+  ) => Promise<boolean> | undefined;
 }
 
 /** Resolves the named peer of a row at the moment its action is taken. */
@@ -113,31 +126,13 @@ export function useDraftInventoryActions(
               .getState()
               .drafts.find((draft) => draft.id === row.id)
           : undefined;
-      if (landing?.wholeDraftAnnotations !== undefined) {
-        void deleteWholeLandingDraft(row.id).then((deleted) => {
-          if (!deleted) return;
-          Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
-            surface,
-            draft_kind: "start_page",
-            input,
-            undo_offered: false,
-            draft_age: draftAge(row.lastTouchedAt),
-          });
-          toast("Deleted");
-        });
-        return;
-      }
-      const ownerHostId = landing?.ownerHostId ?? row.ownerHostId;
-      const servingHostId =
-        (row.foreign ? cloudDraftServingHostId(row.id, ownerHostId) : null) ??
-        ownerHostId ??
-        hostId;
+      const servingHostId = landing?.ownerHostId ?? row.ownerHostId ?? hostId;
       const client =
         servingHostId === null
           ? null
           : resolveNamedHostClient(binding, servingHostId);
       const outcome = deleteDraftRow(row, servingHostId, client);
-      if (!outcome.deleted) return;
+      if (!outcome.deleted) return undefined;
       const undo = outcome.undo;
       const draft_kind = draftKind(row);
       Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
@@ -149,7 +144,7 @@ export function useDraftInventoryActions(
       });
       if (undo === null) {
         toast("Deleted");
-        return;
+        return outcome.computerAcknowledged;
       }
       toast("Deleted", {
         duration: UNDO_TOAST_MS,
@@ -167,6 +162,7 @@ export function useDraftInventoryActions(
           },
         },
       });
+      return outcome.computerAcknowledged;
     },
     [binding, hostId, surface],
   );
@@ -177,7 +173,145 @@ export function useDraftInventoryActions(
   );
 }
 
-export function recordDraftOpened(
+type OrdinaryDraftOpen = Extract<PoolDraftOpen, { kind: "ordinary" }>;
+
+interface DraftOpenCallbacks {
+  readonly beforeNavigate: () => void;
+  readonly showDetail: ((opened: OrdinaryDraftOpen) => void) | null;
+}
+
+export function useDraftSurfaceActions(
+  hostId: string | null,
+  surface: AnalyticsDraftSurface,
+  shown: boolean,
+  inventory: DraftInventory,
+) {
+  const account = useAuthStore(draftInventoryAccount);
+  const actions = useDraftInventoryActions(hostId, surface);
+  const { readCurrentRow, refresh } = inventory;
+  const opening = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => opening.current?.abort(), [account, shown]);
+
+  const openRow = useCallback(
+    (
+      seen: DraftInventoryRow,
+      input: AnalyticsDraftInput,
+      usedSearch: boolean,
+      { beforeNavigate, showDetail }: DraftOpenCallbacks,
+    ) => {
+      opening.current?.abort();
+      const current = readCurrentRow(seen);
+      if (current === null) return;
+      const { row, pool } = current;
+      if (pool === null) {
+        void refresh();
+        beforeNavigate();
+        actions.openRow(row, input, usedSearch);
+        return;
+      }
+
+      const request = new AbortController();
+      opening.current = request;
+      const stillCurrent = () => {
+        if (request.signal.aborted) return false;
+        const latest = readCurrentRow(row)?.pool;
+        return (
+          latest !== null &&
+          latest !== undefined &&
+          samePoolDraftIdentity(latest.identity, pool.identity)
+        );
+      };
+      void (async () => {
+        const opened = await readPoolDraft(pool.identity, request.signal);
+        if (!stillCurrent()) return;
+        if (opened === null) {
+          toast.error("Could not open draft");
+          return;
+        }
+        if (!samePoolDraftIdentity(opened.row.identity, pool.identity)) return;
+        if (opened.kind === "whole") {
+          if (!restoreLandingDraftForOpen(opened)) {
+            toast.error("Could not open draft");
+            return;
+          }
+          void refresh();
+          beforeNavigate();
+          actions.openRow(row, input, usedSearch);
+        } else if (showDetail !== null && opened.row.row.kind === "chat") {
+          recordDraftOpened(row, input, surface, usedSearch);
+          showDetail(opened);
+          void refresh();
+        }
+      })()
+        .catch(() => {
+          if (stillCurrent()) toast.error("Could not open draft");
+        })
+        .finally(() => {
+          if (opening.current === request) opening.current = null;
+        });
+    },
+    [actions, readCurrentRow, refresh, surface],
+  );
+
+  const copyRow = useCallback(
+    (seen: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      const current = readCurrentRow(seen);
+      if (current === null) return;
+      actions.copyRow(current.row, input);
+      void refresh();
+    },
+    [actions, readCurrentRow, refresh],
+  );
+
+  const deleteRow = useCallback(
+    (seen: DraftInventoryRow, input: AnalyticsDraftInput) => {
+      const current = readCurrentRow(seen);
+      if (current === null) return;
+      opening.current?.abort();
+      const { row, pool, poolDuplicate } = current;
+      if (pool === null) {
+        const context = useAuthStore.getState().contextMetadata;
+        const acknowledgement = actions.deleteRow(row, input);
+        if (acknowledgement === undefined) {
+          void refresh();
+          return;
+        }
+        void acknowledgement.then((acknowledged) => {
+          if (
+            !acknowledged ||
+            useAuthStore.getState().contextMetadata !== context ||
+            draftInventoryAccount(useAuthStore.getState()) !== account
+          )
+            return;
+          if (poolDuplicate !== undefined)
+            invalidatePoolDraft(poolDuplicate.identity);
+          void refresh();
+        });
+        return;
+      }
+      void deletePoolDraft(pool).then((deleted) => {
+        if (
+          !deleted ||
+          draftInventoryAccount(useAuthStore.getState()) !== account
+        )
+          return;
+        Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
+          surface,
+          draft_kind: draftKind(row),
+          input,
+          undo_offered: false,
+          draft_age: draftAge(row.lastTouchedAt),
+        });
+        toast("Deleted");
+      });
+    },
+    [account, actions, readCurrentRow, refresh, surface],
+  );
+
+  return { openRow, copyRow, deleteRow, copyContent: actions.copyRow };
+}
+
+function recordDraftOpened(
   row: DraftInventoryRow,
   input: AnalyticsDraftInput,
   surface: AnalyticsDraftSurface,

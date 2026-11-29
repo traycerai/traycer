@@ -340,7 +340,7 @@ describe("useDraftInventoryActions", () => {
     );
 
     act(() => {
-      result.current.deleteRow(row, "pointer");
+      void result.current.deleteRow(row, "pointer");
     });
 
     expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.DraftDeleted, {
@@ -366,7 +366,7 @@ describe("useDraftInventoryActions", () => {
     );
 
     act(() => {
-      result.current.deleteRow(row, "pointer");
+      void result.current.deleteRow(row, "pointer");
     });
 
     const lastToastCall = toastFn.mock.calls.at(-1) as
@@ -413,7 +413,7 @@ describe("useDraftInventoryActions", () => {
     );
 
     act(() => {
-      result.current.deleteRow(row, "pointer");
+      void result.current.deleteRow(row, "pointer");
     });
     // The user reopens the chat and types before pressing Undo.
     act(() => {
@@ -460,7 +460,7 @@ describe("useDraftInventoryActions", () => {
     );
 
     act(() => {
-      result.current.deleteRow(row, "pointer");
+      void result.current.deleteRow(row, "pointer");
     });
 
     expect(trackSpy).not.toHaveBeenCalled();

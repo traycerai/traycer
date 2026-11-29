@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { ReturnedPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -15,11 +16,30 @@ import {
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
+interface WholeDraftReturnProof {
+  readonly scopeId: string | null;
+  readonly sha256: string;
+}
+
+export function returnedWholeDraftMatches(
+  proof: WholeDraftReturnProof | undefined,
+  scopeId: string | null | undefined,
+  sha256: string | undefined,
+): boolean {
+  if (proof === undefined) return true;
+  return proof.scopeId === null
+    ? proof.sha256 === sha256
+    : proof.scopeId === scopeId;
+}
+
 type RestoredMessage =
   | (Extract<ReturnedPendingSandboxSend, { readonly kind: "chat" }> & {
       readonly draftId: null;
     })
-  | Extract<ReturnedPendingSandboxSend, { readonly kind: "landing-draft" }>
+  | (Extract<ReturnedPendingSandboxSend, { readonly kind: "landing-draft" }> & {
+      readonly wholeDraft: boolean;
+      readonly verifiedWholeDraft?: WholeDraftReturnProof;
+    })
   | (Extract<ReturnedPendingSandboxSend, { readonly kind: "task" }> & {
       readonly draftId: string | null;
     });
@@ -93,7 +113,9 @@ export function stoppedReceiptPicks(
 export function recordReturnedSandboxSend(
   send: PendingSandboxSend,
   returned: ReturnedPendingSandboxSend,
-  outcome: ReceiptOutcome,
+  outcome: ReceiptOutcome & {
+    readonly verifiedWholeDraft?: WholeDraftReturnProof;
+  },
 ): void {
   if (
     returned.kind !== "task" &&
@@ -101,6 +123,7 @@ export function recordReturnedSandboxSend(
     returned.kind !== "chat"
   )
     return;
+  const { verifiedWholeDraft, ...confirmation } = outcome;
   let restored: RestoredMessage;
   if (returned.kind === "task") {
     restored = {
@@ -113,10 +136,14 @@ export function recordReturnedSandboxSend(
   } else if (returned.kind === "chat") {
     restored = { ...returned, draftId: null };
   } else {
-    restored = returned;
+    restored = restoreLandingReturnEvidence(
+      returned.draftId,
+      send.userId,
+      verifiedWholeDraft,
+    );
   }
   const receipt: StoppedSandboxSendReceipt = {
-    ...outcome,
+    ...confirmation,
     id: send.id,
     userId: send.userId,
     epicId: send.epicId,
@@ -134,4 +161,30 @@ export function recordReturnedSandboxSend(
   useStoppedSandboxSendReceiptStore.setState((state) => ({
     receipts: { ...state.receipts, [send.id]: receipt },
   }));
+}
+
+function restoreLandingReturnEvidence(
+  draftId: string,
+  userId: string | null,
+  verifiedWholeDraft: WholeDraftReturnProof | undefined,
+): Extract<RestoredMessage, { kind: "landing-draft" }> {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  const acknowledgedHead =
+    draft?.wholeDraftOwnerUserId === userId
+      ? draft.wholeDraftHeadSha256
+      : undefined;
+  const scopeId = draft?.wholeDraftScopeId;
+  const proof =
+    verifiedWholeDraft ??
+    (acknowledgedHead !== undefined
+      ? { scopeId: scopeId ?? null, sha256: acknowledgedHead }
+      : undefined);
+  return {
+    kind: "landing-draft",
+    draftId,
+    wholeDraft: proof !== undefined,
+    ...(proof === undefined ? {} : { verifiedWholeDraft: proof }),
+  };
 }
