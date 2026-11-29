@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { Laptop } from "lucide-react";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -12,7 +13,7 @@ import {
   closeBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { chatMaxModeContextForToolbar } from "@/components/home/data/model-max-mode";
@@ -20,6 +21,7 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -129,7 +131,7 @@ function BotSettingsDialog(props: {
       }}
     >
       <DialogContent
-        layout="banded"
+        layout="padded"
         className="sm:max-w-lg"
         aria-describedby={undefined}
       >
@@ -179,17 +181,11 @@ function BotSettingsForm(props: {
     chatId: chat.id,
     enabled: ownsChat && memorySupported,
   });
-  // `null` until the person types: the field shows the saved text meanwhile.
-  const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
-  const savedMemory = memoryQuery.data?.memory ?? "";
-  const memory = memoryDraft ?? savedMemory;
-  // The host refuses text over its cap; the field says so before Save does.
-  const memoryTooLong =
-    new TextEncoder().encode(memory.trim()).length > CHAT_MEMORY_MAX_BYTES;
+  const memory = useMemoryDraft(memoryQuery.data?.memory);
   const [runSettings, setRunSettings] = useState<ChatRunSettings | null>(null);
   const [runsOnPickPending, setRunsOnPickPending] = useState(false);
 
-  const renameTab = useRenameCanvasTab(epicId, viewTabId);
+  const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
   const setAppearance = useEpicSetChatAppearance();
   const setMemory = useEpicSetChatMemory();
   const updateRunSettings = useEpicUpdateChatRunSettings();
@@ -207,23 +203,31 @@ function BotSettingsForm(props: {
   });
   const shownName = name.trim().length > 0 ? name.trim() : chat.title;
   const nameTaken = useNameTakenByOtherBot(chat, name);
-  const memoryId = useId();
+  // Every field is locked while Save runs: Save sent what they held, and its
+  // answer closes the form, which would drop an edit made meanwhile.
+  const saving = saveFields.isPending;
+  const ownLocked = !canWriteOwn || saving;
+  const unsaved = saveFields.data ?? [];
 
   const save = (): void => {
+    const writes: FieldWrite[] = [];
     const trimmedName = name.trim();
     if (canEditTask && trimmedName.length > 0 && trimmedName !== chat.title) {
-      renameTab(
-        {
-          id: chat.id,
-          instanceId: chat.id,
-          type: "chat",
-          name: chat.title,
-          hostId,
-        },
-        trimmedName,
-      );
+      writes.push({
+        field: NAME_FIELD,
+        write: () =>
+          renameTab(
+            {
+              id: chat.id,
+              instanceId: chat.id,
+              type: "chat",
+              name: chat.title,
+              hostId,
+            },
+            trimmedName,
+          ),
+      });
     }
-    const writes: FieldWrite[] = [];
     if (
       canWriteOwn &&
       appearanceSupported &&
@@ -242,13 +246,13 @@ function BotSettingsForm(props: {
             .then((answer) => answer.updated),
       });
     }
-    const trimmedMemory = memory.trim();
+    const trimmedMemory = memory.text.trim();
     if (
       canWriteOwn &&
       memorySupported &&
       memoryQuery.isSuccess &&
-      memoryDraft !== null &&
-      trimmedMemory !== savedMemory.trim()
+      memory.edited &&
+      trimmedMemory !== memory.saved.trim()
     ) {
       writes.push({
         field: "Memory",
@@ -290,57 +294,39 @@ function BotSettingsForm(props: {
           <span className="sr-only">settings</span>
         </DialogTitle>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
+      <div className="flex flex-col gap-4">
         <NameField
           name={name}
           taken={nameTaken}
-          disabled={!canEditTask}
+          unsaved={unsaved.includes(NAME_FIELD)}
+          disabled={!canEditTask || saving}
           onChange={setName}
         />
         <MascotField
           chatId={chat.id}
           appearance={appearance}
           color={color}
-          disabled={!canWriteOwn || !appearanceSupported}
+          disabled={ownLocked || !appearanceSupported}
           onChange={setColor}
         />
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={memoryId}>Memory</Label>
-          <Textarea
-            id={memoryId}
-            rows={7}
-            className="max-h-64"
-            value={memory}
-            aria-invalid={memoryTooLong}
-            disabled={
-              !canWriteOwn || !memorySupported || !memoryQuery.isSuccess
-            }
-            onChange={(event) => setMemoryDraft(event.target.value)}
-          />
-          {memoryQuery.isError ? (
-            <MemoryLoadError
-              fetching={memoryQuery.isFetching}
-              onRetry={() => void memoryQuery.refetch()}
-            />
-          ) : null}
-          <FieldCaption>
-            {`What ${shownName} knows and has learned. It uses this in every thread, and you can edit it.`}
-          </FieldCaption>
-        </div>
+        <MemoryField
+          memory={memory}
+          botName={shownName}
+          disabled={ownLocked || !memorySupported}
+          read={memoryQuery}
+        />
         <RunsOnField
           epicId={epicId}
           chat={chat}
           hostId={hostId}
-          disabled={!canWriteOwn || !runSettingsSupported}
+          disabled={ownLocked || !runSettingsSupported}
           onChange={setRunSettings}
           onPickPendingChange={setRunsOnPickPending}
         />
-        <SlackField
-          chatId={chat.id}
-          botName={shownName}
-          disabled={!canWriteOwn}
+        <SlackField chatId={chat.id} botName={shownName} disabled={ownLocked} />
+        <UnsavedNotice
+          fields={unsaved.filter((field) => field !== NAME_FIELD)}
         />
-        <UnsavedNotice fields={saveFields.data} />
       </div>
       <DialogFooter>
         {canEditTask ? (
@@ -348,8 +334,8 @@ function BotSettingsForm(props: {
             epicId={epicId}
             chat={chat}
             hostId={hostId}
-            saveDisabled={nameTaken || memoryTooLong || runsOnPickPending}
-            saving={saveFields.isPending}
+            saveDisabled={nameTaken || memory.overBy > 0 || runsOnPickPending}
+            saving={saving}
             onSave={save}
           />
         ) : (
@@ -367,7 +353,7 @@ function BotSettingsForm(props: {
   );
 }
 
-/** Remove bot, Cancel and Save, or Remove's inline confirm in their place. */
+/** Archive bot, Cancel and Save, or Archive's inline confirm in their place. */
 function EditFooterActions(props: {
   readonly epicId: string;
   readonly chat: ChatProjection;
@@ -377,23 +363,23 @@ function EditFooterActions(props: {
   readonly onSave: () => void;
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
-  if (confirmingRemove) {
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
+  if (confirmingArchive) {
     return (
-      <RemoveConfirm
+      <ArchiveConfirm
         epicId={epicId}
         chat={chat}
         hostId={hostId}
-        onKeep={() => setConfirmingRemove(false)}
+        onKeep={() => setConfirmingArchive(false)}
       />
     );
   }
   return (
     <>
-      <RemoveBotButton
+      <ArchiveBotButton
         hostId={hostId}
         disabled={saving}
-        onRemove={() => setConfirmingRemove(true)}
+        onArchive={() => setConfirmingArchive(true)}
       />
       <Button
         type="button"
@@ -423,15 +409,25 @@ function EditFooterActions(props: {
   );
 }
 
-/** The bot's name; a name another bot of the task has is refused here. */
+/**
+ * The bot's name; a name another bot of the task has is refused here, and a
+ * rename the last Save could not land is said here, over the typed name.
+ */
 function NameField(props: {
   readonly name: string;
   readonly taken: boolean;
+  readonly unsaved: boolean;
   readonly disabled: boolean;
   readonly onChange: (name: string) => void;
 }): ReactNode {
   const inputId = useId();
   const errorId = useId();
+  let error: string | null = null;
+  if (props.taken) {
+    error = `Another bot in this task is called ${props.name.trim()}. Pick a different name.`;
+  } else if (props.unsaved) {
+    error = "Couldn't rename it. Save again to retry.";
+  }
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>Name</Label>
@@ -439,15 +435,88 @@ function NameField(props: {
         id={inputId}
         value={props.name}
         disabled={props.disabled}
-        aria-invalid={props.taken}
-        aria-describedby={props.taken ? errorId : undefined}
+        aria-invalid={error !== null}
+        aria-describedby={error === null ? undefined : errorId}
         onChange={(event) => props.onChange(event.target.value)}
       />
-      {props.taken ? (
+      {error === null ? null : (
         <p id={errorId} className="text-ui-xs text-destructive">
-          {`Another bot in this task is called ${props.name.trim()}. Pick a different name.`}
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The Memory text the form holds: the saved text until the person types. */
+interface MemoryDraft {
+  readonly text: string;
+  readonly saved: string;
+  readonly edited: boolean;
+  /** Bytes past the host's cap; zero or less when it fits. */
+  readonly overBy: number;
+  readonly edit: (text: string) => void;
+}
+
+function useMemoryDraft(saved: string | null | undefined): MemoryDraft {
+  const [draft, setDraft] = useState<string | null>(null);
+  const savedText = saved ?? "";
+  const text = draft ?? savedText;
+  return {
+    text,
+    saved: savedText,
+    edited: draft !== null,
+    overBy:
+      new TextEncoder().encode(text.trim()).length - CHAT_MEMORY_MAX_BYTES,
+    edit: setDraft,
+  };
+}
+
+/**
+ * Memory, six lines at rest and growing with what it holds. It stays locked
+ * until its read answers, and says the host's cap before Save would.
+ */
+function MemoryField(props: {
+  readonly memory: MemoryDraft;
+  readonly botName: string;
+  readonly disabled: boolean;
+  readonly read: {
+    readonly isSuccess: boolean;
+    readonly isError: boolean;
+    readonly isFetching: boolean;
+    readonly refetch: () => Promise<unknown>;
+  };
+}): ReactNode {
+  const { memory, read } = props;
+  const fieldId = useId();
+  const limitId = useId();
+  const tooLong = memory.overBy > 0;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={fieldId}>Memory</Label>
+      <Textarea
+        id={fieldId}
+        className="max-h-64 min-h-[calc(6lh+1rem)]"
+        value={memory.text}
+        aria-invalid={tooLong}
+        aria-describedby={tooLong ? limitId : undefined}
+        disabled={props.disabled || !read.isSuccess}
+        onChange={(event) => memory.edit(event.target.value)}
+      />
+      {tooLong ? (
+        <p id={limitId} className="text-ui-xs text-destructive">
+          {`Memory holds up to ${byteSize(CHAT_MEMORY_MAX_BYTES)}. This is ${byteSize(memory.overBy)} over.`}
         </p>
       ) : null}
+      {read.isError ? (
+        <MemoryLoadError
+          fetching={read.isFetching}
+          onRetry={() => void read.refetch()}
+        />
+      ) : null}
+      <FieldCaption>
+        {`What ${props.botName} knows and has learned. It uses this in every thread, and you can edit it.`}
+      </FieldCaption>
     </div>
   );
 }
@@ -503,6 +572,16 @@ function closeSettingsOf(botChatId: string): void {
   closeBotSettings();
 }
 
+/** The rename's entry among a Save's fields. */
+const NAME_FIELD = "Name";
+
+/** A byte count as the Memory limit says it. */
+function byteSize(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} ${bytes === 1 ? "byte" : "bytes"}`;
+  const kilobytes = bytes / 1024;
+  return `${Number.isInteger(kilobytes) ? String(kilobytes) : kilobytes.toFixed(1)} KB`;
+}
+
 /** One field's write on Save; answers whether the host applied it. */
 interface FieldWrite {
   readonly field: string;
@@ -549,8 +628,8 @@ function MascotField(props: {
           <Button
             key={hex}
             type="button"
-            variant="outline"
-            size="icon"
+            variant="swatch"
+            size="icon-lg"
             aria-label={`Mascot: ${name}`}
             aria-pressed={props.color === hex}
             disabled={props.disabled}
@@ -563,7 +642,7 @@ function MascotField(props: {
                 props.appearance,
                 hex,
               )}
-              size="xs"
+              size="sm"
             />
           </Button>
         ))}
@@ -575,8 +654,8 @@ function MascotField(props: {
 /**
  * What the chat runs on: its model, picked in the composer's own picker and
  * saved on Save for the chat's next turn, and the computer it is bound to
- * for life. The picker waits for the chat's saved tuple, so what it shows
- * is what a pick starts from.
+ * for life, which is shown and not offered. The picker waits for the chat's
+ * saved tuple, so what it shows is what a pick starts from.
  */
 function RunsOnField(props: {
   readonly epicId: string;
@@ -628,9 +707,10 @@ function RunsOnField(props: {
         className="flex flex-wrap items-center gap-2"
       >
         {picker}
-        <span className="text-ui-sm text-muted-foreground">
+        <Badge variant="outline">
+          <Laptop data-icon="inline-start" />
           {computer.length > 0 ? computer : "Its computer"}
-        </span>
+        </Badge>
       </div>
     </div>
   );
@@ -700,8 +780,8 @@ function RunsOnPicker(props: {
 }
 
 /**
- * Connecting Slack is not built yet: the button keeps the request on this
- * device and says so.
+ * Connecting Slack is not built yet, and the control says so before it is
+ * pressed: pressing it only notes, on this device, that the person wants it.
  */
 function SlackField(props: {
   readonly chatId: string;
@@ -723,21 +803,19 @@ function SlackField(props: {
         aria-labelledby={labelId}
         className="flex items-center gap-2"
       >
-        {wanted ? (
-          <span className="flex items-center gap-2 text-ui-sm text-foreground">
-            <SlackMark className="size-3.5" />
-            Saved. Connecting Slack is not available yet.
-          </span>
-        ) : (
+        <span className="flex items-center gap-2 text-ui-sm text-muted-foreground">
+          <SlackMark className="size-3.5" />
+          {wanted ? "Noted. Not available yet." : "Not available yet."}
+        </span>
+        {wanted ? null : (
           <Button
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             disabled={props.disabled}
             onClick={() => markWanted(props.chatId)}
           >
-            <SlackMark className={undefined} />
-            Connect Slack
+            I want this
           </Button>
         )}
       </div>
@@ -748,7 +826,7 @@ function SlackField(props: {
   );
 }
 
-/** The bot and its threads, the chats a removal archives. */
+/** The bot and its threads, the chats Archive bot archives. */
 function useBotChatIds(botChatId: string): ReadonlyArray<string> {
   const allIds = useEpicStore((state) => state.chats.allIds);
   const byId = useEpicStore((state) => state.chats.byId);
@@ -802,7 +880,7 @@ function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
   );
 }
 
-function useRemoveSupported(hostId: string): boolean {
+function useArchiveSupported(hostId: string): boolean {
   const servingHostId = useRecordWriteServingHostId(
     hostId,
     "epic.setChatArchived",
@@ -810,12 +888,12 @@ function useRemoveSupported(hostId: string): boolean {
   return useHostSupportsMethod(servingHostId, SET_CHAT_ARCHIVED_METHOD);
 }
 
-function RemoveBotButton(props: {
+function ArchiveBotButton(props: {
   readonly hostId: string;
   readonly disabled: boolean;
-  readonly onRemove: () => void;
+  readonly onArchive: () => void;
 }): ReactNode {
-  const supported = useRemoveSupported(props.hostId);
+  const supported = useArchiveSupported(props.hostId);
   const last = useTaskBots(botsForPane).length < 2;
   return (
     <Button
@@ -824,14 +902,14 @@ function RemoveBotButton(props: {
       size="sm"
       className="sm:mr-auto"
       disabled={last || !supported || props.disabled}
-      onClick={props.onRemove}
+      onClick={props.onArchive}
     >
-      Remove bot
+      Archive bot
     </Button>
   );
 }
 
-function RemoveConfirm(props: {
+function ArchiveConfirm(props: {
   readonly epicId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
@@ -865,8 +943,8 @@ function RemoveConfirm(props: {
     isContact &&
     (replacement === null || !hostCanSetContact || sessionHostId === null);
   // Threads first, and the bot only once every thread is archived: a thread
-  // whose archive is refused keeps its bot, and with it this Remove.
-  const removeBot = useMutation<boolean>({
+  // whose archive is refused keeps its bot, and with it this Archive.
+  const archiveBot = useMutation<boolean>({
     mutationKey: epicMutationKeys.removeBot(),
     mutationFn: async () => {
       if (contactOf !== null) {
@@ -902,23 +980,23 @@ function RemoveConfirm(props: {
       closeChatTiles(epicId, archived, hostId);
       return archived.has(chat.id);
     },
-    onSuccess: (removed) => {
-      if (removed) closeSettingsOf(chat.id);
+    onSuccess: (archived) => {
+      if (archived) closeSettingsOf(chat.id);
     },
   });
   return (
     <>
       <span className="text-ui-sm text-foreground sm:mr-auto">
-        {removeBot.data === false
-          ? `Couldn't remove ${chat.title}. Try again.`
-          : `Remove ${chat.title}? Its threads go with it.`}
+        {archiveBot.data === false
+          ? `Couldn't archive ${chat.title}. Try again.`
+          : `Archive ${chat.title}? Its threads go with it. You can restore it from the panel's menu, Show archived bots.`}
         {isContact ? " Who do people talk to instead?" : null}
       </span>
       {isContact ? (
         <Select
           value={replacement ?? ""}
           onValueChange={setPicked}
-          disabled={removeBot.isPending}
+          disabled={archiveBot.isPending}
         >
           <SelectTrigger size="sm" aria-label="Who people talk to instead">
             <SelectValue placeholder="Pick a bot" />
@@ -936,7 +1014,7 @@ function RemoveConfirm(props: {
         type="button"
         variant="ghost"
         size="sm"
-        disabled={removeBot.isPending}
+        disabled={archiveBot.isPending}
         onClick={props.onKeep}
       >
         Cancel
@@ -945,11 +1023,11 @@ function RemoveConfirm(props: {
         type="button"
         variant="destructive"
         size="sm"
-        disabled={last || blocked || removeBot.isPending}
-        onClick={() => removeBot.mutate()}
+        disabled={last || blocked || archiveBot.isPending}
+        onClick={() => archiveBot.mutate()}
       >
-        Remove
-        {removeBot.isPending ? (
+        Archive
+        {archiveBot.isPending ? (
           <AgentSpinningDots
             className="ml-1"
             testId={undefined}

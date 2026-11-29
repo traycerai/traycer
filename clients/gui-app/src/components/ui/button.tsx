@@ -100,6 +100,11 @@ const buttonVariants = cva(
         // quiet label had no way to say itself, and five call sites wrote
         // `variant="outline" className="text-muted-foreground"` instead.
         "muted-outline": `border-border bg-background text-muted-foreground hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        // One of a row of look-alike choices (the mascot colours): `outline`
+        // whose pressed one also draws its border at full strength, because
+        // the ON fill alone does not single one tile out of seven that differ
+        // only in a small glyph's colour.
+        swatch: `border-border bg-background hover:bg-foreground/5 hover:text-foreground active:press-scrim aria-pressed:border-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50 dark:aria-pressed:border-foreground ${ON_STATE}`,
         // The two quiet destructive shapes, distinct from `destructive`
         // below, which carries a resting tint. `destructive-ghost` announces
         // the danger at rest (Delete, Remove, next to what it destroys);
