@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  screen,
+} from "@testing-library/react";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
 import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -395,8 +401,8 @@ function insertTextFrames(
   return stream.sentFrames.filter((frame) => frame.kind === "insertText");
 }
 
-function pastePlain(target: HTMLElement, text: string): void {
-  fireEvent.paste(target, {
+function pastePlain(target: HTMLElement, text: string): Event {
+  const event = createEvent.paste(target, {
     clipboardData: {
       files: [],
       items: [],
@@ -404,6 +410,8 @@ function pastePlain(target: HTMLElement, text: string): void {
       getData: (type: string) => (type === "text/plain" ? text : ""),
     },
   });
+  fireEvent(target, event);
+  return event;
 }
 
 /** The native event React's `onBeforeInput` never sees. */
@@ -2077,6 +2085,94 @@ describe("BrowserPeekTile", () => {
         key: "b",
         code: "KeyB",
         seq: 2,
+      }),
+    ]);
+  });
+
+  it("does not paste into an open page dialog and pastes after it settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 9);
+    const mark = stream.sentFrames.length;
+
+    const blocked = pastePlain(ime, "z");
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+    expect(blocked.defaultPrevented).toBe(true);
+
+    emitDialogSettled(stream, 9);
+    pastePlain(ime, "z");
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "z",
+        seq: 0,
+      }),
+    ]);
+  });
+
+  it("does not send a composition that ends while a page dialog is open", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const mark = stream.sentFrames.length;
+
+    fireEvent.compositionStart(ime);
+    emitDialogOpened(stream, 10);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("does not send a composition that overlapped a page dialog after the dialog settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const mark = stream.sentFrames.length;
+
+    fireEvent.compositionStart(ime);
+    emitDialogOpened(stream, 11);
+    emitDialogSettled(stream, 11);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("does not send a composition that starts and ends during a page dialog", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 12);
+    const mark = stream.sentFrames.length;
+
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("sends a fresh composition after a voided one once the page dialog settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 13);
+    const mark = stream.sentFrames.length;
+
+    // The voided composition ends on this tile before the next one starts.
+    // A flag left set would keep that next composition from being sent.
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "か" });
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+
+    emitDialogSettled(stream, 13);
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "か",
+        seq: 0,
       }),
     ]);
   });

@@ -387,6 +387,13 @@ export function createScreencastController(options: {
   let lastFrameAt: number | null = null;
   let activeDialog: ScreencastDialog | null = null;
   let composing = false;
+  /**
+   * The keyboard's composition overlapped a page dialog, so its text belongs
+   * to no field of the page and is not sent when it commits. `composing` is
+   * left alone: the input still has to hold the text until the keyboard ends
+   * the composition.
+   */
+  let compositionVoided = false;
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
@@ -1376,8 +1383,11 @@ export function createScreencastController(options: {
     },
     setActiveDialog: (dialog) => {
       // A page dialog takes the keys from here on, so the page it blocks is
-      // not owed a key held before it opened.
-      if (dialog !== null) pendingKey = null;
+      // not owed a key held before it opened, nor a composition under way.
+      if (dialog !== null) {
+        pendingKey = null;
+        if (composing) compositionVoided = true;
+      }
       activeDialog = dialog;
     },
     resetInputContext: () => {
@@ -1653,13 +1663,14 @@ export function createScreencastController(options: {
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
         event.preventDefault();
-        if (text === "" || textTargetLost) return;
+        if (text === "" || textTargetLost || activeDialog !== null) return;
         sendInput({ kind: "insertText", text });
       },
       onCompositionStart: () => {
         // The key that started it is part of the composition, not a key.
         pendingKey = null;
         composing = true;
+        compositionVoided = activeDialog !== null;
         listeners.onComposingChange(true);
         // Composing is typing into the tab: ask for control now, so the grant
         // is usually back before the text is committed.
@@ -1670,7 +1681,7 @@ export function createScreencastController(options: {
         // the keyboard's own composition. Its eventual end, however the
         // keyboard finalizes it, belongs to the control that is gone, and
         // must neither be typed nor ask the new owner for control.
-        const ownComposition = composing;
+        const ownComposition = composing && !compositionVoided;
         composing = false;
         listeners.onComposingChange(false);
         event.currentTarget.value = "";
