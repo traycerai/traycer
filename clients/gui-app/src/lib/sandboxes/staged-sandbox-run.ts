@@ -13,9 +13,7 @@ import {
   type SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
-  SANDBOX_REFUSAL_CODE_BUSY,
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
-  SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
@@ -198,7 +196,7 @@ export async function runStagedSandbox(
     );
   } finally {
     if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
-    void releaseOrphanedOwnStage(surfaceKey);
+    releaseOrphanedOwnStage(surfaceKey);
   }
 }
 
@@ -978,7 +976,6 @@ function handOff(
  * sandbox, and its release stops that sandbox with them.
  */
 const ownStageDeps = new Map<string, StagedSandboxRunDeps>();
-const releasingOwnStages = new Set<string>();
 
 /**
  * A setup draft's own stage is drawn, with its Stop, only by that draft's
@@ -986,21 +983,19 @@ const releasingOwnStages = new Set<string>();
  * stage it leaves behind is released here, from whichever comes last, the
  * draft leaving or its run ending. While a run is on its way for the key
  * nothing is decided: a create it sent may still answer with a sandbox, even
- * after a Cancel, and every way the run ends calls this again. A sandbox this
- * stage created, which failed, stopped short or was cancelled, is stopped as
- * the line's Stop would, once it is up; then the entry is removed. An
+ * after a Cancel, and every way the run ends calls this again. The entry is
+ * removed, and a sandbox this stage created, which failed, stopped short or
+ * was cancelled, is sent one stop, whatever it answers. One still starting
+ * refuses it and rests on its own idle period, as any unused sandbox does. An
  * existing sandbox the stage only picked or woke is never stopped: it may
  * carry the person's other tasks. Nor is the one the stage handed to the
  * window (`handedOffSandboxId`), whatever its resubmit met, whatever phase a
  * Cancel or a rest left it in and wherever the window's pin points since:
  * once the window was given the sandbox, it can carry tasks the app cannot
- * see from here. Its entry is only removed. A sandbox a later fresh create
- * made under the same key was never handed off, and is stopped. A stop the
- * server refuses as busy (a turn, a live shell, or a guest it could not read)
- * finds the sandbox in use, so it is held the same way: the entry is removed
- * and no further stop is sent.
+ * see from here. A sandbox a later fresh create made under the same key was
+ * never handed off, and is stopped.
  */
-async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
+function releaseOrphanedOwnStage(surfaceKey: string): void {
   const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
   if (draftId === null) return;
   const stage = readStagedSandbox(surfaceKey);
@@ -1011,8 +1006,7 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
   if (
     ownStageDraftOpen(surfaceKey, draftId) ||
     stagedRunActive(surfaceKey) ||
-    !ownStageReleasable(stage) ||
-    releasingOwnStages.has(surfaceKey)
+    !ownStageReleasable(stage)
   )
     return;
   const createdSandboxId =
@@ -1021,32 +1015,10 @@ async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
       ? stage.createdSandboxId
       : null;
   const deps = ownStageDeps.get(surfaceKey);
-  if (createdSandboxId === null || deps === undefined) {
-    useStagedSandboxStore.getState().clear(surfaceKey);
-    ownStageDeps.delete(surfaceKey);
-    return;
-  }
-  releasingOwnStages.add(surfaceKey);
-  try {
-    const { clientRequestId } = stage;
-    const orphaned = (): boolean => {
-      const current = readStagedSandbox(surfaceKey);
-      return (
-        current !== null &&
-        current.clientRequestId === clientRequestId &&
-        !stagedRunActive(surfaceKey) &&
-        ownStageReleasable(current) &&
-        !ownStageDraftOpen(surfaceKey, draftId)
-      );
-    };
-    await stopOrphanedSandbox(createdSandboxId, orphaned, deps);
-    if (orphaned()) {
-      useStagedSandboxStore.getState().clear(surfaceKey);
-      ownStageDeps.delete(surfaceKey);
-    }
-  } finally {
-    releasingOwnStages.delete(surfaceKey);
-  }
+  useStagedSandboxStore.getState().clear(surfaceKey);
+  ownStageDeps.delete(surfaceKey);
+  if (createdSandboxId !== null && deps !== undefined)
+    stopOrphan(createdSandboxId, deps);
 }
 
 /**
@@ -1071,46 +1043,36 @@ function ownStageReleasable(stage: StagedSandbox): boolean {
 }
 
 /**
- * Stops the sandbox once its row reads awake: the server stops only an awake
- * row, so one still booting when the budget ran out is waited for, under a
- * fresh budget, while the stage stays orphaned. A row that is resting or
- * ended has nothing to stop.
+ * The stop, as the run's create goes (`createSandbox`): a mutation, under its
+ * own key rather than the card's `verb`, so a refusal shows no failed Stop on
+ * a sandbox the person never stopped. Once it settles, whatever the answer,
+ * it refreshes what the line's Stop refreshes, for the account that sent it.
  */
-async function stopOrphanedSandbox(
-  sandboxId: string,
-  orphaned: () => boolean,
-  deps: StagedSandboxRunDeps,
-): Promise<void> {
-  const deadline = deps.now() + STAGED_CREATE_BUDGET_MS;
-  while (deps.now() < deadline) {
-    if (!orphaned()) return;
-    const response = await deps.queryClient
-      .fetchQuery({
-        ...sandboxListQueryOptions(deps.auth, deps.userId, true),
-        staleTime: 0,
-      })
-      .catch(() => undefined);
-    if (!orphaned()) return;
-    if (response !== undefined && response !== null) {
-      const row =
-        response.sandboxes.find((item) => item.id === sandboxId) ?? null;
-      if (row === null || !sandboxMayBeUp(row)) return;
-      if (row.state === "awake") {
-        const context = { userId: signedInUserId() };
-        const answer = await deps.auth.runSandboxVerb(
+function stopOrphan(sandboxId: string, deps: StagedSandboxRunDeps): void {
+  const context = { userId: signedInUserId() };
+  const observer = new QueryMutationObserver<SandboxLifecycleVerbFetchResult>(
+    deps.queryClient,
+    {
+      mutationKey: sandboxMutationKeys.releaseStop(sandboxId),
+      mutationFn: () =>
+        deps.auth.runSandboxVerb(
           sandboxId,
           "stop",
           null,
           SANDBOX_VERB_FETCH_TIMEOUT_MS,
-        );
-        const ended = !stopAnswerRetries(answer);
-        if (ended && settledForStartingAccount(context))
-          refreshAfterStopSettled(deps);
-        if (ended) return;
-      }
-    }
-    await deps.sleep(POLL_INTERVAL_MS);
-  }
+        ),
+      onSettled: () => {
+        if (settledForStartingAccount(context)) refreshAfterStopSettled(deps);
+      },
+    },
+  );
+  // Subscribed for the mutation's life, so the cache can collect it once it
+  // settles.
+  const unsubscribe = observer.subscribe(() => undefined);
+  void observer
+    .mutate()
+    .catch(() => undefined)
+    .finally(unsubscribe);
 }
 
 /**
@@ -1128,47 +1090,6 @@ function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
   refreshSandboxCostQueries(deps.queryClient, sandboxQueryKeys.costsAll());
 }
 
-/** Whether the row is awake or still coming up, so a stop may be owed. */
-function sandboxMayBeUp(row: SandboxSummary): boolean {
-  switch (row.state) {
-    case "awake":
-    case "creating":
-    case "resuming":
-    case "starting":
-      return true;
-    case "suspending":
-    case "suspended":
-    case "stopping":
-    case "stopped":
-    case "destroying":
-    case "destroyed":
-    case "failed":
-    case "released":
-      return false;
-  }
-}
-
-/**
- * Whether a stop's answer leaves the sandbox up for another try: the row
- * moved under it (still creating or booting), the control plane did not
- * answer, or it refused the bearer. A bearer that expired while its refresh
- * keeps failing is refused until the refresh lands, and a session that lost
- * its refresh token sends none until the person signs in again; either can
- * end inside the budget. A stop that took, a row that is gone or frozen, a
- * guest the server finds busy, and any other refusal end the release.
- */
-function stopAnswerRetries(answer: SandboxLifecycleVerbFetchResult): boolean {
-  if (answer.kind === "network-error" || answer.kind === "unauthorized")
-    return true;
-  if (answer.kind !== "refused") return false;
-  return (
-    answer.code !== SANDBOX_REFUSAL_CODE_NOT_FOUND &&
-    answer.code !== SANDBOX_REFUSAL_CODE_FROZEN &&
-    answer.code !== SANDBOX_REFUSAL_CODE_BUSY &&
-    (answer.status === 409 || answer.status >= 500)
-  );
-}
-
 onHandoffOwnerGone((surfaceKey) => {
-  void releaseOrphanedOwnStage(surfaceKey);
+  releaseOrphanedOwnStage(surfaceKey);
 });
