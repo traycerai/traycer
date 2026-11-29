@@ -32,6 +32,7 @@ import {
 import { findLiveIncumbentHost } from "../host/incumbent-check";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
+import { guardedHostStop } from "./guarded-host-stop";
 import {
   CLI_INVOCATION_TXN_POLL_MS,
   CLI_INVOCATION_TXN_WAIT_MS,
@@ -592,11 +593,23 @@ export function withStopIntent(
     },
     stop: async (label, options) => {
       await assertNotInsideHostUnit();
-      await announceStop(label.environment, "stop", options.force);
+      const gate = guardedHostStop();
+      let announced = false;
+      const announce = async (): Promise<void> => {
+        await announceStop(label.environment, "stop", options.force);
+        announced = true;
+      };
+      if (gate !== undefined && !gate.authorized) {
+        // The stop intent can silence the supervisor. Publish it only after
+        // this claim's own connection proves it uses guarded dispatch.
+        gate.announce = announce;
+      } else {
+        await announce();
+      }
       try {
         return await controller.stop(label, options);
       } catch (error) {
-        await retireIntentIfHostSurvived(label.environment);
+        if (announced) await retireIntentIfHostSurvived(label.environment);
         throw error;
       }
     },

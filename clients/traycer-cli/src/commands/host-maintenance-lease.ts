@@ -27,7 +27,8 @@ import {
   type HostUninstallArgs,
 } from "./host-uninstall";
 import { uninstallHost } from "../installer";
-import { readHostPidMetadata } from "../host/pid-metadata";
+import { readHostPidMetadataEvidenceAt } from "../host/pid-metadata";
+import { hostPidMetadataPathIn } from "../store/paths";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { createServiceController, serviceLabelFor } from "../service";
 import { withMacosMaintenanceServiceUid } from "../service/platforms/macos";
@@ -918,11 +919,17 @@ async function executeAction(
         // process identity against the published pid metadata, never from a
         // resolved teardown call.
         readPublishedHost: async (env) => {
-          const metadata = await readHostPidMetadata(env);
-          if (metadata === null) return null;
+          const evidence = await readHostPidMetadataEvidenceAt(
+            hostPidMetadataPathIn(capability.hostHomeDir),
+            env,
+          );
+          if (evidence.kind === "absent") return null;
+          if (evidence.kind !== "read") {
+            throw new Error("Could not read host pid metadata");
+          }
           return {
-            pid: metadata.pid,
-            startIdentity: metadata.processStartIdentity,
+            pid: evidence.metadata.pid,
+            startIdentity: evidence.metadata.processStartIdentity,
           };
         },
         probeProcessExited: getPublishedProcessIdentityVerdict,

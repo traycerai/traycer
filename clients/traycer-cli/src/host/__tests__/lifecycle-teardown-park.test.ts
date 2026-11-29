@@ -20,16 +20,20 @@ import type { HostInstallRecord } from "../../manifest/host-install";
 import type { LifecycleTeardown, OwnedHostChild } from "../lifecycle-teardown";
 import type { HostPidMetadata } from "../pid-metadata";
 
-// A parked update must not defer the supervisor's own teardown, and the park
-// must still be there for the NEXT supervisor start to resume. Both halves are
-// asserted on the MECHANISM - which admission each side took - through the real
-// lock, the real record and the real defaults, not only on the end state.
+// The supervisor enters teardown coordination over a park. Stop requires
+// proof of guarded dispatch, and the next start uses its own admission.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
+
+const guardedClaim = vi.hoisted(() => vi.fn());
+vi.mock("../../internal/host-rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
+  callHostRpcAtEndpointRequiringCapability: guardedClaim,
+}));
 
 interface AdmissionRecord {
   readonly admissions: string[];
@@ -134,6 +138,7 @@ const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 let workHome: string;
 
 beforeEach(async () => {
+  guardedClaim.mockReset();
   workHome = mkdtempSync(join(tmpdir(), "traycer-teardown-park-test-"));
   osHome.current = workHome;
   process.env.HOME = workHome;
@@ -379,12 +384,12 @@ async function buildTeardown(
   });
 }
 
-describe("a parked update does not defer the lifecycle teardown, and is resumed by the next start", () => {
+describe("teardown and the next supervisor start beside a parked update", () => {
   it.each([
     ["waiting-for-work", null],
     ["waiting-to-activate", "install-matched"],
   ] as const)(
-    "%s: the teardown takes lifecycle-teardown-maintenance and the next start takes the relaunch admission",
+    "%s: teardown without a verified host refuses, and the next start admits the park",
     async (phase, install) => {
       const ownRecord = freshAdmissionRecord();
       await admissionScope.run(ownRecord, async () => {
@@ -427,27 +432,17 @@ describe("a parked update does not defer the lifecycle teardown, and is resumed 
           () => false,
         );
 
-        expect(result).toEqual({ kind: "complete" });
+        expect(result).toEqual({
+          kind: "retry",
+          reason: "update-attempt-active",
+        });
         expect(ownRecord.admissions).toEqual([
           "lifecycle-teardown-maintenance",
         ]);
-        expect(commits).toHaveLength(1);
-        expect(child.signals).toEqual(["SIGTERM"]);
+        expect(commits).toHaveLength(0);
+        expect(child.signals).toEqual([]);
         expect(readFileSync(path, "utf8")).toBe(before);
-        const commitLine = lines.find(
-          (line) =>
-            line.level === "info" &&
-            line.message.startsWith("Host supervisor stopping its host"),
-        );
-        expect(commitLine).toBeDefined();
-        expect(Object.keys(commitLine?.fields ?? {}).sort()).toEqual([
-          "admission",
-          "reason",
-        ]);
-        expect(commitLine?.fields).toEqual({
-          reason: "lifecycle-presence-stop",
-          admission: "lifecycle-teardown-maintenance",
-        });
+        expect(guardedClaim).not.toHaveBeenCalled();
 
         // ---- Step 2: the next `host start` resumes the park ----
         ownRecord.admissions.length = 0;
@@ -464,7 +459,11 @@ describe("a parked update does not defer the lifecycle teardown, and is resumed 
           (record) => {
             beside.push(record);
           },
-          { consumed: { kind: "absent" }, onGranted: () => undefined },
+          {
+            attemptId: "fixture-park-admission",
+            consumed: { kind: "absent" },
+            onGranted: () => undefined,
+          },
         );
 
         expect(ownRecord.relaunchEntered).toBe(1);
@@ -493,13 +492,13 @@ describe("a parked update does not defer the lifecycle teardown, and is resumed 
   // `killHostTree` is Windows-only, so this is skipped there - no `sleep` and
   // no equivalent fixture process.
   it.skipIf(process.platform === "win32")(
-    "a published pid.json is stopped and purged through the published-host force path",
+    "a guarded busy claim permits the supervisor's exact published-host force path",
     async () => {
       const ownRecord = freshAdmissionRecord();
       await admissionScope.run(ownRecord, async () => {
         const parked = attemptRecord({});
         const attemptPath = await writeAttempt(parked);
-        const attemptBefore = readFileSync(attemptPath, "utf8");
+        guardedClaim.mockResolvedValue({ denied: { reason: "busy" } });
 
         const { child, cleanup } = await spawnRealHostChild();
         try {
@@ -526,9 +525,16 @@ describe("a parked update does not defer the lifecycle teardown, and is resumed 
           expect(await readHostPidMetadata(ENVIRONMENT)).toBeNull();
           expect(() => readFileSync(pidPath, "utf8")).toThrow();
 
-          // The parked update record is untouched: the teardown never
-          // deferred to it.
-          expect(readFileSync(attemptPath, "utf8")).toBe(attemptBefore);
+          expect(guardedClaim).toHaveBeenCalledWith(
+            "lifecycle.claimShutdown",
+            expect.objectContaining({ intent: "shutdown" }),
+            { hostId: "test-host", websocketUrl: "ws://127.0.0.1:1/rpc" },
+            "hostUpdateDispatchesGuarded",
+          );
+          expect(JSON.parse(readFileSync(attemptPath, "utf8"))).toEqual({
+            ...parked,
+            sequence: parked.sequence + 1,
+          });
         } finally {
           cleanup();
         }

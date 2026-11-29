@@ -230,8 +230,14 @@ export async function probeDesktopPresenceLiveness(
 export function readSupervisorRecord(
   environment: Environment,
 ): Promise<LifecycleRecordRead<SupervisorRecord>> {
+  return readSupervisorRecordIn(hostHomeDir(environment));
+}
+
+export function readSupervisorRecordIn(
+  home: string,
+): Promise<LifecycleRecordRead<SupervisorRecord>> {
   return readLifecycleRecord(
-    supervisorRecordPath(hostHomeDir(environment)),
+    supervisorRecordPath(home),
     parseSupervisorRecordText,
   );
 }

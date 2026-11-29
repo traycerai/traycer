@@ -12,6 +12,8 @@ import { hostHomeDir } from "../store/paths";
 import type { HostStartOrigin } from "./lifecycle-origin";
 import { attachCliSpawnAckEvidence } from "./spawn-ack-evidence";
 import type { WithCliUpdateContenderOptions } from "./update-contender";
+import { requireCliUpdateMutationCapability } from "./update-contender";
+import { retireExitedTeardownProcessesForStart } from "./start-teardown-evidence";
 
 export {
   __setBeforeHostStartAdoptionClaimHookForTest,
@@ -29,6 +31,9 @@ export async function publishHostStartAdoption(
   origin: HostStartOrigin,
 ): Promise<HostStartAdoptionLease> {
   const publishedAtMs = Date.now();
+  await retireExitedTeardownProcessesForStart(capability, () =>
+    requireCliUpdateMutationCapability(capability, options),
+  );
   const lease = await publishAtHome(
     capability,
     options.hostHomeDir ?? hostHomeDir(options.environment),

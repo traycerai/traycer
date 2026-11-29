@@ -2,7 +2,10 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import { createServiceController, serviceLabelFor } from "../service";
 import { withCliLifecycleTeardownSegment } from "../host/update-contender";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
-import { uninstallHostServiceWithAttempt } from "../host/update-mutation";
+import {
+  uninstallHostServiceWithAttempt,
+  withParkPreservingServiceTeardown,
+} from "../host/update-mutation";
 import { findForegroundHostRun } from "../host/foreground-host-run";
 import {
   readServiceRegistrationOwnership,
@@ -60,11 +63,21 @@ export const serviceUninstallCommand: CommandFn = async (
       totalBytes: null,
       workUnits: null,
     });
-    await uninstallHostServiceWithAttempt(
+    await withParkPreservingServiceTeardown(
       capability,
       options,
-      createServiceController(),
-      { label, leaveForegroundRun: foregroundRun },
+      label,
+      "disable",
+      foregroundRun,
+      "unconditional",
+      false,
+      () =>
+        uninstallHostServiceWithAttempt(
+          capability,
+          options,
+          createServiceController(),
+          { label, leaveForegroundRun: foregroundRun },
+        ),
     );
     ctx.runtime.logger.info("Service uninstall command completed", {
       environment: ctx.runtime.environment,

@@ -696,6 +696,7 @@ function makeRunStubs(
         withLock: async () => {
           throw new Error("lifecycle teardown is not expected in this test");
         },
+        enclosingStop: async () => false,
         readPidMetadata: async () => null,
         requestCooperativeShutdown: async () => ({ kind: "no-metadata" }),
         forceStopPublishedHost: async () => ({ kind: "no-metadata" }),
@@ -8296,6 +8297,8 @@ interface LifecycleRig {
     cooperative: string[];
     pidRecord: HostPidMetadata | null;
     removed: number[];
+    onLock: () => void;
+    onCompleteParkFence: () => Promise<void>;
   };
   readonly intent: { value: "stop" | "restart" | null };
 }
@@ -8359,6 +8362,8 @@ function makeLifecycleRig(
     cooperative: [],
     pidRecord: hostPidRecord(4242),
     removed: [],
+    onLock: () => undefined,
+    onCompleteParkFence: async () => undefined,
   };
   const intent: LifecycleRig["intent"] = { value: null };
   const withPolicy = withLifecyclePolicy(
@@ -8404,13 +8409,19 @@ function makeLifecycleRig(
         platform: "linux",
         withLock: async (_environment, run) => {
           teardown.lockCalls += 1;
+          teardown.onLock();
           if (teardown.lockError !== null) {
             const failure = teardown.lockError;
             teardown.lockError = null;
             throw failure;
           }
-          return run(async () => undefined);
+          return run(
+            async () => undefined,
+            async (_child, _ended, _onGuardedStop, stopAndFinish) =>
+              stopAndFinish(() => teardown.onCompleteParkFence()),
+          );
         },
+        enclosingStop: async () => false,
         readPidMetadata: async () => teardown.pidRecord,
         requestCooperativeShutdown: async (_environment, operation, kind) => {
           teardown.cooperative.push(`${operation}:${kind}`);
@@ -8751,9 +8762,8 @@ describe("runHostStart - exitSupervisor waits for a committed teardown", () => {
 
   // A committed teardown that could not finish on its own tick
   // (cooperative busy, then the forced stop hung) must still be the one to
-  // purge `pid.json`, and `exitSupervisor` (host-start.ts:1420-1430) must
-  // wait for that purge before it calls `deps.exit` - even when nothing
-  // scheduled a further tick and the child ends on its own between polls.
+  // purge `pid.json` and complete its park fence before `deps.exit` - even
+  // when nothing scheduled a further tick and the child ends on its own.
   it("a committed teardown that retried once still purges before deps.exit, when the child ends with no tick running", async () => {
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
     const rig = makeLifecycleRig(deps, child, "linked");
@@ -8768,6 +8778,12 @@ describe("runHostStart - exitSupervisor waits for a committed teardown", () => {
       throw new Error("test dependency missing");
     }
     const order: string[] = [];
+    rig.teardown.onLock = () => {
+      order.push("lock");
+    };
+    rig.teardown.onCompleteParkFence = async () => {
+      order.push("completeParkFence");
+    };
     const customized: Partial<RunHostStartDeps> = {
       ...rig.deps,
       exit: (code) => {
@@ -8820,21 +8836,24 @@ describe("runHostStart - exitSupervisor waits for a committed teardown", () => {
       "lifecycle-presence-stop:shutdown",
     ]);
     expect(rig.teardown.lockCalls).toBe(1);
-    expect(order).toEqual([]);
+    expect(order).toEqual(["lock"]);
     expect(recorded.exited).toBeNull();
 
     // No tick is running: the host ends on its own between polls.
     child.emit("exit", 0, null);
     await waitForExit(recorded);
 
-    // The purge (committed's step 7, taken without the lock since the child
-    // has already ended) happens before exitSupervisor calls deps.exit, and
-    // a teardown-owned exit is always 0.
-    expect(order).toEqual(["purge", "exit"]);
+    // The committed retry reacquires the lock, purges, completes the fence,
+    // then lets exitSupervisor call deps.exit. A teardown-owned exit is 0.
+    expect(order).toEqual([
+      "lock",
+      "lock",
+      "purge",
+      "completeParkFence",
+      "exit",
+    ]);
     expect(recorded.exited).toBe(0);
-    // The second attempt needed no fresh lock: committed + an ended child
-    // skips straight to the unlocked purge step.
-    expect(rig.teardown.lockCalls).toBe(1);
+    expect(rig.teardown.lockCalls).toBe(2);
   });
 });
 
@@ -9444,6 +9463,7 @@ describe("defaultRunHostStartDeps.admitHostStartSpawn - a handed-off grant is ho
       async () => child,
       () => undefined,
       {
+        attemptId: "fallback-spawn",
         consumed: { kind: "grant", grant },
         onGranted: (origin) => onGrantedCalls.push(origin),
       },

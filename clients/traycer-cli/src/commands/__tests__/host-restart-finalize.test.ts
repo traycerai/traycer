@@ -110,6 +110,7 @@ vi.mock("node:os", async (importOriginal) => {
   return {
     ...actual,
     homedir: () => osHome.current || actual.tmpdir(),
+    tmpdir: () => osHome.current || actual.tmpdir(),
     uptime: () =>
       windowsHandoff.sampleClockMs === null
         ? actual.uptime() + windowsHandoff.monotonicOffsetMs / 1000
@@ -469,6 +470,7 @@ afterEach(async () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
+    osHome.current = "";
     rmSync(workHome, { recursive: true, force: true });
   }
 });

@@ -21,12 +21,21 @@ import {
   getPublishedProcessIdentityVerdict,
   verifyProcessIdentityAsync,
 } from "../../store/process-identity";
-import { callHostRpcAtEndpoint } from "../../internal/host-rpc";
+import {
+  callHostRpcAtEndpoint,
+  callHostRpcAtEndpointRequiringCapability,
+} from "../../internal/host-rpc";
 import { createCliLogger, type ILogger } from "../../logger";
 import { reportBoundedWait } from "../../runner/bounded-wait-progress";
 import type { Environment } from "../../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import type { HostTeardownProcess } from "@traycer-clients/shared/host-lifecycle";
+import { waitForPublishedProcessExit } from "../../host/published-process-exit";
 import { noteStopTargetProgress } from "../stop-target";
+import {
+  guardedHostStop,
+  GUARDED_HOST_STOP_CAPABILITY,
+} from "../guarded-host-stop";
 import {
   isServiceMutationAuthorityError,
   verifyServiceMutationAuthority,
@@ -83,6 +92,32 @@ const CLAIM_TTL_MS = Math.min(
   SHUTDOWN_CLAIM_MAX_TTL_MS,
 );
 
+/** Force may finish teardown after its original publisher has removed pid.json. */
+export async function forceStopExactTeardownProcess(
+  processEvidence: HostTeardownProcess,
+  verify: () => Promise<void>,
+): Promise<boolean> {
+  if (processEvidence.pid === process.pid) return false;
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    await verify();
+    const verdict = await getPublishedProcessIdentityVerdict(
+      processEvidence.pid,
+      processEvidence.startIdentity,
+    );
+    if (verdict === "dead" || verdict === "mismatch") return true;
+    if (verdict !== "current") return false;
+    signalPid(processEvidence.pid, signal);
+    const exited = await waitForPublishedProcessExit(
+      getPublishedProcessIdentityVerdict,
+      processEvidence,
+      () => reportBoundedWait("waiting for an earlier host stop to finish"),
+      () => undefined,
+    );
+    if (exited === "gone") return true;
+  }
+  return false;
+}
+
 /**
  * `intent` tells the host what happens AFTER it exits, which is the one thing
  * it cannot see for itself: a cooperative stop and the stop half of a restart
@@ -106,6 +141,10 @@ export async function requestCooperativeShutdown(
     intent,
     null,
   );
+  const gate = guardedHostStop();
+  if (outcome.kind === "commit-denied" && gate !== undefined) {
+    throw gate.refuse();
+  }
   // Existing registration and supervisor teardown keep their recovery policy.
   return outcome.kind === "commit-denied"
     ? { kind: "unreachable", cause: "commit denied (expired-or-unknown)" }
@@ -220,15 +259,26 @@ async function beginShutdownClaim(
   ttlMs: number,
 ): Promise<PendingShutdownClaim> {
   const logger = createCliLogger(environment);
+  const gate = guardedHostStop();
   const metadata = await readHostPidMetadata(environment);
+  if (
+    gate !== undefined &&
+    (metadata === null || !samePublishedHostProcess(gate.host, metadata))
+  ) {
+    throw gate.refuse();
+  }
   if (metadata === null) {
     // A bound stop may require its target until the stop has actually run.
     await verifyServiceStopTarget();
     return { kind: "no-metadata" };
   }
-  if (await publishedHostProcessGoneAsync(metadata)) return { kind: "no-host" };
+  if (await publishedHostProcessGoneAsync(metadata)) {
+    if (gate !== undefined) throw gate.refuse();
+    return { kind: "no-host" };
+  }
   onHostAddressed?.();
   if (!isValidLocalHostWebsocketUrl(metadata.websocketUrl)) {
+    if (gate !== undefined) throw gate.refuse();
     return {
       kind: "unreachable",
       cause: "pid metadata advertises an invalid local WebSocket endpoint",
@@ -242,6 +292,10 @@ async function beginShutdownClaim(
   ): Extract<ShutdownClaimRefusal, { readonly kind: "unreachable" }> => {
     // Authority loss must never become permission for an OS fallback.
     if (isServiceMutationAuthorityError(error)) throw error;
+    if (gate !== undefined) {
+      if (gate.answered && !gate.authorized) throw error;
+      throw gate.refuse();
+    }
     const cause = error instanceof Error ? error.message : String(error);
     logger.warn("Cooperative shutdown RPC failed", {
       environment,
@@ -259,11 +313,21 @@ async function beginShutdownClaim(
     const ttl = Math.min(ttlMs, SHUTDOWN_CLAIM_MAX_TTL_MS);
     // The remote expiry is set only after this instant, when the host grants it.
     const expiresNoEarlierThan = performance.now() + ttl;
-    const claimed = await callHostRpcAtEndpoint(
-      "lifecycle.claimShutdown",
-      { transitionId, ttl, intent },
-      endpoint,
-    );
+    const params = { transitionId, ttl, intent };
+    const claimed =
+      gate === undefined
+        ? await callHostRpcAtEndpoint(
+            "lifecycle.claimShutdown",
+            params,
+            endpoint,
+          )
+        : await callHostRpcAtEndpointRequiringCapability(
+            "lifecycle.claimShutdown",
+            params,
+            endpoint,
+            GUARDED_HOST_STOP_CAPABILITY,
+          );
+    if (gate !== undefined) gate.answered = true;
     if ("denied" in claimed) return { kind: "busy" };
     const { token } = claimed.granted;
     const release = async (): Promise<void> => {
@@ -283,6 +347,14 @@ async function beginShutdownClaim(
         });
       }
     };
+    if (gate !== undefined) {
+      try {
+        await gate.authorize();
+      } catch (error) {
+        await release();
+        throw error;
+      }
+    }
     return {
       kind: "granted",
       expiresNoEarlierThan,
@@ -301,6 +373,7 @@ async function beginShutdownClaim(
         try {
           await verifyServiceMutationAuthority();
           reportBoundedWait("confirming the host's shutdown");
+          if (gate !== undefined) noteStopTargetProgress("stop-ran");
           const committed = await callHostRpcAtEndpoint(
             "lifecycle.commitShutdown",
             { token },

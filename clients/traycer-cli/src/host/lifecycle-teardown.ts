@@ -5,10 +5,12 @@ import {
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { ShutdownClaimIntent } from "@traycer/protocol/host/lifecycle/schemas";
 import type { UpdateContenderAdmission } from "@traycer-clients/shared/host-update";
+import { HostTeardownProcessEvidenceError } from "@traycer-clients/shared/host-lifecycle";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import type { ILogger } from "../logger";
 import { isServiceMutationAuthorityError } from "../service/mutation-authority";
+import { guardedHostStop } from "../service/guarded-host-stop";
 import type {
   CooperativeShutdownOutcome,
   ForcedShutdownOutcome,
@@ -34,8 +36,8 @@ import type { HostPidMetadata } from "./pid-metadata";
 // | 5 | Cooperative: `requestCooperativeShutdown(env, "lifecycle-presence-stop", "shutdown")` (published child only) | stopped / no-host / no-metadata -> 6's wait; busy / unreachable / hung -> force |
 // | 6 | Force. Windows: `killSupervisedHostTree` (root = child, supervisor excluded). POSIX, published: `forceStopHostProcessReporting`; unpublished: SIGTERM then SIGKILL through the child's own handle | identity-unverified / hung / tree not proved down -> retry next tick |
 // | 6' | Wait for the child's own exit, bounded | not ended -> retry next tick |
-// | 7 | Confirm `pid.json`'s instance gone by pid + start identity; purge on an exact match only (a committed attempt with no live child runs only this step, without the lock) | a live foreign record is left alone |
-// | 8 | Complete: the observer stops and the supervisor exits 0, removing `supervisor.json` on the way | |
+// | 7 | Confirm `pid.json`'s instance gone by pid + start identity; purge on an exact match only | a live foreign record is left alone |
+// | 8 | Before completing under the lock, advance an admitted park's sequence | a refused write leaves the observer retrying |
 //
 // Committed is committed. From step 3 on, a later tick resumes the sequence
 // whatever the records say: the host has been told to stop, and un-latching a
@@ -101,8 +103,20 @@ export interface LifecycleTeardownPlatform {
    */
   readonly withLock: (
     environment: Environment,
-    run: (verify: () => Promise<void>) => Promise<TeardownAttemptResult>,
+    run: (
+      verify: () => Promise<void>,
+      runPreparedTeardown: (
+        child: OwnedHostChild | null,
+        endedAfterGuardedStop: boolean,
+        onGuardedStop: () => void,
+        stopAndFinish: (
+          completeParkFence: () => Promise<void>,
+        ) => Promise<TeardownAttemptResult>,
+      ) => Promise<TeardownAttemptResult>,
+    ) => Promise<TeardownAttemptResult>,
   ) => Promise<TeardownAttemptResult>;
+  /** Another process owns an enclosing stop and can be waiting for us. */
+  readonly enclosingStop: (environment: Environment) => Promise<boolean>;
   readonly readPidMetadata: (
     environment: Environment,
   ) => Promise<HostPidMetadata | null>;
@@ -179,6 +193,7 @@ export function createLifecycleTeardown(
 ): LifecycleTeardown {
   const { environment, logger, platform } = input;
   let committed = false;
+  let guardedChild: OwnedHostChild | null = null;
 
   const retry = (reason: string): TeardownAttemptResult => ({
     kind: "retry",
@@ -266,6 +281,7 @@ export function createLifecycleTeardown(
       }
     }
     if (force) {
+      await guardedHostStop()?.authorize();
       await verify();
       const failure = await forceOwnHost(child, published, verify);
       if (failure !== null) return failure;
@@ -336,51 +352,71 @@ export function createLifecycleTeardown(
     reconfirm: () => Promise<boolean>,
     aborted: () => boolean,
   ): Promise<TeardownAttemptResult> => {
-    // Committed with nothing left to stop - the child already ended, by our
-    // earlier attempt or by a concurrent stop that signalled it: the rest is
-    // step 7, which needs no lock (it removes only a provably-gone instance's
-    // record, on an exact match, so it cannot interleave with a swap). Taking
-    // the lock here anyway would deadlock against that concurrent stop, which
-    // holds the lock while it waits for THIS process to exit.
-    if (committed) {
-      const child = input.ownChild();
-      if (child === null || child.ended()) {
-        try {
+    try {
+      if (committed) {
+        const child = input.ownChild();
+        if (
+          (child === null || child.ended()) &&
+          (await platform.enclosingStop(environment))
+        ) {
+          // The enclosing stop holds the lock and may be waiting for this
+          // supervisor to exit. It owns completion of its own stop.
           return await confirmAndPurge(child);
-        } catch (cause) {
-          return retry(classifyTeardownFailure(cause));
         }
       }
-    }
-    try {
-      return await platform.withLock(environment, async (verify) => {
-        if (!committed) {
-          if (!(await reconfirm())) {
-            return { kind: "cancelled", reason: "not-reconfirmed" };
+      return await platform.withLock(
+        environment,
+        async (verify, runPreparedTeardown) => {
+          if (!committed) {
+            if (!(await reconfirm())) {
+              return { kind: "cancelled", reason: "not-reconfirmed" };
+            }
           }
-          // Checked and committed with no await between, so a supervisor
-          // exit that stopped the observer either happened first (and we
-          // stand down) or sees `committed` and defers to us.
-          if (aborted()) {
-            return { kind: "cancelled", reason: "supervisor-exiting" };
-          }
-          committed = true;
-          input.commit();
-          logger.info(
-            "Host supervisor stopping its host: the owning desktop is gone under a stop verdict",
-            {
-              reason: LIFECYCLE_TEARDOWN_OPERATION,
-              admission: LIFECYCLE_TEARDOWN_ADMISSION,
+          const child = input.ownChild();
+          const commit = (): void => {
+            if (committed) return;
+            committed = true;
+            input.commit();
+            logger.info(
+              "Host supervisor stopping its host: the owning desktop is gone under a stop verdict",
+              {
+                reason: LIFECYCLE_TEARDOWN_OPERATION,
+                admission: LIFECYCLE_TEARDOWN_ADMISSION,
+              },
+            );
+          };
+          return runPreparedTeardown(
+            child,
+            child !== null && child === guardedChild && child.ended(),
+            () => {
+              if (!committed && aborted())
+                throw new Error("supervisor-exiting");
+              guardedChild = child;
+              commit();
+            },
+            async (completeParkFence) => {
+              if (!committed && aborted()) {
+                return { kind: "cancelled", reason: "supervisor-exiting" };
+              }
+              if (guardedHostStop() === undefined) commit();
+              if (child !== null && !child.ended()) {
+                const failure = await stopLiveChild(child, verify);
+                if (failure !== null) return retry(failure);
+              }
+              const result = await confirmAndPurge(child);
+              if (result.kind === "complete") {
+                try {
+                  await completeParkFence();
+                } catch (cause) {
+                  if (isServiceMutationAuthorityError(cause)) throw cause;
+                  return retry("park-fence-unconfirmed");
+                }
+              }
+              return result;
             },
           );
-        }
-        const child = input.ownChild();
-        if (child !== null && !child.ended()) {
-          const failure = await stopLiveChild(child, verify);
-          if (failure !== null) return retry(failure);
-        }
-        return confirmAndPurge(child);
-      });
+        },
+      );
     } catch (cause) {
       return retry(classifyTeardownFailure(cause));
     }
@@ -396,6 +432,9 @@ export function createLifecycleTeardown(
  */
 export function classifyTeardownFailure(cause: unknown): string {
   if (isServiceMutationAuthorityError(cause)) return "lock-lost";
+  if (cause instanceof HostTeardownProcessEvidenceError) {
+    return "teardown-process-evidence-unavailable";
+  }
   if (cause instanceof CliError) {
     switch (cause.code) {
       case CLI_ERROR_CODES.CLI_LOCK_BUSY:

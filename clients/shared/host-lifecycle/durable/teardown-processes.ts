@@ -66,7 +66,7 @@ async function writeReceipt(
   }
 }
 
-/** An absent receipt is empty. An unreadable receipt cannot be replaced or retired. */
+/** An absent receipt is empty. Only a newly proved slot holder may replace unreadable bytes. */
 export async function readHostTeardownProcesses(
   hostHomeDir: string,
 ): Promise<readonly HostTeardownProcess[]> {

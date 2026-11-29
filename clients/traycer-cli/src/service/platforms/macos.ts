@@ -1732,6 +1732,35 @@ async function launchdJobMayRespawn(
   return !lastExitWasClean(fields);
 }
 
+/** Only explicit absence or a settled clean exit establishes a parked stop. */
+export async function macosServiceTeardownSettled(
+  label: ServiceLabel,
+  operation: "stop" | "disable",
+  runner: ProcessRunner | null,
+): Promise<boolean> {
+  const run = runner ?? runCommand;
+  for (const target of [
+    `${guiDomain()}/${label.id}`,
+    `${guiDomain()}/${smAppServiceAgentLabelId(label)}`,
+  ]) {
+    const result = await printLaunchdTarget(target, run);
+    if (result.exitCode < 0) return false;
+    const proof = classifyLaunchctlPrintResult(result, null, null);
+    if (proof.kind === "absent") continue;
+    if (operation === "disable" || proof.kind !== "observed") return false;
+    const state = proof.runState.jobState;
+    const pid = proof.fields.get("pid");
+    if (
+      (pid !== undefined && pid !== "0") ||
+      state.kind !== "observed" ||
+      (state.value !== "waiting" && state.value !== "not running") ||
+      !lastExitWasClean(proof.fields)
+    )
+      return false;
+  }
+  return true;
+}
+
 /**
  * Whether `launchctl print`'s exit fields describe a CLEAN last exit.
  *

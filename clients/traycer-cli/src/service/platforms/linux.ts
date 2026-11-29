@@ -5,7 +5,8 @@ import {
   isServiceMutationAuthorityError,
   verifyServiceMutationAuthority,
 } from "../mutation-authority";
-import { runAtStopTargetEdge } from "../stop-target";
+import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
+import { guardedHostStop } from "../guarded-host-stop";
 import { dirname, isAbsolute } from "node:path";
 import {
   publishedHostProcessGone,
@@ -688,6 +689,7 @@ async function stopService(
     timeoutMs: 15_000,
     tolerateNonZeroExit: true,
   });
+  if (guardedHostStop() !== undefined) noteStopTargetProgress("stop-ran");
   if (!force) {
     // The plain stop asks and never escalates, but it must not report a stop
     // that did not happen. A host whose event loop is wedged ignores SIGTERM
@@ -971,6 +973,59 @@ async function probeUnitSettled(
   // as not settled, and the caller keeps waiting, escalates, or fails
   // loudly.
   return state === "inactive" || state === "failed" || state === "unknown";
+}
+
+/** Prove the unit is down and has no queued job. Disable also requires absence. */
+export async function linuxServiceTeardownSettled(
+  label: ServiceLabel,
+  operation: "stop" | "disable",
+  runner: ProcessRunner | null,
+): Promise<boolean> {
+  if (operation === "disable") {
+    try {
+      await lstat(serviceManifestPath(label));
+      return false;
+    } catch (cause) {
+      if (!isErrnoException(cause) || cause.code !== "ENOENT") return false;
+    }
+  }
+  if (runner === null && (await linuxSystemdManagerAbsent())) return true;
+  const run = runner ?? runCommand;
+  const result = await run(
+    "systemctl",
+    [
+      "--user",
+      "--all",
+      "show",
+      "--property=ActiveState,SubState,MainPID,ControlPID,Job,LoadState,UnitFileState",
+      unitName(label),
+    ],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: SYSTEMCTL_CALL_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
+    },
+  );
+  if (result.exitCode !== 0) return false;
+  const fields = new Map<string, string>();
+  for (const line of result.stdout.split("\n")) {
+    const equals = line.indexOf("=");
+    if (equals !== -1)
+      fields.set(line.slice(0, equals), line.slice(equals + 1));
+  }
+  const state = fields.get("ActiveState");
+  const substate = fields.get("SubState");
+  return (
+    (state === "inactive" || state === "failed") &&
+    (substate === "dead" || substate === "failed") &&
+    fields.get("MainPID") === "0" &&
+    fields.get("ControlPID") === "0" &&
+    fields.get("Job") === "" &&
+    (operation === "stop" ||
+      (fields.get("LoadState") === "not-found" &&
+        fields.get("UnitFileState") === ""))
+  );
 }
 
 /**

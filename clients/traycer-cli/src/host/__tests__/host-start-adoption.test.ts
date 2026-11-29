@@ -112,7 +112,11 @@ describe("host-start parent adoption", () => {
             return child;
           },
           () => undefined,
-          { consumed: null, onGranted: () => undefined },
+          {
+            attemptId: "fixture-adoption",
+            consumed: null,
+            onGranted: () => undefined,
+          },
         );
         expect(admission.kind).toBe("ran");
         return admission;
@@ -145,7 +149,11 @@ describe("host-start parent adoption", () => {
       () => {
         beside += 1;
       },
-      { consumed: null, onGranted: () => undefined },
+      {
+        attemptId: "fixture-adoption",
+        consumed: null,
+        onGranted: () => undefined,
+      },
     );
     expect(admission.kind).toBe("ran");
     expect(callbackCalls).toBe(1);
@@ -797,7 +805,11 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
         return child;
       },
       () => undefined,
-      { consumed: null, onGranted: () => undefined },
+      {
+        attemptId: "fixture-adoption",
+        consumed: null,
+        onGranted: () => undefined,
+      },
     );
     expect(admission.kind).toBe("ran");
     expect(callbackCalls).toBe(1);
@@ -1140,7 +1152,11 @@ describe("consumeHostStartAdoption — the LABELLED path applies the age bound t
         return child;
       },
       () => undefined,
-      { consumed: null, onGranted: () => undefined },
+      {
+        attemptId: "fixture-adoption",
+        consumed: null,
+        onGranted: () => undefined,
+      },
     );
     expect(admission.kind).toBe("ran");
     expect(callbackCalls).toBe(1);

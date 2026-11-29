@@ -122,10 +122,12 @@ afterAll(async () => {
 import {
   buildSystemdUnit,
   createLinuxController,
+  linuxServiceTeardownSettled,
   linuxUserManagerUnreachable,
   setRestartStopGracesForTests,
   type ProcessRunner,
 } from "../linux";
+
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../../systemd-unit-directives";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
 import {
@@ -154,7 +156,7 @@ import {
   STDERR_FLUSH_TIMEOUT_MS,
   SYSTEMD_TIMEOUT_STOP_SECONDS,
 } from "../../spawn-edge-bounds";
-import type { ServiceLabel } from "../../label";
+import { serviceLabelFor, type ServiceLabel } from "../../label";
 import type { ServiceController } from "../../index";
 
 /**
@@ -175,6 +177,45 @@ import type { ServiceController } from "../../index";
  */
 
 const execFileAsync = promisify(execFile);
+
+it.each([
+  { job: "", exitCode: 0, settled: true },
+  { job: "503", exitCode: 0, settled: false },
+  { job: "", exitCode: -1, settled: false },
+])(
+  "requires an inactive unit with no queued job ($job, $exitCode)",
+  async ({ job, exitCode, settled }) => {
+    const run: ProcessRunner = async () => ({
+      exitCode,
+      stdout: `ActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0\nJob=${job}\n`,
+      stderr: "",
+    });
+    await expect(
+      linuxServiceTeardownSettled(serviceLabelFor("production"), "stop", run),
+    ).resolves.toBe(settled);
+  },
+);
+
+it.each([
+  { loadState: "not-found", fileState: "", settled: true },
+  { loadState: "loaded", fileState: "enabled", settled: false },
+])(
+  "Disable verifies that the settled unit is unregistered ($loadState)",
+  async ({ loadState, fileState, settled }) => {
+    const run: ProcessRunner = async () => ({
+      exitCode: 0,
+      stdout: `ActiveState=inactive\nSubState=dead\nMainPID=0\nControlPID=0\nJob=\nLoadState=${loadState}\nUnitFileState=${fileState}\n`,
+      stderr: "",
+    });
+    await expect(
+      linuxServiceTeardownSettled(
+        labelFor("t21-missing-registration"),
+        "disable",
+        run,
+      ),
+    ).resolves.toBe(settled);
+  },
+);
 
 function labelFor(id: string): ServiceLabel {
   return {

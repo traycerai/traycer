@@ -13,7 +13,8 @@ import {
   verifyServiceMutationAuthority,
   withServiceMutationAuthority,
 } from "../mutation-authority";
-import { runAtStopTargetEdge } from "../stop-target";
+import { noteStopTargetProgress, runAtStopTargetEdge } from "../stop-target";
+import { guardedHostStop } from "../guarded-host-stop";
 import {
   CLI_INVOCATION_TXN_POLL_MS,
   CLI_INVOCATION_TXN_WAIT_MS,
@@ -1252,24 +1253,29 @@ async function stopTask(
     ? null
     : await askHostToStandDown(label, run, stop.standDown, reportAddressed);
   let actuatorDispatched = false;
+  const guarded = guardedHostStop() !== undefined;
   const runActuator =
-    grant === null
+    grant === null && !guarded
       ? run
       : createRunner(
-          () => grant.verifyAddressedProcess(actuatorDispatched),
+          grant === null
+            ? null
+            : () => grant.verifyAddressedProcess(actuatorDispatched),
           (timeoutMs) => {
             // Ownership and target reads can consume the TTL. Check at
             // dispatch and reserve the child's timeout and exit grace so a
             // subsequent kill cannot start under an expired claim.
             if (
+              grant !== null &&
               performance.now() + timeoutMs + PROCESS_TIMEOUT_KILL_GRACE_MS >=
-              grant.expiresNoEarlierThan
+                grant.expiresNoEarlierThan
             ) {
               throw new WindowsShutdownClaimExpiring(label);
             }
             // Only after our first actuator can missing metadata be a
             // consequence of this stop.
             actuatorDispatched = true;
+            if (guarded) noteStopTargetProgress("stop-ran");
           },
         );
   try {
@@ -3557,6 +3563,16 @@ export async function killSupervisedHostTree(
     await verifyServiceMutationAuthority();
     return runAtStopTargetEdge(() => unverifiedRun(command, args, options));
   };
+  const runActuator: ProcessRunner | null =
+    guardedHostStop() === undefined
+      ? null
+      : async (command, args, options) => {
+          await verifyServiceMutationAuthority();
+          return runAtStopTargetEdge(() => {
+            noteStopTargetProgress("stop-ran");
+            return unverifiedRun(command, args, options);
+          });
+        };
   await withServiceMutationAuthority(verifyAuthority, () =>
     killVerifiedProcessTree(
       serviceLabelFor(environment),
@@ -3567,7 +3583,7 @@ export async function killSupervisedHostTree(
         excludedPids: new Set([process.pid]),
         seedSlotMatches: false,
       },
-      null,
+      runActuator,
     ),
   );
 }

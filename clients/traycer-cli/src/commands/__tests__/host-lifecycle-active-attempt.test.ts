@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -8,18 +9,40 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  readHostTeardownProcesses,
+  type HostTeardownProcess,
+} from "@traycer-clients/shared/host-lifecycle";
+import {
+  HostCapabilityMissingError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
-import { updateAttemptRecordPath } from "@traycer-clients/shared/host-update";
+import {
+  acquireUpdateAttemptLock,
+  attemptIdentityOf,
+  commitAttemptMutation,
+  readUpdateAttemptRecord,
+  updateAttemptRecordPath,
+  type HostUpdateAttemptRecord,
+} from "@traycer-clients/shared/host-update";
 import {
   currentInstallArch,
   currentInstallPlatform,
 } from "../../installer/install";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import { writeHostInstallRecord } from "../../manifest/host-install";
+import { HOST_EXIT_WAIT_MS } from "../../host/published-process-exit";
+import type { HostPidMetadata } from "../../host/pid-metadata";
 import type { CommandContext } from "../../runner/runner";
+import { serviceLabelFor } from "../../service";
 import type { ServiceInstallArgs } from "../service-install";
 import { CLI_ERROR_CODES } from "../../runner/errors";
-import { hostHomeDir, hostInstallDir } from "../../store/paths";
+import {
+  hostHomeDir,
+  hostInstallDir,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { writeAttemptRecordForEnvironment } from "./attempt-record-test-support";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -31,6 +54,34 @@ vi.mock("node:os", async (importOriginal) => {
 const state = vi.hoisted(() => ({
   actuatorCalls: [] as string[],
   idleProbe: vi.fn(),
+  trackPublishedExit: false,
+  publishedPid: 0,
+  publishedStartIdentity: null as string | null,
+  processExited: false,
+  publishedProcessChecks: [] as Array<{
+    readonly pid: number;
+    readonly startIdentity: string | null;
+  }>,
+  publishedProcessVerdicts: new Map<
+    string,
+    "current" | "dead" | "mismatch" | "indeterminate"
+  >(),
+  onUninstall: null as (() => void) | null,
+  hostStopHandshake: "none" as "none" | "emulate" | "rpc",
+  stopGateAuthorizations: 0,
+  hostRpcFailure: null as Error | null,
+  hostRpcCalls: [] as Array<{
+    readonly kind: "claim" | "preflight";
+    readonly method: string | null;
+    readonly capability: string;
+  }>,
+  afterTeardownProbe: null as (() => void) | null,
+  linuxTeardownSettled: vi.fn(
+    async (_label: unknown, _operation: unknown, _runner: unknown) => true,
+  ),
+  macosTeardownSettled: vi.fn(
+    async (_label: unknown, _operation: unknown, _runner: unknown) => true,
+  ),
 }));
 
 vi.mock("../../service", async (importOriginal) => {
@@ -50,6 +101,7 @@ vi.mock("../../service", async (importOriginal) => {
       },
       uninstall: async () => {
         state.actuatorCalls.push("uninstall");
+        state.onUninstall?.();
       },
       status: async () => ({
         state: "stopped" as const,
@@ -58,6 +110,28 @@ vi.mock("../../service", async (importOriginal) => {
         pid: null,
       }),
       stop: async () => {
+        if (state.hostStopHandshake !== "none") {
+          const { guardedHostStop } =
+            await import("../../service/guarded-host-stop");
+          const gate = guardedHostStop();
+          if (gate === undefined) {
+            throw new Error("parked host Stop did not establish its guard");
+          }
+          if (state.hostStopHandshake === "emulate") {
+            gate.answered = true;
+            await gate.authorize();
+            state.stopGateAuthorizations += 1;
+          } else {
+            const { requestCooperativeShutdownReporting } =
+              await import("../../service/platforms/desktop-agent-shutdown");
+            await requestCooperativeShutdownReporting(
+              "production",
+              "host stop",
+              "shutdown",
+              null,
+            );
+          }
+        }
         state.actuatorCalls.push("stop");
       },
       start: async () => {
@@ -111,11 +185,127 @@ vi.mock("../../host/busy-check", async (importOriginal) => {
   };
 });
 
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    callHostRpcAtEndpointRequiringCapability: (
+      ...args: Parameters<
+        typeof actual.callHostRpcAtEndpointRequiringCapability
+      >
+    ) => {
+      state.hostRpcCalls.push({
+        kind: "claim",
+        method: args[0],
+        capability: args[3],
+      });
+      return Promise.reject(
+        state.hostRpcFailure ?? new Error("test RPC capability unavailable"),
+      );
+    },
+    requireHostRpcCapabilityAtEndpoint: (
+      ...args: Parameters<typeof actual.requireHostRpcCapabilityAtEndpoint>
+    ) => {
+      state.hostRpcCalls.push({
+        kind: "preflight",
+        method: null,
+        capability: args[1],
+      });
+      return Promise.reject(
+        state.hostRpcFailure ?? new Error("test RPC capability unavailable"),
+      );
+    },
+  };
+});
+
+vi.mock("../../store/process-identity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/process-identity")>();
+  return {
+    ...actual,
+    verifyProcessIdentityAsync: (
+      token: Parameters<typeof actual.verifyProcessIdentityAsync>[0],
+    ) => {
+      if (
+        state.trackPublishedExit &&
+        token.pid === state.publishedPid &&
+        token.startIdentity === state.publishedStartIdentity
+      ) {
+        return Promise.resolve(
+          state.processExited ? ("dead" as const) : ("alive-same" as const),
+        );
+      }
+      return actual.verifyProcessIdentityAsync(token);
+    },
+    getPublishedProcessIdentityVerdict: (
+      ...args: Parameters<typeof actual.getPublishedProcessIdentityVerdict>
+    ) => {
+      const [pid, startIdentity] = args;
+      if (!state.trackPublishedExit) {
+        return actual.getPublishedProcessIdentityVerdict(pid, startIdentity);
+      }
+      state.publishedProcessChecks.push({ pid, startIdentity });
+      if (
+        state.actuatorCalls.includes("stop") ||
+        state.actuatorCalls.includes("uninstall")
+      ) {
+        state.afterTeardownProbe?.();
+      }
+      const exactVerdict = state.publishedProcessVerdicts.get(
+        `${pid}:${startIdentity ?? ""}`,
+      );
+      if (exactVerdict !== undefined) {
+        return Promise.resolve(exactVerdict);
+      }
+      if (
+        pid !== state.publishedPid ||
+        startIdentity !== state.publishedStartIdentity
+      ) {
+        return Promise.resolve("indeterminate" as const);
+      }
+      return Promise.resolve(state.processExited ? "dead" : "current");
+    },
+  };
+});
+
+vi.mock("../../service/platforms/linux", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/linux")>();
+  return {
+    ...actual,
+    linuxServiceTeardownSettled: (
+      ...args: Parameters<typeof actual.linuxServiceTeardownSettled>
+    ) => state.linuxTeardownSettled(...args),
+  };
+});
+
+vi.mock("../../service/platforms/macos", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/macos")>();
+  return {
+    ...actual,
+    macosServiceTeardownSettled: (
+      ...args: Parameters<typeof actual.macosServiceTeardownSettled>
+    ) => state.macosTeardownSettled(...args),
+  };
+});
+
 const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
 let workHome: string;
 
 const INSTALLED_VERSION = "1.7.0";
 const ATTEMPT_ID = "teardown-active-attempt";
+const PUBLISHED_PID = 74_291;
+const PUBLISHED_START_IDENTITY = "linux:boot-a 4242";
+const RETAINED_PROCESS: HostTeardownProcess = {
+  pid: 74_300,
+  startIdentity: "linux:fixture-start",
+};
+const SUCCESSOR_PROCESS: HostTeardownProcess = {
+  pid: 74_301,
+  startIdentity: "linux:successor-start",
+};
 
 function installedRecord(): HostInstallRecord {
   return {
@@ -196,6 +386,94 @@ function recordBytes(): string {
   );
 }
 
+async function attemptRecord() {
+  const result = await readUpdateAttemptRecord(hostHomeDir("production"));
+  if (result.kind !== "valid") {
+    throw new Error(`expected a valid update attempt, got ${result.kind}`);
+  }
+  return result.value;
+}
+
+async function tryResumePark(park: HostUpdateAttemptRecord) {
+  const lock = await acquireUpdateAttemptLock({
+    hostHomeDir: hostHomeDir("production"),
+    reason: "test-bound-resume",
+    waitMs: 0,
+    pollIntervalMs: 1,
+  });
+  if (lock.kind !== "acquired") return lock;
+  try {
+    return await commitAttemptMutation({
+      handle: lock.handle,
+      intent: {
+        kind: "resume",
+        request: {
+          targetVersion: park.targetVersion,
+          trigger: park.trigger,
+          action: "continue",
+          expected: attemptIdentityOf(park),
+          newAttemptId: park.attemptId,
+          initialPhase: "preparing",
+          initialContinuation:
+            park.continuation === "activate" ? "activate" : null,
+          claim: park.claim ?? null,
+          nowIso: new Date().toISOString(),
+        },
+      },
+    });
+  } finally {
+    await lock.handle.release();
+  }
+}
+
+function publishPidMetadata(
+  overrides: Partial<HostPidMetadata>,
+): HostPidMetadata {
+  const metadata: HostPidMetadata = {
+    pid: PUBLISHED_PID,
+    hostId: "teardown-host",
+    version: INSTALLED_VERSION,
+    websocketUrl: "ws://127.0.0.1:4040/rpc",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    processStartIdentity: PUBLISHED_START_IDENTITY,
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+    ...overrides,
+  };
+  writeFileSync(
+    hostPidMetadataPath("production"),
+    `${JSON.stringify(metadata)}\n`,
+  );
+  return metadata;
+}
+
+function writeTeardownProcesses(
+  processes: readonly HostTeardownProcess[],
+): string {
+  const bytes = `${JSON.stringify({ v: 1, processes })}\n`;
+  writeFileSync(teardownProcessesPath(), bytes);
+  return bytes;
+}
+
+function teardownProcessesPath(): string {
+  return join(hostHomeDir("production"), "teardown-processes.json");
+}
+
+function teardownProcessesBytes(): string {
+  return readFileSync(teardownProcessesPath(), "utf8");
+}
+
+function setProcessVerdict(
+  process: HostTeardownProcess,
+  verdict: "current" | "dead" | "mismatch" | "indeterminate",
+): void {
+  state.publishedProcessVerdicts.set(
+    `${process.pid}:${process.startIdentity}`,
+    verdict,
+  );
+}
+
 function fakeCtx(): CommandContext {
   return {
     runtime: {
@@ -224,6 +502,7 @@ function fakeCtx(): CommandContext {
 }
 
 type Route = {
+  readonly name: "stop" | "force-stop" | "if-idle-stop" | "disable";
   readonly run: () => Promise<unknown>;
   readonly actuator: "stop" | "uninstall";
   readonly idleGate: boolean;
@@ -234,6 +513,7 @@ async function cliRoutes(): Promise<readonly Route[]> {
     await Promise.all([import("../host-stop"), import("../service-uninstall")]);
   return [
     {
+      name: "stop",
       run: () =>
         buildHostStopCommand({
           force: false,
@@ -244,6 +524,7 @@ async function cliRoutes(): Promise<readonly Route[]> {
       idleGate: false,
     },
     {
+      name: "force-stop",
       run: () =>
         buildHostStopCommand({
           force: true,
@@ -254,6 +535,7 @@ async function cliRoutes(): Promise<readonly Route[]> {
       idleGate: false,
     },
     {
+      name: "if-idle-stop",
       run: () =>
         buildHostStopCommand({
           force: false,
@@ -264,11 +546,20 @@ async function cliRoutes(): Promise<readonly Route[]> {
       idleGate: true,
     },
     {
+      name: "disable",
       run: () => serviceUninstallCommand(fakeCtx()),
       actuator: "uninstall",
       idleGate: false,
     },
   ];
+}
+
+async function cliRoute(name: Route["name"]): Promise<Route> {
+  const route = (await cliRoutes()).find(
+    (candidate) => candidate.name === name,
+  );
+  if (route === undefined) throw new Error(`${name} route missing`);
+  return route;
 }
 
 function serviceInstallArgs(
@@ -291,6 +582,10 @@ function useMacPlatform(): void {
   Object.defineProperty(process, "platform", { value: "darwin" });
 }
 
+function useLinuxPlatform(): void {
+  Object.defineProperty(process, "platform", { value: "linux" });
+}
+
 async function runServiceInstall(args: ServiceInstallArgs): Promise<unknown> {
   const { buildServiceInstallCommand } = await import("../service-install");
   return buildServiceInstallCommand(args)(fakeCtx());
@@ -299,6 +594,15 @@ async function runServiceInstall(args: ServiceInstallArgs): Promise<unknown> {
 async function runServiceUninstall(): Promise<unknown> {
   const { serviceUninstallCommand } = await import("../service-uninstall");
   return serviceUninstallCommand(fakeCtx());
+}
+
+async function runFullHostRemove(): Promise<unknown> {
+  const { buildHostUninstallCommand } = await import("../host-uninstall");
+  return buildHostUninstallCommand({
+    all: true,
+    force: false,
+    lifecycleOrigin: "terminal",
+  })(fakeCtx());
 }
 
 beforeEach(async () => {
@@ -310,12 +614,29 @@ beforeEach(async () => {
   state.actuatorCalls = [];
   state.idleProbe.mockReset();
   state.idleProbe.mockResolvedValue(undefined);
+  state.trackPublishedExit = false;
+  state.publishedPid = 0;
+  state.publishedStartIdentity = null;
+  state.processExited = false;
+  state.publishedProcessChecks = [];
+  state.publishedProcessVerdicts.clear();
+  state.onUninstall = null;
+  state.hostStopHandshake = "none";
+  state.stopGateAuthorizations = 0;
+  state.hostRpcFailure = null;
+  state.hostRpcCalls = [];
+  state.afterTeardownProbe = null;
+  state.linuxTeardownSettled.mockReset();
+  state.linuxTeardownSettled.mockResolvedValue(true);
+  state.macosTeardownSettled.mockReset();
+  state.macosTeardownSettled.mockResolvedValue(true);
   const { hostHomeDir: resolveHome } = await import("../../store/paths");
   expect(resolveHome("production").startsWith(workHome)).toBe(true);
   rmSync(resolveHome("production"), { recursive: true, force: true });
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
@@ -325,28 +646,59 @@ afterEach(() => {
 });
 
 describe("CLI lifecycle teardown while a durable update attempt is active", () => {
+  it("runs ordinary Stop and Disable beside unreadable evidence when there is no park", async () => {
+    useLinuxPlatform();
+    await seedInstall();
+    const malformed = "{";
+    writeFileSync(teardownProcessesPath(), malformed);
+    const routes = (await cliRoutes()).filter(
+      (route) => route.name === "stop" || route.name === "disable",
+    );
+    for (const route of routes) {
+      await expect(route.run()).resolves.toMatchObject({ exitCode: 0 });
+    }
+    expect(state.actuatorCalls).toEqual(["stop", "uninstall"]);
+    expect(state.hostRpcCalls).toEqual([]);
+    expect(teardownProcessesBytes()).toBe(malformed);
+  });
+
   it.each(["active-applying", "waiting-for-work"] as const)(
     "%s records are handled by each real stop and standalone-uninstall route",
     async (attemptKind) => {
+      if (attemptKind === "waiting-for-work") useLinuxPlatform();
       const install = await seedInstall();
-      const expectedBytes = await seedAttempt(attemptKind, install);
       const routes = await cliRoutes();
 
       for (const route of routes) {
+        const expectedBytes = await seedAttempt(attemptKind, install);
+        const before = await attemptRecord();
         state.actuatorCalls = [];
         state.idleProbe.mockClear();
-        if (attemptKind === "active-applying") {
+        if (attemptKind === "active-applying" || route.actuator === "stop") {
           await expect(route.run()).rejects.toMatchObject({
             code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
           });
           expect(state.actuatorCalls).toEqual([]);
-          expect(state.idleProbe).not.toHaveBeenCalled();
+          if (attemptKind === "active-applying") {
+            expect(state.idleProbe).not.toHaveBeenCalled();
+          } else {
+            expect(state.idleProbe).toHaveBeenCalledTimes(
+              route.idleGate ? 1 : 0,
+            );
+          }
         } else {
           await route.run();
           expect(state.actuatorCalls).toEqual([route.actuator]);
           expect(state.idleProbe).toHaveBeenCalledTimes(route.idleGate ? 1 : 0);
         }
-        expect(recordBytes()).toBe(expectedBytes);
+        if (attemptKind === "active-applying" || route.actuator === "stop") {
+          expect(recordBytes()).toBe(expectedBytes);
+        } else {
+          expect(await attemptRecord()).toEqual({
+            ...before,
+            sequence: before.sequence + 1,
+          });
+        }
       }
     },
   );
@@ -354,10 +706,8 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
   it("lets explicit Disable → ordinary Enable run through a matching activation park", async () => {
     useMacPlatform();
     const install = await seedInstall();
-    const expectedBytes = await seedAttempt(
-      "matching-activation-park",
-      install,
-    );
+    await seedAttempt("matching-activation-park", install);
+    const before = await attemptRecord();
 
     const disabled = await runServiceUninstall();
     expect(disabled).toMatchObject({ exitCode: 0 });
@@ -366,7 +716,10 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     const enabled = await runServiceInstall(serviceInstallArgs({}));
     expect(enabled).toMatchObject({ exitCode: 0 });
     expect(state.actuatorCalls).toEqual(["uninstall", "install"]);
-    expect(recordBytes()).toBe(expectedBytes);
+    expect(await attemptRecord()).toEqual({
+      ...before,
+      sequence: before.sequence + 1,
+    });
   });
 
   it.each(["active-applying", "mismatched-activation-park"] as const)(
@@ -422,5 +775,540 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     });
     expect(state.actuatorCalls).toEqual([]);
     expect(recordBytes()).toBe(expectedBytes);
+  });
+
+  it.each([
+    ["waiting-for-work", "waiting-for-work"],
+    ["waiting-to-activate", "matching-activation-park"],
+  ] as const)(
+    "%s stop and disable wait for the captured host identity before advancing the park",
+    async (_name, attemptKind) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const routes = (await cliRoutes()).filter(
+        (route) => route.name === "stop" || route.name === "disable",
+      );
+
+      for (const route of routes) {
+        await seedAttempt(attemptKind, install);
+        state.hostStopHandshake = route.name === "stop" ? "emulate" : "none";
+        state.stopGateAuthorizations = 0;
+        const before = await attemptRecord();
+        publishPidMetadata({});
+        state.trackPublishedExit = true;
+        state.publishedPid = PUBLISHED_PID;
+        state.publishedStartIdentity = PUBLISHED_START_IDENTITY;
+        state.processExited = false;
+        state.publishedProcessChecks = [];
+        state.actuatorCalls = [];
+        state.linuxTeardownSettled.mockClear();
+        const firstProbe = Promise.withResolvers<void>();
+        state.afterTeardownProbe = () => firstProbe.resolve();
+
+        let settled = false;
+        const command = route.run().then(
+          (value) => {
+            settled = true;
+            return { kind: "resolved" as const, value };
+          },
+          (error: unknown) => {
+            settled = true;
+            return { kind: "rejected" as const, error };
+          },
+        );
+        await firstProbe.promise;
+
+        try {
+          expect(settled).toBe(false);
+          expect(state.publishedProcessChecks[0]).toEqual({
+            pid: PUBLISHED_PID,
+            startIdentity: PUBLISHED_START_IDENTITY,
+          });
+          expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
+          await expect(tryResumePark(before)).resolves.toMatchObject({
+            kind: "busy",
+            holder: { pid: process.pid },
+          });
+        } finally {
+          state.processExited = true;
+          await command;
+        }
+        const result = await command;
+        expect(result.kind).toBe("resolved");
+        if (result.kind !== "resolved") {
+          throw new Error(
+            `service ${route.name} failed: ${String(result.error)}`,
+          );
+        }
+
+        expect(state.actuatorCalls).toEqual([route.actuator]);
+        expect(state.stopGateAuthorizations).toBe(
+          route.name === "stop" ? 1 : 0,
+        );
+        expect(
+          state.publishedProcessChecks.every(
+            (check) =>
+              check.pid === PUBLISHED_PID &&
+              check.startIdentity === PUBLISHED_START_IDENTITY,
+          ),
+        ).toBe(true);
+        expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(1);
+        expect(state.linuxTeardownSettled).toHaveBeenCalledWith(
+          serviceLabelFor("production"),
+          route.name === "stop" ? "stop" : "disable",
+          null,
+        );
+        const fenced = await attemptRecord();
+        expect(fenced).toEqual({
+          ...before,
+          sequence: before.sequence + 1,
+        });
+        await expect(tryResumePark(before)).resolves.toMatchObject({
+          kind: "rejected",
+          reason: "intent-not-legal",
+        });
+        expect(await attemptRecord()).toEqual(fenced);
+        state.afterTeardownProbe = null;
+      }
+    },
+  );
+
+  it.each(["waiting-for-work", "matching-activation-park"] as const)(
+    "refuses teardown when the bound %s continuation claims first",
+    async (attemptKind) => {
+      useLinuxPlatform();
+      await seedAttempt(attemptKind, await seedInstall());
+      const parked = await attemptRecord();
+      await expect(tryResumePark(parked)).resolves.toMatchObject({
+        kind: "committed",
+        record: { execution: "active" },
+      });
+      const active = recordBytes();
+      const routes = await cliRoutes();
+      for (const route of routes) {
+        await expect(route.run()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        });
+      }
+      expect(state.actuatorCalls).toEqual([]);
+      expect(recordBytes()).toBe(active);
+    },
+  );
+
+  it("leaves the parked attempt and installed bytes unchanged when Disable returns with its host alive", async () => {
+    useLinuxPlatform();
+    const install = await seedInstall();
+    const beforeBytes = await seedAttempt("waiting-for-work", install);
+    const originalExecutable = readFileSync(install.executablePath, "utf8");
+    publishPidMetadata({});
+    state.trackPublishedExit = true;
+    state.publishedPid = PUBLISHED_PID;
+    state.publishedStartIdentity = PUBLISHED_START_IDENTITY;
+    const firstProbe = Promise.withResolvers<void>();
+    state.afterTeardownProbe = () => firstProbe.resolve();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+    });
+
+    const disable = (await cliRoutes()).find(
+      (route) => route.name === "disable",
+    );
+    if (disable === undefined) throw new Error("service disable route missing");
+    const outcome = disable.run().then(
+      (value) => ({ kind: "resolved" as const, value }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    await firstProbe.promise;
+    expect(state.processExited).toBe(false);
+    expect(state.actuatorCalls).toEqual(["uninstall"]);
+
+    await vi.advanceTimersByTimeAsync(HOST_EXIT_WAIT_MS);
+    const result = await outcome;
+
+    expect(result.kind).toBe("rejected");
+    if (result.kind !== "rejected") {
+      throw new Error("disable unexpectedly accepted a live published host");
+    }
+    expect(result.error).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+    expect(recordBytes()).toBe(beforeBytes);
+    expect(readFileSync(install.executablePath, "utf8")).toBe(
+      originalExecutable,
+    );
+    expect(state.actuatorCalls).toEqual(["uninstall"]);
+    expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
+  });
+
+  it("advances a parked attempt when Disable finds no published host process", async () => {
+    useLinuxPlatform();
+    const install = await seedInstall();
+    await seedAttempt("waiting-for-work", install);
+    const before = await attemptRecord();
+    const disable = (await cliRoutes()).find(
+      (route) => route.name === "disable",
+    );
+    if (disable === undefined) throw new Error("service disable route missing");
+
+    await disable.run();
+
+    expect(state.actuatorCalls).toEqual(["uninstall"]);
+    expect(state.publishedProcessChecks).toEqual([]);
+    expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(1);
+    expect(state.linuxTeardownSettled).toHaveBeenCalledWith(
+      serviceLabelFor("production"),
+      "disable",
+      null,
+    );
+    expect(await attemptRecord()).toEqual({
+      ...before,
+      sequence: before.sequence + 1,
+    });
+  });
+
+  it.each(["stop", "disable"] as const)(
+    "keeps the legacy %s route working when no durable update attempt exists",
+    async (routeName) => {
+      useLinuxPlatform();
+      await seedInstall();
+      const route = (await cliRoutes()).find(
+        (candidate) => candidate.name === routeName,
+      );
+      if (route === undefined) throw new Error(`${routeName} route missing`);
+
+      await route.run();
+
+      expect(state.actuatorCalls).toEqual([route.actuator]);
+      expect(state.publishedProcessChecks).toEqual([]);
+      expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
+      expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({
+        kind: "absent",
+      });
+    },
+  );
+
+  it.each([
+    ["waiting-for-work", "waiting-for-work"],
+    ["waiting-to-activate", "matching-activation-park"],
+  ] as const)(
+    "%s Disable retains a surviving receipt process when pid.json is absent",
+    async (_name, attemptKind) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const parkBytes = await seedAttempt(attemptKind, install);
+      const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
+      expect(existsSync(hostPidMetadataPath("production"))).toBe(false);
+      state.trackPublishedExit = true;
+      setProcessVerdict(RETAINED_PROCESS, "current");
+
+      await expect((await cliRoute("disable")).run()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+
+      expect(state.actuatorCalls).toEqual(["uninstall"]);
+      expect(state.publishedProcessChecks).toContainEqual({
+        pid: RETAINED_PROCESS.pid,
+        startIdentity: RETAINED_PROCESS.startIdentity,
+      });
+      expect(teardownProcessesBytes()).toBe(receiptBytes);
+      await expect(
+        readHostTeardownProcesses(hostHomeDir("production")),
+      ).resolves.toEqual([RETAINED_PROCESS]);
+      expect(recordBytes()).toBe(parkBytes);
+    },
+  );
+
+  it.each([
+    ["waiting-for-work", "dead"],
+    ["waiting-for-work", "mismatch"],
+    ["waiting-to-activate", "dead"],
+    ["waiting-to-activate", "mismatch"],
+  ] as const)(
+    "%s Disable retires retained evidence when a retry returns %s for the old process",
+    async (phase, verdict) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const attemptKind =
+        phase === "waiting-for-work"
+          ? "waiting-for-work"
+          : "matching-activation-park";
+      const park = await seedAttempt(attemptKind, install);
+      const before = await attemptRecord();
+      writeTeardownProcesses([RETAINED_PROCESS]);
+      state.trackPublishedExit = true;
+      setProcessVerdict(RETAINED_PROCESS, "current");
+      const disable = await cliRoute("disable");
+
+      await expect(disable.run()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+      expect(teardownProcessesBytes()).toBe(
+        `${JSON.stringify({ v: 1, processes: [RETAINED_PROCESS] })}\n`,
+      );
+
+      setProcessVerdict(RETAINED_PROCESS, verdict);
+      await disable.run();
+
+      expect(state.actuatorCalls).toEqual(["uninstall", "uninstall"]);
+      expect(
+        await readHostTeardownProcesses(hostHomeDir("production")),
+      ).toEqual([]);
+      expect(existsSync(teardownProcessesPath())).toBe(false);
+      const fenced = await attemptRecord();
+      expect(fenced).toEqual({ ...before, sequence: before.sequence + 1 });
+      expect(recordBytes()).not.toBe(park);
+    },
+  );
+
+  it.each([
+    ["waiting-for-work", "stop", "unreachable"],
+    ["waiting-to-activate", "stop", "unreachable"],
+    ["waiting-for-work", "force-stop", "missing"],
+    ["waiting-to-activate", "force-stop", "missing"],
+  ] as const)(
+    "%s refuses %s when guarded dispatch is %s",
+    async (phase, routeName, failureKind) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const attemptKind =
+        phase === "waiting-for-work"
+          ? "waiting-for-work"
+          : "matching-activation-park";
+      const parkBytes = await seedAttempt(attemptKind, install);
+      const parked = await attemptRecord();
+      publishPidMetadata({});
+      state.trackPublishedExit = true;
+      state.publishedPid = PUBLISHED_PID;
+      state.publishedStartIdentity = PUBLISHED_START_IDENTITY;
+      state.hostStopHandshake = routeName === "stop" ? "rpc" : "none";
+      state.hostRpcFailure =
+        failureKind === "missing"
+          ? new HostCapabilityMissingError(
+              "hostUpdateDispatchesGuarded",
+              "fixture-request",
+              "host.open",
+            )
+          : new HostTransportFailureError({
+              code: "RPC_ERROR",
+              message: "host endpoint is unreachable",
+              requestId: "fixture-request",
+              method: "lifecycle.claimShutdown",
+              fatalDetails: null,
+            });
+      const route = await cliRoute(routeName);
+
+      await expect(route.run()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        details: { phase },
+      });
+
+      expect(state.hostRpcCalls).toEqual([
+        {
+          kind: routeName === "stop" ? "claim" : "preflight",
+          method: routeName === "stop" ? "lifecycle.claimShutdown" : null,
+          capability: "hostUpdateDispatchesGuarded",
+        },
+      ]);
+      expect(state.actuatorCalls).toEqual([]);
+      expect(existsSync(teardownProcessesPath())).toBe(false);
+      expect(recordBytes()).toBe(parkBytes);
+      expect(await attemptRecord()).toEqual(parked);
+    },
+  );
+
+  it.each([
+    ["waiting-for-work", "stop"],
+    ["waiting-to-activate", "stop"],
+    ["waiting-for-work", "force-stop"],
+    ["waiting-to-activate", "force-stop"],
+    ["waiting-for-work", "disable"],
+    ["waiting-to-activate", "disable"],
+  ] as const)(
+    "refuses %s %s on an unreadable receipt before its actuator",
+    async (phase, routeName) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const attemptKind =
+        phase === "waiting-for-work"
+          ? "waiting-for-work"
+          : "matching-activation-park";
+      const parkBytes = await seedAttempt(attemptKind, install);
+      const unreadableBytes = "{invalid receipt\n";
+      writeFileSync(teardownProcessesPath(), unreadableBytes);
+
+      await expect((await cliRoute(routeName)).run()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+
+      expect(state.actuatorCalls).toEqual([]);
+      expect(state.hostRpcCalls).toEqual([]);
+      expect(recordBytes()).toBe(parkBytes);
+      expect(teardownProcessesBytes()).toBe(unreadableBytes);
+      expect(state.publishedProcessChecks).toEqual([]);
+    },
+  );
+
+  it("keeps old receipt evidence when a successor appears during Disable", async () => {
+    useLinuxPlatform();
+    const install = await seedInstall();
+    const parkBytes = await seedAttempt("waiting-for-work", install);
+    const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
+    expect(existsSync(hostPidMetadataPath("production"))).toBe(false);
+    state.trackPublishedExit = true;
+    setProcessVerdict(RETAINED_PROCESS, "dead");
+    setProcessVerdict(SUCCESSOR_PROCESS, "current");
+    state.onUninstall = () => {
+      publishPidMetadata({
+        pid: SUCCESSOR_PROCESS.pid,
+        processStartIdentity: SUCCESSOR_PROCESS.startIdentity,
+      });
+    };
+
+    await expect((await cliRoute("disable")).run()).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+
+    expect(state.actuatorCalls).toEqual(["uninstall"]);
+    expect(await readHostTeardownProcesses(hostHomeDir("production"))).toEqual([
+      RETAINED_PROCESS,
+    ]);
+    expect(teardownProcessesBytes()).toBe(receiptBytes);
+    expect(recordBytes()).toBe(parkBytes);
+    expect(state.publishedProcessChecks).toContainEqual({
+      pid: SUCCESSOR_PROCESS.pid,
+      startIdentity: SUCCESSOR_PROCESS.startIdentity,
+    });
+    expect(state.publishedProcessChecks).toContainEqual({
+      pid: RETAINED_PROCESS.pid,
+      startIdentity: RETAINED_PROCESS.startIdentity,
+    });
+  });
+
+  it.each([
+    ["waiting-for-work", "waiting-for-work"],
+    ["waiting-to-activate", "matching-activation-park"],
+  ] as const)(
+    "full Remove keeps the install and retained-only %s receipt while its process is live",
+    async (_phase, attemptKind) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const parkBytes = await seedAttempt(attemptKind, install);
+      const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
+      const installedBytes = readFileSync(install.executablePath, "utf8");
+      expect(existsSync(hostPidMetadataPath("production"))).toBe(false);
+      state.trackPublishedExit = true;
+      setProcessVerdict(RETAINED_PROCESS, "current");
+
+      await expect(runFullHostRemove()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+
+      expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
+      expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(1);
+      expect(state.linuxTeardownSettled).toHaveBeenCalledWith(
+        serviceLabelFor("production"),
+        "disable",
+        null,
+      );
+      expect(readFileSync(install.executablePath, "utf8")).toBe(installedBytes);
+      expect(recordBytes()).toBe(parkBytes);
+      expect(teardownProcessesBytes()).toBe(receiptBytes);
+      await expect(
+        readHostTeardownProcesses(hostHomeDir("production")),
+      ).resolves.toEqual([RETAINED_PROCESS]);
+      expect(state.publishedProcessChecks).toContainEqual({
+        pid: RETAINED_PROCESS.pid,
+        startIdentity: RETAINED_PROCESS.startIdentity,
+      });
+    },
+  );
+
+  it.each([
+    ["waiting-for-work", "dead"],
+    ["waiting-for-work", "mismatch"],
+    ["waiting-to-activate", "dead"],
+    ["waiting-to-activate", "mismatch"],
+  ] as const)(
+    "full Remove retires a %s receipt process after retry proves it %s",
+    async (phase, verdict) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const attemptKind =
+        phase === "waiting-for-work"
+          ? "waiting-for-work"
+          : "matching-activation-park";
+      const parkBytes = await seedAttempt(attemptKind, install);
+      writeTeardownProcesses([RETAINED_PROCESS]);
+      state.trackPublishedExit = true;
+      setProcessVerdict(RETAINED_PROCESS, "current");
+
+      await expect(runFullHostRemove()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+      expect(recordBytes()).toBe(parkBytes);
+      expect(teardownProcessesBytes()).toBe(
+        `${JSON.stringify({ v: 1, processes: [RETAINED_PROCESS] })}\n`,
+      );
+
+      setProcessVerdict(RETAINED_PROCESS, verdict);
+      const result = await runFullHostRemove();
+
+      expect(result).toMatchObject({
+        exitCode: 0,
+        data: { removedInstallDir: true },
+      });
+      expect(state.actuatorCalls).toEqual([
+        "uninstall",
+        "stop",
+        "uninstall",
+        "stop",
+      ]);
+      expect(state.linuxTeardownSettled).toHaveBeenCalledTimes(2);
+      expect(state.linuxTeardownSettled).toHaveBeenNthCalledWith(
+        1,
+        serviceLabelFor("production"),
+        "disable",
+        null,
+      );
+      expect(state.linuxTeardownSettled).toHaveBeenNthCalledWith(
+        2,
+        serviceLabelFor("production"),
+        "disable",
+        null,
+      );
+      expect(existsSync(hostInstallDir("production"))).toBe(false);
+      expect(existsSync(install.executablePath)).toBe(false);
+      expect(existsSync(teardownProcessesPath())).toBe(false);
+      expect(
+        existsSync(updateAttemptRecordPath(hostHomeDir("production"))),
+      ).toBe(false);
+      expect(
+        await readHostTeardownProcesses(hostHomeDir("production")),
+      ).toEqual([]);
+      expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({
+        kind: "absent",
+      });
+    },
+  );
+
+  it("full Remove leaves malformed receipt bytes opaque while removing the install", async () => {
+    useLinuxPlatform();
+    const install = await seedInstall();
+    await seedAttempt("waiting-for-work", install);
+    const unreadableBytes = "{malformed teardown receipt\n";
+    writeFileSync(teardownProcessesPath(), unreadableBytes);
+
+    const result = await runFullHostRemove();
+
+    expect(result).toMatchObject({
+      exitCode: 0,
+      data: { removedInstallDir: true },
+    });
+    expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
+    expect(existsSync(hostInstallDir("production"))).toBe(false);
+    expect(teardownProcessesBytes()).toBe(unreadableBytes);
+    expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({
+      kind: "absent",
+    });
   });
 });

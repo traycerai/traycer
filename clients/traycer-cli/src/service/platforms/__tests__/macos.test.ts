@@ -26,6 +26,7 @@ import {
   classifyLaunchdPrintOutput,
   createMacosController,
   isSmAppServiceLaunchAgentPath,
+  macosServiceTeardownSettled,
   readRegisteredCliInvocation,
   type ProcessRunner,
 } from "../macos";
@@ -322,6 +323,37 @@ describe("macOS service lifecycle", () => {
   const label = serviceLabelFor("production");
   const tempPlistDir = TEST_LAUNCH_AGENTS_DIR;
   let createdPlistPath: string | null = null;
+
+  it.each([
+    { operation: "stop", state: "gone", settled: true },
+    { operation: "stop", state: "waiting", settled: true },
+    { operation: "stop", state: "starting", settled: false },
+    { operation: "stop", state: "denied", settled: false },
+    { operation: "disable", state: "waiting", settled: false },
+  ] as const)(
+    "settles $operation only on positive launchd evidence ($state)",
+    async ({ operation, state, settled }) => {
+      const absent = {
+        exitCode: 113,
+        stdout: "",
+        stderr: "Could not find service",
+      };
+      const run: ProcessRunner = async (_command, args) => {
+        if (!args[1]?.endsWith(".agent") || state === "gone") return absent;
+        if (state === "denied") {
+          return { exitCode: 1, stdout: "", stderr: "Permission denied" };
+        }
+        return {
+          exitCode: 0,
+          stdout: `state = ${state}\nlast exit code = 0\n`,
+          stderr: "",
+        };
+      };
+      await expect(
+        macosServiceTeardownSettled(label, operation, run),
+      ).resolves.toBe(settled);
+    },
+  );
 
   it("gives the host an 8,192 soft file-descriptor limit", () => {
     const plist = buildLaunchAgentPlist({

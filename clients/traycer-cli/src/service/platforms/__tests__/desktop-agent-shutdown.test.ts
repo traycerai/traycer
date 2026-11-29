@@ -11,6 +11,7 @@ import {
 } from "vitest";
 import {
   forceStopHostProcess,
+  forceStopExactTeardownProcess,
   forceStopHostProcessReporting,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
@@ -19,10 +20,14 @@ import { ownProcessStartIdentity } from "../../../store/process-identity";
 import { hostHomeDir } from "../../../store/paths";
 import {
   isServiceMutationAuthorityError,
+  verifyServiceStopTarget,
   withServiceMutationAuthority,
 } from "../../mutation-authority";
-import { withStopTarget } from "../../stop-target";
+import { runAtStopTargetEdge, withStopTarget } from "../../stop-target";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
+import { withGuardedHostStop } from "../../guarded-host-stop";
+import type { HostPidMetadata } from "../../../host/pid-metadata";
+import { tryCooperativeServiceStop } from "../posix-cooperative-stop";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -61,6 +66,8 @@ const MOCKS = vi.hoisted(() => ({
   removeHostPidMetadata: vi.fn(),
   isProcessAlive: vi.fn(),
   callHostRpcAtEndpoint: vi.fn(),
+  callHostRpcAtEndpointRequiringCapability: vi.fn(),
+  requireHostRpcCapabilityAtEndpoint: vi.fn(),
   loggerWarn: vi.fn(),
   getPublishedProcessIdentityVerdict: vi.fn(),
   verifyProcessIdentityAsync: vi.fn(),
@@ -111,6 +118,9 @@ vi.mock("../../../store/cli-lock", async (importOriginal) => {
 
 vi.mock("../../../internal/host-rpc", () => ({
   callHostRpcAtEndpoint: MOCKS.callHostRpcAtEndpoint,
+  callHostRpcAtEndpointRequiringCapability:
+    MOCKS.callHostRpcAtEndpointRequiringCapability,
+  requireHostRpcCapabilityAtEndpoint: MOCKS.requireHostRpcCapabilityAtEndpoint,
 }));
 
 // The real logger appends to the invoking user's actual ~/.traycer log.
@@ -147,6 +157,8 @@ beforeEach(() => {
   MOCKS.removeHostPidMetadata.mockReset();
   MOCKS.isProcessAlive.mockReset();
   MOCKS.callHostRpcAtEndpoint.mockReset();
+  MOCKS.callHostRpcAtEndpointRequiringCapability.mockReset();
+  MOCKS.requireHostRpcCapabilityAtEndpoint.mockReset();
   MOCKS.loggerWarn.mockReset();
   MOCKS.getPublishedProcessIdentityVerdict.mockReset();
   MOCKS.verifyProcessIdentityAsync.mockReset();
@@ -161,6 +173,181 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("parked stop speaks only to a guarded host generation", () => {
+  const host: HostPidMetadata = {
+    ...LIVE_METADATA,
+    processStartIdentity: "linux:fixture-boot 44",
+    processStartIdentityRead: "present",
+    layer0Slot: null,
+  };
+  const endpoint = { hostId: host.hostId, websocketUrl: host.websocketUrl };
+
+  beforeEach(() => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(host);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: host,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+  });
+
+  it("never falls through to the service manager on an unreachable or unsupported claim", async () => {
+    const refusal = new Error("the maintained park refuses Stop");
+    const beforeStop = vi.fn(async () => undefined);
+    const signal = vi.fn(async () => undefined);
+    MOCKS.callHostRpcAtEndpointRequiringCapability.mockRejectedValue(
+      new Error("no guarded ACK"),
+    );
+
+    await expect(
+      withGuardedHostStop(
+        "production",
+        host,
+        () => refusal,
+        beforeStop,
+        false,
+        async () => {
+          if (!(await tryCooperativeServiceStop("production", "stop", null))) {
+            await signal();
+          }
+        },
+      ),
+    ).rejects.toBe(refusal);
+
+    expect(MOCKS.callHostRpcAtEndpointRequiringCapability).toHaveBeenCalledWith(
+      "lifecycle.claimShutdown",
+      expect.objectContaining({ intent: "shutdown" }),
+      endpoint,
+      "hostUpdateDispatchesGuarded",
+    );
+    expect(MOCKS.callHostRpcAtEndpoint).not.toHaveBeenCalled();
+    expect(beforeStop).not.toHaveBeenCalled();
+    expect(signal).not.toHaveBeenCalled();
+  });
+
+  it("remembers the addressed process after the guarded claim and before commit", async () => {
+    const order: string[] = [];
+    MOCKS.callHostRpcAtEndpointRequiringCapability.mockImplementation(
+      async () => {
+        order.push("guarded claim");
+        return { granted: { token: "claim-token" } };
+      },
+    );
+    MOCKS.callHostRpcAtEndpoint.mockImplementation(async (method: string) => {
+      order.push(method);
+      return { committed: true };
+    });
+    MOCKS.verifyProcessIdentityAsync
+      .mockResolvedValueOnce("alive-same")
+      .mockResolvedValue("dead");
+    const outcome = await withGuardedHostStop(
+      "production",
+      host,
+      () => new Error("guarded stop refused"),
+      async () => {
+        order.push("remember");
+      },
+      false,
+      () =>
+        requestCooperativeShutdownReporting(
+          "production",
+          "stop",
+          "shutdown",
+          null,
+        ),
+    );
+    expect(outcome).toEqual({ kind: "stopped" });
+    expect(order).toEqual([
+      "guarded claim",
+      "remember",
+      "lifecycle.commitShutdown",
+    ]);
+  });
+
+  it("Force detects a successor during the handshake without claiming or signalling", async () => {
+    const refusal = new Error("guarded stop refused");
+    const handshake = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    MOCKS.requireHostRpcCapabilityAtEndpoint.mockImplementation(() => {
+      entered.resolve();
+      return handshake.promise;
+    });
+    const act = vi.fn(async () => undefined);
+    const beforeStop = vi.fn(async () => undefined);
+    const pending = withGuardedHostStop(
+      "production",
+      host,
+      () => refusal,
+      beforeStop,
+      true,
+      act,
+    );
+    await entered.promise;
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: { ...host, processStartIdentity: "linux:fixture-boot 98" },
+    });
+    handshake.resolve();
+    await expect(pending).rejects.toBe(refusal);
+    expect(MOCKS.requireHostRpcCapabilityAtEndpoint).toHaveBeenCalledWith(
+      endpoint,
+      "hostUpdateDispatchesGuarded",
+    );
+    expect(
+      MOCKS.callHostRpcAtEndpointRequiringCapability,
+    ).not.toHaveBeenCalled();
+    expect(beforeStop).not.toHaveBeenCalled();
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("requires the verified force target even after a read-only service query", async () => {
+    const refusal = new Error("guarded stop refused");
+    MOCKS.requireHostRpcCapabilityAtEndpoint.mockResolvedValue(undefined);
+    const signal = vi.fn();
+    await expect(
+      withGuardedHostStop(
+        "production",
+        host,
+        () => refusal,
+        async () => undefined,
+        true,
+        async () => {
+          await runAtStopTargetEdge(async () => {
+            MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+              kind: "absent",
+            });
+          });
+          await verifyServiceStopTarget();
+          signal();
+        },
+      ),
+    ).rejects.toBe(refusal);
+    expect(signal).not.toHaveBeenCalled();
+  });
+});
+
+it("Force targets a retained exact host whose pid.json is gone, and skips a reused PID", async () => {
+  const retained = { pid: 4242, startIdentity: "linux:fixture-boot 44" };
+  const verify = vi.fn(async () => undefined);
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  try {
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({ kind: "absent" });
+    MOCKS.getPublishedProcessIdentityVerdict
+      .mockResolvedValueOnce("current")
+      .mockResolvedValueOnce("dead")
+      .mockResolvedValueOnce("mismatch");
+    await expect(forceStopExactTeardownProcess(retained, verify)).resolves.toBe(
+      true,
+    );
+    await expect(forceStopExactTeardownProcess(retained, verify)).resolves.toBe(
+      true,
+    );
+    expect(kill.mock.calls).toEqual([[retained.pid, "SIGTERM"]]);
+  } finally {
+    kill.mockRestore();
+  }
 });
 
 describe("requestCooperativeShutdown", () => {
