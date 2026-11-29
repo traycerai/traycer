@@ -1230,6 +1230,13 @@ export interface OpenEpicBodyCarryPin {
   readonly isCurrent: () => boolean;
 }
 
+interface StagedBodyCarries {
+  readonly seedSnapshot: Uint8Array;
+  readonly update: Uint8Array | null;
+  readonly placedCarries: readonly OpenEpicBodyCarryPlacement[];
+  readonly unplacedCarries: OpenEpicBodyCarryPlacement[];
+}
+
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
   readonly source: ArtifactBodyReplaySource;
@@ -2241,7 +2248,7 @@ export function createOpenEpicStore(
     artifactId: string,
     doc: Y.Doc,
     carries: readonly OpenEpicBodyCarryPlacement[],
-  ) {
+  ): StagedBodyCarries {
     const seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
     const updates: Uint8Array[] = [];
     const placedCarries: OpenEpicBodyCarryPlacement[] = [];
@@ -2293,7 +2300,7 @@ export function createOpenEpicStore(
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     let carries = reserved;
-    let placement: ReturnType<typeof stageBodyCarries> | null =
+    let placement: StagedBodyCarries | null =
       stageBodyCarries(artifactId, freshDoc, carries);
     let attemptedGeneration: number | null = null;
     let waitingForWritable = false;
@@ -2308,7 +2315,7 @@ export function createOpenEpicStore(
       );
     }
 
-    function restage(): ReturnType<typeof stageBodyCarries> {
+    function restage(): StagedBodyCarries {
       const seed = new Y.Doc();
       try {
         Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));

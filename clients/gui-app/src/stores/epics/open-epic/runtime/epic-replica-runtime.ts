@@ -1673,6 +1673,8 @@ export function createEpicReplicaRuntime(
       // Stop the former attachments immediately. Keep their local bodies until
       // the replacement seeds can reconcile them.
       laneArm?.bodies.detachAll("superseded");
+      rooms.invalidateBindings();
+      rooms.project();
     } else {
       rooms.reset(cause);
     }
