@@ -23,7 +23,7 @@ import {
   type StopIntentReason,
 } from "@traycer/protocol/config/host-stop-intent";
 import type { HostServiceSubstrate } from "./host-owner";
-import type { HostFsLayout } from "./host-paths";
+import type { Environment, HostFsLayout } from "./host-paths";
 import {
   HostTeardownProcessEvidenceError,
   readHostTeardownProcesses,
@@ -112,6 +112,7 @@ export async function registerHostLoginItemWithStartGrant(
 export type LoginItemTeardownOutcome =
   | "unregistered"
   | "exit-evidence-unavailable"
+  | "exit-evidence-not-saved"
   | "host-not-confirmed-stopped"
   | "park-not-fenced";
 
@@ -185,6 +186,7 @@ export async function unregisterHostLoginItemWithAttempt(
   hostHomeDir: string,
   // Null when Disable is deregistering beside a foreground host it leaves alone.
   pidMetadataFile: string | null,
+  slot: Environment,
 ): Promise<LoginItemTeardownOutcome> {
   const verify = (): Promise<void> =>
     requireLiveCapability(capability, hostHomeDir);
@@ -221,6 +223,10 @@ export async function unregisterHostLoginItemWithAttempt(
       return true;
     } catch (err) {
       if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
+      log.warn("[host-controller] could not save host teardown evidence", {
+        slot,
+        errorClass: err.name,
+      });
       receiptAvailable = false;
       return park === null;
     }
@@ -265,6 +271,7 @@ export async function unregisterHostLoginItemWithAttempt(
       ? { kind: "absent" }
       : await readNativeTeardownTarget(pidMetadataFile);
   const finalCapture = await remember(after);
+  if (!finalCapture) return "exit-evidence-not-saved";
   const proof = await checkNativeTeardownHosts(addressed, before, after);
   let publicationSettled = true;
   if (pidMetadataFile !== null) {
@@ -280,10 +287,10 @@ export async function unregisterHostLoginItemWithAttempt(
     if (!publicationSettled && latest.kind === "published") {
       // The successor can unlink its publication before the next teardown.
       // Keep its exact identity alongside the other unresolved exit evidence.
-      await remember(latest);
+      if (!(await remember(latest))) return "exit-evidence-not-saved";
     }
   }
-  let stopped = finalCapture && proof.stopped && publicationSettled;
+  let stopped = proof.stopped && publicationSettled;
   // A Linked supervisor can delegate its fence before the login-item removal
   // settles. Retain exit evidence until the park has durably advanced.
   let parkFenced = false;

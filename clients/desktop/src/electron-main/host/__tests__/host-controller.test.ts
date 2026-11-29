@@ -7680,6 +7680,71 @@ describe("parked update teardown fences", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses Disable and logs only the slot and class when the successor receipt cannot be saved",
+    async () => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
+        guard(),
+      );
+      seedParkAndHost();
+      const { rootDir } = getHostFsLayout("production");
+      const entered = Promise.withResolvers<void>();
+      const releaseExit = Promise.withResolvers<"dead">();
+      const priorLiveness = __setAsyncProcessLivenessReaderForTest(
+        async (pid) => {
+          if (pid !== addressedPid) return priorLiveness(pid);
+          entered.resolve();
+          return releaseExit.promise;
+        },
+      );
+      const warn = vi.mocked(electronLog.warn);
+      warn.mockClear();
+
+      try {
+        const disabling = newController("production").deregisterService();
+        await Promise.race([
+          entered.promise,
+          disabling.then(() => {
+            throw new Error("Disable finished before its kernel probe");
+          }),
+        ]);
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: 30_416,
+          processStartIdentity: "linux:boot-a 4243",
+        });
+        // Reads still work, but the real atomic writer cannot open its temp file.
+        chmodSync(rootDir, 0o500);
+        warn.mockImplementationOnce(() => chmodSync(rootDir, 0o700));
+        releaseExit.resolve("dead");
+
+        await expect(disabling).resolves.toEqual({
+          kind: "deferred",
+          message:
+            "Traycer couldn't confirm an earlier host stop finished. Restart the host, then try again.",
+        });
+        expect(warn.mock.calls).toEqual([
+          [
+            "[host-controller] could not save host teardown evidence",
+            {
+              slot: "production",
+              errorClass: "HostTeardownProcessEvidenceError",
+            },
+          ],
+        ]);
+        expect(await parkedSequence()).toBe(9);
+        expect(await readHostTeardownProcesses(rootDir)).toEqual([
+          { pid: addressedPid, startIdentity: "linux:boot-a 4242" },
+        ]);
+      } finally {
+        chmodSync(rootDir, 0o700);
+        releaseExit.resolve("dead");
+        __setAsyncProcessLivenessReaderForTest(priorLiveness);
+      }
+    },
+  );
+
   it("Remove waits for the exact published host and fences its park before uninstalling", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     readSupervisorRunMock.mockResolvedValue({

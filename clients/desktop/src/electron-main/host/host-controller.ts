@@ -7287,6 +7287,7 @@ export class HostController {
           capability,
           this.layout.rootDir,
           terminalRun ? null : this.layout.pidMetadataFile,
+          this.environment,
         );
       },
     );
@@ -7298,6 +7299,7 @@ export class HostController {
   ): MutationOutcome<T> {
     switch (result) {
       case "exit-evidence-unavailable":
+      case "exit-evidence-not-saved":
         return {
           kind: "deferred",
           message:

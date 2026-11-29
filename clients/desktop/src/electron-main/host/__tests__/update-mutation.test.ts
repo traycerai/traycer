@@ -235,6 +235,7 @@ describe("Desktop guarded final actuators", () => {
             capability,
             hostHomeDir,
             join(hostHomeDir, "pid.json"),
+            "production",
           ),
         ).rejects.toMatchObject({
           verdict: "lost",
@@ -257,6 +258,7 @@ describe("Desktop guarded final actuators", () => {
         forged,
         hostHomeDir,
         join(hostHomeDir, "pid.json"),
+        "production",
       ),
     ).rejects.toMatchObject({ verdict: "not-issued" });
     expect(loginItemMocks.unregister).not.toHaveBeenCalled();
