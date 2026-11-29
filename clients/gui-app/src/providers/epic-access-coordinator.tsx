@@ -33,10 +33,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import {
-  liveHandleHasUnsyncedEdits,
-  type OpenEpicState,
-} from "@/stores/epics/open-epic/store";
+import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /**
  * App-level coordinator that force-closes an epic tab when the user loses

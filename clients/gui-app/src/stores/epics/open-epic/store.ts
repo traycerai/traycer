@@ -1200,11 +1200,6 @@ export interface OpenEpicState {
   readArtifactTitle: (artifactId: string) => string | null;
 }
 
-/** Whether resetting this handle would discard edits held by its own replica. */
-export function liveHandleHasUnsyncedEdits(state: OpenEpicState): boolean {
-  return state.retainedUnsyncedEdits?.liveIsDirty ?? state.isDirty;
-}
-
 interface PendingPoolReplacementAdoption {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly fieldKey: string | null;

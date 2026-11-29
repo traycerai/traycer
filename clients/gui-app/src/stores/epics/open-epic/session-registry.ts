@@ -1,8 +1,7 @@
-import {
-  liveHandleHasUnsyncedEdits,
-  type OpenEpicState,
-  type OpenEpicStoreHandle,
-  type PoolReplacementWriteSettlements,
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+  PoolReplacementWriteSettlements,
 } from "@/stores/epics/open-epic/store";
 import type { PoolReplacementWriteEvidence } from "./runtime/epic-runtime-projection";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -412,6 +411,11 @@ export function holdsNothingToLose(state: OpenEpicState): boolean {
     state.writeCommands.length === 0 &&
     state.unsyncedQueueSize === 0
   );
+}
+
+/** Whether resetting this handle would discard edits held by its own replica. */
+export function liveHandleHasUnsyncedEdits(state: OpenEpicState): boolean {
+  return state.retainedUnsyncedEdits?.liveIsDirty ?? state.isDirty;
 }
 
 function setRetainedUnsyncedEdits(
