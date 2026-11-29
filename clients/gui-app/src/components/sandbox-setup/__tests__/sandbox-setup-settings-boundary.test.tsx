@@ -1123,24 +1123,21 @@ describe("sandbox setup Settings boundary", () => {
       sandboxSetupProposalStamp.environmentId,
       sandboxSetupProposalStamp.versionId,
     );
-    await waitFor(() => expect(client.getQueryData(versionKey)).toBeNull());
-
-    expect(state.accountCalls).toEqual([
-      {
-        operation: "version",
-        method: "POST",
-        body: {
-          environmentId: sandboxSetupProposalStamp.environmentId,
-          versionId: sandboxSetupProposalStamp.versionId,
-        },
-      },
-    ]);
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
 
     expect(client.getQueryData(versionKey)).toBeNull();
-    expect(
-      state.accountCalls.filter(({ operation }) => operation !== "version"),
-    ).toEqual([]);
+    const versionRead = {
+      operation: "version",
+      method: "POST",
+      body: {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        versionId: sandboxSetupProposalStamp.versionId,
+      },
+    };
+    expect(state.accountCalls.length).toBeGreaterThan(0);
+    expect(state.accountCalls).toEqual(
+      state.accountCalls.map(() => versionRead),
+    );
     expect(state.buildListCalls).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
     client.clear();
@@ -2132,36 +2129,31 @@ describe("sandbox setup Settings boundary", () => {
   });
 
   /**
-   * Waits until an approved stamped card holds the Settings and builds
-   * answers, then renders them: the card's head draws before either arrives,
-   * so a missing pill proves nothing until both have reached it.
+   * Reads and renders an approved stamped card's chain in order: each answer
+   * mounts the next read (version, then Settings, then builds), and the
+   * card's head draws before the last two, so a missing pill proves nothing
+   * until the builds answer has rendered.
    */
   async function approvedCardReadsRendered(client: QueryClient): Promise<void> {
     const stampEnvironmentId = sandboxSetupProposalStamp.environmentId;
-    const settingsKey = sandboxSetupQueryKeys.settings(
-      state.auth,
-      "setup-user",
-      {
+    for (const queryKey of [
+      sandboxSetupQueryKeys.version(
+        state.auth,
+        "setup-user",
+        stampEnvironmentId,
+        sandboxSetupProposalStamp.versionId,
+      ),
+      sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
         environmentId: stampEnvironmentId,
         os: "linux",
-      },
-    );
-    const buildsKey = sandboxSetupQueryKeys.builds(
-      state.auth,
-      "setup-user",
-      stampEnvironmentId,
-    );
-    await waitFor(() => {
-      expect(client.getQueryState(settingsKey)?.status).toBe("success");
-      expect(client.getQueryData(buildsKey)).toEqual(state.builds);
-    });
-    await refetchAndRender(client, {
-      queryKey: sandboxSetupQueryKeys.environment(
+      }),
+      sandboxSetupQueryKeys.builds(
+        state.auth,
         "setup-user",
         stampEnvironmentId,
       ),
-      type: "active",
-    });
+    ])
+      await refetchAndRender(client, { queryKey, exact: true });
   }
 
   it("shows no build pill for a previous approval without a matching row", async () => {
@@ -2691,6 +2683,9 @@ describe("sandbox setup Settings through failed checks", () => {
     return answers;
   }
 
+  /** The server lists a version on one platform only. */
+  const windowsVersionId = "77777777-7777-4777-8777-777777777777";
+
   const readSetupAgain = (client: QueryClient) =>
     refetchAndRender(client, {
       queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
@@ -2701,26 +2696,30 @@ describe("sandbox setup Settings through failed checks", () => {
     {
       label: "answers off while Windows keeps its script",
       linux: { setup: { enabled: false, turnOnCount: 4 } },
+      linuxAfter: {},
       windowsScript: true,
     },
     {
       label: "answers no edit",
       linux: { canEdit: false },
+      linuxAfter: {},
       windowsScript: true,
     },
     {
       label: "answers a new turn-on",
       linux: { setup: { enabled: true, turnOnCount: 5 } },
+      linuxAfter: { setup: { enabled: true, turnOnCount: 5 } },
       windowsScript: true,
     },
     {
       label: "answers off while Windows has no script",
       linux: { setup: { enabled: false, turnOnCount: 4 } },
+      linuxAfter: {},
       windowsScript: false,
     },
   ])(
     "closes an open Linux script editor for good once Linux $label",
-    async ({ linux, windowsScript }) => {
+    async ({ linux, linuxAfter, windowsScript }) => {
       editableSettings();
       const editable = {
         ...approvedSettings,
@@ -2728,7 +2727,12 @@ describe("sandbox setup Settings through failed checks", () => {
       };
       const answers = settingsPerOs({
         linux: editable,
-        windows: windowsScript ? editable : { ...editable, approved: null },
+        windows: {
+          ...editable,
+          approved: windowsScript
+            ? { ...editable.approved, versionId: windowsVersionId }
+            : null,
+        },
       });
       const client = appClientOnFakeTime();
       renderSettings(client);
@@ -2746,7 +2750,7 @@ describe("sandbox setup Settings through failed checks", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
-      answers.linux = editable;
+      answers.linux = { ...editable, ...linuxAfter };
       await readSetupAgain(client);
 
       expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(
@@ -2790,7 +2794,13 @@ describe("sandbox setup Settings through failed checks", () => {
       status: 200,
       body: contentProposal("sent"),
     });
-    const answers = settingsPerOs({ linux: settings, windows: settings });
+    const answers = settingsPerOs({
+      linux: settings,
+      windows: {
+        ...settings,
+        waiting: [{ ...settings.waiting[0], versionId: windowsVersionId }],
+      },
+    });
     const client = appClientOnFakeTime();
     renderSettings(client);
     await openReview();
