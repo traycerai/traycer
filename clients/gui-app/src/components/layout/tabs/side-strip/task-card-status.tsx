@@ -7,7 +7,6 @@ import {
 import {
   EpicConnectionStatusDot,
   EpicConnectionStatusReader,
-  type EpicConnectionSeverity,
   type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
@@ -66,7 +65,9 @@ function TaskCardStatusRows(props: {
   return (
     <div
       data-testid="task-hover-card-status"
-      className="mt-1 flex flex-col border-t border-border/60 px-1.5 pt-1"
+      // Drawn only around something: with all well and no action offered yet
+      // it would be a rule over nothing.
+      className="mt-1 hidden flex-col border-t border-border/60 px-1.5 pt-1 has-[>:not(:empty)]:flex"
     >
       <EpicConnectionStatusReader
         epicId={epicId}
@@ -104,19 +105,16 @@ function TaskCardStatusRows(props: {
   );
 }
 
-/** Words in the colour of what they report: quiet while all is well. */
-const STATUS_TEXT_CLASS: Readonly<Record<EpicConnectionSeverity, string>> = {
-  steady: "text-muted-foreground",
-  activity: "text-muted-foreground",
-  warning: "text-warning-foreground",
-  danger: "text-destructive",
-};
-
-/** What the status pill says, as one line: its dot and its words alone. */
+/**
+ * What the status pill says, as one line: its dot and its words alone. Drawn
+ * only while it warns, as the task panel's More button draws its dot, so a
+ * calm card stays a list of bots.
+ */
 function StatusLine(props: {
   readonly status: EpicConnectionStatus;
 }): ReactNode {
   const { severity, text } = props.status;
+  if (severity !== "warning" && severity !== "danger") return null;
   return (
     <div
       data-testid="task-hover-card-sync-status"
@@ -128,7 +126,14 @@ function StatusLine(props: {
         className=""
         testId={undefined}
       />
-      <span className={cn("min-w-0 truncate", STATUS_TEXT_CLASS[severity])}>
+      <span
+        className={cn(
+          "min-w-0 truncate",
+          severity === "danger"
+            ? "text-destructive"
+            : "text-warning-foreground",
+        )}
+      >
         {text}
       </span>
     </div>
