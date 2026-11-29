@@ -176,6 +176,24 @@ function completeHandshakeWithManifest(
   });
 }
 
+function completeHandshakeAtBrowserSessionsMinor(
+  socket: StubStreamWebSocket,
+  minor: number,
+): void {
+  socket.fireOpen();
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  socket.fireText({
+    kind: "openAck",
+    manifest: {
+      ...manifest,
+      "browser.sessions": { ...manifest["browser.sessions"], minor },
+    },
+  });
+}
+
 /** Parses one text frame written to the wire into a plain record. */
 function parseSent(raw: string): Record<string, unknown> {
   return JSON.parse(raw) as Record<string, unknown>;
@@ -929,7 +947,7 @@ describe("browser.sessions / browser.screencast: the `independent` scope uses @2
     stream.close();
   });
 
-  it("subscribes at @2 with scope: independent against a host serving both majors", () => {
+  it("subscribes at @2.3 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -944,7 +962,7 @@ describe("browser.sessions / browser.screencast: the `independent` scope uses @2
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 2 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 3 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -970,7 +988,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 2 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 3 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1033,6 +1051,124 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
       desktopWindowId: "window-1",
     });
 
+    stream.close();
+  });
+});
+
+describe("browser.sessions@2.2 and @2.3 minor gate", () => {
+  it("drops 2.3 sends and receives at 2.2 while passing a 2.2 frame unchanged", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 2);
+    expect(stream.supportsNativeCapture()).toBe(false);
+
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame({
+      kind: "nativeCaptureRouteCapability",
+      hasBinaryPayload: false,
+      nativeCapture: { formats: ["jpeg"], maxFrameBytes: 1 },
+    });
+    stream.sendClientFrame(CLOSE_TAB_FRAME);
+    expect(sockets[0].textSent).toHaveLength(sentBefore + 1);
+    expect(parseSent(sockets[0].textSent[sentBefore])).toEqual(CLOSE_TAB_FRAME);
+
+    const v22Frame = {
+      kind: "sessionClosed",
+      hasBinaryPayload: false,
+      sessionId: "browser-session-1",
+      reason: "completed",
+    };
+    sockets[0].fireText(v22Frame);
+    sockets[0].fireText({
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "s",
+      tabId: "t",
+      registrationId: "r",
+      captureGeneration: 1,
+      captureToken: "0123456789abcdef",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    });
+    sockets[0].fireText({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "r",
+      tabId: "t",
+      registrationId: "b",
+      target: { kind: "root" },
+      command: { kind: "cdpReload", ignoreCache: false },
+    });
+    expect(received).toEqual([v22Frame]);
+    stream.close();
+  });
+
+  it("delivers and sends 2.3 frames at 2.3, and reports support only after negotiation", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const received: BrowserSessionsServerFrame[] = [];
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: (frame) => received.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream.supportsNativeCapture()).toBe(false);
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 3);
+    expect(stream.supportsNativeCapture()).toBe(true);
+
+    const clientFrame = {
+      kind: "nativeCaptureRouteCapability" as const,
+      hasBinaryPayload: false as const,
+      nativeCapture: { formats: ["jpeg"] as ["jpeg"], maxFrameBytes: 1 },
+    };
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame(clientFrame);
+    expect(parseSent(sockets[0].textSent[sentBefore])).toEqual(clientFrame);
+
+    const serverFrame = {
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "s",
+      tabId: "t",
+      registrationId: "r",
+      captureGeneration: 1,
+      captureToken: "0123456789abcdef",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    };
+    const cdpRequest = {
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "r",
+      tabId: "t",
+      registrationId: "b",
+      target: { kind: "root" },
+      command: { kind: "cdpReload", ignoreCache: false },
+    };
+    sockets[0].fireText(serverFrame);
+    sockets[0].fireText(cdpRequest);
+    expect(received.map((frame) => frame.kind)).toEqual([
+      "startNativeCapture",
+      "cdpRequest",
+    ]);
     stream.close();
   });
 });

@@ -1514,6 +1514,21 @@ const browserSessionsClientFrameV23Arms = [
   lazySchema(() =>
     z
       .object({
+        // The loopback port this desktop's DevTools opt-in has open, which
+        // serves unauthenticated CDP; `null` when none is open, or it closed.
+        // The latest report holds for this connection's life, and the host
+        // refuses that port as one of its own control ports - to the phone's
+        // loopback tunnel and to port forwards alike - because it never
+        // learns the ephemeral number any other way.
+        kind: z.literal("desktopDevToolsPort"),
+        ...textFrameFields,
+        port: z.number().int().min(1).max(65_535).nullable(),
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
         // This subscriber's route can stream its desktop-app tabs. Sent right
         // after `electronTabLifecycleReady` / `...OnDemand`, and read by
         // placement only.
@@ -1618,6 +1633,7 @@ export const BROWSER_SESSIONS_V23_SERVER_FRAME_KINDS = [
 
 /** The client frame kinds `@2.3` added; a 2.2 peer is sent none of them. */
 export const BROWSER_SESSIONS_V23_CLIENT_FRAME_KINDS = [
+  "desktopDevToolsPort",
   "nativeCaptureRouteCapability",
   "nativeCaptureBindingCapability",
   "nativeCaptureStopped",
@@ -1659,6 +1675,7 @@ export function projectBrowserSessionsClientFrameToV22(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV22 | null {
   switch (frame.kind) {
+    case "desktopDevToolsPort":
     case "nativeCaptureRouteCapability":
     case "nativeCaptureBindingCapability":
     case "nativeCaptureStopped":

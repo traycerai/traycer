@@ -70,6 +70,7 @@ type PassedThroughClientFrameKind = Exclude<
   | "setViewport"
   | "reportViewport"
   | "electronViewportResult"
+  | "desktopDevToolsPort"
   | "nativeCaptureRouteCapability"
   | "nativeCaptureBindingCapability"
   | "nativeCaptureStopped"
@@ -268,8 +269,10 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronViewportResult":
     case "electronTabLifecycleReadyOnDemand":
     case "requestSnapshot":
-    // Native capture and its dialogs exist from `browser.sessions@2.3`: a
-    // `@1` host never starts a capture, so none of these has a reader there.
+    // These exist from `browser.sessions@2.3`, and a `@1` host has a reader
+    // for none of them: it never starts a capture, and it learns no
+    // DevTools port.
+    case "desktopDevToolsPort":
     case "nativeCaptureRouteCapability":
     case "nativeCaptureBindingCapability":
     case "nativeCaptureStopped":

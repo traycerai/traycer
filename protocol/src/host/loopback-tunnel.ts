@@ -56,8 +56,8 @@ export const LOOPBACK_NO_EDIT_ACCESS_CODE = "LOOPBACK_NO_EDIT_ACCESS";
 
 /**
  * FATAL `code` when the stream names a port the host refuses (one of its own
- * control ports) or one nothing listens on. Fails this connection only; the
- * grant stays.
+ * control ports) or one nothing answers on, in the family or families its
+ * `address` names. Fails this connection only; the grant stays.
  */
 export const LOOPBACK_TARGET_REFUSED_CODE = "LOOPBACK_TARGET_REFUSED";
 
@@ -73,6 +73,18 @@ export const loopbackPortSchema = lazySchema(() =>
 );
 
 const loopbackGrantIdSchema = lazySchema(() => z.string().min(1).max(256));
+
+/**
+ * The page URL's host, normalised: brackets dropped, `*.localhost` read as
+ * `localhost`. The host dials exactly that family - IPv4 only for
+ * `127.0.0.1`, IPv6 only for `::1`, and `::1` then `127.0.0.1` for
+ * `localhost`, as a browser resolves it - so a page at `[::1]:5173` never
+ * lands on a different server listening on `127.0.0.1:5173`.
+ */
+export const loopbackAddressSchema = lazySchema(() =>
+  z.enum(["localhost", "127.0.0.1", "::1"]),
+);
+export type LoopbackAddress = z.infer<typeof loopbackAddressSchema>;
 
 export const loopbackGrantCreateRequestSchema = lazySchema(() =>
   z
@@ -155,6 +167,7 @@ export const loopbackTunnelOpenRequestSchema = lazySchema(() =>
       grantId: loopbackGrantIdSchema,
       /** The loopback port on the host this connection reaches. */
       port: loopbackPortSchema,
+      address: loopbackAddressSchema,
     })
     .strict(),
 );

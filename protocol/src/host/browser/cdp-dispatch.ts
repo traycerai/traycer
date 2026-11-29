@@ -96,14 +96,17 @@ export async function dispatchCuratedCdp(
       return {
         kind: command.kind,
         ok: true,
-        currentIndex: requireNumber(
+        currentIndex: requireSafeInteger(
           response.currentIndex,
           "Page.getNavigationHistory.currentIndex",
         ),
         entries: response.entries.map((value: unknown) => {
           const entry = requireRecord(value, "Page.getNavigationHistory.entry");
           return {
-            id: requireNumber(entry.id, "Page.getNavigationHistory.entry.id"),
+            id: requireSafeInteger(
+              entry.id,
+              "Page.getNavigationHistory.entry.id",
+            ),
             url: requireString(
               entry.url,
               "Page.getNavigationHistory.entry.url",
@@ -274,6 +277,14 @@ function requireString(value: unknown, field: string): string {
 
 function requireNumber(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalidResponse(field);
+  }
+  return value;
+}
+
+/** For a field the result schema types `.int()`: a fractional id would pass decode here and fail the frame's parse instead. */
+function requireSafeInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw invalidResponse(field);
   }
   return value;

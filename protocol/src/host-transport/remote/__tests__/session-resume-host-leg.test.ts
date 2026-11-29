@@ -24,6 +24,7 @@ import {
 } from "../../../framework/index";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
+import { loopbackTunnelOpenV10 } from "../../../host/loopback-tunnel";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
@@ -47,6 +48,7 @@ import {
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_RESUME,
+  SESSION_CAPABILITY_TUNNEL_STREAMS,
   SESSION_CONTROL_STREAM_ID,
   type EncodeMuxFrameInput,
   type ResumePayload,
@@ -136,6 +138,12 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
 
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({
+    "loopbackTunnel.open": {
+      1: {
+        latestMinor: 0,
+        versions: { 0: { contract: loopbackTunnelOpenV10 } },
+      },
+    },
     "cursor.subscribe": {
       1: {
         latestMinor: 0,
@@ -250,6 +258,8 @@ interface ClientFrameRecord {
   readonly connection: number;
   readonly type: number;
   readonly streamId: number;
+  readonly qos: number;
+  readonly method: string | null;
 }
 
 interface PendingRequest {
@@ -305,6 +315,7 @@ class FakeHost {
   handshakes = 0;
   opens = 0;
   advertiseResume = true;
+  advertiseTunnelStreams = false;
   advertiseCredentialUpdate = false;
   advertiseBodyCompression = false;
   /** The host deduplicates unary idempotency keys. */
@@ -593,6 +604,11 @@ class FakeHost {
       connection: connection.index,
       type: frame.type,
       streamId: frame.streamId,
+      qos: frame.qos,
+      method:
+        frame.json !== null && typeof frame.json.method === "string"
+          ? frame.json.method
+          : null,
     });
     connection.ledger.receive(plaintext);
     if (
@@ -710,6 +726,9 @@ class FakeHost {
             ...(this.advertiseIdempotencyKey
               ? [UNARY_CAPABILITY_IDEMPOTENCY_KEY]
               : []),
+            ...(this.advertiseTunnelStreams
+              ? [SESSION_CAPABILITY_TUNNEL_STREAMS]
+              : []),
           ],
         },
         binary: null,
@@ -720,7 +739,7 @@ class FakeHost {
       connection.streamIds.push(message.streamId);
       this.subscribedStreams.push(message.streamId);
       for (const resolve of this.subscriptionWaiters) resolve();
-      if (this.autoTick) {
+      if (this.autoTick && json.method !== "loopbackTunnel.open") {
         await this.tickOn(connection, 0);
       }
       return;
@@ -839,6 +858,7 @@ interface FixtureConfig {
   readonly advertiseBodyCompression: boolean;
   readonly auth: RemoteSessionAuth;
   readonly advertiseIdempotencyKey: boolean;
+  readonly advertiseTunnelStreams?: boolean;
   readonly issueResumeKey: boolean;
   readonly autoTick: boolean;
   readonly livenessProbe: SessionLivenessProbe | null;
@@ -850,6 +870,7 @@ const LIVE: FixtureConfig = {
   advertiseBodyCompression: false,
   auth: hostAuth(),
   advertiseIdempotencyKey: false,
+  advertiseTunnelStreams: false,
   issueResumeKey: false,
   autoTick: true,
   livenessProbe: null,
@@ -877,6 +898,10 @@ interface Fixture {
   readonly statuses: StatusEvent[];
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
+  readonly publishedStreamVersions: ReadonlyMap<
+    string,
+    { major: number; minor: number }
+  >;
 }
 
 const opened: Session[] = [];
@@ -932,6 +957,7 @@ async function openFixture(
 ): Promise<Fixture> {
   const host = new FakeHost();
   host.advertiseResume = config.advertiseResume;
+  host.advertiseTunnelStreams = config.advertiseTunnelStreams ?? false;
   host.advertiseCredentialUpdate = config.advertiseCredentialUpdate;
   host.advertiseBodyCompression = config.advertiseBodyCompression;
   host.advertiseIdempotencyKey = config.advertiseIdempotencyKey;
@@ -945,6 +971,10 @@ async function openFixture(
     }),
   );
   let nextRequestId = 0;
+  const publishedStreamVersions = new Map<
+    string,
+    { major: number; minor: number }
+  >();
   const session: Session = new RemoteSession({
     hostId: HOST_ID,
     showsNobodySignedIn: false,
@@ -959,6 +989,12 @@ async function openFixture(
     requestId: () => `resume-req-${(nextRequestId += 1)}`,
     evidence: spies.evidence,
     onNegotiatedMethods: null,
+    onNegotiatedStreamMethodVersions: (_hostId, versions) => {
+      publishedStreamVersions.clear();
+      for (const [method, version] of versions) {
+        publishedStreamVersions.set(method, version);
+      }
+    },
     servedStreamMajors: {},
     unaryResponseMs: 30_000,
     clientIdentity: {
@@ -997,6 +1033,7 @@ async function openFixture(
     statuses,
     readinessLost,
     recovered,
+    publishedStreamVersions,
   };
 }
 
@@ -1120,6 +1157,74 @@ describe("RemoteSession host-leg resume", () => {
     }
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("refuses loopback tunnel before SUBSCRIBE when the host omits tunnel.streams", async () => {
+    const fixture = await readyFixture({
+      ...LIVE,
+      advertiseTunnelStreams: false,
+    });
+    const subscribedBefore = fixture.host.subscribedStreams.length;
+    const denied = fixture.session.subscribe("loopbackTunnel.open", {
+      epicId: "epic",
+      grantId: "grant",
+      port: 3000,
+      address: "localhost",
+    });
+    const transitions: Array<{
+      status: StreamConnectionStatus;
+      reason: unknown;
+    }> = [];
+    denied.onStatusChange((status, reason) =>
+      transitions.push({ status, reason }),
+    );
+    expect(fixture.session.getMethodSupport("loopbackTunnel.open")).toBe(
+      "unsupported",
+    );
+    expect(
+      fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
+    ).toBeNull();
+    expect(fixture.host.subscribedStreams).toHaveLength(subscribedBefore);
+    expect(transitions).toContainEqual(
+      expect.objectContaining({
+        status: "closed",
+        reason: expect.objectContaining({
+          kind: "fatalError",
+          details: expect.objectContaining({ code: "INCOMPATIBLE" }),
+        }),
+      }),
+    );
+  });
+
+  it("negotiates loopback tunnel with tunnel.streams and sends its SUBSCRIBE at BULK QoS", async () => {
+    const fixture = await readyFixture({
+      ...LIVE,
+      advertiseTunnelStreams: true,
+    });
+    const subscribedBefore = fixture.host.subscribedStreams.length;
+    fixture.session.subscribe("loopbackTunnel.open", {
+      epicId: "epic",
+      grantId: "grant",
+      port: 3000,
+      address: "127.0.0.1",
+    });
+    await until(
+      () => fixture.host.subscribedStreams.length === subscribedBefore + 1,
+    );
+    expect(fixture.session.getMethodSupport("loopbackTunnel.open")).toBe(
+      "supported",
+    );
+    expect(
+      fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
+    ).toEqual({ major: 1, minor: 0 });
+    expect(fixture.publishedStreamVersions.get("loopbackTunnel.open")).toEqual({
+      major: 1,
+      minor: 0,
+    });
+    const subscribe = fixture.host.clientFrames.findLast(
+      (frame) => frame.type === MuxFrameType.SUBSCRIBE,
+    );
+    expect(subscribe?.qos).toBe(QosClass.BULK);
   });
 
   describe("resume on host_attached", () => {
