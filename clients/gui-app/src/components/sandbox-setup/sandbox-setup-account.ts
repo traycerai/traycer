@@ -183,6 +183,18 @@ export class SandboxSetupAccountError extends Error {
   }
 }
 
+/**
+ * Whether a failed setup read can pass when sent again unchanged: no answer
+ * came (a network failure or an abort), or the service answered a 5xx or 429.
+ * Any other answer, or one the app cannot parse, would be the same again, so
+ * a setup read does not poll it before its first answer.
+ */
+export function sandboxSetupReadFailureCanPass(error: unknown): boolean {
+  if (error instanceof SandboxSetupAccountError)
+    return error.status >= 500 || error.status === 429;
+  return !(error instanceof z.ZodError);
+}
+
 function hasStringCode(body: unknown): boolean {
   return (
     typeof body === "object" &&

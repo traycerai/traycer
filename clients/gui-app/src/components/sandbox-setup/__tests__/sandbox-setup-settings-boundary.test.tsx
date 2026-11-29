@@ -2417,6 +2417,60 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it("reads Settings once, with no poll, when its first answer is a coded 404", async () => {
+    state.accountResponses.set("settings", {
+      status: 404,
+      body: { statusCode: 404, code: "setup_environment_unavailable" },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+    // One read: the query fetched once, sent as the request and its single
+    // retry, and no poll followed.
+    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(1);
+    expect(
+      state.accountCalls.filter(
+        (call) =>
+          call.operation === "settings" &&
+          JSON.stringify(call.body).includes('"os":"linux"'),
+      ),
+    ).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("reads a stamped proposal's version once, with no poll, when its first answer is a coded 404", async () => {
+    state.accountResponses.set("version", {
+      status: 404,
+      body: { statusCode: 404, code: "setup_not_on_team" },
+    });
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    // One read: the query fetched once, sent as the request and its single
+    // retry, and no poll followed.
+    expect(client.getQueryState(versionKey)?.errorUpdateCount).toBe(1);
+    expect(
+      state.accountCalls.filter((call) => call.operation === "version"),
+    ).toHaveLength(2);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
   it("shows the error beside the kept section about a minute into a hung builds poll", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);

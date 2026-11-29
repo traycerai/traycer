@@ -11,6 +11,7 @@ import {
   readSandboxSetupDecline,
   readSandboxSetupSettings,
   readSandboxSetupVersion,
+  sandboxSetupReadFailureCanPass,
   type SandboxSetupRepository,
   type SandboxSetupSettings,
   type SandboxSetupTarget,
@@ -25,6 +26,14 @@ export function isSandboxSetupOn(
   answer: { readonly setup: { readonly enabled: boolean } } | null | undefined,
 ): boolean {
   return answer?.setup.enabled === true;
+}
+
+/**
+ * The interval before a read's first answer: every 5 s while its last failure
+ * (or none yet) can pass, and none after one that cannot.
+ */
+function pollBeforeFirstAnswer(error: Error | null): number | false {
+  return sandboxSetupReadFailureCanPass(error) ? 5_000 : false;
 }
 
 /**
@@ -49,13 +58,14 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
           ? null
           : readSandboxSetupSettings(auth.environmentCloud(), target),
       enabled: reads && auth !== null && userId !== null && target !== null,
-      // Polls before any answer (a failed first read is read again) and while
-      // the answer says on. After "off" or "no such route" only mount and
+      // Before any answer it polls while its failure can pass; while the
+      // answer says on it polls. After "off" or "no such route" only mount and
       // focus read again.
-      refetchInterval: (query) =>
-        query.state.data === undefined || isSandboxSetupOn(query.state.data)
-          ? 5_000
-          : false,
+      refetchInterval: (query) => {
+        if (query.state.data === undefined)
+          return pollBeforeFirstAnswer(query.state.error);
+        return isSandboxSetupOn(query.state.data) ? 5_000 : false;
+      },
       refetchOnWindowFocus: true,
     }),
   );
@@ -163,12 +173,12 @@ export function useSandboxSetupVersion(
               versionId,
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
-      // Polls before any answer (a failed first read is read again). After
-      // "off" or "no such route" only mount and focus read again; while on,
-      // it polls only a version still waiting (`ready` or `sent`).
+      // Before any answer it polls while its failure can pass. After "off" or
+      // "no such route" only mount and focus read again; while on, it polls
+      // only a version still waiting (`ready` or `sent`).
       refetchInterval: (query) => {
         const read = query.state.data;
-        if (read === undefined) return 5_000;
+        if (read === undefined) return pollBeforeFirstAnswer(query.state.error);
         if (read === null || !isSandboxSetupOn(read)) return false;
         return read.version.state === "ready" || read.version.state === "sent"
           ? 5_000
@@ -206,11 +216,13 @@ export function useSandboxSetupDecline(
               repository,
             ),
       enabled: reads && auth !== null && userId !== null,
-      // The offer is drawn only under Settings that said on, so a failed
-      // first read polls every 5 s until one answers; after any answer only
-      // mount and a setup write read it again.
+      // The offer is drawn only under Settings that said on, so before any
+      // answer it polls while its failure can pass; after any answer, or a
+      // failure that cannot pass, only mount and a setup write read it again.
       refetchInterval: (query) =>
-        query.state.data === undefined ? 5_000 : false,
+        query.state.data === undefined
+          ? pollBeforeFirstAnswer(query.state.error)
+          : false,
     }),
   );
 }
