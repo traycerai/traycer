@@ -165,7 +165,6 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   getSidebarNodeDragId,
@@ -895,10 +894,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
         nodeIds: [nodeId],
         restoreAvailable,
       }),
-      confirmedArtifacts:
-        confirmDeleteOpen && sessionHostId === POOL_HOST_ID
-          ? state.artifacts
-          : null,
+      confirmedArtifacts: confirmDeleteOpen ? state.artifacts : null,
     })),
   );
   const { confirmedArtifacts } = deleteDisclosure;

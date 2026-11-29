@@ -50,6 +50,7 @@
 import type {
   ArtifactsSlice,
   ChatsSlice,
+  DeletedArtifactsSlice,
   EpicHeader,
   TerminalAgentsSlice,
 } from "./types";
@@ -553,6 +554,7 @@ export interface PendingOverlayAuthoritativeState {
   readonly chats: ChatsSlice;
   readonly tuiAgents: TerminalAgentsSlice;
   readonly epicTitle: string | null;
+  readonly deletedArtifacts?: DeletedArtifactsSlice;
 }
 
 /** The row field a chain patches, read from whichever slice holds the node. */

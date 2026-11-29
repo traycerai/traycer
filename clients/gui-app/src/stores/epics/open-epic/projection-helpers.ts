@@ -348,11 +348,15 @@ export function projectDeletedArtifact(
     kind === "ticket" || kind === "story"
       ? readMaybeNumber(entry, "status")
       : null;
+  const createdAt = entry.get("createdAt");
+  const parentId = entry.get("parentId");
   return {
     id,
     kind,
     title: readMaybeString(entry, "title"),
     deletedAt: readMaybeString(entry, "deletedAt"),
+    ...(typeof createdAt === "number" ? { createdAt } : {}),
+    ...(typeof parentId === "string" || parentId === null ? { parentId } : {}),
     status,
   };
 }
@@ -536,6 +540,8 @@ export function deletedArtifactProjectionsEq(
     a.kind === b.kind &&
     a.title === b.title &&
     a.deletedAt === b.deletedAt &&
+    a.createdAt === b.createdAt &&
+    a.parentId === b.parentId &&
     a.status === b.status
   );
 }
@@ -1763,6 +1769,7 @@ export function composeEpicProjection(
       chats,
       tuiAgents,
       epicTitle: epicHeader.title,
+      deletedArtifacts,
     };
     reportDeadMutations(
       collectDeadPendingMutationOutcomes(pendingOverlay, state),

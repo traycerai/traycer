@@ -46,6 +46,7 @@ import type {
   CommandIdFactory,
   CommandQueue,
   CommandRecord,
+  CommandResolution,
   ReplicaReplacementReason,
   ReplicaResetCause,
   ReplicaTransitionToken,
@@ -900,43 +901,72 @@ export function createEpicReplicaRuntime(
         if (!prepareWriteSend(command)) return { kind: "abandoned" };
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
-        const { intent } = command;
-        const sentTitle =
-          intent.kind === "update-epic-title" ||
-          intent.kind === "rename-artifact"
-            ? intent.title
-            : null;
-        records.overlay.beginWriteSend(command.commandId, sentTitle);
-        try {
-          const result = await writeCommandSender.send(
-            command.commandId,
-            command.intent,
-          );
-          const predecessor = predecessorSends.get(command.commandId);
-          if (predecessor !== undefined && predecessor !== null) {
-            predecessor.confirmed = true;
-          }
-          return {
-            kind: "committed",
-            hostId: result.hostId,
-            entityVersion: null,
-          };
-        } catch (error) {
-          const failure = classifyEpicWriteCommandFailure(error);
-          // Keep the send's observation until the queue has entered unknown
-          // delivery. The overlay reconciles once that transition is visible.
-          if (failure.kind === "unknown-outcome") throw error;
-          if (records.overlay.finishWriteSend(command.commandId) === null)
-            throw error;
-          if (failure.kind === "rejected") return failure.resolution;
-          return {
-            kind: "superseded",
-            observedAtMs: environment.clock.now(),
-            via: "authoritative-projection",
-          };
-        }
+        return deliverWriteCommand(command);
       },
     });
+
+  function finishDeleteSend(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    confirmed: boolean,
+  ): void {
+    if (
+      command.intent.kind !== "delete-artifact" ||
+      poolTaskFenced ||
+      transportDetached
+    )
+      return;
+    records.overlay.finishDelete(command.commandId, confirmed);
+  }
+
+  async function deliverWriteCommand(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): Promise<CommandResolution> {
+    const { intent } = command;
+    const sentTitle =
+      intent.kind === "update-epic-title" || intent.kind === "rename-artifact"
+        ? intent.title
+        : null;
+    records.overlay.beginWriteSend(command.commandId, sentTitle);
+    if (intent.kind === "delete-artifact") {
+      const witness = intent.confirmedWitness;
+      if (
+        witness?.taskId === epicId &&
+        witness.artifact.id === intent.artifactId
+      ) {
+        records.overlay.beginDelete(command.commandId, witness);
+      }
+    }
+    try {
+      const result = await writeCommandSender.send(
+        command.commandId,
+        command.intent,
+      );
+      finishDeleteSend(command, result.deleted === true);
+      const predecessor = predecessorSends.get(command.commandId);
+      if (predecessor !== undefined && predecessor !== null) {
+        predecessor.confirmed = true;
+      }
+      return {
+        kind: "committed",
+        hostId: result.hostId,
+        entityVersion: null,
+      };
+    } catch (error) {
+      finishDeleteSend(command, false);
+      const failure = classifyEpicWriteCommandFailure(error);
+      // Keep the send's observation until the queue has entered unknown
+      // delivery. The overlay reconciles once that transition is visible.
+      if (failure.kind === "unknown-outcome") throw error;
+      if (records.overlay.finishWriteSend(command.commandId) === null)
+        throw error;
+      if (failure.kind === "rejected") return failure.resolution;
+      return {
+        kind: "superseded",
+        observedAtMs: environment.clock.now(),
+        via: "authoritative-projection",
+      };
+    }
+  }
 
   function prepareWriteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
@@ -1607,6 +1637,7 @@ export function createEpicReplicaRuntime(
    * split.
    */
   function resetAllPlanes(cause: ReplicaResetCause): void {
+    records.overlay.invalidateDeleteAssociations();
     poolRecordsAuthority = null;
     poolStatusAuthority = null;
     records.clearUnsyncedQueue();

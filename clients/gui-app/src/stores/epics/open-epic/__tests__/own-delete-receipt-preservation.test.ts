@@ -1,0 +1,1306 @@
+import { expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
+import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  epicStateSubscribeServerFrameSchemaV16,
+  type EpicArtifactRecord,
+  type EpicDeletedArtifactRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  deriveEpicWriteCommandAlert,
+  summarizeEpicWriteCommands,
+} from "@/lib/epic-sync-pill-state";
+import { presentEpicWriteCommand } from "@/lib/epic-write-command-copy";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { dispatchEpicWriteCommand } from "../runtime/epic-write-command-dispatch";
+import { hostRpcRegistry } from "@/lib/host";
+import type { EpicWriteCommandIntent } from "../runtime/epic-write-command";
+import { captureDeleteConfirmation } from "../runtime/epic-write-adoption-baseline";
+import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
+import { openPoolWriteAdoptionFixture } from "../test-support/pool-write-adoption-fixture";
+import {
+  openStoreForTestAtHost,
+  type OpenedStoreForTest,
+} from "../test-support/open-store-for-test";
+
+const epoch = "own-delete-receipt";
+const host = "delete-receipt-computer";
+const rootId = "delete-root";
+const childId = "delete-child";
+const otherId = "delete-unconfirmed-neighbor";
+const savedTitle = "Saved title";
+
+type SendReply =
+  | { readonly hostId: string; readonly deleted?: boolean }
+  | CommandSendFailure;
+type Sent = {
+  readonly id: string;
+  readonly intent: EpicWriteCommandIntent;
+  readonly answer: (receipt: SendReply) => void;
+};
+type Rig = {
+  readonly handle: OpenedStoreForTest;
+  readonly sends: Sent[];
+  readonly snapshot: (
+    withChild: boolean,
+    moveCascade: boolean,
+    neighbor: boolean,
+  ) => Promise<void>;
+  readonly delta: (
+    seq: number,
+    upserts: EpicArtifactRecord[],
+    tombstones: EpicDeletedArtifactRecord[],
+  ) => Promise<void>;
+};
+
+type TicketRecord = Extract<EpicArtifactRecord, { kind: "ticket" }>;
+
+function artifact(
+  id: string,
+  parentId: string | null,
+  revision: number,
+  values: Partial<TicketRecord>,
+): TicketRecord {
+  return {
+    id,
+    kind: "ticket",
+    folderName: id,
+    title: "Old title",
+    assignee: "",
+    status: 0,
+    createdAt: 1000,
+    updatedAt: revision * 1000,
+    createdManually: false,
+    parentId,
+    layout: "folder",
+    revision,
+    ...values,
+  };
+}
+
+function deleted(row: EpicArtifactRecord): EpicDeletedArtifactRecord {
+  const { layout: _layout, updatedAt: _updatedAt, ...record } = row;
+  return { ...record, deletedAt: "2026-11-29T01:18:21.000Z" };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function openRig(
+  hostId: string,
+  actualSender:
+    | ((id: string, intent: EpicWriteCommandIntent) => Promise<SendReply>)
+    | undefined,
+): Rig {
+  const streams: {
+    state: EpicStateStreamCallbacks | null;
+    status: EpicStatusStreamCallbacks | null;
+  } = { state: null, status: null };
+  const sends: Sent[] = [];
+  const handle = openStoreForTestAtHost(
+    {
+      epicId: epoch,
+      userId: null,
+      factories: {
+        streamClientFactory: () => {
+          throw new Error("expected records lane");
+        },
+        laneSelection: {
+          support: () => "supported",
+          subscribeSupport: () => () => undefined,
+          unaries: absentLaneUnaries(),
+          stateStreamClientFactory: (_id, callbacks) => {
+            streams.state = callbacks;
+            return {
+              close: () => undefined,
+              requestReconnect: () => undefined,
+            };
+          },
+          statusStreamClientFactory: (_id, callbacks) => {
+            streams.status = callbacks;
+            return { close: () => undefined };
+          },
+          artifactStreamClientFactory: () => ({
+            applyUpdate: () => undefined,
+            awareness: () => undefined,
+            close: () => undefined,
+          }),
+        },
+      },
+      writeCommand: (id, intent) => {
+        if (actualSender !== undefined) {
+          sends.push({ id, intent, answer: () => undefined });
+          return actualSender(id, intent);
+        }
+        const answer = deferred<SendReply>();
+        sends.push({ id, intent, answer: answer.resolve });
+        return answer.promise;
+      },
+    },
+    hostId,
+  );
+  const { state, status } = streams;
+  if (state === null || status === null)
+    throw new Error("missing records lanes");
+  const stateStream = state;
+  status.onConnectionStatus("open", null, null, null);
+  state.onConnectionStatus("open", null, null, null);
+  const statusSnapshot = epicStatusSubscribeServerFrameSchemaV11.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch: epoch,
+    securityEpoch: 1,
+    permissionRole: "editor",
+    cloudSyncStatus: "connected",
+    dirty: false,
+    migration: null,
+    deletion: { state: "none" },
+  });
+  if (statusSnapshot.kind !== "snapshot")
+    throw new Error("invalid status fixture");
+  status.onSnapshot(statusSnapshot, true);
+
+  async function delta(
+    seq: number,
+    upserts: EpicArtifactRecord[],
+    tombstones: EpicDeletedArtifactRecord[],
+  ): Promise<void> {
+    const frame = epicStateSubscribeServerFrameSchemaV16.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: epoch,
+      seq,
+      artifactUpserts: upserts,
+      artifactTombstones: tombstones,
+      epicMeta: null,
+      roleClaims: null,
+      commentThreadUpserts: [],
+      commentThreadRemovals: [],
+    });
+    if (frame.kind !== "delta") throw new Error("invalid records fixture");
+    stateStream.onDelta(frame);
+    await handle.flush();
+  }
+  return {
+    handle,
+    sends,
+    delta,
+    snapshot: async (withChild, moveCascade, neighbor) => {
+      const snapshot = epicStateSubscribeServerFrameSchemaV16.parse({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        authorityEpoch: epoch,
+        basis: "cold",
+        position: 1,
+        reconciledWithCloud: true,
+        deletedArtifacts: [],
+        commentThreads: [],
+        epicMeta: {
+          revision: 1,
+          meta: { title: "Synthetic task", updatedAt: 1000 },
+        },
+        roleClaims: { revision: 1, claims: [] },
+        artifactRecords: [
+          artifact(rootId, null, 1, {}),
+          ...(withChild
+            ? [artifact(childId, moveCascade ? otherId : rootId, 1, {})]
+            : []),
+          ...(moveCascade || neighbor ? [artifact(otherId, null, 1, {})] : []),
+        ],
+      });
+      if (snapshot.kind !== "snapshot")
+        throw new Error("invalid records snapshot");
+      state.onSnapshot(snapshot);
+      await handle.flush();
+    },
+  };
+}
+
+async function seed(
+  rig: Rig,
+  withChild: boolean,
+  moveCascade: boolean,
+  neighbor: boolean,
+): Promise<void> {
+  await rig.snapshot(withChild, moveCascade, neighbor);
+}
+
+type Field = "rename" | "status" | "move";
+type Scope = "direct" | "cascade";
+type Order = "answer-first" | "frame-first";
+
+function fieldIntent(
+  field: Field,
+  targetId: string,
+  scope: Scope,
+): EpicWriteCommandIntent {
+  switch (field) {
+    case "rename":
+      return {
+        kind: "rename-artifact",
+        artifactId: targetId,
+        title: savedTitle,
+      };
+    case "status":
+      return {
+        kind: "update-artifact-status",
+        artifactId: targetId,
+        artifactType: "ticket",
+        status: 1,
+      };
+    case "move":
+      return {
+        kind: "reparent-artifact",
+        artifactId: targetId,
+        parentId: scope === "direct" ? otherId : rootId,
+      };
+  }
+}
+
+async function enqueueAndDispatch(
+  rig: Rig,
+  intent: EpicWriteCommandIntent,
+): Promise<{ readonly id: string; readonly answer: Sent["answer"] }> {
+  const id = await rig.handle.store.getState().enqueueWriteCommand(intent);
+  if (id === null) throw new Error(`write was not admitted: ${intent.kind}`);
+  await rig.handle.flush();
+  const sent = rig.sends.find(({ id: sentId }) => sentId === id);
+  if (sent === undefined)
+    throw new Error(`write was not dispatched: ${intent.kind}`);
+  return { id, answer: sent.answer };
+}
+
+async function commit(
+  rig: Rig,
+  intent: EpicWriteCommandIntent,
+  hostId: string,
+): Promise<string> {
+  const { id, answer } = await enqueueAndDispatch(rig, intent);
+  const outcome = rig.handle.store.getState().waitForWriteCommand(id);
+  answer({ hostId });
+  await rig.handle.flush();
+  expect(await outcome).toMatchObject({ commandId: id, state: "committed" });
+  return id;
+}
+
+function ownTombstone(
+  field: Field,
+  id: string,
+  parentId: string | null,
+): EpicDeletedArtifactRecord {
+  return deleted(
+    artifact(id, parentId, 3, {
+      title: field === "rename" ? savedTitle : "Old title",
+      status: field === "status" ? 1 : 0,
+    }),
+  );
+}
+
+async function runOwnDelete(
+  hostId: string,
+  scope: Scope,
+  field: Field,
+  order: Order,
+): Promise<void> {
+  const rig = openRig(hostId, undefined);
+  try {
+    const cascade = scope === "cascade";
+    const move = field === "move";
+    await seed(rig, cascade, move && cascade, move && !cascade);
+    const targetId = scope === "cascade" ? childId : rootId;
+    const fieldCommand = fieldIntent(field, targetId, scope);
+    const fieldWriteId = await commit(rig, fieldCommand, hostId);
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    const deleteIntent: EpicWriteCommandIntent = {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    };
+    const deletion = await enqueueAndDispatch(rig, deleteIntent);
+    const deleteOutcome = rig.handle.store
+      .getState()
+      .waitForWriteCommand(deletion.id);
+    await settleDeleteOrder({
+      rig,
+      deletion,
+      deleteOutcome,
+      order,
+      hostId,
+      tombstones: deleteTombstones(field, scope),
+    });
+
+    const final = rig.handle.store.getState();
+    expect(final.artifacts.byId[rootId]).toBeUndefined();
+    expect(final.artifacts.byId[childId]).toBeUndefined();
+    expect(rig.sends.map(({ intent }) => intent.kind)).toEqual([
+      fieldCommand.kind,
+      "delete-artifact",
+    ]);
+    const original = requiredReceipt(rig, fieldWriteId);
+    expect(original.state).toBe("committed");
+    expect(presentEpicWriteCommand(original).statusLabel).toBe(
+      "Applied by the host",
+    );
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(final.writeCommands),
+      ),
+    ).toBeNull();
+  } finally {
+    rig.handle.dispose();
+  }
+}
+
+function deleteTombstones(
+  field: Field,
+  scope: Scope,
+): EpicDeletedArtifactRecord[] {
+  const memberId = scope === "cascade" ? childId : rootId;
+  let memberParent: string | null = null;
+  if (scope === "cascade") memberParent = rootId;
+  if (field === "move" && scope === "direct") memberParent = otherId;
+  const tombstones = [ownTombstone(field, memberId, memberParent)];
+  if (scope === "cascade")
+    tombstones.push(deleted(artifact(rootId, null, 3, {})));
+  return tombstones;
+}
+
+async function settleDeleteOrder({
+  rig,
+  deletion,
+  deleteOutcome,
+  order,
+  hostId,
+  tombstones,
+}: {
+  readonly rig: Rig;
+  readonly deletion: { readonly id: string; readonly answer: Sent["answer"] };
+  readonly deleteOutcome: Promise<unknown>;
+  readonly order: Order;
+  readonly hostId: string;
+  readonly tombstones: EpicDeletedArtifactRecord[];
+}): Promise<void> {
+  if (order === "frame-first") {
+    await rig.delta(2, [], tombstones);
+    expect(requiredReceipt(rig, deletion.id).state).toBe("pending");
+    deletion.answer({ hostId, deleted: true });
+    await rig.handle.flush();
+  } else {
+    deletion.answer({ hostId, deleted: true });
+    await rig.handle.flush();
+    await rig.delta(2, [], tombstones);
+  }
+  await expect(deleteOutcome).resolves.toMatchObject({
+    commandId: deletion.id,
+    state: "committed",
+  });
+}
+
+const cases = [
+  {
+    name: "computer direct rename answer-first",
+    hostId: host,
+    scope: "direct",
+    field: "rename",
+    order: "answer-first",
+  },
+  {
+    name: "computer direct status frame-first",
+    hostId: host,
+    scope: "direct",
+    field: "status",
+    order: "frame-first",
+  },
+  {
+    name: "computer cascade move answer-first",
+    hostId: host,
+    scope: "cascade",
+    field: "move",
+    order: "answer-first",
+  },
+  {
+    name: "computer cascade rename frame-first",
+    hostId: host,
+    scope: "cascade",
+    field: "rename",
+    order: "frame-first",
+  },
+  {
+    name: "pool direct move frame-first",
+    hostId: POOL_HOST_ID,
+    scope: "direct",
+    field: "move",
+    order: "frame-first",
+  },
+  {
+    name: "pool direct status answer-first",
+    hostId: POOL_HOST_ID,
+    scope: "direct",
+    field: "status",
+    order: "answer-first",
+  },
+  {
+    name: "pool cascade status frame-first",
+    hostId: POOL_HOST_ID,
+    scope: "cascade",
+    field: "status",
+    order: "frame-first",
+  },
+  {
+    name: "pool cascade rename answer-first",
+    hostId: POOL_HOST_ID,
+    scope: "cascade",
+    field: "rename",
+    order: "answer-first",
+  },
+] as const;
+
+it.each(cases)(
+  "preserves the committed receipt for $name",
+  async ({ hostId, scope, field, order }) => {
+    await runOwnDelete(hostId, scope, field, order);
+  },
+);
+
+it("keeps the affirmative Delete bit from the real dispatcher in a pool receipt", async () => {
+  const entry = poolHostDirectoryEntry("wss://pool.test/rpc");
+  if (entry === null) throw new Error("pool fixture must build");
+  const messenger = new MockHostMessenger({
+    registry: hostRpcRegistry,
+    requestId: () => "own-delete-dispatch-request",
+    handlers: {
+      "epic.renameArtifact": () => ({ updated: true }),
+      "epic.deleteArtifact": () => ({ deleted: true }),
+    },
+  });
+  const queryClient = new QueryClient();
+  const spine = new HostClient({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => (id === POOL_HOST_ID ? entry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "own-delete-test-token",
+    }),
+  );
+  const requester = spine.createRequesterForHostId(POOL_HOST_ID);
+  const rig = openRig(POOL_HOST_ID, (commandId, intent) =>
+    dispatchEpicWriteCommand(
+      { epicId: epoch, requester: () => requester },
+      commandId,
+      intent,
+    ),
+  );
+  try {
+    await seed(rig, false, false, false);
+    const renameId = await commit(
+      rig,
+      {
+        kind: "rename-artifact",
+        artifactId: rootId,
+        title: savedTitle,
+      },
+      POOL_HOST_ID,
+    );
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    const deletionId = await rig.handle.store.getState().enqueueWriteCommand({
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    if (deletionId === null) throw new Error("Delete was not admitted");
+    const deleteOutcome = rig.handle.store
+      .getState()
+      .waitForWriteCommand(deletionId);
+    await rig.handle.flush();
+    await expect(deleteOutcome).resolves.toMatchObject({
+      commandId: deletionId,
+      state: "committed",
+    });
+    expect(
+      messenger.calls.filter(({ method }) => method === "epic.deleteArtifact"),
+    ).toHaveLength(1);
+    await rig.delta(
+      2,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+    );
+    expect(receipt(rig, renameId)?.state).toBe("committed");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Applied by the host");
+  } finally {
+    rig.handle.dispose();
+    queryClient.clear();
+  }
+});
+
+it("carries and sends the confirmed #4298 Delete after pool replacement", async () => {
+  const taskId = "carried-delete-association";
+  const userId = "carried-delete-user";
+  const parent = "carried-delete-parent";
+  const child = "carried-delete-child";
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "Test user", email: "test@example.invalid" },
+      { userId, username: "test-user" },
+      [],
+    );
+  const sourceWrites: Array<{
+    readonly id: string;
+    readonly intent: EpicWriteCommandIntent;
+  }> = [];
+  const successorWrites: Array<{
+    readonly id: string;
+    readonly intent: EpicWriteCommandIntent;
+  }> = [];
+  const source = openPoolWriteAdoptionFixture({
+    epoch: "carried-delete-source",
+    epicId: taskId,
+    userId,
+    artifactIds: [parent, child],
+    initialParents: { [child]: parent },
+    write: (id, intent) => {
+      sourceWrites.push({ id, intent });
+      return Promise.resolve({ hostId: POOL_HOST_ID });
+    },
+  });
+  const successor = openPoolWriteAdoptionFixture({
+    epoch: "carried-delete-successor",
+    epicId: taskId,
+    userId,
+    artifactIds: [parent, child],
+    initialParents: { [child]: parent },
+    write: (id, intent) => {
+      successorWrites.push({ id, intent });
+      const affirmative: { readonly hostId: string; readonly deleted: true } = {
+        hostId: POOL_HOST_ID,
+        deleted: true,
+      };
+      return Promise.resolve(
+        intent.kind === "delete-artifact"
+          ? affirmative
+          : { hostId: POOL_HOST_ID },
+      );
+    },
+  });
+  const registry = __getOpenEpicRegistryForTests();
+  registry.acquire(taskId, () => source.handle);
+  try {
+    source.pause();
+    const witness = captureDeleteConfirmation({
+      taskId,
+      artifactId: parent,
+      artifacts: source.handle.store.getState().artifacts,
+    });
+    expect(
+      witness.confirmedWitness?.descendants.map(({ artifact: row }) => row.id),
+    ).toContain(child);
+    const submittedDelete = await source.handle.store
+      .getState()
+      .submitWriteCommand({
+        kind: "delete-artifact",
+        artifactId: parent,
+        ...witness,
+      });
+    if (submittedDelete === "busy") throw new Error("Delete was busy");
+    const deleteId = submittedDelete;
+    if (deleteId === null) throw new Error("Delete was not admitted");
+    const deleteOutcome = source.handle.store
+      .getState()
+      .waitForWriteCommand(deleteId);
+    const deleteSettlement = deleteOutcome.then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason: unknown) => ({ status: "rejected" as const, reason }),
+    );
+    source.fence();
+    expect(
+      source.handle.store.getState().poolReplacementWriteEvidence,
+    ).toMatchObject([
+      {
+        commandId: deleteId,
+        dispatch: "not-sent",
+        baseline: { kind: "delete-artifact" },
+      },
+    ]);
+    expect(
+      registry.replaceMounted(taskId, source.handle, successor.handle, {
+        hostStamp: null,
+        ownerIdentityKey: null,
+        editsTransferredToReplacement: false,
+        poolRecovery: true,
+      }),
+    ).toBe(true);
+    await successor.handle.flush();
+    const settledDelete = await deleteSettlement;
+    if (settledDelete.status === "rejected") throw settledDelete.reason;
+    expect(settledDelete).toMatchObject({
+      status: "fulfilled",
+      value: { commandId: deleteId, state: "committed" },
+    });
+
+    const transferred = successorWrites.find(({ id }) => id === deleteId);
+    expect(sourceWrites).toEqual([]);
+    expect(transferred?.intent).toMatchObject({
+      kind: "delete-artifact",
+      artifactId: parent,
+      confirmedWitness: {
+        artifact: { id: parent },
+        descendants: [{ artifact: { id: child }, parentId: parent }],
+      },
+    });
+    expect(
+      successorWrites.filter(({ intent }) => intent.kind === "delete-artifact"),
+    ).toHaveLength(1);
+  } finally {
+    source.handle.dispose();
+    successor.handle.dispose();
+    registry.disposeAll();
+    useAuthStore.getState().setSignedOut();
+  }
+});
+
+it("drops a held Delete association on pool replacement and ignores its late answer", async () => {
+  const taskId = "held-delete-replacement";
+  const userId = "held-delete-user";
+  const parent = "held-delete-parent";
+  const child = "held-delete-child";
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "Test user", email: "test@example.invalid" },
+      { userId, username: "test-user" },
+      [],
+    );
+  const heldDelete = deferred<{ readonly hostId: string }>();
+  const deleteStarted = deferred<void>();
+  const sourceWrites: Array<{
+    readonly id: string;
+    readonly intent: EpicWriteCommandIntent;
+  }> = [];
+  const successorWrites: Array<{
+    readonly id: string;
+    readonly intent: EpicWriteCommandIntent;
+  }> = [];
+  const source = openPoolWriteAdoptionFixture({
+    epoch: "held-delete-source",
+    epicId: taskId,
+    userId,
+    artifactIds: [parent, child],
+    initialParents: { [child]: parent },
+    write: (id, intent) => {
+      sourceWrites.push({ id, intent });
+      if (intent.kind === "delete-artifact") {
+        deleteStarted.resolve(undefined);
+        return heldDelete.promise;
+      }
+      return Promise.resolve({ hostId: POOL_HOST_ID });
+    },
+  });
+  const successor = openPoolWriteAdoptionFixture({
+    epoch: "held-delete-successor",
+    epicId: taskId,
+    userId,
+    artifactIds: [parent, child],
+    initialParents: { [child]: parent },
+    write: (id, intent) => {
+      successorWrites.push({ id, intent });
+      return Promise.resolve({ hostId: POOL_HOST_ID });
+    },
+  });
+  const registry = __getOpenEpicRegistryForTests();
+  registry.acquire(taskId, () => source.handle);
+  try {
+    const renameId = await source.handle.store.getState().submitWriteCommand({
+      kind: "rename-artifact",
+      artifactId: child,
+      title: savedTitle,
+    });
+    if (renameId === "busy") throw new Error("rename was busy");
+    if (renameId === null) throw new Error("rename was not admitted");
+    await source.handle.flush();
+    await expect(
+      source.handle.store.getState().waitForWriteCommand(renameId),
+    ).resolves.toMatchObject({ commandId: renameId, state: "committed" });
+
+    const witness = captureDeleteConfirmation({
+      taskId,
+      artifactId: parent,
+      artifacts: source.handle.store.getState().artifacts,
+    });
+    const deleteId = await source.handle.store.getState().submitWriteCommand({
+      kind: "delete-artifact",
+      artifactId: parent,
+      ...witness,
+    });
+    if (deleteId === "busy") throw new Error("Delete was busy");
+    if (deleteId === null) throw new Error("Delete was not admitted");
+    const deleteOutcome = source.handle.store
+      .getState()
+      .waitForWriteCommand(deleteId);
+    const deleteSettlement = deleteOutcome.then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason: unknown) => ({ status: "rejected" as const, reason }),
+    );
+    await deleteStarted.promise;
+    expect(sourceWrites.map(({ intent }) => intent.kind)).toEqual([
+      "rename-artifact",
+      "delete-artifact",
+    ]);
+
+    source.fence();
+    expect(
+      registry.replaceMounted(taskId, source.handle, successor.handle, {
+        hostStamp: null,
+        ownerIdentityKey: null,
+        editsTransferredToReplacement: false,
+        poolRecovery: true,
+      }),
+    ).toBe(true);
+    await successor.handle.flush();
+    const abandonedOutgoing = await deleteSettlement;
+    expect(abandonedOutgoing.status).toBe("rejected");
+    if (abandonedOutgoing.status === "rejected") {
+      expect(abandonedOutgoing.reason).toBeInstanceOf(
+        ExpiredEpicWriteOutcomeError,
+      );
+    }
+    const outgoingBeforeLateAnswer = source.handle.store
+      .getState()
+      .writeCommands.find(({ commandId }) => commandId === renameId);
+    if (outgoingBeforeLateAnswer === undefined)
+      throw new Error("outgoing receipt missing");
+    expect(outgoingBeforeLateAnswer.state).toBe("committed");
+    expect(presentEpicWriteCommand(outgoingBeforeLateAnswer).statusLabel).toBe(
+      "Applied by the host",
+    );
+    expect(successorWrites).toEqual([]);
+    expect(
+      successor.handle.store
+        .getState()
+        .writeCommands.some(
+          ({ commandId }) => commandId === renameId || commandId === deleteId,
+        ),
+    ).toBe(false);
+
+    heldDelete.resolve({ hostId: POOL_HOST_ID });
+    await source.handle.flush();
+    const outgoingAfterLateAnswer = source.handle.store
+      .getState()
+      .writeCommands.find(({ commandId }) => commandId === renameId);
+    if (outgoingAfterLateAnswer === undefined)
+      throw new Error("outgoing receipt missing after answer");
+    expect(outgoingAfterLateAnswer.state).toBe("committed");
+    expect(presentEpicWriteCommand(outgoingAfterLateAnswer).statusLabel).toBe(
+      "Applied by the host",
+    );
+    expect(
+      successor.handle.store
+        .getState()
+        .writeCommands.some(({ commandId }) => commandId === renameId),
+    ).toBe(false);
+  } finally {
+    heldDelete.resolve({ hostId: POOL_HOST_ID });
+    source.handle.dispose();
+    successor.handle.dispose();
+    registry.disposeAll();
+    useAuthStore.getState().setSignedOut();
+  }
+});
+
+async function startRenameAndDelete(hostId: string, neighbor: boolean) {
+  const rig = openRig(hostId, undefined);
+  await seed(rig, false, false, neighbor);
+  const renameId = await commit(
+    rig,
+    {
+      kind: "rename-artifact",
+      artifactId: rootId,
+      title: savedTitle,
+    },
+    hostId,
+  );
+  const witness = captureDeleteConfirmation({
+    taskId: epoch,
+    artifactId: rootId,
+    artifacts: rig.handle.store.getState().artifacts,
+  });
+  const deletion = await enqueueAndDispatch(rig, {
+    kind: "delete-artifact",
+    artifactId: rootId,
+    ...witness,
+  });
+  return { rig, renameId, deletion };
+}
+
+function receipt(rig: Rig, id: string) {
+  return rig.handle.store
+    .getState()
+    .writeCommands.find(({ commandId }) => commandId === id);
+}
+
+function requiredReceipt(rig: Rig, id: string) {
+  const command = receipt(rig, id);
+  if (command === undefined) throw new Error(`missing write receipt ${id}`);
+  return command;
+}
+
+it("keeps a peer's contrary field value as Replaced even when a later Delete removes that root", async () => {
+  const { rig, renameId, deletion } = await startRenameAndDelete(host, false);
+  try {
+    await rig.delta(
+      2,
+      [artifact(rootId, null, 2, { title: "Peer title" })],
+      [],
+    );
+    expect(receipt(rig, renameId)?.state).toBe("superseded");
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await rig.delta(
+      3,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: "Peer title" }))],
+    );
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(receipt(rig, renameId)).toMatchObject({ state: "superseded" });
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Replaced");
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBe("superseded");
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("does not preserve a receipt when the tombstone itself carries a contrary field value", async () => {
+  const { rig, renameId, deletion } = await startRenameAndDelete(host, false);
+  try {
+    await rig.delta(
+      2,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: "Peer title" }))],
+    );
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(receipt(rig, renameId)).toMatchObject({ state: "superseded" });
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Replaced");
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBe("superseded");
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("keeps a peer removal Replaced when it arrives before local Delete dispatch", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, false, false, true);
+    const renameId = await commit(
+      rig,
+      {
+        kind: "rename-artifact",
+        artifactId: rootId,
+        title: savedTitle,
+      },
+      host,
+    );
+    const preceding = await enqueueAndDispatch(rig, {
+      kind: "rename-artifact",
+      artifactId: otherId,
+      title: "Earlier queued change",
+    });
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    const deleteId = await rig.handle.store.getState().enqueueWriteCommand({
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    if (deleteId === null) throw new Error("Delete was not admitted");
+    const deleteOutcome = rig.handle.store
+      .getState()
+      .waitForWriteCommand(deleteId);
+    await rig.handle.flush();
+    expect(rig.sends.some(({ id }) => id === deleteId)).toBe(false);
+
+    // This peer removal settles before the queued local Delete reaches its sender.
+    await rig.delta(
+      2,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+    );
+    expect(requiredReceipt(rig, renameId).state).toBe("superseded");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Replaced");
+    expect(rig.sends.some(({ id }) => id === deleteId)).toBe(false);
+
+    preceding.answer({ hostId: host });
+    await rig.handle.flush();
+    await expect(deleteOutcome).resolves.toMatchObject({
+      commandId: deleteId,
+      state: "superseded",
+    });
+    expect(rig.sends.some(({ id }) => id === deleteId)).toBe(false);
+    expect(requiredReceipt(rig, renameId).state).toBe("superseded");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Replaced");
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBe("superseded");
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("does not attribute an out-of-confirmed-scope disappearance to a successful Delete", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, false, false, true);
+    const neighborRename = await commit(
+      rig,
+      {
+        kind: "rename-artifact",
+        artifactId: otherId,
+        title: savedTitle,
+      },
+      host,
+    );
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    const deletion = await enqueueAndDispatch(rig, {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await rig.delta(
+      2,
+      [],
+      [
+        deleted(artifact(rootId, null, 3, {})),
+        deleted(artifact(otherId, null, 3, { title: savedTitle })),
+      ],
+    );
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(receipt(rig, neighborRename)?.state).toBe("superseded");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, neighborRename)).statusLabel,
+    ).toBe("Replaced");
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it.each([
+  ["false answer", { hostId: host, deleted: false }],
+  ["response without affirmative Delete bit", { hostId: host }],
+  [
+    "refusal",
+    {
+      kind: "rejected",
+      resolution: {
+        kind: "rejected",
+        code: "FORBIDDEN",
+        reason: "refused",
+        retryable: false,
+      },
+    },
+  ],
+  ["unknown answer", { kind: "unknown-outcome", reason: "answer lost" }],
+] as const)("does not preserve a receipt after a %s", async (_name, answer) => {
+  const { rig, renameId, deletion } = await startRenameAndDelete(host, false);
+  try {
+    await rig.delta(
+      2,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+    );
+    deletion.answer(answer);
+    await rig.handle.flush();
+    const deleteReceipt = receipt(rig, deletion.id);
+    if ("kind" in answer && answer.kind === "unknown-outcome") {
+      // The matching tombstone can infer Delete's own outcome even though the
+      // sender later reports uncertainty; it still cannot confirm attribution.
+      expect(deleteReceipt).toMatchObject({
+        state: "committed",
+        delivery: "settled",
+      });
+    } else {
+      await expect(
+        rig.handle.store.getState().waitForWriteCommand(deletion.id),
+      ).resolves.toMatchObject({ commandId: deletion.id });
+    }
+    expect(receipt(rig, renameId)?.state).toBe("superseded");
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Replaced");
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("does not associate an epic-title receipt with artifact Delete", async () => {
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, false, false, false);
+    const titleId = await commit(
+      rig,
+      {
+        kind: "update-epic-title",
+        title: "New task title",
+        updatedAt: 2000,
+      },
+      host,
+    );
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    const deletion = await enqueueAndDispatch(rig, {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await rig.delta(2, [], [deleted(artifact(rootId, null, 3, {}))]);
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(receipt(rig, titleId)?.state).toBe("committed");
+  } finally {
+    rig.handle.dispose();
+  }
+});
+
+it("does not revive a held receipt when its authority is disposed", async () => {
+  const { rig, renameId } = await startRenameAndDelete(host, false);
+  const deleteId = rig.handle.store.getState().writeCommands.at(-1)?.commandId;
+  if (deleteId === undefined) throw new Error("missing pending Delete");
+  const abandoned = rig.handle.store
+    .getState()
+    .waitForWriteCommand(deleteId)
+    .then(
+      () => "resolved",
+      () => "rejected",
+    );
+  rig.handle.dispose();
+  await expect(abandoned).resolves.toBe("rejected");
+  expect(receipt(rig, renameId)?.state).toBe("committed");
+  expect(
+    presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+  ).toBe("Applied by the host");
+});
+
+function captureLandedExpiry(): {
+  readonly fire: () => void;
+  readonly restore: () => void;
+} {
+  const callbacks: Array<() => void> = [];
+  const timers: Window = window;
+  const realSetTimeout = timers.setTimeout.bind(timers);
+  const spy = vi
+    .spyOn(timers, "setTimeout")
+    .mockImplementation((handler, timeout) => {
+      if (timeout === 30_000 && typeof handler === "function") {
+        callbacks.push(() => {
+          Reflect.apply(handler, timers, []);
+        });
+        return -1;
+      }
+      return realSetTimeout(handler, timeout);
+    });
+  return {
+    fire: () => {
+      const callback = callbacks.shift();
+      if (callback === undefined)
+        throw new Error("landed TTL was not scheduled");
+      callback();
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+it("defers a landed TTL that expires before either Delete event", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const expiry = captureLandedExpiry();
+  const { rig, renameId, deletion } = await startRenameAndDelete(host, false);
+  try {
+    vi.setSystemTime(Date.now() + 30_001);
+    expiry.fire();
+    await rig.handle.flush();
+    expect(receipt(rig, renameId)?.state).toBe("committed");
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await rig.delta(
+      2,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+    );
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(receipt(rig, renameId)?.state).toBe("committed");
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBeNull();
+  } finally {
+    rig.handle.dispose();
+    expiry.restore();
+    vi.useRealTimers();
+  }
+});
+
+it("releases a timed-out cascade candidate as soon as a fresh frame proves the child survived", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const expiry = captureLandedExpiry();
+  const rig = openRig(host, undefined);
+  try {
+    await seed(rig, true, false, true);
+    const renameId = await commit(
+      rig,
+      {
+        kind: "rename-artifact",
+        artifactId: childId,
+        title: savedTitle,
+      },
+      host,
+    );
+    const witness = captureDeleteConfirmation({
+      taskId: epoch,
+      artifactId: rootId,
+      artifacts: rig.handle.store.getState().artifacts,
+    });
+    expect(
+      witness.confirmedWitness?.descendants.map(({ artifact: row }) => row.id),
+    ).toContain(childId);
+    const deletion = await enqueueAndDispatch(rig, {
+      kind: "delete-artifact",
+      artifactId: rootId,
+      ...witness,
+    });
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+
+    vi.setSystemTime(Date.now() + 30_001);
+    expiry.fire();
+    await rig.handle.flush();
+    expect(receipt(rig, renameId)?.state).toBe("committed");
+
+    // One fresh records transaction proves the child moved out and removes its former parent.
+    await rig.delta(
+      2,
+      [artifact(childId, otherId, 2, {})],
+      [deleted(artifact(rootId, null, 3, {}))],
+    );
+    expect(rig.handle.store.getState().artifacts.byId[childId]?.parentId).toBe(
+      otherId,
+    );
+    expect(receipt(rig, renameId)).toMatchObject({
+      state: "superseded",
+      resolution: { via: "landed-overlay-ttl" },
+    });
+    expect(
+      presentEpicWriteCommand(requiredReceipt(rig, renameId)).statusLabel,
+    ).toBe("Replaced");
+    expect(
+      deriveEpicWriteCommandAlert(
+        summarizeEpicWriteCommands(rig.handle.store.getState().writeCommands),
+      ),
+    ).toBe("superseded");
+  } finally {
+    rig.handle.dispose();
+    expiry.restore();
+    vi.useRealTimers();
+  }
+});
+
+it("defers a landed TTL that expires between affirmative answer and matching removal", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const expiry = captureLandedExpiry();
+  const { rig, renameId, deletion } = await startRenameAndDelete(host, false);
+  try {
+    deletion.answer({ hostId: host, deleted: true });
+    await rig.handle.flush();
+    vi.setSystemTime(Date.now() + 30_001);
+    expiry.fire();
+    await rig.handle.flush();
+    expect(receipt(rig, renameId)?.state).toBe("committed");
+    await rig.delta(
+      2,
+      [],
+      [deleted(artifact(rootId, null, 3, { title: savedTitle }))],
+    );
+    await expect(
+      rig.handle.store.getState().waitForWriteCommand(deletion.id),
+    ).resolves.toMatchObject({ commandId: deletion.id, state: "committed" });
+    expect(receipt(rig, renameId)?.state).toBe("committed");
+  } finally {
+    rig.handle.dispose();
+    expiry.restore();
+    vi.useRealTimers();
+  }
+});

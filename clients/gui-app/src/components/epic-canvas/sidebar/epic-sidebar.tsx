@@ -1619,9 +1619,7 @@ function SidebarBulkDeleteController(props: {
   }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
 
   const confirmedArtifacts = useEpicStore((state) =>
-    pendingDeleteIds !== null && sessionHostId === POOL_HOST_ID
-      ? state.artifacts
-      : null,
+    pendingDeleteIds !== null ? state.artifacts : null,
   );
   const handleConfirmDelete = useCallback(() => {
     if (pendingDeleteIds === null || deletePending) return;
