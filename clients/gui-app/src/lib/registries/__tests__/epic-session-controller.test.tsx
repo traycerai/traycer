@@ -5519,7 +5519,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       if (edit === "outage") {
         appendArtifactParagraph(sourceFragment, "outage word");
       } else if (edit === "delete-only") {
-        sourceFragment.delete(0, sourceFragment.length);
+        const paragraph = sourceFragment.get(0);
+        if (!(paragraph instanceof Y.XmlElement)) {
+          throw new Error("expected the source body paragraph");
+        }
+        const text = paragraph.get(0);
+        if (!(text instanceof Y.XmlText)) {
+          throw new Error("expected the source paragraph text");
+        }
+        text.delete(0, text.length);
       }
       const sourceWorker = spy.workers.at(0);
       assertTestFixture(sourceWorker, "expected the source runtime worker");
@@ -5655,6 +5663,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           expect(carriedBody.toString()).toContain("outage word");
         } else {
           expect(carriedBody.toString()).not.toContain("published words");
+          const paragraph = carriedBody.get(0);
+          if (!(paragraph instanceof Y.XmlElement)) {
+            throw new Error("expected the carried body paragraph");
+          }
+          const text = paragraph.get(0);
+          if (!(text instanceof Y.XmlText)) {
+            throw new Error("expected the carried paragraph text");
+          }
+          expect(text.toString()).toBe("");
           expect(encodeDocStateVectorBase64(carriedDoc)).toBe(
             successorSeedStateVector,
           );

@@ -69,6 +69,13 @@ export function stubRuntimeWorkerCallHandlers(
         },
         transfer: NO_TRANSFER,
       }),
+    "body/accept-carry": () =>
+      Promise.resolve({ value: { covered: false }, transfer: NO_TRANSFER }),
+    "body/read-carry": () =>
+      Promise.resolve({
+        value: { bodies: [], complete: false },
+        transfer: NO_TRANSFER,
+      }),
     // Refused, never accepted: an unowned `true` tells the main thread to drop
     // a document whose bytes nothing stored.
     // Refused for the same reason as the demote below: a stub that RELEASED
