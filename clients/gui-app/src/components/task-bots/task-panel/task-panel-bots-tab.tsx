@@ -100,6 +100,7 @@ export function TaskPanelBotsTab(props: {
             bot={bot}
             front={bot.chat.id === props.frontBotId}
             contact={bot.chat.id === contactChatId}
+            showArchived={showArchived}
           />
         ))
       )}
@@ -139,6 +140,23 @@ function ArchivedBots(props: {
   );
 }
 
+/** Whether the person may restore chats that `hostId` holds. */
+function useCanRestoreChats(hostId: string): boolean {
+  const servingHostId = useRecordWriteServingHostId(
+    hostId,
+    "epic.setChatArchived",
+  );
+  const supported = useHostSupportsMethod(
+    servingHostId,
+    SET_CHAT_ARCHIVED_METHOD,
+  );
+  return isEditableRole(useEpicPermissionRole()) && supported;
+}
+
+function restoreTarget(hostId: string, chatId: string) {
+  return { chatId, hostId, selectedRows: 1, coveredRows: () => 1 };
+}
+
 /**
  * A removed bot, with Restore: the bot first, then its archived threads, the
  * reverse of Remove bot's order, so a thread never comes back without its bot.
@@ -150,25 +168,12 @@ function ArchivedBotRow(props: {
 }): ReactNode {
   const { epicId, sessionHostId, bot } = props;
   const hostId = bot.chat.hostId ?? sessionHostId;
-  const servingHostId = useRecordWriteServingHostId(
-    hostId,
-    "epic.setChatArchived",
-  );
-  const supported = useHostSupportsMethod(
-    servingHostId,
-    SET_CHAT_ARCHIVED_METHOD,
-  );
-  const canEdit = isEditableRole(useEpicPermissionRole());
+  const canRestore = useCanRestoreChats(hostId);
   const archiveChats = useEpicArchiveChats();
   const restore = useMutation<void>({
     mutationKey: epicMutationKeys.restoreBot(),
     mutationFn: async () => {
-      const target = (chatId: string) => ({
-        chatId,
-        hostId,
-        selectedRows: 1,
-        coveredRows: () => 1,
-      });
+      const target = (chatId: string) => restoreTarget(hostId, chatId);
       const [restored] = await archiveChats.mutateAsync({
         epicId,
         archived: false,
@@ -204,7 +209,7 @@ function ArchivedBotRow(props: {
           {threads === 1 ? "1 thread" : `${String(threads)} threads`}
         </span>
       </div>
-      {canEdit && supported ? (
+      {canRestore ? (
         <Button
           type="button"
           variant="ghost"
@@ -235,6 +240,8 @@ function TaskBotBlock(props: {
   readonly front: boolean;
   /** The bot a factory's people talk to. */
   readonly contact: boolean;
+  /** Whether the task's archive view is showing what was removed. */
+  readonly showArchived: boolean;
 }): ReactNode {
   const { epicId, bot } = props;
   const now = useSampledNow();
@@ -365,6 +372,73 @@ function TaskBotBlock(props: {
           ))}
         </div>
       )}
+      {props.showArchived && bot.archivedThreadIds.length > 0 ? (
+        <ArchivedThreadsRow
+          epicId={epicId}
+          sessionHostId={props.sessionHostId}
+          bot={bot}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A live bot's archived threads, with Restore for those still archived: what a
+ * bot's Restore could not bring back, or what was archived on its own.
+ */
+function ArchivedThreadsRow(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bot: TaskBotSummary;
+}): ReactNode {
+  const { epicId, bot } = props;
+  const hostId = bot.chat.hostId ?? props.sessionHostId;
+  const canRestore = useCanRestoreChats(hostId);
+  const archiveChats = useEpicArchiveChats();
+  const restore = useMutation<void>({
+    mutationKey: epicMutationKeys.restoreBotThreads(),
+    mutationFn: async () => {
+      await archiveChats.mutateAsync({
+        epicId,
+        archived: false,
+        chats: bot.archivedThreadIds.map((chatId) =>
+          restoreTarget(hostId, chatId),
+        ),
+      });
+    },
+  });
+  const count = bot.archivedThreadIds.length;
+  return (
+    <div
+      data-testid="task-panel-archived-threads-row"
+      className="ms-5.5 mb-1 flex min-w-0 items-center gap-2 ps-5 pe-0.5"
+    >
+      <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+        {count === 1
+          ? "1 archived thread"
+          : `${String(count)} archived threads`}
+      </span>
+      {canRestore ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={restore.isPending}
+          onClick={() => {
+            restore.mutate();
+          }}
+        >
+          Restore
+          {restore.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      ) : null}
     </div>
   );
 }

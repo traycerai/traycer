@@ -58,6 +58,8 @@ export interface TaskBotSummary {
   readonly state: TaskBotState;
   /** Newest first. */
   readonly threads: ReadonlyArray<TaskThreadSummary>;
+  /** The bot's threads that are archived, which Restore brings back. */
+  readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * Whether the bot may be offered what only a bot has, a new thread
    * (`isSettledBot`): `false` while its role rests on a parent the task has
@@ -140,6 +142,7 @@ export function summarizeTaskBots(input: {
     input.chats.map((chat) => classifiableChat(chat)),
     census,
   );
+  const archivedThreadIds = archivedThreadIdsByBot(input.chats);
   const threadsByBot = new Map<string, TaskChatRow[]>();
   for (const thread of input.chats) {
     if (
@@ -178,6 +181,7 @@ export function summarizeTaskBots(input: {
         input,
       ),
       threads: threads.map((thread) => thread.summary),
+      archivedThreadIds: archivedThreadIds.get(chat.id) ?? [],
       settled: isSettledBot(bot, census),
     });
   }
@@ -202,13 +206,7 @@ export function archivedTaskBots(input: {
     terminalAgentIds: input.terminalAgentIds,
     artifactIds: input.artifactIds,
   });
-  const threadIdsByBot = new Map<string, string[]>();
-  for (const chat of input.chats) {
-    if (chat.threadOf === null || chat.archivedAt === null) continue;
-    const list = threadIdsByBot.get(chat.threadOf);
-    if (list === undefined) threadIdsByBot.set(chat.threadOf, [chat.id]);
-    else list.push(chat.id);
-  }
+  const threadIdsByBot = archivedThreadIdsByBot(input.chats);
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null || roleOf(chat, census) !== "bot") continue;
@@ -220,6 +218,20 @@ export function archivedTaskBots(input: {
       chat,
       threadIds: threadIdsByBot.get(chat.id) ?? [],
     }));
+}
+
+/** Each bot's archived threads, by the bot's id. */
+function archivedThreadIdsByBot(
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const byBot = new Map<string, string[]>();
+  for (const chat of chats) {
+    if (chat.threadOf === null || chat.archivedAt === null) continue;
+    const list = byBot.get(chat.threadOf);
+    if (list === undefined) byBot.set(chat.threadOf, [chat.id]);
+    else list.push(chat.id);
+  }
+  return byBot;
 }
 
 /** Threads whose bot is not among the task's bots stay out. */
