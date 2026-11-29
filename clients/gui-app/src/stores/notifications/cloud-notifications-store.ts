@@ -49,6 +49,7 @@ export interface CloudNotificationsState {
    * The feed version of the copy these rows are, whatever painted them: a
    * live snapshot's `version`, or the `sourceGeneration` a replica seed was
    * stored with. `null` while no copy is shown or its version is unknown.
+   * Rows kept for a new relay session keep it: they are still that copy.
    * The host's local feed hears it (`cloudLanePresence.copyVersion`) so that,
    * while this lane does not serve, it sends only what may differ from this
    * copy (`copyDelta`). Unlike `version` it is never what a bulk mutation names.
@@ -58,6 +59,14 @@ export interface CloudNotificationsState {
    * complete snapshot. Until then an in-progress retry must not masquerade as
    * a usable feed. */
   readonly hasSnapshot: boolean;
+  /**
+   * Where the painted `rows` and `summary` came from. `live` rows were a
+   * relay snapshot, this session's or one before a reconnect kept them;
+   * `replica` rows were seeded from the replica tier. A replica seed never
+   * overwrites live rows, which are at least as new, and revoking the seed
+   * drops only rows it painted.
+   */
+  readonly paintedFrom: "none" | "replica" | "live";
   /** Increments whenever ownership changes, so a late command from an old
    * host/session cannot change the replacement session's presentation. */
   readonly sessionEpoch: number;
@@ -128,6 +137,13 @@ export interface CloudNotificationsState {
    * row that is gone has nothing left to converge on. */
   clearEntityReadRetries(entryIds: ReadonlyArray<string>): void;
   setConnectionState(state: CloudNotificationsConnectionState): void;
+  /**
+   * Starts a new relay session for the same account and keeps the painted rows
+   * until its first snapshot replaces them. The rows stop being authoritative,
+   * exactly as `reset` leaves them, so no bulk mutation names them and the
+   * next snapshot raises no arrivals.
+   */
+  retainRowsForNewSession(): void;
   reset(): void;
 }
 
@@ -288,6 +304,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     copyVersion: null,
     connectionState: "unavailable",
     hasSnapshot: false,
+    paintedFrom: "none",
     sessionEpoch: 0,
     accountId: null,
     entityReadSucceeded: new Set<string>(),
@@ -317,6 +334,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           copyVersion: input.version,
           connectionState: "connected",
           hasSnapshot: true,
+          paintedFrom: "live",
         };
       });
       return arrivals;
@@ -324,7 +342,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     seedFromReplica: (input) => {
       set((state) => {
         if (
-          state.hasSnapshot ||
+          state.paintedFrom === "live" ||
           (state.accountId !== null && state.accountId !== input.accountId)
         )
           return state;
@@ -337,17 +355,15 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           rows,
           summary: kept.summary,
           copyVersion: input.sourceGeneration,
+          paintedFrom: "replica",
         };
       });
     },
     revokeReplicaSeed: () => {
       set((state) =>
-        state.hasSnapshot ||
-        (state.summary === null &&
-          state.copyVersion === null &&
-          Object.keys(state.rows).length === 0)
-          ? state
-          : { rows: {}, summary: null, copyVersion: null },
+        state.paintedFrom === "replica"
+          ? { rows: {}, summary: null, copyVersion: null, paintedFrom: "none" }
+          : state,
       );
     },
     markReadLocally: (entryId, readAt) =>
@@ -452,13 +468,17 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         for (const entryId of entryIds) delete retries[entryId];
         return { entityReadRetries: retries };
       }),
-    setConnectionState: (connectionState) =>
+    setConnectionState: (connectionState) => set({ connectionState }),
+    retainRowsForNewSession: () => {
       set((state) => ({
-        connectionState:
-          connectionState === "reconnecting" && !state.hasSnapshot
-            ? "unavailable"
-            : connectionState,
-      })),
+        version: null,
+        connectionState: "reconnecting",
+        hasSnapshot: false,
+        sessionEpoch: state.sessionEpoch + 1,
+        entityReadSucceeded: new Set<string>(),
+        entityReadRetries: {},
+      }));
+    },
     reset: () => {
       set((state) => ({
         rows: {},
@@ -467,6 +487,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         copyVersion: null,
         connectionState: "unavailable",
         hasSnapshot: false,
+        paintedFrom: "none",
         sessionEpoch: state.sessionEpoch + 1,
         accountId: null,
         // View-consumption bookkeeping is relay-session scoped, like every

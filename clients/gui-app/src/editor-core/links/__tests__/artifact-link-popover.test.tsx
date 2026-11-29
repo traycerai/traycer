@@ -95,9 +95,9 @@ function makeCollaborativeEditors(markdown: string): {
 function renderPopover(editor: Editor, editable: boolean) {
   const openLink = vi.fn<(link: OpenableArtifactLink) => void>();
   const onOpenChange = vi.fn<(open: boolean) => void>();
-  const result = render(
+  const renderView = (editorViewMounted: boolean) => (
     <>
-      <EditorContent editor={editor} />
+      {editorViewMounted ? <EditorContent editor={editor} /> : null}
       <ArtifactLinkPopover
         editor={editor}
         editable={editable}
@@ -105,9 +105,16 @@ function renderPopover(editor: Editor, editable: boolean) {
         openLink={openLink}
         onOpenChange={onOpenChange}
       />
-    </>,
+    </>
   );
-  return { ...result, openLink, onOpenChange };
+  const result = render(renderView(true));
+  return {
+    ...result,
+    openLink,
+    onOpenChange,
+    setEditorViewMounted: (editorViewMounted: boolean) =>
+      result.rerender(renderView(editorViewMounted)),
+  };
 }
 
 function setCaretAndRender(editor: Editor, editable: boolean) {
@@ -265,6 +272,39 @@ describe("ArtifactLinkPopover", () => {
     });
     expect(url.value).toBe("https://example.com");
     expect(displayText.value).toBe("Example");
+  });
+
+  it("does not reopen a link card when a live editor view is detached", async () => {
+    const editor = makeEditor(LINK_CONTENT);
+    editor.commands.setTextSelection(2);
+    const rendered = renderPopover(editor, true);
+
+    await screen.findByRole("dialog", { name: "Link preview" });
+    const attachedCard = document.body.querySelector<HTMLElement>(
+      '[data-slot="artifact-link-popover"]',
+    );
+    if (attachedCard === null)
+      throw new Error("Expected a body-level link card");
+    expect(document.body.contains(editor.view.dom)).toBe(true);
+    expect(editor.state.selection.empty).toBe(true);
+    expect(document.body.contains(attachedCard)).toBe(true);
+
+    rendered.setEditorViewMounted(false);
+    await waitFor(() => {
+      expect(document.body.contains(editor.view.dom)).toBe(false);
+      expect(document.body.contains(attachedCard)).toBe(false);
+    });
+
+    expect(editor.isDestroyed).toBe(false);
+    act(() => {
+      editor.commands.setTextSelection(4);
+    });
+    expect(editor.state.selection.empty).toBe(true);
+    expect(editor.state.selection.from).toBe(4);
+    expect(editor.isDestroyed).toBe(false);
+    expect(
+      document.body.querySelector('[data-slot="artifact-link-popover"]'),
+    ).toBeNull();
   });
 
   it("keeps the portaled card below the shared modal layer", async () => {

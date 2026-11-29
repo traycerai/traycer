@@ -1981,7 +1981,7 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
-  it("drops a cloud snapshot across an A to null to A binding cycle", async () => {
+  it("keeps the cloud rows, without ownership, across an A to null to A binding cycle", async () => {
     const queryClient = new QueryClient();
     const streamClient = new MockWsStreamClient();
     hostState.id = mockLocalHostEntry.hostId;
@@ -2025,9 +2025,11 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       const cloud = useCloudNotificationsStore.getState();
       expect(cloud.hasSnapshot).toBe(false);
-      expect(cloud.rows).toEqual({});
+      expect(Object.keys(cloud.rows)).toEqual([
+        cloudNotificationFeedId("entry-a"),
+      ]);
       expect(cloud.version).toBeNull();
-      expect(cloud.connectionState).toBe("unavailable");
+      expect(cloud.connectionState).toBe("reconnecting");
     });
 
     act(() => {
@@ -2132,13 +2134,28 @@ describe("<NotificationsSessionProvider />", () => {
     expect(showNotificationMock).not.toHaveBeenCalled();
   });
 
-  it("drops cloud ownership when the websocket client is replaced", async () => {
+  it("keeps every row, without cloud ownership, when the same host's websocket client is replaced", async () => {
     const queryClient = new QueryClient();
     const firstClient = new MockWsStreamClient();
     const replacementClient = new MockWsStreamClient();
     hostState.id = mockLocalHostEntry.hostId;
     streamState.client = firstClient;
     streamState.cloudFeedSupport = "supported";
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: {
+        entries: [
+          hostEntry({
+            id: "retained-local-row",
+            epicId: "epic-local",
+            chatId: "chat-local",
+            severity: "done",
+          }),
+        ],
+        nextCursor: null,
+      },
+      summary: { unreadCount: 1, attentionCount: 0 },
+    });
 
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -2180,11 +2197,18 @@ describe("<NotificationsSessionProvider />", () => {
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
+      // The list stays as it was until the replacement's snapshots land, and
+      // none of it is authoritative: no bulk gesture can name the old feed.
       const cloud = useCloudNotificationsStore.getState();
       expect(cloud.hasSnapshot).toBe(false);
-      expect(cloud.rows).toEqual({});
+      expect(Object.keys(cloud.rows)).toEqual([
+        cloudNotificationFeedId("entry-a"),
+      ]);
       expect(cloud.version).toBeNull();
       expect(cloud.connectionState).toBe("connecting");
+      expect(
+        useHostNotificationsStore.getState().byId["retained-local-row"],
+      ).toBeDefined();
     });
   });
 

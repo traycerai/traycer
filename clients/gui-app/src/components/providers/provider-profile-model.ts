@@ -63,6 +63,7 @@ export function removedProfilesForProvider(
 export type ProfilePinResolution =
   | { readonly kind: "row"; readonly profile: ProviderProfile }
   | { readonly kind: "removed" }
+  | { readonly kind: "terminal" }
   | { readonly kind: "unknown" };
 
 const UNKNOWN_PIN: ProfilePinResolution = { kind: "unknown" };
@@ -91,13 +92,9 @@ function resolveTerminalPin(
   profiles: readonly ProviderProfile[],
 ): ProfilePinResolution {
   const ambient = profiles.find((profile) => profile.kind === "ambient");
-  if (ambient !== undefined) return { kind: "row", profile: ambient };
-  const terminalRows = profiles.filter(
-    (profile) => profile.terminalOnThisComputer === true,
-  );
-  return terminalRows.length === 1
-    ? { kind: "row", profile: terminalRows[0] }
-    : UNKNOWN_PIN;
+  return ambient === undefined
+    ? { kind: "terminal" }
+    : { kind: "row", profile: ambient };
 }
 
 /**

@@ -7,7 +7,7 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { cloudReadRefusedWithoutVerdict } from "@/lib/host/cloud-verdict-preflight";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -17,6 +17,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /**
  * Query-key builder shared between the threads query and the mutation
@@ -30,6 +31,26 @@ export function commentThreadsQueryKey(
 ): readonly unknown[] {
   return ["host", hostId, "epic.listCommentThreads", params] as const;
 }
+
+export function commentThreadsBindingKey(
+  handle: OpenEpicStoreHandle | null,
+  hostId: string | null,
+  epicId: string,
+  bindingVersion: number | null,
+): readonly number[] {
+  if (
+    handle?.epicId !== epicId ||
+    handle.hostId !== hostId ||
+    bindingVersion === null
+  ) {
+    return [];
+  }
+  return [handle.store.getState().ingestFenceIdentity, bindingVersion];
+}
+
+export type CommentThreadsRead = ListCommentThreadsResponse & {
+  readonly requestedAt: number | null;
+};
 
 export interface UseEpicCommentThreadsOptions {
   /** Disables the query when the comments view is closed for an epic so
@@ -48,37 +69,8 @@ export interface UseEpicCommentThreadsOptions {
 }
 
 /**
- * Whether the poll should run its table-owned cadence, given the lane's state.
- *
- * WHY THE QUERY HAS TO KNOW. `resolveArtifactCommentThreads` hands precedence
- * back to the poll once it has answered SINCE the lane dropped, and its doc
- * used to justify having no lane-triggered refetch by saying the query
- * "already refetches on window focus and after its stale window". The second
- * half was never true: `staleTime` marks data stale, it does not SCHEDULE a
- * request - only a mount, a focus, a reconnect or an invalidation fetches, and
- * a lane-status transition invalidates nothing. So on a continuously focused
- * window with a permanently dead lane and no local mutation, the poll never
- * ran again and the resolver waited forever on an event that could not arrive:
- * remote additions, deletions and status changes stayed frozen behind retained
- * lane rows. Which is the resurrection bug the ordering rule was added to
- * prevent, arriving by the other road.
- *
- * A cadence rather than an invalidation on the drop EDGE, because the harm is
- * not confined to the transition: while the lane stays down the poll is the
- * only source, so it has to keep answering, not answer once.
- *
- * A BOOLEAN, not an interval, because the interval is not this module's to
- * choose: `useHostQuery` reserves `refetchInterval` and owns cadence through
- * `HOST_METHOD_POLL_TABLE`, where this method's `{ kind: "fixed" }` entry
- * lives. All a caller may say is whether the table's cadence applies right
- * now. That seam also sets `refetchIntervalInBackground: false`, which is
- * wanted here rather than merely tolerated: a blurred window stops polling and
- * `refetchOnWindowFocus` covers the moment it returns, so the two answer both
- * halves without either running twice.
- *
- * Pure and exported so the policy is pinnable without a QueryClient harness -
- * the same reason `resolveArtifactCommentThreads` is a pure function beside
- * its hook.
+ * Once the lane drops, the table-owned cadence keeps the foreground list
+ * current. Window focus covers reads after returning from the background.
  */
 export function commentThreadsShouldPoll(
   laneDroppedAt: number | null,
@@ -126,8 +118,8 @@ function commentThreadReadPreflight(
  * durable. Mutations from gui-app + Views land in the same Y.Doc, so this
  * query always returns the union of writers.
  *
- * This query uses a 15-second stale window. While the records lane is down,
- * it uses the table-owned poll cadence.
+ * This query uses a 15-second stale window. The table-owned cadence applies
+ * while the records lane is down or has yet to speak for this artifact.
  *
  * `client` is the caller's, and there is deliberately no app-wide wrapper: every
  * mount of this query is Epic-scoped - the collab TILE and its hover popover
@@ -141,24 +133,55 @@ export function useEpicCommentThreadsForClient(args: {
   readonly artifactType: CommentArtifactKind;
   readonly artifactId: string;
   readonly options: UseEpicCommentThreadsOptions;
-}): UseQueryResult<ListCommentThreadsResponse, HostRpcError> {
+}): UseQueryResult<CommentThreadsRead, HostRpcError> {
   const { client, epicId, artifactType, artifactId, options } = args;
+  const laneAnswered = useMaybeEpicStore(
+    (state) => Object.hasOwn(state.commentThreads.byArtifactId, artifactId),
+    false,
+  );
   const sessionHandle = useMaybeOpenEpicHandle();
-  return useHostQuery({
-    cacheKeyIdentity: undefined,
+  const bindingVersion = useMaybeEpicStore(
+    (state) => state.bindingVersion,
+    null,
+  );
+  const hostId = client?.getActiveHostId() ?? null;
+  return useHostQueryWithResponseMap({
+    cacheKeyIdentity: commentThreadsBindingKey(
+      sessionHandle,
+      hostId,
+      epicId,
+      bindingVersion,
+    ),
     client,
     method: "epic.listCommentThreads",
     params: { epicId, artifactType, artifactId },
     preflight: commentThreadReadPreflight(epicId, sessionHandle),
+    captureRequestContext: Date.now,
+    mapResponse: ({ response, requestContext }) => {
+      const handle = sessionHandle ?? getOpenEpicRegistry().peek(epicId);
+      const state = handle?.store.getState();
+      const records =
+        handle?.epicId === epicId &&
+        handle.hostId === hostId &&
+        (sessionHandle === null || state?.bindingVersion === bindingVersion)
+          ? state
+          : undefined;
+      return {
+        threads:
+          records?.filterAcknowledgedCommentThreads(
+            artifactId,
+            response.threads,
+          ) ?? response.threads,
+        requestedAt: requestContext ?? null,
+      };
+    },
     options: {
       enabled: options.enabled,
       staleTime: 15_000,
       refetchOnWindowFocus: true,
-      // The table's cadence, but only while the lane is down - see
-      // `commentThreadsShouldPoll`. A query with `enabled: false` (the hover
-      // popover, which reads cache and must never fire traffic) is unaffected
-      // either way: TanStack does not run an interval on a disabled query.
-      poll: commentThreadsShouldPoll(options.laneDroppedAt),
+      // An open stream can serve artifacts before it has read their comment
+      // rooms. A disabled query (the hover popover) still never fires traffic.
+      poll: !laneAnswered || commentThreadsShouldPoll(options.laneDroppedAt),
     },
   });
 }

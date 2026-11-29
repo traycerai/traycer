@@ -206,42 +206,42 @@ function isMarkAllReadDisabled(input: {
  * What "Clear all" is about to do, which since the mixed-mode fan-out is not
  * always what the old unconditional sentence claimed.
  *
- * The fan-out clears every lane the feed renders, but the CLOUD leg is the one
- * that needs the relay, and an `unavailable` response is neither queued nor
- * retried - it just marks the feed unavailable and leaves the rows in the last
- * snapshot, still on screen. {@link isClearAllDisabled} keeps the button live
- * in exactly that case ON PURPOSE, so the reachable lanes stay clearable, and
- * that decision is what makes the copy rather than the gate the thing to fix:
+ * The fan-out clears every lane the feed renders, but the CLOUD leg needs a
+ * snapshot this session received (it names that snapshot's version) and the
+ * relay. Without a snapshot it sends nothing: the rows on screen came from the
+ * replica or were kept through a reconnect. An `unavailable` response is
+ * neither queued nor retried - it just marks the feed unavailable and leaves
+ * the rows on screen. {@link isClearAllDisabled} keeps the button live in
+ * both cases ON PURPOSE, so the reachable lanes stay clearable, and that
+ * decision is what makes the copy rather than the gate the thing to fix:
  * narrowing the button back down would take the working lanes with it.
  *
- * Conditioned on there being cloud rows to strand, not merely on the
- * connection: with an empty or absent cloud snapshot the original sentence is
- * still exactly true and a warning about nothing is its own noise.
+ * Conditioned on there being cloud rows on screen, not merely on the
+ * connection: with none the original sentence is still exactly true and a
+ * warning about nothing is its own noise.
  */
 function clearAllConfirmDescription(input: {
   readonly feedMode: NotificationFeedMode;
   readonly cloudHasSnapshot: boolean;
   readonly cloudConnectionState: CloudNotificationsConnectionState;
-  readonly cloudTotalCount: number;
+  readonly cloudHasRowsOnScreen: boolean;
   readonly hasRetainedHostRows: boolean;
 }): string {
   const cloudRowsStayBehind =
     input.feedMode === "cloud" &&
-    input.cloudHasSnapshot &&
-    input.cloudTotalCount > 0 &&
-    input.cloudConnectionState !== "connected";
+    input.cloudHasRowsOnScreen &&
+    (!input.cloudHasSnapshot || input.cloudConnectionState !== "connected");
   if (cloudRowsStayBehind && input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except the cloud ones and " +
-      "notifications retained from an unavailable host. The cloud feed is " +
-      "disconnected, so those stay in the list."
+      "notifications retained from an unavailable host. Those stay in the list."
     );
   }
   if (cloudRowsStayBehind) {
     return (
-      "This permanently clears every notification except the cloud ones. " +
-      "The cloud feed is disconnected, so those stay in the list until it " +
-      "reconnects."
+      "This permanently clears every notification except the cloud ones, " +
+      "which stay in the list. Clear all again once the cloud feed is " +
+      "connected and has loaded to remove them."
     );
   }
   if (input.hasRetainedHostRows) {
@@ -351,6 +351,12 @@ export function NotificationsPopover(
   const cloudHasSnapshot = useCloudNotificationsStore(
     (state) => state.hasSnapshot,
   );
+  const cloudIsPainted = useCloudNotificationsStore(
+    (state) => state.paintedFrom !== "none",
+  );
+  const cloudHasRowsOnScreen = useCloudNotificationsStore((state) =>
+    Object.values(state.rows).some((row) => row !== undefined),
+  );
   // Cloud-lane total, kept separate from the merged occurrence order so the
   // cloud-only "Clear all" can be gated on the rows it would actually clear.
   const cloudTotalCount = useCloudNotificationsStore(
@@ -364,6 +370,8 @@ export function NotificationsPopover(
     feedMode,
     connectionState: cloudConnectionState,
     hasSnapshot: cloudHasSnapshot,
+    isPainted: cloudIsPainted,
+    hasRowsOnScreen: cloudHasRowsOnScreen,
   });
   // Distinguishes a permanent condition (this host's stream mirror-compat
   // check has already confirmed it will never support the notifications
@@ -728,7 +736,7 @@ export function NotificationsPopover(
           feedMode,
           cloudHasSnapshot,
           cloudConnectionState,
-          cloudTotalCount,
+          cloudHasRowsOnScreen,
           hasRetainedHostRows,
         })}
         cascadeSummary={null}
@@ -969,6 +977,10 @@ function notificationFeedStatus(input: {
   readonly feedMode: NotificationFeedMode;
   readonly connectionState: CloudNotificationsConnectionState;
   readonly hasSnapshot: boolean;
+  /** Rows from a snapshot or the replica are on screen, possibly none. */
+  readonly isPainted: boolean;
+  /** At least one cloud row is on screen. */
+  readonly hasRowsOnScreen: boolean;
 }): NotificationFeedStatusPresentation | null {
   if (input.feedMode === "local") return null;
   // Every non-bootstrap branch below is worded about the CLOUD feed, not
@@ -987,7 +999,13 @@ function notificationFeedStatus(input: {
     };
   }
   if (input.connectionState === "connected" && input.hasSnapshot) return null;
-  if (!input.hasSnapshot && input.connectionState === "connecting") {
+  // `connected` here has no snapshot yet: the relay is up and the first page
+  // is still on its way.
+  if (
+    !input.hasRowsOnScreen &&
+    (input.connectionState === "connecting" ||
+      input.connectionState === "connected")
+  ) {
     return {
       title: "Loading notifications",
       detail: "Fetching your notification history.",
@@ -995,7 +1013,7 @@ function notificationFeedStatus(input: {
       tone: "neutral",
     };
   }
-  if (input.hasSnapshot && input.connectionState !== "unavailable") {
+  if (input.isPainted && input.connectionState !== "unavailable") {
     return {
       title: "Reconnecting to cloud notifications",
       detail: "Showing notifications already on this device until it’s back.",
