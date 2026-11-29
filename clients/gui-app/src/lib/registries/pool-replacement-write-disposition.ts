@@ -22,6 +22,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   }
 
   const prefix: EpicWriteAdoptionCandidate[] = [];
+  const acceptedPredecessors = new Set<string>();
   const settlements = new Map<string, Promise<never>>();
   for (const { command, dispatch, baseline } of writes) {
     const { commandId, intent } = command;
@@ -31,8 +32,13 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
         commandId,
         Promise.reject(new ExpiredEpicWriteOutcomeError()),
       );
-    } else if (baseline !== null) {
+    } else if (
+      baseline !== null &&
+      (baseline.kind !== "dependent" ||
+        baseline.predecessorIds.every((id) => acceptedPredecessors.has(id)))
+    ) {
       prefix.push({ command, baseline });
+      acceptedPredecessors.add(commandId);
     } else {
       if (intent.kind === "reparent-artifact") {
         reparentFailures.push({ state: "abandoned", commandId, intent });

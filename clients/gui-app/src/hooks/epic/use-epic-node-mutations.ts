@@ -28,6 +28,7 @@ import {
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { toast } from "sonner";
 import { useStore } from "zustand";
 import { useCallback } from "react";
@@ -222,6 +223,7 @@ function useEpicDeleteArtifactCommand(
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
+    readonly confirmedWitness?: DeleteAdoptionWitness | null;
   }
   interface Response {
     readonly deleted: boolean;
@@ -233,6 +235,9 @@ function useEpicDeleteArtifactCommand(
         {
           kind: "delete-artifact",
           artifactId: variables.artifactId,
+          ...(variables.confirmedWitness === undefined
+            ? {}
+            : { confirmedWitness: variables.confirmedWitness }),
         },
         "epic.deleteArtifact",
       );

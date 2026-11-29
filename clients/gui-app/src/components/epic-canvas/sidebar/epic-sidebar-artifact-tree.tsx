@@ -164,6 +164,8 @@ import {
 } from "./epic-sidebar-panel-filters";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   getSidebarNodeDragId,
@@ -882,17 +884,24 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   // `useShallow` is required, not decorative: a deriving selector returns a
   // fresh object each call, so without it `useSyncExternalStore` sees a change
   // on every notification and loops. See `epic-sidebar-filter.ts`.
-  const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const sessionHostId = useEpicSessionHostId();
+  const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      describeTreeDeleteDisclosure({
+    useShallow((state: OpenEpicState) => ({
+      ...describeTreeDeleteDisclosure({
         tree: state.tree,
         kind: "artifact",
         nodeIds: [nodeId],
         restoreAvailable,
       }),
-    ),
+      confirmedArtifacts:
+        confirmDeleteOpen && sessionHostId === POOL_HOST_ID
+          ? state.artifacts
+          : null,
+    })),
   );
+  const { confirmedArtifacts } = deleteDisclosure;
   const statusValue = useEpicArtifactStatus(nodeId);
   const isFileLayout = useEpicStore(
     (state) => state.artifacts.byId[nodeId]?.layout === "file",
@@ -950,7 +959,6 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
 
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   // Mount the delete dialog on FIRST open and keep it mounted thereafter,
   // rather than rendering it for every row unconditionally.
   //
@@ -974,7 +982,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   // is opened against. Read app-wide, an A-bound Epic that stays rendered
   // through an A→B re-point (establishing, or failed) opened A's artifacts
   // against B. `null` only outside a session, where this row never renders.
-  const activeHostId = useEpicSessionHostId() ?? "unknown-host";
+  const activeHostId = sessionHostId ?? "unknown-host";
 
   const openProjectedChildInTab = useCallback(
     (
@@ -1210,7 +1218,15 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       unmarkArtifactSelfDeleted(nodeId);
     };
     deleteArtifact.mutate(
-      { epicId, artifactId: nodeId },
+      {
+        epicId,
+        artifactId: nodeId,
+        ...captureDeleteConfirmation({
+          taskId: epicId,
+          artifactId: nodeId,
+          artifacts: confirmedArtifacts,
+        }),
+      },
       { onSuccess: handleDeleteSuccess, onError: handleDeleteError },
     );
   };

@@ -37,6 +37,8 @@ import {
   selectNestedAgentsKnown,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { CHAT_NOT_ADOPTED_COPY } from "@/stores/epics/open-epic/chat-write-routing";
@@ -296,8 +298,8 @@ function SwitcherRowActionsBody(
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
   // decorative: the selector mints a fresh object each call.
   const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      kind === "artifact"
+    useShallow((state: OpenEpicState) => ({
+      ...(kind === "artifact"
         ? describeTreeDeleteDisclosure({
             tree: state.tree,
             kind: "artifact",
@@ -310,9 +312,14 @@ function SwitcherRowActionsBody(
             includeNestedAgents: false,
             nodeIds: [nodeId],
             nestedAgentsKnown: selectNestedAgentsKnown(state),
-          }),
-    ),
+          })),
+      confirmedArtifacts:
+        confirmOpen && kind === "artifact" && sessionHostId === POOL_HOST_ID
+          ? state.artifacts
+          : null,
+    })),
   );
+  const { confirmedArtifacts } = deleteDisclosure;
   // Document export requires a Markdown body.
   const canExport =
     kind === "artifact" && isMarkdownArtifactKind(artifact?.kind);
@@ -387,12 +394,21 @@ function SwitcherRowActionsBody(
       });
     else if (kind === "artifact")
       deleteArtifact.mutate(
-        { epicId, artifactId: nodeId },
+        {
+          epicId,
+          artifactId: nodeId,
+          ...captureDeleteConfirmation({
+            taskId: epicId,
+            artifactId: nodeId,
+            artifacts: confirmedArtifacts,
+          }),
+        },
         { onSuccess: closeOpenTile },
       );
     setConfirmOpen(false);
   }, [
     closeOpenTile,
+    confirmedArtifacts,
     deleteArtifact,
     deleteChat,
     deleteTuiAgent,

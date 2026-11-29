@@ -172,6 +172,7 @@ import {
   selectNestedAgentsKnown,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
@@ -1617,6 +1618,11 @@ function SidebarBulkDeleteController(props: {
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
 
+  const confirmedArtifacts = useEpicStore((state) =>
+    pendingDeleteIds !== null && sessionHostId === POOL_HOST_ID
+      ? state.artifacts
+      : null,
+  );
   const handleConfirmDelete = useCallback(() => {
     if (pendingDeleteIds === null || deletePending) return;
     // The dialog's confirm is already disabled while this is non-null; the
@@ -1662,6 +1668,11 @@ function SidebarBulkDeleteController(props: {
             return deleteArtifact.mutateAsync({
               epicId: props.epicId,
               artifactId: target.id,
+              ...captureDeleteConfirmation({
+                taskId: props.epicId,
+                artifactId: target.id,
+                artifacts: confirmedArtifacts,
+              }),
             });
           case "chat":
             return deleteChat.mutateAsync({
@@ -1800,6 +1811,7 @@ function SidebarBulkDeleteController(props: {
   }, [
     blockedDeleteReason,
     chatsById,
+    confirmedArtifacts,
     sessionHostId,
     cancelSelection,
     clearSelectedIds,

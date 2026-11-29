@@ -2,7 +2,10 @@ import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  epicStateSubscribeServerFrameSchemaV11,
+  type EpicStateSubscribeServerFrameV11,
+} from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { absentLaneUnaries } from "./absent-lane-unaries";
 import { openStoreForTestAtHost } from "./open-store-for-test";
@@ -16,6 +19,7 @@ interface PoolWriteAdoptionFixtureOptions {
   readonly userId: string;
   readonly epoch: string;
   readonly artifactIds?: readonly string[];
+  readonly initialParents?: Readonly<Record<string, string | null>>;
   readonly write: (
     commandId: string,
     intent: EpicWriteCommandIntent,
@@ -115,7 +119,7 @@ export function openPoolWriteAdoptionFixture(
           createdAt: 10,
           updatedAt: 11,
           createdManually: true,
-          parentId: null,
+          parentId: options.initialParents?.[id] ?? null,
           revision: 1,
         }),
       ),
@@ -140,6 +144,7 @@ export function openPoolWriteAdoptionFixture(
 
   return {
     handle,
+    workerPort: handle.workerPort,
     pause: () =>
       statusStream().onConnectionStatus("reconnecting", null, null, "held"),
     fence: () => announceRole(`${options.epoch}-replacement`, 1, "editor"),
@@ -172,6 +177,16 @@ export function openPoolWriteAdoptionFixture(
         epicMeta: { revision: 2, meta: { title, updatedAt: 21 } },
         roleClaims: null,
       });
+      if (frame.kind !== "delta") throw new Error("Expected a records delta");
+      stateStream().onDelta(frame);
+    },
+    sendDelta: (
+      value: Extract<
+        EpicStateSubscribeServerFrameV11,
+        { readonly kind: "delta" }
+      >,
+    ) => {
+      const frame = epicStateSubscribeServerFrameSchemaV11.parse(value);
       if (frame.kind !== "delta") throw new Error("Expected a records delta");
       stateStream().onDelta(frame);
     },
