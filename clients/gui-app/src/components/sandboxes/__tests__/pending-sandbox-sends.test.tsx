@@ -1256,7 +1256,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
 });
 
 describe("a sandbox setup Fix file", () => {
-  it.each(["rehydrated", "removed", "changed bytes"] as const)(
+  it.each(["rehydrated", "removed", "changed bytes", "refused put"] as const)(
     "handles a %s file before the receiving sandbox's first turn",
     async (scenario) => {
       const source = {
@@ -1297,6 +1297,7 @@ describe("a sandbox setup Fix file", () => {
       const content = scenario === "removed" ? MESSAGE_CONTENT : withFile;
       seed({ ...SEEDED, send: { sandboxSetupFixFile: source, content } });
       if (scenario === "rehydrated") await reloadPendingSandboxStores();
+      mocks.rejectFilePut = scenario === "refused put";
       mocks.readSetupLog.mockResolvedValue({
         kind: "ok",
         value: {
@@ -1313,14 +1314,26 @@ describe("a sandbox setup Fix file", () => {
       answerHost(SANDBOX_HOST, CODEX_READY);
       mount();
 
-      if (scenario === "changed bytes") {
+      const expectedPut = {
+        hostId: SANDBOX_HOST,
+        request: {
+          kind: "file",
+          fileName: "build-log.txt",
+          mediaType: "text/plain",
+          sha256: hash,
+          bytesBase64: Buffer.from(bytes).toString("base64"),
+        },
+      };
+      if (scenario === "changed bytes" || scenario === "refused put") {
         await waitFor(() =>
           expect(readStagedSandbox(SURFACE)?.failure).toEqual({
             kind: "not-sent",
           }),
         );
         expect(createChatCalls()).toEqual([]);
-        expect(mocks.filePuts).toEqual([]);
+        expect(mocks.filePuts).toEqual(
+          scenario === "refused put" ? [expectedPut] : [],
+        );
         expect(mocks.readSetupLog).toHaveBeenCalledWith(
           source.environmentId,
           source.buildId,
@@ -1348,18 +1361,7 @@ describe("a sandbox setup Fix file", () => {
           source.buildId,
           null,
         );
-        expect(mocks.filePuts).toEqual([
-          {
-            hostId: SANDBOX_HOST,
-            request: {
-              kind: "file",
-              fileName: "build-log.txt",
-              mediaType: "text/plain",
-              sha256: hash,
-              bytesBase64: Buffer.from(bytes).toString("base64"),
-            },
-          },
-        ]);
+        expect(mocks.filePuts).toEqual([expectedPut]);
         expect(mocks.wire).toEqual([
           `drafts.putBlob:${hash}`,
           "epic.createChat",

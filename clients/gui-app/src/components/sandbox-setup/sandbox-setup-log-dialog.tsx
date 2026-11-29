@@ -1,5 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  infiniteQueryOptions,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Dialog,
   DialogContent,
@@ -9,7 +13,6 @@ import {
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { cn } from "@/lib/utils";
-import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 
@@ -62,43 +65,49 @@ function SandboxSetupLog({
   readonly environmentId: string;
   readonly buildId: string;
 }) {
+  // Each dialog owns its cursor chain independently of Settings refreshes.
+  const traversal = useId();
+  const queryClient = useQueryClient();
   // The server only gives older cursors. Keep the addresses, never the evicted text.
-  const [cursors] = useState(() => new Map<number, string | null>());
-  const query = useInfiniteQuery(
-    infiniteQueryOptions({
-      queryKey: [
-        ...sandboxSetupQueryKeys.environment(userId, environmentId),
-        auth,
-        "build-log",
+  const [cursors] = useState(() => new Map<number, string>());
+  const options = infiniteQueryOptions({
+    queryKey: [
+      "sandbox-setup-build-log",
+      userId,
+      environmentId,
+      auth,
+      buildId,
+      traversal,
+    ],
+    initialPageParam: lastPage,
+    queryFn: async ({ pageParam }) => {
+      if (pageParam.before === null) cursors.clear();
+      if (auth === null) throw new Error("Could not load setup.");
+      const result = await auth.readSandboxSetupBuildLog(
+        environmentId,
         buildId,
-      ],
-      initialPageParam: lastPage,
-      queryFn: async ({ pageParam }) => {
-        if (auth === null) throw new Error("Could not load setup.");
-        const result = await auth.readSandboxSetupBuildLog(
-          environmentId,
-          buildId,
-          pageParam.before,
-        );
-        if (result.kind !== "ok") throw new Error("Could not load setup.");
+        pageParam.before,
+      );
+      if (result.kind !== "ok") throw new Error("Could not load setup.");
+      if (pageParam.before !== null)
         cursors.set(pageParam.index, pageParam.before);
-        return { ...result.value, index: pageParam.index };
-      },
-      getNextPageParam: (page) =>
-        page.before === null
-          ? null
-          : { index: page.index + 1, before: page.before },
-      getPreviousPageParam: (page) => {
-        const index = page.index - 1;
-        const before = cursors.get(index);
-        return before === undefined ? null : { index, before };
-      },
-      maxPages: maxLogPages,
-      gcTime: 0,
-      refetchOnWindowFocus: false,
-      retry: false,
-    }),
-  );
+      return { ...result.value, index: pageParam.index };
+    },
+    getNextPageParam: (page) =>
+      page.before === null
+        ? null
+        : { index: page.index + 1, before: page.before },
+    getPreviousPageParam: (page) => {
+      const index = page.index - 1;
+      const before = cursors.get(index);
+      return before === undefined ? null : { index, before };
+    },
+    maxPages: maxLogPages,
+    gcTime: 0,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const query = useInfiniteQuery(options);
   const scroll = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ index: number; offset: number } | null>(null);
   const scrollPosition = useRef(0);
@@ -106,6 +115,7 @@ function SandboxSetupLog({
   const pages = query.data?.pages;
   const newest = pages?.[0];
   const oldest = pages?.at(-1);
+  const canLoadNewer = newest !== undefined && newest.index > 0;
 
   useLayoutEffect(() => {
     const pane = scroll.current;
@@ -132,10 +142,20 @@ function SandboxSetupLog({
     if (direction === "older") {
       if (!query.hasNextPage || pane.scrollTop > 0) return;
     } else if (
-      !query.hasPreviousPage ||
+      !canLoadNewer ||
       pane.scrollHeight - pane.clientHeight - pane.scrollTop > 1
     )
       return;
+    if (direction === "newer" && edge.index === 1) {
+      // The tail can change while evicted. Start a fresh cursor chain there.
+      anchor.current = null;
+      mountedPage.current = false;
+      void queryClient.resetQueries({
+        queryKey: options.queryKey,
+        exact: true,
+      });
+      return;
+    }
     const page = pane.querySelector<HTMLElement>(
       `[data-log-page="${edge.index}"]`,
     );
@@ -150,7 +170,7 @@ function SandboxSetupLog({
     else void query.fetchPreviousPage({ cancelRefetch: false });
   }
 
-  const canPage = query.hasNextPage || query.hasPreviousPage;
+  const canPage = query.hasNextPage || canLoadNewer;
   return (
     <>
       {query.isError ? <SandboxSetupError operation="load" /> : null}

@@ -10,7 +10,7 @@ const offsetWithin = (pane: Locator, index: number) =>
     return entry.offsetTop - node.scrollTop;
   }, index);
 
-test("a log keeps a bounded window and the reading position through failure, retry and revisiting either end", async ({
+test("a log keeps a bounded window and restarts traversal when the evicted tail grows", async ({
   page,
 }) => {
   await page.goto(fixture("sandbox-setup-log-window"));
@@ -59,7 +59,10 @@ test("a log keeps a bounded window and the reading position through failure, ret
   await expect(pages.first()).toContainText("First byte of the log");
   await expect(pages.last()).toHaveAttribute("data-log-page", "5");
 
-  for (let index = 4; index >= 0; index -= 1) {
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("fixture:append-build-log-piece")),
+  );
+  for (let index = 4; index >= 1; index -= 1) {
     await pane.evaluate((node) => {
       node.scrollTop = node.scrollHeight;
     });
@@ -69,7 +72,8 @@ test("a log keeps a bounded window and the reading position through failure, ret
   await pane.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
   });
-  await expect(pages.last()).toContainText("Last byte of the log");
+  await expect(pages).toHaveCount(1);
+  await expect(pages.last()).toContainText("Piece 18");
   await expect
     .poll(() =>
       pane.evaluate(
@@ -77,4 +81,24 @@ test("a log keeps a bounded window and the reading position through failure, ret
       ),
     )
     .toBeLessThan(2);
+
+  const pieces: number[] = [];
+  for (let index = 0; index <= 9; index += 1) {
+    if (index > 0) {
+      await pane.evaluate((node) => {
+        node.scrollTop = 0;
+      });
+    }
+    const entry = pages.first();
+    await expect(entry).toHaveAttribute("data-log-page", String(index));
+    const text = await entry.textContent();
+    if (text === null) throw new Error("Missing log text");
+    pieces.unshift(
+      ...Array.from(text.matchAll(/^Piece (\d+)$/gm), (match) =>
+        Number(match[1]),
+      ),
+    );
+  }
+  await expect(pages.first()).toContainText("First byte of the log");
+  expect(pieces).toEqual(Array.from({ length: 19 }, (_, index) => index));
 });

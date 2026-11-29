@@ -411,6 +411,7 @@ const mocks = vi.hoisted(() => ({
     hostId: string;
     request: PutFileBlobVariables["request"];
   }>,
+  rejectFilePut: false,
   readSetupLog:
     vi.fn<
       (
@@ -514,7 +515,14 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
         params: { readonly sha256: string } | PutFileBlobVariables["request"],
       ) => {
         mocks.wire.push(`${method}:${params.sha256}`);
-        if ("kind" in params) mocks.filePuts.push({ hostId, request: params });
+        if ("kind" in params) {
+          mocks.filePuts.push({ hostId, request: params });
+          if (mocks.rejectFilePut)
+            return Promise.resolve({
+              ok: false,
+              reason: "digest-mismatch",
+            } as const);
+        }
         return Promise.resolve({ ok: true as const });
       },
     };
@@ -1554,6 +1562,7 @@ beforeEach(() => {
   mocks.refetchSandboxes.mockResolvedValue(undefined);
   mocks.wire.length = 0;
   mocks.filePuts.length = 0;
+  mocks.rejectFilePut = false;
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.modelsByHost.clear();

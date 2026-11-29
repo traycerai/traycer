@@ -26,25 +26,37 @@ import "@/index.css";
 const user = createAuthenticatedUserFixture(undefined);
 const token = "fixture-token";
 let rejectedMiddlePage = false;
+let newestPiece = 17;
+document.addEventListener(
+  "fixture:append-build-log-piece",
+  () => {
+    newestPiece += 1;
+  },
+  { once: true },
+);
 
 class FixtureRunnerHost extends MockRunnerHost {
   override readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
     (_bearer, _environment, _build, before) => {
-      const index = before === null ? 0 : Number(before);
-      if (index === 3 && !rejectedMiddlePage) {
+      const newest = before === null ? newestPiece : Number(before) - 1;
+      if (newest === 11 && !rejectedMiddlePage) {
         rejectedMiddlePage = true;
         return Promise.resolve({ kind: "unavailable" });
       }
-      const lines = [
-        index === 8 ? "First byte of the log" : `Log page ${index}`,
-        ...Array.from({ length: 80 }, (_, line) => `Build ${index}.${line}`),
-        index === 0 ? "Last byte of the log" : "",
-      ];
+      const oldest = Math.max(0, newest - 1);
+      const lines = Array.from({ length: newest - oldest + 1 }, (_, index) => {
+        const piece = oldest + index;
+        return [
+          piece === 0 ? "First byte of the log" : "",
+          `Piece ${piece}`,
+          ...Array.from({ length: 40 }, (_, line) => `Build ${piece}.${line}`),
+        ].join("\n");
+      });
       return Promise.resolve({
         kind: "ok",
         value: {
           text: lines.join("\n") + "\n",
-          before: index === 8 ? null : String(index + 1),
+          before: oldest === 0 ? null : String(oldest),
           detail: null,
         },
       });
