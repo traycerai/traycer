@@ -45,9 +45,11 @@ interface SandboxSetupProposalCardProps {
 export function SandboxSetupProposalCard(props: SandboxSetupProposalCardProps) {
   const { environmentId, versionId, source } = props;
   const query = useSandboxSetupVersion(environmentId, versionId);
-  if (query.isError) return <SandboxSetupError operation="load" />;
   const read = query.data;
-  if (read === undefined || read === null || !read.setup.enabled) return null;
+  // An answer of "no setup here" stands through a failed poll after it.
+  if (read === null || read?.setup.enabled === false) return null;
+  if (query.isError) return <SandboxSetupError operation="load" />;
+  if (read === undefined) return null;
   if (source.kind === "transcript")
     return <TranscriptProposalCard {...props} read={read} />;
   return <ReadProposalCard {...props} read={read} settings={source.settings} />;
@@ -62,8 +64,10 @@ function TranscriptProposalCard(
     environmentId: props.environmentId,
     os: props.read.version.os,
   });
+  if (settings.data === null || settings.data?.setup.enabled === false)
+    return null;
   if (settings.isError) return <SandboxSetupError operation="load" />;
-  if (settings.data === undefined || settings.data === null) return null;
+  if (settings.data === undefined) return null;
   return <ReadProposalCard {...props} settings={settings.data} />;
 }
 
