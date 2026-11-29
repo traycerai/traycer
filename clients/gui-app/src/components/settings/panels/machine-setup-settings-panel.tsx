@@ -259,8 +259,9 @@ function SetupAttempts(): ReactNode {
     errorMessage: "Couldn't run the setup script again.",
     invalidateMethods: ["environment.setup.attempts", "environment.status"],
   });
-  // Only this script's runs: a sandbox setup run is retried from its own
-  // surfaces, so it neither lists here nor holds this script's Retry.
+  // Only this script's runs: a sandbox setup run belongs to its own surfaces,
+  // and a host that has one no longer runs this script, so nothing is left
+  // here to retry.
   const attempts = (query.data?.attempts ?? [])
     .filter((attempt) => attempt.sandboxSetup === undefined)
     .sort((a, b) => b.startedAt - a.startedAt);

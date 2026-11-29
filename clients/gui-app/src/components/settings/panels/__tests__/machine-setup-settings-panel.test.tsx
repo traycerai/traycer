@@ -661,35 +661,21 @@ describe("<MachineSetupSettingsPanel /> runs on this host", () => {
     ]);
   });
 
-  it("keeps Retry for the script while a sandbox setup run is in progress", async () => {
+  it("has nothing to retry when the host's only runs are sandbox setup runs, one in progress", async () => {
     const rig = renderPage({
       ...DEFAULT_RIG,
       attempts: [
-        attempt({ attemptId: "script", startedAt: 1_000 }),
+        attempt({
+          attemptId: "sandbox",
+          startedAt: 1_000,
+          sandboxSetup: { trigger: "checkout", startNumber: 1 },
+        }),
         attempt({
           attemptId: "sandbox-running",
           startedAt: 2_000,
           endedAt: null,
           result: null,
           sandboxSetup: { trigger: "approval", startNumber: 2 },
-        }),
-      ],
-    });
-
-    await screen.findAllByTestId("setup-attempt");
-    expect(screen.queryByText("Running")).toBeNull();
-    fireEvent.click(retryButton());
-    await settle();
-    expect(rig.retries).toHaveLength(1);
-  });
-
-  it("has nothing to retry when the host's only runs are sandbox setup runs", async () => {
-    const rig = renderPage({
-      ...DEFAULT_RIG,
-      attempts: [
-        attempt({
-          attemptId: "sandbox",
-          sandboxSetup: { trigger: "checkout", startNumber: 1 },
         }),
       ],
     });
