@@ -1,6 +1,7 @@
 import { use } from "react";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierChatIdContext } from "@/components/courier/courier-thread-context";
+import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -54,6 +55,32 @@ export function useLoadingNewBotGreeting(
   if (!skin || createdAt === null || greeting?.script !== "bot") return null;
   if (!isFreshBot(chatId)) return null;
   return { composerKey: chatId, at: createdAt };
+}
+
+/** What a chat's session holds of its conversation. */
+export interface NewBotTranscript {
+  readonly snapshotLoaded: boolean;
+  readonly messages: ReadonlyArray<unknown>;
+  readonly transcriptWindow: { readonly rowCount: number } | null;
+}
+
+/**
+ * Whether bot `chatId` is still greeting the person: drawn as a conversation,
+ * and loaded with nothing in it yet. Until its first message it keeps the
+ * task's computer and folders, so its box shows them locked.
+ */
+export function useNewBotStillGreeting(
+  chatId: string,
+  transcript: NewBotTranscript,
+): boolean {
+  const skin = useCourierChatSkin(chatId);
+  const createdAt = useMaybeEpicStore(
+    (state: OpenEpicState) => botCreatedAt(state, chatId),
+    null,
+  );
+  if (!skin || createdAt === null || !transcript.snapshotLoaded) return false;
+  const windowRows = transcript.transcriptWindow?.rowCount ?? 0;
+  return transcript.messages.length === 0 && windowRows === 0;
 }
 
 /**
