@@ -298,7 +298,7 @@ describe("recording a started sandbox setup task", () => {
 });
 
 describe("sandbox setup proposal persistence stamp", () => {
-  it("derives proposalRepositories from raw Propose events and keeps the two-ID stamp", () => {
+  it("persists the proposal's ordered repository names without checkout paths", () => {
     const { startedEvent, startedBlocks, call } = accumulatedProposalCall();
     const startedCall = startedBlocks.find(
       (block) => block.type === "tool_call",
@@ -327,25 +327,24 @@ describe("sandbox setup proposal persistence stamp", () => {
       baseVersionId: sandboxSetupBaseVersionId,
       turnOnCount: 4,
     };
-    const expectedRepositoryEntry = {
-      key: "proposalRepositories",
-      value: JSON.stringify(expectedProposalRepositories),
-    };
-    const expectProposalRepositoriesEntry = (inputDetail: unknown): void => {
-      expect(inputDetail).toMatchObject({
-        kind: "fields",
-        entries: expect.arrayContaining([
-          expect.objectContaining(expectedRepositoryEntry),
-        ]),
-      });
-    };
-
     expect(startedEvent.input).toEqual(expectedProposeInput);
-    expectProposalRepositoriesEntry(startedCall.inputDetail);
-    expectProposalRepositoriesEntry(call.inputDetail);
+    const detail = startedCall.inputDetail;
+    if (detail?.kind !== "fields") {
+      throw new Error("expected the ordinary Propose input fields");
+    }
+    expect(detail.entries.map(({ key }) => key)).toEqual([
+      "scriptPath",
+      "baseVersionId",
+      "turnOnCount",
+    ]);
+    expect(call.inputDetail).toEqual(detail);
     expect(stamp).toEqual({
       versionId: sandboxSetupVersionId,
       environmentId: sandboxSetupEnvironmentId,
+      repositories: [
+        { owner: "traycerai", repo: "traycer" },
+        { owner: "traycerai", repo: "traycer-website" },
+      ],
     });
     expect(call.sandboxSetupProposal).toEqual(stamp);
     expect(
@@ -366,14 +365,30 @@ describe("sandbox setup proposal persistence stamp", () => {
         versionId: "not-a-uuid",
       }).success,
     ).toBe(false);
+    for (const repositories of [
+      undefined,
+      [],
+      expectedProposalRepositories,
+      [
+        { owner: "traycerai", repo: "traycer" },
+        { owner: "TraycerAI", repo: "Traycer" },
+      ],
+    ]) {
+      expect(
+        contentBlockSchema.safeParse({
+          ...call,
+          sandboxSetupProposal: { ...stamp, repositories },
+        }).success,
+      ).toBe(false);
+    }
 
     const persistedBlock = contentBlockSchema.parse(call);
     const priorReaderBlock =
       toolCallBlockSchemaPreSandboxSetupProposal.parse(persistedBlock);
-    expectProposalRepositoriesEntry(priorReaderBlock.inputDetail);
+    expect(priorReaderBlock.inputDetail).toEqual(detail);
     expect(priorReaderBlock).not.toHaveProperty("sandboxSetupProposal");
     const currentReaderBlock = toolCallBlockSchema.parse(priorReaderBlock);
-    expectProposalRepositoriesEntry(currentReaderBlock.inputDetail);
+    expect(currentReaderBlock.inputDetail).toEqual(detail);
 
     const persistedMessage = messageSchema.parse({
       role: "assistant",
@@ -424,7 +439,7 @@ describe("sandbox setup proposal persistence stamp", () => {
       throw new Error("expected the reloaded Propose tool call");
     }
 
-    expectProposalRepositoriesEntry(reloadedCall.inputDetail);
+    expect(reloadedCall.inputDetail).toEqual(detail);
     expect(reloadedCall.sandboxSetupProposal).toEqual(stamp);
 
     const frozenEpicSchema = getRecordSchema(

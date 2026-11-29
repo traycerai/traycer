@@ -4305,11 +4305,34 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "environmentId": {
                                                   "type": "string",
                                                   "minLength": 1
+                                                },
+                                                "repositories": {
+                                                  "minItems": 1,
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "owner": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      },
+                                                      "repo": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "owner",
+                                                      "repo"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
                                                 }
                                               },
                                               "required": [
                                                 "versionId",
-                                                "environmentId"
+                                                "environmentId",
+                                                "repositories"
                                               ],
                                               "additionalProperties": false
                                             }

@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
 import {
   userMessageSenderSchema,
   userMessageSenderSchemaPreReasonix,
@@ -1123,14 +1124,23 @@ export const toolCallBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   }),
 );
 
-/** Propose supplies an array of `{ owner, repo, path }` at this input key.
- * The ordinary input projection keeps the JSON array in `inputDetail.entries`.
- * The proposal card's heading uses only the repository identity. */
-export const SANDBOX_SETUP_PROPOSAL_REPOSITORIES_INPUT_KEY =
-  "proposalRepositories";
-
 export const toolCallSandboxSetupProposalStampSchema = lazySchema(() =>
-  z.strictObject({ versionId: z.uuid(), environmentId: z.string().min(1) }),
+  z.strictObject({
+    versionId: z.uuid(),
+    environmentId: z.string().min(1),
+    repositories: z
+      .array(sandboxSetupRepositorySchema)
+      .min(1)
+      .refine(
+        (repositories) =>
+          new Set(
+            repositories.map(({ owner, repo }) =>
+              JSON.stringify([owner.toLowerCase(), repo.toLowerCase()]),
+            ),
+          ).size === repositories.length,
+        "Setup proposal repositories must be unique",
+      ),
+  }),
 );
 export type ToolCallSandboxSetupProposalStamp = z.infer<
   typeof toolCallSandboxSetupProposalStampSchema
