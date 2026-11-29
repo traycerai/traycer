@@ -23,11 +23,20 @@ function deviceObject(key: string, file: string): DesktopStateRoute {
   return { key, file, scope: "device", record: "object", members: null };
 }
 
+/** A per-account zustand persist store's route. */
+function account(
+  key: string,
+  file: string,
+  members: DesktopStateMembers | null,
+): DesktopStateRoute {
+  return { key, file, scope: "account", record: "persist", members };
+}
+
 /**
  * The stores whose records the main process keeps in files. A store not
- * listed here keeps its Local Storage. The keys are the renderer's device-wide
- * routed keys (`gui-app/src/lib/persist/routed-preference-keys.ts`); the
- * account-scoped ones are not routed yet.
+ * listed here keeps its Local Storage. The keys are the renderer's routed keys
+ * (`gui-app/src/lib/persist/routed-preference-keys.ts`); an account-scoped
+ * key is the prefix of its per-account Local Storage bucket.
  */
 export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device("traycer-gui-app:layout", "layout", null),
@@ -118,4 +127,28 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   device("traycer-gui-app:local-snapshot-clears", "local-snapshot-clears", {
     kind: "local-snapshot-clears",
   }),
+
+  account(
+    "traycer-gui-app:composer-run-settings",
+    "composer-run-settings",
+    null,
+  ),
+  account(
+    "traycer-gui-app:composer-harness-memory",
+    "composer-harness-memory",
+    null,
+  ),
+  account(
+    "traycer-gui-app:worktree-intent-memory",
+    "worktree-intent-memory",
+    null,
+  ),
+  account("traycer-gui-app:surface-host-selection", "surface-host-selection", {
+    kind: "surface-host-selection",
+  }),
+  account(
+    "traycer-gui-app:github-mention-filters",
+    "github-mention-filters",
+    null,
+  ),
 ];

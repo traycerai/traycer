@@ -1,4 +1,4 @@
-interface PersistLifecycleStore<State> {
+export interface PersistLifecycleStore<State> {
   readonly persist: {
     readonly setOptions: (options: { readonly name: string }) => void;
     readonly clearStorage: () => void;

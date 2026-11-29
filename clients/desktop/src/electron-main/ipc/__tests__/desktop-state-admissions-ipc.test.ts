@@ -1,0 +1,826 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { IpcMainInvokeEvent } from "electron";
+import { describe, expect, it } from "vitest";
+import type {
+  DesktopStateAccountImportReport,
+  DesktopStateAdmission,
+  DesktopStateLoadAccountResult,
+  DesktopStateRecordValue,
+  DesktopStateRemoveResult,
+  DesktopStateRoute,
+} from "../../../ipc-contracts/desktop-state-types";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../../ipc-contracts/ipc-channels";
+import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
+import { DesktopAuthSession } from "../../auth/desktop-auth-session";
+import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
+import { DesktopStateService } from "../../desktop-state/desktop-state-service";
+import {
+  createTrackedFs,
+  FakeClock,
+  FsControl,
+  holdFirstWrite,
+  isStoreTemp,
+  RecordingLogger,
+  type HeldWrite,
+  type TrackedFs,
+} from "../../desktop-state/__tests__/desktop-state-test-support";
+import type {
+  IpcManagedWindow,
+  IpcWindowRecord,
+  IpcWindowRegistryEvent,
+} from "../runner-ipc-bridge";
+import { registerDesktopStateIpc } from "../desktop-state-ipc";
+
+const START_MS = 1_735_689_600_000;
+const OPEN_IMPORT_WAIT_MS = 2_000;
+/** Ordinary writes reach disk one batch after the turn that accepted them. */
+const BATCH_MS = 100;
+const RUN_KEY = "traycer-gui-app:composer-run-settings";
+const RUN_FILE = "composer-run-settings";
+const PINS_KEY = "traycer-gui-app:surface-host-selection";
+const PINS_FILE = "surface-host-selection";
+const ACCOUNT_A = "account-a";
+const ACCOUNT_B = "account-b";
+const EMAIL_A = "a@example.com";
+const EMAIL_B = "b@example.com";
+const WINDOW_1 = "window-1";
+const WINDOW_2 = "window-2";
+const CONTENTS_1 = 11;
+const CONTENTS_2 = 22;
+
+const EMPTY_SCAN: DesktopStateAccountImportReport = {
+  kind: "complete",
+  values: {},
+  legacyEmail: null,
+};
+
+const routes: readonly DesktopStateRoute[] = [
+  {
+    key: RUN_KEY,
+    file: RUN_FILE,
+    scope: "account",
+    record: "persist",
+    members: null,
+  },
+  {
+    key: PINS_KEY,
+    file: PINS_FILE,
+    scope: "account",
+    record: "persist",
+    members: { kind: "surface-host-selection" },
+  },
+];
+
+type InvokeHandler = (
+  event: IpcMainInvokeEvent,
+  ...args: unknown[]
+) => unknown | Promise<unknown>;
+
+interface FanOutCall {
+  readonly channel: string;
+  readonly payload: unknown;
+}
+
+interface SentCall {
+  readonly windowId: string;
+  readonly channel: string;
+  readonly payload: unknown;
+}
+
+const WINDOW: IpcManagedWindow = {
+  isDestroyed: () => false,
+  isFocused: () => false,
+  isVisible: () => true,
+  show: () => undefined,
+  focus: () => undefined,
+  webContents: {
+    send: () => undefined,
+  },
+};
+
+class RecordingBridge {
+  readonly invokes = new Map<string, InvokeHandler>();
+  readonly fanOuts: FanOutCall[] = [];
+  readonly sent: SentCall[] = [];
+  readonly disposeFns: Array<() => void> = [];
+  private readonly windows = new Map<number, string>();
+
+  constructor() {
+    this.windows.set(CONTENTS_1, WINDOW_1);
+    this.windows.set(CONTENTS_2, WINDOW_2);
+  }
+
+  private readonly registryListeners = new Set<() => void>();
+
+  readonly windowRegistry = {
+    getRecordByWebContentsId: (
+      webContentsId: number,
+    ): IpcWindowRecord | null => {
+      const windowId = this.windows.get(webContentsId);
+      if (windowId === undefined) return null;
+      return { windowId, webContentsId, window: WINDOW };
+    },
+    getRecordById: (windowId: string): IpcWindowRecord | null => {
+      for (const [webContentsId, id] of this.windows) {
+        if (id === windowId) return { windowId, webContentsId, window: WINDOW };
+      }
+      return null;
+    },
+    on: (_event: IpcWindowRegistryEvent, listener: () => void): void => {
+      this.registryListeners.add(listener);
+    },
+    off: (_event: IpcWindowRegistryEvent, listener: () => void): void => {
+      this.registryListeners.delete(listener);
+    },
+  };
+
+  /** Close the window that owns `webContentsId`, as the registry reports it. */
+  closeWindow(webContentsId: number): void {
+    this.windows.delete(webContentsId);
+    for (const listener of [...this.registryListeners]) listener();
+  }
+
+  handleInvoke(channel: string, handler: InvokeHandler): void {
+    this.invokes.set(channel, handler);
+  }
+
+  fanOut(channel: string, payload: unknown): void {
+    this.fanOuts.push({ channel, payload });
+  }
+
+  safeSendToWindow(
+    windowId: string,
+    channel: string,
+    payload: unknown,
+  ): boolean {
+    this.sent.push({ windowId, channel, payload });
+    return true;
+  }
+}
+
+interface Harness {
+  readonly directory: string;
+  readonly clock: FakeClock;
+  readonly fs: TrackedFs;
+  readonly session: DesktopAuthSession;
+  readonly accounts: DesktopStateAdmissions;
+  readonly service: DesktopStateService;
+  readonly bridge: RecordingBridge;
+}
+
+async function withHarness(
+  control: FsControl,
+  run: (harness: Harness) => Promise<void>,
+): Promise<void> {
+  const directory = await mkdtemp(
+    join(tmpdir(), "traycer-desktop-state-admissions-"),
+  );
+  const clock = new FakeClock(START_MS);
+  const fs = createTrackedFs(control);
+  const session = new DesktopAuthSession();
+  const accounts = new DesktopStateAdmissions(session);
+  const service = new DesktopStateService({
+    directory,
+    routes,
+    fs,
+    clock,
+    logger: new RecordingLogger(),
+  });
+  const bridge = new RecordingBridge();
+  registerDesktopStateIpc(bridge, service, accounts);
+  try {
+    await service.load();
+    await run({ directory, clock, fs, session, accounts, service, bridge });
+  } finally {
+    accounts.dispose();
+    for (const dispose of bridge.disposeFns) dispose();
+    await fs.settled();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function signedIn(userId: string, email: string): DesktopAuthSessionSnapshot {
+  return {
+    status: "signed-in",
+    token: `token-${userId}`,
+    profile: { userId, userName: userId, email },
+  };
+}
+
+function signingIn(): DesktopAuthSessionSnapshot {
+  return { status: "signing-in", token: null, profile: null };
+}
+
+function signedOut(): DesktopAuthSessionSnapshot {
+  return { status: "signed-out", token: null, profile: null };
+}
+
+function record(label: string): DesktopStateRecordValue {
+  return { version: 1, state: { label } };
+}
+
+function importing(label: string): DesktopStateAccountImportReport {
+  return {
+    kind: "complete",
+    values: { [RUN_KEY]: { own: JSON.stringify(record(label)), legacy: null } },
+    legacyEmail: null,
+  };
+}
+
+function accountHash(accountId: string): string {
+  return createHash("sha256")
+    .update(accountId, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function eventFor(webContentsId: number): IpcMainInvokeEvent {
+  const event: IpcMainInvokeEvent = {
+    sender: { id: webContentsId },
+  } as IpcMainInvokeEvent;
+  return event;
+}
+
+function invoke(
+  bridge: RecordingBridge,
+  channel: string,
+  webContentsId: number,
+  payload: unknown,
+): Promise<unknown> {
+  const handler = bridge.invokes.get(channel);
+  if (handler === undefined) {
+    return Promise.reject(new Error(`no handler for ${channel}`));
+  }
+  // A handler's refusal is thrown synchronously; surface it as a rejection.
+  return Promise.resolve().then(() =>
+    handler(eventFor(webContentsId), payload),
+  );
+}
+
+function isAdmission(value: unknown): value is DesktopStateAdmission {
+  if (typeof value !== "object" || value === null) return false;
+  if (!("admissionId" in value) || !("accountId" in value)) return false;
+  const accountId = value.accountId;
+  return (
+    typeof value.admissionId === "number" &&
+    (accountId === null || typeof accountId === "string")
+  );
+}
+
+function isLoadResult(value: unknown): value is DesktopStateLoadAccountResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    (value.kind === "loaded" || value.kind === "stale")
+  );
+}
+
+function isRemoveResult(value: unknown): value is DesktopStateRemoveResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "removeLocalStorage" in value &&
+    value.removeLocalStorage === true
+  );
+}
+
+function loadResult(value: unknown): DesktopStateLoadAccountResult {
+  if (!isLoadResult(value)) {
+    throw new Error("loadAccount answered an unexpected shape");
+  }
+  return value;
+}
+
+function admissionFans(bridge: RecordingBridge): DesktopStateAdmission[] {
+  const fans: DesktopStateAdmission[] = [];
+  for (const call of bridge.fanOuts) {
+    if (call.channel !== RunnerHostEvent.desktopStateAdmission) continue;
+    if (!isAdmission(call.payload)) {
+      throw new Error("admission fan-out was not an admission");
+    }
+    fans.push(call.payload);
+  }
+  return fans;
+}
+
+function recordAccount(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("kind" in payload) || payload.kind !== "record") return null;
+  if (!("id" in payload)) return null;
+  const id = payload.id;
+  if (typeof id !== "object" || id === null || !("accountId" in id))
+    return null;
+  return typeof id.accountId === "string" ? id.accountId : null;
+}
+
+function sentWindows(bridge: RecordingBridge, accountId: string): string[] {
+  const windows: string[] = [];
+  for (const message of bridge.sent) {
+    if (message.channel !== RunnerHostEvent.desktopStateChange) continue;
+    if (recordAccount(message.payload) !== accountId) continue;
+    windows.push(message.windowId);
+  }
+  return windows;
+}
+
+function changeFanCount(bridge: RecordingBridge): number {
+  let count = 0;
+  for (const call of bridge.fanOuts) {
+    if (call.channel === RunnerHostEvent.desktopStateChange) count += 1;
+  }
+  return count;
+}
+
+async function bindWindow(
+  harness: Harness,
+  webContentsId: number,
+  accountId: string,
+  requestId: string,
+): Promise<void> {
+  const result = loadResult(
+    await invoke(
+      harness.bridge,
+      RunnerHostInvoke.desktopStateLoadAccount,
+      webContentsId,
+      {
+        requestId,
+        admissionId: harness.accounts.current().admissionId,
+        accountId,
+        importReport: EMPTY_SCAN,
+      },
+    ),
+  );
+  expect(result.kind).toBe("loaded");
+}
+
+function errorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return null;
+  }
+  const code = error.code;
+  return typeof code === "string" ? code : null;
+}
+
+async function writtenNames(
+  directory: string,
+  file: string,
+  accountId: string,
+): Promise<readonly string[]> {
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return [];
+    throw error;
+  }
+  const prefix = `${file}.${accountHash(accountId)}.`;
+  return names.filter((name) => name.startsWith(prefix));
+}
+
+async function arrived(): Promise<void> {
+  for (let step = 0; step < 5; step += 1) await Promise.resolve();
+}
+
+/** What a new process finds in the account's file. A refused write is absent. */
+async function reopenedLabel(
+  directory: string,
+  accountId: string,
+): Promise<string | null> {
+  const service = new DesktopStateService({
+    directory,
+    routes,
+    fs: createTrackedFs(new FsControl()),
+    clock: new FakeClock(START_MS),
+    logger: new RecordingLogger(),
+  });
+  await service.load();
+  const loaded = await service.loadAccount({
+    requestId: "reopen",
+    accountId,
+    importReport: EMPTY_SCAN,
+    admit: () => ({ sessionEmail: null }),
+    stillAdmitted: () => true,
+  });
+  if (loaded === null) return null;
+  const found = Object.hasOwn(loaded.records, RUN_KEY)
+    ? loaded.records[RUN_KEY]
+    : undefined;
+  if (found === undefined) return null;
+  return runLabel(found.value);
+}
+
+function runLabel(value: DesktopStateRecordValue | null): string | null {
+  if (value === null) return null;
+  const state = value.state;
+  if (typeof state !== "object" || state === null || !("label" in state)) {
+    return null;
+  }
+  const label = state.label;
+  return typeof label === "string" ? label : null;
+}
+
+describe("desktop state admissions", () => {
+  it("mints a new id only when the session account changes, including through signing-in and signed-out", async () => {
+    await withHarness(
+      new FsControl(),
+      async ({ session, accounts, bridge }) => {
+        expect(accounts.current()).toEqual({ admissionId: 1, accountId: null });
+
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        expect(accounts.current()).toEqual({
+          admissionId: 2,
+          accountId: ACCOUNT_A,
+        });
+
+        session.set(signingIn());
+        expect(accounts.current()).toEqual({ admissionId: 3, accountId: null });
+
+        session.set(signedOut());
+        expect(accounts.current()).toEqual({ admissionId: 3, accountId: null });
+
+        session.set(signingIn());
+        expect(accounts.current()).toEqual({ admissionId: 3, accountId: null });
+
+        session.set(signedIn(ACCOUNT_B, EMAIL_B));
+        const admitted = accounts.current().admissionId;
+        expect(accounts.current()).toEqual({
+          admissionId: 4,
+          accountId: ACCOUNT_B,
+        });
+
+        session.set({
+          status: "signed-in",
+          token: `token-${ACCOUNT_B}`,
+          profile: { userId: ACCOUNT_B, userName: "renamed", email: EMAIL_B },
+        });
+        expect(accounts.current()).toEqual({
+          admissionId: admitted,
+          accountId: ACCOUNT_B,
+        });
+
+        session.set(signedOut());
+        expect(accounts.current()).toEqual({ admissionId: 5, accountId: null });
+
+        expect(admissionFans(bridge)).toEqual([
+          { admissionId: 2, accountId: ACCOUNT_A },
+          { admissionId: 3, accountId: null },
+          { admissionId: 4, accountId: ACCOUNT_B },
+          { admissionId: 5, accountId: null },
+        ]);
+      },
+    );
+  });
+
+  it("admits an unverified identity from setLocal without using the network", async () => {
+    const calls: string[] = [];
+    const previous = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+      void input;
+      calls.push("fetch");
+      return Promise.reject(new Error("offline"));
+    }) as typeof fetch;
+    try {
+      await withHarness(
+        new FsControl(),
+        async ({ session, accounts, bridge }) => {
+          const generation = session.beginSet();
+          const restored = session.setLocal(
+            {
+              status: "unverified",
+              token: "local-token",
+              profile: {
+                userId: ACCOUNT_A,
+                userName: ACCOUNT_A,
+                email: EMAIL_A,
+              },
+            },
+            generation,
+          );
+
+          expect(restored).toBe(true);
+          expect(session.get().status).toBe("unverified");
+          expect(accounts.current()).toEqual({
+            admissionId: 2,
+            accountId: ACCOUNT_A,
+          });
+          expect(calls).toEqual([]);
+          const answered = await invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateAdmission,
+            CONTENTS_1,
+            undefined,
+          );
+          expect(answered).toEqual({ admissionId: 2, accountId: ACCOUNT_A });
+        },
+      );
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+});
+
+describe("desktop state account ipc", () => {
+  it("a loadAccount for an admission that is not current writes nothing", async () => {
+    await withHarness(
+      new FsControl(),
+      async ({ directory, session, accounts, bridge }) => {
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const result = loadResult(
+          await invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateLoadAccount,
+            CONTENTS_1,
+            {
+              requestId: "load-old-admission",
+              admissionId: 1,
+              accountId: ACCOUNT_A,
+              importReport: importing("stale-at-arrival"),
+            },
+          ),
+        );
+
+        expect(result).toEqual({
+          kind: "stale",
+          requestId: "load-old-admission",
+          admission: accounts.current(),
+        });
+        expect(await writtenNames(directory, RUN_FILE, ACCOUNT_A)).toEqual([]);
+      },
+    );
+  });
+
+  it("a loadAccount from an unknown window writes nothing", async () => {
+    await withHarness(
+      new FsControl(),
+      async ({ directory, session, accounts, bridge }) => {
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const result = loadResult(
+          await invoke(bridge, RunnerHostInvoke.desktopStateLoadAccount, 99, {
+            requestId: "load-unknown-window",
+            admissionId: accounts.current().admissionId,
+            accountId: ACCOUNT_A,
+            importReport: importing("unknown-window"),
+          }),
+        );
+
+        expect(result.kind).toBe("stale");
+        expect(await writtenNames(directory, RUN_FILE, ACCOUNT_A)).toEqual([]);
+      },
+    );
+  });
+
+  it("a loadAccount whose session leaves during the import answers stale", async () => {
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
+    await withHarness(control, async ({ clock, session, accounts, bridge }) => {
+      let held: HeldWrite | null = null;
+      try {
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const admissionId = accounts.current().admissionId;
+        const pending = invoke(
+          bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          CONTENTS_1,
+          {
+            requestId: "load-during-import",
+            admissionId,
+            accountId: ACCOUNT_A,
+            importReport: importing("during-import"),
+          },
+        );
+        held = await hold.wait();
+        session.set(signedIn(ACCOUNT_B, EMAIL_B));
+        clock.advance(OPEN_IMPORT_WAIT_MS);
+        const result = loadResult(await pending);
+
+        expect(result).toEqual({
+          kind: "stale",
+          requestId: "load-during-import",
+          admission: { admissionId: admissionId + 1, accountId: ACCOUNT_B },
+        });
+      } finally {
+        // Release the held import write before the harness waits for the disk queue.
+        held?.finish(null);
+      }
+    });
+  });
+
+  it("refuses a write from a window bound under an older admission", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-write");
+      harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
+
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          {
+            requestId: "write-old-admission",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("from-old-admission"),
+          },
+        ),
+      ).rejects.toThrow(/not bound/);
+      expect(
+        await writtenNames(harness.directory, RUN_FILE, ACCOUNT_A),
+      ).toEqual([]);
+    });
+  });
+
+  it("accepts removeItem for the departed account after sign-out and refuses a write", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-remove");
+      harness.session.set(signedOut());
+
+      const removed = await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateRemoveItem,
+        CONTENTS_1,
+        {
+          requestId: "remove-after-sign-out",
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        },
+      );
+      expect(isRemoveResult(removed)).toBe(true);
+
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          {
+            requestId: "write-after-sign-out",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("after-sign-out"),
+          },
+        ),
+      ).rejects.toThrow(/not bound/);
+    });
+  });
+
+  it("sends an account change only to windows bound under the current admission", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-a");
+      await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-a");
+      harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_B, "bind-window-1-b");
+      harness.bridge.sent.splice(0);
+      const fansBefore = changeFanCount(harness.bridge);
+
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_1,
+        {
+          requestId: "write-b",
+          id: { key: RUN_KEY, accountId: ACCOUNT_B },
+          value: record("for-b"),
+        },
+      );
+
+      expect(sentWindows(harness.bridge, ACCOUNT_B)).toEqual([WINDOW_1]);
+      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([]);
+      expect(changeFanCount(harness.bridge)).toBe(fansBefore);
+
+      harness.bridge.sent.splice(0);
+      await harness.service.setItem({
+        requestId: "write-a-after-switch",
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("for-a"),
+      });
+
+      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([]);
+      expect(changeFanCount(harness.bridge)).toBe(fansBefore);
+    });
+  });
+
+  it("refuses a write that arrived while its window was bound, once the session has left before the write's turn", async () => {
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
+    await withHarness(control, async (harness) => {
+      let held: HeldWrite | null = null;
+      try {
+        harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const admissionId = harness.accounts.current().admissionId;
+        const loading = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateLoadAccount,
+          CONTENTS_1,
+          {
+            requestId: "load-holds-the-lane",
+            admissionId,
+            accountId: ACCOUNT_A,
+            importReport: importing("imported-while-held"),
+          },
+        );
+        held = await hold.wait();
+        harness.bridge.sent.splice(0);
+
+        let settled = false;
+        const writing = invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateSetItem,
+          CONTENTS_1,
+          {
+            requestId: "write-behind-held-turn",
+            id: { key: RUN_KEY, accountId: ACCOUNT_A },
+            value: record("arrived-while-bound"),
+          },
+        ).then(
+          (value) => {
+            settled = true;
+            return value;
+          },
+          (error: unknown) => {
+            settled = true;
+            throw error;
+          },
+        );
+        await arrived();
+        expect(settled).toBe(false);
+
+        harness.session.set(signedOut());
+        expect(settled).toBe(false);
+        held.finish(null);
+        held = null;
+        const loaded = loadResult(await loading);
+        expect(loaded.kind).toBe("stale");
+        await Promise.allSettled([writing]);
+        harness.clock.advance(BATCH_MS);
+        await harness.fs.settled();
+
+        expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+          "imported-while-held",
+        );
+        await expect(writing).rejects.toThrow(/not bound/);
+        expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([]);
+      } finally {
+        held?.finish(null);
+      }
+    });
+  });
+
+  it("a closed window gets no account changes, and its write and removeItem are refused", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-close");
+      await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-window-2-close");
+      harness.bridge.closeWindow(CONTENTS_1);
+      harness.bridge.sent.splice(0);
+
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "write-after-close",
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("after-close"),
+        },
+      );
+
+      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+
+      const writing = invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_1,
+        {
+          requestId: "write-from-closed-window",
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("from-closed-window"),
+        },
+      );
+      const removing = invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateRemoveItem,
+        CONTENTS_1,
+        {
+          requestId: "remove-from-closed-window",
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        },
+      );
+      await Promise.allSettled([writing, removing]);
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+        "after-close",
+      );
+      await expect(writing).rejects.toThrow(/not bound/);
+      await expect(removing).rejects.toThrow(/not bound/);
+      expect(sentWindows(harness.bridge, ACCOUNT_A)).toEqual([WINDOW_2]);
+    });
+  });
+});

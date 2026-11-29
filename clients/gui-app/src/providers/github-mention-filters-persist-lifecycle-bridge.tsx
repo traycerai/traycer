@@ -6,10 +6,8 @@ import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
-import {
-  clearAndResetPersistedStore,
-  retargetPersistedStore,
-} from "@/lib/persist/zustand-persist-lifecycle";
+import { clearAndResetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
+import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 
 export interface GithubMentionFiltersPersistLifecycleBridgeProps {
   readonly children: ReactNode;
@@ -37,7 +35,7 @@ export function GithubMentionFiltersPersistLifecycleBridge(
         transition.kind === "signedIn" ||
         transition.kind === "userSwitched"
       ) {
-        retargetPersistedStore({
+        retargetAccountPreferenceStore({
           store: useGithubMentionFilterStore,
           name: githubMentionFiltersKey(transition.userId),
           // Never the anonymous bucket: a null email must not adopt shared state into an account.

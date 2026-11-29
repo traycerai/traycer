@@ -48,6 +48,7 @@ import { BotDraftsPersistLifecycleBridge } from "@/providers/bot-drafts-persist-
 import { GithubMentionFiltersPersistLifecycleBridge } from "@/providers/github-mention-filters-persist-lifecycle-bridge";
 import { ComposerHarnessMemoryPersistLifecycleBridge } from "@/providers/composer-harness-memory-persist-lifecycle-bridge";
 import { WorktreeIntentMemoryPersistLifecycleBridge } from "@/providers/worktree-intent-memory-persist-lifecycle-bridge";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { WorktreeIntentStagingPersistLifecycleBridge } from "@/providers/worktree-intent-staging-persist-lifecycle-bridge";
 import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persist-lifecycle-bridge";
 import { ViewReplicaLifecycleMount } from "@/providers/view-replica-lifecycle-mount";
@@ -336,15 +337,17 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                                     <EnvironmentArmScopeMount />
                                     <AppLocalNotificationsPersistLifecycleBridge>
                                       <ReadingPositionPersistLifecycleBridge>
-                                        <NotificationsSessionProvider
-                                          navigate={props.router.navigate}
-                                        >
-                                          <ChatServingWitnessProvider>
-                                            <TraycerAppRuntimeSurface
-                                              router={props.router}
-                                            />
-                                          </ChatServingWitnessProvider>
-                                        </NotificationsSessionProvider>
+                                        <AccountPreferencesGate>
+                                          <NotificationsSessionProvider
+                                            navigate={props.router.navigate}
+                                          >
+                                            <ChatServingWitnessProvider>
+                                              <TraycerAppRuntimeSurface
+                                                router={props.router}
+                                              />
+                                            </ChatServingWitnessProvider>
+                                          </NotificationsSessionProvider>
+                                        </AccountPreferencesGate>
                                       </ReadingPositionPersistLifecycleBridge>
                                     </AppLocalNotificationsPersistLifecycleBridge>
                                   </HostStreamProvider>

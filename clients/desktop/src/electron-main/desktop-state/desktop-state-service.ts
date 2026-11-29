@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  DesktopStateAccountImportReport,
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
@@ -39,6 +40,67 @@ const ACCOUNT_HASH_LENGTH = 16;
 const ACCOUNT_HASH_PATTERN = new RegExp(`^[0-9a-f]{${ACCOUNT_HASH_LENGTH}}$`);
 const NO_TIMER: DesktopStateTimer = { cancel: () => undefined };
 const CLEAR_STORE = "clear";
+
+/**
+ * Refuses an operation on a record by throwing. It runs in the operation's
+ * own turn, before anything changes, so it judges the state the operation
+ * meets rather than the state when it arrived.
+ */
+export type DesktopStateAdmit = (
+  id: DesktopStateRecordId,
+  operation: "write" | "remove",
+) => void;
+
+const ADMIT_ALL: DesktopStateAdmit = () => undefined;
+
+/** The operations that change a record, each judged by one `DesktopStateAdmit`. */
+export interface DesktopStateWrites {
+  setItem(
+    request: DesktopStateSetItemRequest,
+  ): Promise<DesktopStateWriteResult>;
+  setPins(
+    request: DesktopStateSetPinsRequest,
+  ): Promise<DesktopStateWriteResult>;
+  setClearTime(
+    request: DesktopStateSetClearTimeRequest,
+  ): Promise<DesktopStateWriteResult>;
+  markSeen(
+    request: DesktopStateMarkSeenRequest,
+  ): Promise<DesktopStateWriteResult>;
+  saveConfirmed(
+    request: DesktopStateSaveConfirmedRequest,
+  ): Promise<DesktopStateSaveConfirmedResult>;
+  removeItem(
+    request: DesktopStateRemoveItemRequest,
+  ): Promise<DesktopStateRemoveResult>;
+}
+
+/** What admitting a window to an account's records answers. */
+export interface DesktopStateAccountAdmission {
+  /** The session's email: the report's email-named values are adopted only when read under it. */
+  readonly sessionEmail: string | null;
+}
+
+/** A window's request for one account's records. */
+export interface DesktopStateAccountLoad {
+  readonly requestId: string;
+  readonly accountId: string;
+  readonly importReport: DesktopStateAccountImportReport;
+  /** Run in the load's turn: binds the window to the account, or answers `null` to refuse. */
+  readonly admit: () => DesktopStateAccountAdmission | null;
+  /** Asked as the answer is built: whether the binding still holds. */
+  readonly stillAdmitted: () => boolean;
+}
+
+/** An account's records, shaped like the device snapshot. */
+export interface DesktopStateAccountRecords {
+  readonly revision: number;
+  readonly records: Readonly<Record<string, DesktopStateRecord>>;
+  readonly localStorageKeys: readonly string[];
+  readonly retiredKeys: readonly string[];
+  /** Keys whose old email-named bucket is retired on disk. */
+  readonly retiredLegacyKeys: readonly string[];
+}
 
 /** The file operations the service performs; tests wrap it to fail one. */
 export interface DesktopStateFs {
@@ -157,6 +219,8 @@ interface RecordUnit extends WriteStreak {
   scanned: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
+  /** The old email-named bucket this record's import adopted; retired with it. */
+  adoptedLegacyKey: string | null;
 }
 
 interface ImportLedger extends WriteStreak {
@@ -286,10 +350,72 @@ export class DesktopStateService {
     return this.snapshot(request.requestId);
   }
 
+  /** The write operations, each refused in its own turn unless `admit` accepts it. */
+  admitting(admit: DesktopStateAdmit): DesktopStateWrites {
+    return {
+      setItem: (request) => this.setItemIn(request, admit),
+      setPins: (request) => this.setPinsIn(request, admit),
+      setClearTime: (request) => this.setClearTimeIn(request, admit),
+      markSeen: (request) => this.markSeenIn(request, admit),
+      saveConfirmed: (request) => this.saveConfirmedIn(request, admit),
+      removeItem: (request) => this.removeItemIn(request, admit),
+    };
+  }
+
+  /**
+   * One account's records, or `null` when the load is refused. The window is
+   * admitted and the report applied in one turn, which imports each key's
+   * Local Storage value once, as `open()` does for device keys: a key with no
+   * value in the account's own bucket adopts the old email-named bucket's,
+   * unless that bucket is already retired, and retires it with the key. The
+   * answer waits for the imports to land until `OPEN_IMPORT_WAIT_MS` after
+   * arrival, but never answers before the admission is decided.
+   */
+  async loadAccount(
+    request: DesktopStateAccountLoad,
+  ): Promise<DesktopStateAccountRecords | null> {
+    const arrivedAt = this.options.clock.now();
+    await this.load();
+    const decided =
+      Promise.withResolvers<DesktopStateAccountAdmission | null>();
+    const applied = this.turn(async () => {
+      const admitted = request.admit();
+      decided.resolve(admitted);
+      if (admitted === null) return;
+      await this.applyAccountScan(request, admitted.sessionEmail);
+    });
+    applied.catch((error: unknown) => {
+      decided.reject(error);
+    });
+    const admitted = await decided.promise;
+    if (admitted === null) return null;
+    const remaining = (): number =>
+      Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
+    if (await this.settlesWithin(applied, remaining())) {
+      const pending = this.accountRecords(request.accountId).flatMap((unit) =>
+        unit.importPending === null ? [] : [unit.importPending],
+      );
+      if (pending.length > 0) {
+        await this.waitForImports(pending, remaining());
+      }
+    }
+    // The session may have left the account while the imports were written.
+    if (!request.stillAdmitted()) return null;
+    return this.accountSnapshot(request.accountId, admitted.sessionEmail);
+  }
+
   setItem(
     request: DesktopStateSetItemRequest,
   ): Promise<DesktopStateWriteResult> {
+    return this.setItemIn(request, ADMIT_ALL);
+  }
+
+  private setItemIn(
+    request: DesktopStateSetItemRequest,
+    admit: DesktopStateAdmit,
+  ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
+      admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
       this.applyOrdinary(unit, request.value, request.requestId);
@@ -300,7 +426,15 @@ export class DesktopStateService {
   setPins(
     request: DesktopStateSetPinsRequest,
   ): Promise<DesktopStateWriteResult> {
+    return this.setPinsIn(request, ADMIT_ALL);
+  }
+
+  private setPinsIn(
+    request: DesktopStateSetPinsRequest,
+    admit: DesktopStateAdmit,
+  ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
+      admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "surface-host-selection");
       const next = updateStateMap(
@@ -325,7 +459,15 @@ export class DesktopStateService {
   setClearTime(
     request: DesktopStateSetClearTimeRequest,
   ): Promise<DesktopStateWriteResult> {
+    return this.setClearTimeIn(request, ADMIT_ALL);
+  }
+
+  private setClearTimeIn(
+    request: DesktopStateSetClearTimeRequest,
+    admit: DesktopStateAdmit,
+  ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
+      admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "local-snapshot-clears");
       const next = updateStateMap(
@@ -344,7 +486,15 @@ export class DesktopStateService {
   markSeen(
     request: DesktopStateMarkSeenRequest,
   ): Promise<DesktopStateWriteResult> {
+    return this.markSeenIn(request, ADMIT_ALL);
+  }
+
+  private markSeenIn(
+    request: DesktopStateMarkSeenRequest,
+    admit: DesktopStateAdmit,
+  ): Promise<DesktopStateWriteResult> {
     return this.turn(async () => {
+      admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       const members = unit.route.members;
       if (members?.kind !== "seen") {
@@ -384,7 +534,15 @@ export class DesktopStateService {
   saveConfirmed(
     request: DesktopStateSaveConfirmedRequest,
   ): Promise<DesktopStateSaveConfirmedResult> {
+    return this.saveConfirmedIn(request, ADMIT_ALL);
+  }
+
+  private saveConfirmedIn(
+    request: DesktopStateSaveConfirmedRequest,
+    admit: DesktopStateAdmit,
+  ): Promise<DesktopStateSaveConfirmedResult> {
     return this.turn(async () => {
+      admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
       if (unit.blocked || unit.current.revision !== request.baseRevision) {
@@ -432,7 +590,15 @@ export class DesktopStateService {
   removeItem(
     request: DesktopStateRemoveItemRequest,
   ): Promise<DesktopStateRemoveResult> {
+    return this.removeItemIn(request, ADMIT_ALL);
+  }
+
+  private removeItemIn(
+    request: DesktopStateRemoveItemRequest,
+    admit: DesktopStateAdmit,
+  ): Promise<DesktopStateRemoveResult> {
     return this.turn(async () => {
+      admit(request.id, "remove");
       const unit = this.loadedRecord(request.id);
       this.acceptDelete(unit, this.nextRevision());
       this.emitRecord(request.requestId, unit);
@@ -463,7 +629,9 @@ export class DesktopStateService {
       const revision = this.nextRevision();
       const keys: string[] = [];
       for (const route of this.options.routes) {
-        keys.push(route.scope === "device" ? route.key : `${route.key}@*`);
+        keys.push(
+          route.scope === "device" ? route.key : everyAccountRetireKey(route),
+        );
       }
       for (const unit of this.records.values()) {
         unit.blocked = false;
@@ -578,7 +746,7 @@ export class DesktopStateService {
     // A key with a file is retired, including one whose import was cut off
     // before its retirement reached disk.
     this.retireInMemory(
-      this.deviceRecords()
+      [...this.records.values()]
         .filter((unit) => unit.durable.value !== null)
         .map((unit) => unit.retireKey),
     );
@@ -730,6 +898,55 @@ export class DesktopStateService {
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
       this.emitRecord(requestId, unit);
+      imported.push(unit);
+    }
+    for (const unit of imported) await this.writeRecord(unit);
+  }
+
+  private async applyAccountScan(
+    request: DesktopStateAccountLoad,
+    sessionEmail: string | null,
+  ): Promise<void> {
+    const report = request.importReport;
+    const units = this.accountRecords(request.accountId);
+    if (report.kind !== "complete" || this.ledger.blocked) return;
+    const legacyEmail =
+      report.legacyEmail !== null && report.legacyEmail === sessionEmail
+        ? report.legacyEmail
+        : null;
+    const imported: RecordUnit[] = [];
+    for (const unit of units) {
+      if (
+        unit.scanned ||
+        unit.current.value !== null ||
+        this.isRetired(unit) ||
+        hasFile(unit)
+      ) {
+        continue;
+      }
+      unit.scanned = true;
+      const scan = Object.hasOwn(report.values, unit.route.key)
+        ? report.values[unit.route.key]
+        : undefined;
+      if (scan === undefined) continue;
+      let value =
+        scan.own === null ? null : parseRecordText(unit.route, scan.own);
+      if (value === null && legacyEmail !== null && scan.legacy !== null) {
+        const legacyKey = legacyRetireKey(unit.route, legacyEmail);
+        if (!this.isKeyRetired(unit.route, legacyKey)) {
+          value = parseRecordText(unit.route, scan.legacy);
+          if (value !== null) {
+            // Taken now, so a second account with this email cannot adopt it too.
+            this.retireInMemory([legacyKey]);
+            unit.adoptedLegacyKey = legacyKey;
+          }
+        }
+      }
+      if (value === null) continue;
+      unit.importPending = { waiters: new Set() };
+      unit.current = { value, revision: this.nextRevision() };
+      unit.dirty = true;
+      this.emitRecord(request.requestId, unit);
       imported.push(unit);
     }
     for (const unit of imported) await this.writeRecord(unit);
@@ -905,11 +1122,18 @@ export class DesktopStateService {
     );
   }
 
-  /** The first certain commit of a device key not yet retired retires it. */
+  /**
+   * The first certain commit of a key not yet retired retires it, with the
+   * email-named bucket its import adopted.
+   */
   private async retireAfterCommit(unit: RecordUnit): Promise<void> {
-    if (unit.route.scope === "device" && !this.ledger.blocked) {
-      if (!this.ledger.retiredOnDisk.has(unit.retireKey)) {
-        this.retireInMemory([unit.retireKey]);
+    if (!this.ledger.blocked) {
+      const keys =
+        unit.adoptedLegacyKey === null
+          ? [unit.retireKey]
+          : [unit.retireKey, unit.adoptedLegacyKey];
+      if (keys.some((key) => !this.ledger.retiredOnDisk.has(key))) {
+        this.retireInMemory(keys);
         await this.flushLedger();
       }
     }
@@ -1020,7 +1244,7 @@ export class DesktopStateService {
 
   /** Settle the imports whose key reached the ledger on disk. */
   private settleImports(): void {
-    for (const unit of this.deviceRecords()) {
+    for (const unit of this.records.values()) {
       if (
         unit.importPending !== null &&
         this.ledger.retiredOnDisk.has(unit.retireKey)
@@ -1089,10 +1313,51 @@ export class DesktopStateService {
     };
   }
 
+  private accountSnapshot(
+    accountId: string,
+    sessionEmail: string | null,
+  ): DesktopStateAccountRecords {
+    const records: Record<string, DesktopStateRecord> = {};
+    const localStorageKeys: string[] = [];
+    const retiredKeys: string[] = [];
+    const retiredLegacyKeys: string[] = [];
+    for (const unit of this.accountRecords(accountId)) {
+      const key = unit.route.key;
+      if (this.undecided(unit)) {
+        localStorageKeys.push(key);
+      } else {
+        records[key] = unit.current;
+      }
+      if (this.isRetiredOnDisk(unit.route, unit.retireKey)) {
+        retiredKeys.push(key);
+      }
+      if (
+        sessionEmail !== null &&
+        this.isRetiredOnDisk(
+          unit.route,
+          legacyRetireKey(unit.route, sessionEmail),
+        )
+      ) {
+        retiredLegacyKeys.push(key);
+      }
+    }
+    return {
+      revision: this.revisionCounter,
+      records,
+      localStorageKeys,
+      retiredKeys,
+      retiredLegacyKeys,
+    };
+  }
+
   /** Nothing has decided this key yet: the window keeps it in Local Storage. */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
+    return unit.route.scope === "device" && this.undecided(unit);
+  }
+
+  /** No scan, delete, clear, file or retirement has decided this key yet. */
+  private undecided(unit: RecordUnit): boolean {
     return (
-      unit.route.scope === "device" &&
       unit.current.value === null &&
       !unit.scanned &&
       !hasFile(unit) &&
@@ -1169,6 +1434,12 @@ export class DesktopStateService {
     }
   }
 
+  private accountRecords(accountId: string): RecordUnit[] {
+    return this.options.routes
+      .filter((route) => route.scope === "account")
+      .map((route) => this.loadedRecord({ key: route.key, accountId }));
+  }
+
   private deviceRecords(): RecordUnit[] {
     return [...this.records.values()].filter(
       (unit) => unit.route.scope === "device",
@@ -1176,7 +1447,27 @@ export class DesktopStateService {
   }
 
   private isRetired(unit: RecordUnit): boolean {
-    return this.ledger.retired.has(unit.retireKey);
+    return this.isKeyRetired(unit.route, unit.retireKey);
+  }
+
+  /** Retired in memory; a clear retires every account's bucket of a key at once. */
+  private isKeyRetired(route: DesktopStateRoute, retireKey: string): boolean {
+    return (
+      this.ledger.retired.has(retireKey) ||
+      (route.scope === "account" &&
+        this.ledger.retired.has(everyAccountRetireKey(route)))
+    );
+  }
+
+  private isRetiredOnDisk(
+    route: DesktopStateRoute,
+    retireKey: string,
+  ): boolean {
+    return (
+      this.ledger.retiredOnDisk.has(retireKey) ||
+      (route.scope === "account" &&
+        this.ledger.retiredOnDisk.has(everyAccountRetireKey(route)))
+    );
   }
 
   private nextRevision(): number {
@@ -1264,7 +1555,21 @@ function newRecordUnit(
     failing: false,
     scanned: false,
     importPending: null,
+    adoptedLegacyKey: null,
   };
+}
+
+/** The retired-list entry a clear writes for every account's bucket of `route`. */
+function everyAccountRetireKey(route: DesktopStateRoute): string {
+  return `${route.key}@*`;
+}
+
+/**
+ * The retired-list entry for an account-scoped key's old email-named bucket.
+ * Hashed like the account files, so no email appears in `import.json`.
+ */
+function legacyRetireKey(route: DesktopStateRoute, email: string): string {
+  return `${route.key}@email-${accountHash(email)}`;
 }
 
 function settlePending(pending: PendingImport): void {

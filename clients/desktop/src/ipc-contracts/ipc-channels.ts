@@ -313,6 +313,8 @@ export const RunnerHostInvoke = {
   desktopStateSetClearTime: "runnerHost:desktopState:setClearTime",
   desktopStateMarkSeen: "runnerHost:desktopState:markSeen",
   desktopStateClear: "runnerHost:desktopState:clear",
+  desktopStateAdmission: "runnerHost:desktopState:admission",
+  desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:
@@ -670,6 +672,7 @@ export const RunnerHostEvent = {
   // Every applied desktop state change; an account's records only to the
   // windows bound to that account.
   desktopStateChange: "runnerHost:event:desktopState:change",
+  desktopStateAdmission: "runnerHost:event:desktopState:admission",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally
   // orders all three (see `selection-authority-ipc.ts`).

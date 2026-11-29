@@ -137,6 +137,23 @@ class RecordingBridge implements DesktopPreferenceBridge {
       record: { value: null, revision: 1 },
     });
 
+  setPins: DesktopPreferenceBridge["setPins"] = (request) =>
+    Promise.resolve({
+      requestId: request.requestId,
+      record: { value: null, revision: 1 },
+    });
+
+  // This window stays signed out: no account is ever admitted.
+  admission: DesktopPreferenceBridge["admission"] = () =>
+    Promise.resolve({ admissionId: 1, accountId: null });
+
+  loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
+    Promise.reject(new Error("no account is admitted in this test"));
+
+  onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
+    dispose: () => undefined,
+  });
+
   onChange: DesktopPreferenceBridge["onChange"] = () => ({
     dispose: () => undefined,
   });

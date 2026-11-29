@@ -418,6 +418,30 @@ class ServiceBridge implements DesktopPreferenceBridge {
     });
     return { dispose: unsubscribe };
   };
+
+  setPins: DesktopPreferenceBridge["setPins"] = async (request) => {
+    const result = await this.service.setPins({
+      requestId: request.requestId,
+      id: { key: request.id.key, accountId: request.id.accountId },
+      version: request.version,
+      changes: request.changes,
+    });
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  // These windows stay signed out: no account is ever admitted.
+  admission: DesktopPreferenceBridge["admission"] = () =>
+    Promise.resolve({ admissionId: 1, accountId: null });
+
+  loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
+    Promise.reject(new Error("no account is admitted in this test"));
+
+  onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
+    dispose: () => undefined,
+  });
 }
 
 function theme(id: string): ThemeDefinition {

@@ -1,8 +1,11 @@
 import { ipcRenderer } from "electron";
 import type {
+  DesktopStateAdmission,
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
+  DesktopStateLoadAccountRequest,
+  DesktopStateLoadAccountResult,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
   DesktopStateRemoveItemRequest,
@@ -43,7 +46,12 @@ export interface DesktopStateBridge {
     request: DesktopStateMarkSeenRequest,
   ): Promise<DesktopStateWriteResult>;
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult>;
+  admission(): Promise<DesktopStateAdmission>;
+  loadAccount(
+    request: DesktopStateLoadAccountRequest,
+  ): Promise<DesktopStateLoadAccountResult>;
   onChange(handler: Listener<DesktopStateChange>): Disposable;
+  onAdmission(handler: Listener<DesktopStateAdmission>): Disposable;
 }
 
 export function buildDesktopStateBridge(): DesktopStateBridge {
@@ -88,9 +96,23 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
         RunnerHostInvoke.desktopStateClear,
         request,
       ) as Promise<DesktopStateClearResult>,
+    admission: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateAdmission,
+      ) as Promise<DesktopStateAdmission>,
+    loadAccount: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateLoadAccount,
+        request,
+      ) as Promise<DesktopStateLoadAccountResult>,
     onChange: (handler) =>
       subscribe<DesktopStateChange>(
         RunnerHostEvent.desktopStateChange,
+        handler,
+      ),
+    onAdmission: (handler) =>
+      subscribe<DesktopStateAdmission>(
+        RunnerHostEvent.desktopStateAdmission,
         handler,
       ),
   };

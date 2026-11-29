@@ -6,10 +6,8 @@ import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
-import {
-  clearAndResetPersistedStore,
-  retargetPersistedStore,
-} from "@/lib/persist/zustand-persist-lifecycle";
+import { clearAndResetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
+import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 
 export interface ComposerHarnessMemoryPersistLifecycleBridgeProps {
   readonly children: ReactNode;
@@ -29,7 +27,7 @@ export function ComposerHarnessMemoryPersistLifecycleBridge(
         transition.kind === "signedIn" ||
         transition.kind === "userSwitched"
       ) {
-        retargetPersistedStore({
+        retargetAccountPreferenceStore({
           store: useComposerHarnessMemoryStore,
           name: composerHarnessMemoryKey(transition.userId),
           // Never the anonymous bucket: a null email must not adopt shared state into an account.
@@ -39,8 +37,8 @@ export function ComposerHarnessMemoryPersistLifecycleBridge(
         return;
       }
       // signedOut: wipe the current user's bucket and reset to anonymous. Mirrors
-      // the run-settings bridge - harness memory has no desktop-side owner, so
-      // this localStorage bridge owns the per-user bucket on every platform.
+      // the run-settings bridge, which owns the bucket's deletion on every
+      // platform.
       clearAndResetPersistedStore({
         store: useComposerHarnessMemoryStore,
         anonymousName: composerHarnessMemoryKey(null),

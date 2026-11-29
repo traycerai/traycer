@@ -1,0 +1,1843 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
+import {
+  ACCOUNT_PREFERENCE_KEYS,
+  EMAIL_BUCKETED_ACCOUNT_KEYS,
+} from "@/lib/persist/routed-preference-keys";
+import {
+  composerHarnessMemoryKey,
+  composerRunSettingsKey,
+  githubMentionFiltersKey,
+  surfaceHostSelectionKey,
+  worktreeIntentMemoryKey,
+} from "@/lib/persist/keys";
+import type {
+  DesktopPreferenceBridge,
+  PreferenceAdmission,
+  PreferenceChange,
+  PreferenceImportReport,
+  PreferenceJson,
+  PreferencePinChange,
+  PreferenceRecord,
+  PreferenceRecordValue,
+  PreferenceSnapshot,
+} from "@/lib/persist/preference-storage";
+
+const HOST_ID = "host-a";
+const ALICE_EMAIL = "alice@example.com";
+const BOB_EMAIL = "bob@example.com";
+const ALICE_ID = `user:${ALICE_EMAIL}`;
+const BOB_ID = `user:${BOB_EMAIL}`;
+const RUN_KEY = "traycer-gui-app:composer-run-settings";
+const PINS_KEY = "traycer-gui-app:surface-host-selection";
+const MARKER = "account-app";
+const CLEAR_REVISION = 10;
+
+const FOLDER_INTENT: WorktreeFolderIntent = {
+  kind: "worktree",
+  scripts: null,
+  workspacePath: "/tmp/repo",
+  repoIdentifier: null,
+  isPrimary: true,
+  branch: {
+    type: "new",
+    name: "feat/x",
+    source: "main",
+    carryUncommittedChanges: false,
+  },
+};
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "codex",
+  model: "model-installed",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+function defer<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+type LoadResult =
+  | {
+      readonly kind: "loaded";
+      readonly requestId: string;
+      readonly admissionId: number;
+      readonly accountId: string;
+      readonly revision: number;
+      readonly records: Readonly<Record<string, PreferenceRecord>>;
+      readonly localStorageKeys: readonly string[];
+      readonly retiredKeys: readonly string[];
+      readonly retiredLegacyKeys: readonly string[];
+    }
+  | {
+      readonly kind: "stale";
+      readonly requestId: string;
+      readonly admission: PreferenceAdmission;
+    };
+
+interface AccountScan {
+  readonly own: string | null;
+  readonly legacy: string | null;
+}
+
+interface HeldLoad {
+  readonly accountId: string;
+  readonly ownByKey: Readonly<Record<string, string | null>>;
+  readonly result: LoadResult;
+  released: boolean;
+  readonly deferred: Deferred<LoadResult>;
+}
+
+interface HeldWrite {
+  readonly accountId: string | null;
+  readonly key: string;
+  readonly value: PreferenceRecordValue;
+  released: boolean;
+  readonly deferred: Deferred<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }>;
+}
+
+interface HeldRemove {
+  released: boolean;
+  readonly result: {
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+    readonly removeLocalStorage: true;
+  };
+  readonly deferred: Deferred<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+    readonly removeLocalStorage: true;
+  }>;
+}
+
+interface HeldPins {
+  readonly accountId: string;
+  readonly changes: readonly PreferencePinChange[];
+  released: boolean;
+  readonly deferred: Deferred<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }>;
+}
+
+interface AccountCall {
+  readonly accountId: string | null;
+  readonly key: string;
+}
+
+interface StoredRecord {
+  readonly value: PreferenceRecordValue;
+  readonly revision: number;
+}
+
+function slot(accountId: string, key: string): string {
+  return `${key}\u0000${accountId}`;
+}
+
+function isPreferenceJson(value: unknown): value is PreferenceJson {
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "string"
+  ) {
+    return true;
+  }
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isPreferenceJson);
+  if (typeof value === "object") {
+    return Object.values(value).every(isPreferenceJson);
+  }
+  return false;
+}
+
+// `Array.isArray` does not narrow a readonly array out of the union.
+function isRecordValue(value: PreferenceJson): value is PreferenceRecordValue {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseRecord(raw: string): PreferenceRecordValue | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPreferenceJson(parsed) || !isRecordValue(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function jsonFields(
+  value: PreferenceJson,
+): value is { readonly [key: string]: PreferenceJson } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function selectionsOf(
+  value: PreferenceRecordValue | null,
+): Record<string, string> {
+  if (value === null) return {};
+  const state = value.state;
+  if (!jsonFields(state)) return {};
+  const selections = state.selections;
+  if (!jsonFields(selections)) return {};
+  const next: Record<string, string> = {};
+  for (const [key, hostId] of Object.entries(selections)) {
+    if (typeof hostId === "string") next[key] = hostId;
+  }
+  return next;
+}
+
+/**
+ * In-memory main process. Replies stay pending until the test releases them;
+ * admission ids, binding, retirement and pin merges follow the desktop rules.
+ * A load's answer is the one computed when the request arrived, so a late
+ * release still carries that account's records and the renderer must drop it.
+ */
+class FakeMain implements DesktopPreferenceBridge {
+  private admissionId = 1;
+  private accountId: string | null = null;
+  private revision = 0;
+  private binding: { admissionId: number; accountId: string } | null = null;
+  private readonly records = new Map<string, StoredRecord>();
+  private readonly retired = new Set<string>();
+  private readonly changeHandlers: Array<(change: PreferenceChange) => void> =
+    [];
+  private readonly admissionHandlers: Array<
+    (admission: PreferenceAdmission) => void
+  > = [];
+  private readonly opens: Array<Deferred<PreferenceSnapshot>> = [];
+  private readonly admissions: Array<{
+    readonly deferred: Deferred<PreferenceAdmission>;
+    readonly admission: PreferenceAdmission;
+  }> = [];
+  readonly loads: HeldLoad[] = [];
+  readonly writes: HeldWrite[] = [];
+  readonly pins: HeldPins[] = [];
+  readonly removals: HeldRemove[] = [];
+  readonly setItemCalls: AccountCall[] = [];
+  readonly setPinsCalls: AccountCall[] = [];
+  failNextSetItem = false;
+  readonly removes: Array<{
+    readonly key: string;
+    readonly accountId: string | null;
+    readonly persistName: string | null;
+  }> = [];
+  persistNameFor: (key: string) => string | null = () => null;
+  /** The next load answers stale for this account, then the flag clears. */
+  private loadRefusal: { readonly accountId: string | null } | null = null;
+
+  /** `loadAccount` answers `stale` naming `accountId` instead of installing. */
+  refuseNextLoad(accountId: string | null): void {
+    this.loadRefusal = { accountId };
+  }
+
+  current(): PreferenceAdmission {
+    return { admissionId: this.admissionId, accountId: this.accountId };
+  }
+
+  admit(accountId: string | null): void {
+    if (accountId === this.accountId) return;
+    this.admissionId += 1;
+    this.accountId = accountId;
+    const admission = this.current();
+    for (const handler of this.admissionHandlers) handler(admission);
+  }
+
+  seed(accountId: string, key: string, value: PreferenceRecordValue): void {
+    this.revision += 1;
+    this.records.set(slot(accountId, key), {
+      value,
+      revision: this.revision,
+    });
+  }
+
+  /** Another writer's pin map, stored without telling this window. */
+  replaceSelections(
+    accountId: string,
+    selections: Readonly<Record<string, string>>,
+  ): void {
+    const current = this.records.get(slot(accountId, PINS_KEY));
+    const revision = current?.revision ?? this.revision;
+    this.records.set(slot(accountId, PINS_KEY), {
+      revision,
+      value: { version: 1, state: { selections: { ...selections } } },
+    });
+  }
+
+  open(request: {
+    readonly requestId: string;
+    readonly importReport: PreferenceImportReport;
+  }): Promise<PreferenceSnapshot> {
+    const deferred = defer<PreferenceSnapshot>();
+    this.opens.push(deferred);
+    void request;
+    return deferred.promise;
+  }
+
+  releaseOpen(): void {
+    const deferred = this.opens.shift();
+    if (deferred === undefined) throw new Error("no open reply is waiting");
+    deferred.resolve({
+      requestId: "open",
+      revision: 0,
+      records: {},
+      localStorageKeys: [],
+      retiredKeys: [],
+    });
+  }
+
+  admission(): Promise<PreferenceAdmission> {
+    const deferred = defer<PreferenceAdmission>();
+    this.admissions.push({ deferred, admission: this.current() });
+    return deferred.promise;
+  }
+
+  releaseAdmission(): void {
+    const pending = this.admissions.shift();
+    if (pending === undefined) throw new Error("no admission reply is waiting");
+    pending.deferred.resolve(pending.admission);
+  }
+
+  loadAccount(request: {
+    readonly requestId: string;
+    readonly admissionId: number;
+    readonly accountId: string;
+    readonly importReport:
+      | {
+          readonly kind: "complete";
+          readonly values: Readonly<Record<string, AccountScan>>;
+          readonly legacyEmail: string | null;
+        }
+      | { readonly kind: "failed" };
+  }): Promise<LoadResult> {
+    const deferred = defer<LoadResult>();
+    const ownByKey = ownValues(request.importReport);
+    const result = this.answerLoad(request, ownByKey);
+    this.loads.push({
+      accountId: request.accountId,
+      ownByKey,
+      result,
+      released: false,
+      deferred,
+    });
+    return deferred.promise;
+  }
+
+  releaseLoad(index: number): void {
+    const held = this.loads.at(index);
+    if (held === undefined || held.released) {
+      throw new Error(`no load reply is waiting at ${index}`);
+    }
+    held.released = true;
+    held.deferred.resolve(held.result);
+  }
+
+  setItem(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly value: PreferenceRecordValue;
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    const accountId = request.id.accountId;
+    this.setItemCalls.push({ accountId, key: request.id.key });
+    if (accountId === null || !this.canWrite(accountId)) {
+      return Promise.reject(new Error("the write failed"));
+    }
+    if (this.failNextSetItem) {
+      this.failNextSetItem = false;
+      return Promise.reject(new Error("the write failed"));
+    }
+    this.revision += 1;
+    this.records.set(slot(accountId, request.id.key), {
+      value: request.value,
+      revision: this.revision,
+    });
+    const deferred = defer<{
+      readonly requestId: string;
+      readonly record: PreferenceRecord;
+    }>();
+    this.writes.push({
+      accountId,
+      key: request.id.key,
+      value: request.value,
+      released: false,
+      deferred,
+    });
+    return deferred.promise;
+  }
+
+  releaseWrite(index: number): void {
+    const held = this.writes.at(index);
+    if (held === undefined || held.released) {
+      throw new Error(`no write reply is waiting at ${index}`);
+    }
+    held.released = true;
+    const record = this.records.get(
+      held.accountId === null ? "" : slot(held.accountId, held.key),
+    );
+    held.deferred.resolve({
+      requestId: `write-${index}`,
+      record: record ?? { value: held.value, revision: this.revision },
+    });
+  }
+
+  removeItem(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+    readonly removeLocalStorage: true;
+  }> {
+    const accountId = request.id.accountId;
+    if (accountId !== null && !this.canRemove(accountId)) {
+      return Promise.reject(
+        new Error(`window is not bound to ${request.id.key}`),
+      );
+    }
+    if (accountId !== null) {
+      this.retired.add(`${request.id.key}@${accountId}`);
+      this.records.delete(slot(accountId, request.id.key));
+    }
+    this.removes.push({
+      key: request.id.key,
+      accountId,
+      persistName: this.persistNameFor(request.id.key),
+    });
+    this.revision += 1;
+    const result = {
+      requestId: request.requestId,
+      record: { value: null, revision: this.revision },
+      removeLocalStorage: true as const,
+    };
+    const deferred = defer<{
+      readonly requestId: string;
+      readonly record: PreferenceRecord;
+      readonly removeLocalStorage: true;
+    }>();
+    this.removals.push({ released: false, result, deferred });
+    return deferred.promise;
+  }
+
+  releaseRemove(index: number): void {
+    const held = this.removals.at(index);
+    if (held === undefined || held.released) {
+      throw new Error(`no remove reply is waiting at ${index}`);
+    }
+    held.released = true;
+    held.deferred.resolve(held.result);
+  }
+
+  setPins(request: {
+    readonly requestId: string;
+    readonly id: { readonly key: string; readonly accountId: string | null };
+    readonly version: number;
+    readonly changes: readonly PreferencePinChange[];
+  }): Promise<{
+    readonly requestId: string;
+    readonly record: PreferenceRecord;
+  }> {
+    const accountId = request.id.accountId;
+    this.setPinsCalls.push({ accountId, key: request.id.key });
+    if (accountId === null || !this.canWrite(accountId)) {
+      return Promise.reject(new Error("the write failed"));
+    }
+    const selections = selectionsOf(
+      this.records.get(slot(accountId, request.id.key))?.value ?? null,
+    );
+    for (const change of request.changes) {
+      if (change.hostId === null) delete selections[change.surfaceKey];
+      else selections[change.surfaceKey] = change.hostId;
+    }
+    this.revision += 1;
+    const value: PreferenceRecordValue = {
+      version: request.version,
+      state: { selections },
+    };
+    this.records.set(slot(accountId, request.id.key), {
+      value,
+      revision: this.revision,
+    });
+    const deferred = defer<{
+      readonly requestId: string;
+      readonly record: PreferenceRecord;
+    }>();
+    this.pins.push({
+      accountId,
+      changes: [...request.changes],
+      released: false,
+      deferred,
+    });
+    return deferred.promise;
+  }
+
+  releasePins(index: number): void {
+    const held = this.pins.at(index);
+    if (held === undefined || held.released) {
+      throw new Error(`no pin reply is waiting at ${index}`);
+    }
+    held.released = true;
+    const stored = this.records.get(slot(this.accountId ?? "", PINS_KEY));
+    held.deferred.resolve({
+      requestId: `pins-${index}`,
+      record: stored ?? { value: null, revision: this.revision },
+    });
+  }
+
+  saveConfirmed(): Promise<never> {
+    return Promise.reject(new Error("saveConfirmed is not part of this test"));
+  }
+
+  setClearTime(): Promise<never> {
+    return Promise.reject(new Error("setClearTime is not part of this test"));
+  }
+
+  markSeen(): Promise<never> {
+    return Promise.reject(new Error("markSeen is not part of this test"));
+  }
+
+  onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {
+    this.changeHandlers.push(handler);
+    return {
+      dispose: () => {
+        const index = this.changeHandlers.indexOf(handler);
+        if (index >= 0) this.changeHandlers.splice(index, 1);
+      },
+    };
+  }
+
+  onAdmission(handler: (admission: PreferenceAdmission) => void): {
+    dispose(): void;
+  } {
+    this.admissionHandlers.push(handler);
+    return {
+      dispose: () => {
+        const index = this.admissionHandlers.indexOf(handler);
+        if (index >= 0) this.admissionHandlers.splice(index, 1);
+      },
+    };
+  }
+
+  emit(change: PreferenceChange): void {
+    for (const handler of this.changeHandlers) handler(change);
+  }
+
+  private canWrite(accountId: string): boolean {
+    const binding = this.binding;
+    return (
+      binding !== null &&
+      binding.accountId === accountId &&
+      binding.admissionId === this.admissionId &&
+      this.accountId === accountId
+    );
+  }
+
+  private canRemove(accountId: string): boolean {
+    return this.binding?.accountId === accountId;
+  }
+
+  private answerLoad(
+    request: {
+      readonly requestId: string;
+      readonly admissionId: number;
+      readonly accountId: string;
+      readonly importReport: { readonly kind: "complete" | "failed" };
+    },
+    ownByKey: Readonly<Record<string, string | null>>,
+  ): LoadResult {
+    const refused = this.takeRefusal(request.requestId);
+    if (refused !== null) return refused;
+    if (
+      request.admissionId !== this.admissionId ||
+      request.accountId !== this.accountId
+    ) {
+      return {
+        kind: "stale",
+        requestId: request.requestId,
+        admission: this.current(),
+      };
+    }
+    this.binding = {
+      admissionId: request.admissionId,
+      accountId: request.accountId,
+    };
+    if (request.importReport.kind === "failed") {
+      return {
+        kind: "loaded",
+        requestId: request.requestId,
+        admissionId: request.admissionId,
+        accountId: request.accountId,
+        revision: this.revision,
+        records: {},
+        localStorageKeys: [...ACCOUNT_PREFERENCE_KEYS],
+        retiredKeys: [],
+        retiredLegacyKeys: [],
+      };
+    }
+    const records: Record<string, PreferenceRecord> = {};
+    const retiredKeys: string[] = [];
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      const record = this.recordFor(
+        request.accountId,
+        key,
+        ownByKey[key] ?? null,
+      );
+      records[key] = record;
+      if (this.isRetired(request.accountId, key)) retiredKeys.push(key);
+    }
+    return {
+      kind: "loaded",
+      requestId: request.requestId,
+      admissionId: request.admissionId,
+      accountId: request.accountId,
+      revision: this.revision,
+      records,
+      localStorageKeys: [],
+      retiredKeys,
+      retiredLegacyKeys: [],
+    };
+  }
+
+  private recordFor(
+    accountId: string,
+    key: string,
+    own: string | null,
+  ): PreferenceRecord {
+    if (this.isRetired(accountId, key)) {
+      return { value: null, revision: this.revision };
+    }
+    const existing = this.records.get(slot(accountId, key));
+    if (existing !== undefined) return existing;
+    const parsed = own === null ? null : parseRecord(own);
+    if (parsed === null) return { value: null, revision: this.revision };
+    this.revision += 1;
+    const stored: StoredRecord = { value: parsed, revision: this.revision };
+    this.records.set(slot(accountId, key), stored);
+    return stored;
+  }
+
+  private isRetired(accountId: string, key: string): boolean {
+    return (
+      this.retired.has(`${key}@*`) || this.retired.has(`${key}@${accountId}`)
+    );
+  }
+
+  private takeRefusal(requestId: string): LoadResult | null {
+    const refusal = this.loadRefusal;
+    if (refusal === null) return null;
+    this.loadRefusal = null;
+    return {
+      kind: "stale",
+      requestId,
+      admission: {
+        admissionId: this.admissionId + 1,
+        accountId: refusal.accountId,
+      },
+    };
+  }
+}
+
+function ownValues(
+  report:
+    | {
+        readonly kind: "complete";
+        readonly values: Readonly<Record<string, AccountScan>>;
+      }
+    | { readonly kind: "failed" },
+): Readonly<Record<string, string | null>> {
+  if (report.kind !== "complete") return {};
+  const own: Record<string, string | null> = {};
+  for (const [key, scan] of Object.entries(report.values)) own[key] = scan.own;
+  return own;
+}
+
+function runRecord(model: string): PreferenceRecordValue {
+  const settings: PreferenceRecordValue = {
+    ultracode: false,
+    harnessId: SETTINGS.harnessId,
+    model,
+    permissionMode: SETTINGS.permissionMode,
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: SETTINGS.agentMode,
+    profileId: null,
+  };
+  return {
+    version: 2,
+    state: {
+      globalLastRunSettingsByHostId: { [HOST_ID]: settings },
+      epicRunSettingsByEpicHost: {},
+      legacyGlobalLastRunSettings: null,
+      legacyEpicRunSettingsByEpicId: {},
+    },
+  };
+}
+
+function pinRecord(
+  selections: Readonly<Record<string, string>>,
+): PreferenceRecordValue {
+  return { version: 1, state: { selections: { ...selections } } };
+}
+
+async function microtasks(): Promise<void> {
+  for (let step = 0; step < 20; step += 1) await Promise.resolve();
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await microtasks();
+  });
+}
+
+interface Session {
+  readonly main: FakeMain;
+  readonly storage: typeof import("@/lib/persist/preference-storage");
+  readonly auth: typeof import("@/stores/auth/auth-store");
+  readonly composer: typeof import("@/stores/composer/composer-run-settings-store");
+  readonly harness: typeof import("@/stores/composer/composer-harness-memory-store");
+  readonly worktree: typeof import("@/stores/worktree/worktree-intent-memory-store");
+  readonly surface: typeof import("@/stores/host/surface-host-selection-store");
+  readonly github: typeof import("@/stores/composer/github-mention-filter-store");
+}
+
+async function start(): Promise<Session> {
+  const storage = await import("@/lib/persist/preference-storage");
+  const main = new FakeMain();
+  const opening = storage.openDesktopPreferences(main);
+  main.releaseOpen();
+  await opening;
+  main.releaseAdmission();
+  await microtasks();
+  const [auth, composer, harness, worktree, surface, github, bridges] =
+    await Promise.all([
+      import("@/stores/auth/auth-store"),
+      import("@/stores/composer/composer-run-settings-store"),
+      import("@/stores/composer/composer-harness-memory-store"),
+      import("@/stores/worktree/worktree-intent-memory-store"),
+      import("@/stores/host/surface-host-selection-store"),
+      import("@/stores/composer/github-mention-filter-store"),
+      loadBridges(),
+    ]);
+  main.persistNameFor = (key) =>
+    persistName(key, { composer, harness, worktree, surface, github });
+  renderAccountApp(bridges);
+  return { main, storage, auth, composer, harness, worktree, surface, github };
+}
+
+/**
+ * The window mounts already signed in, which is the only launch the gate
+ * holds closed: a sign-in after the first render is a later transition.
+ */
+async function startAtLaunch(userId: string, email: string): Promise<Session> {
+  const storage = await import("@/lib/persist/preference-storage");
+  const main = new FakeMain();
+  const opening = storage.openDesktopPreferences(main);
+  main.releaseOpen();
+  await opening;
+  main.releaseAdmission();
+  await microtasks();
+  const [auth, composer, harness, worktree, surface, github, bridges] =
+    await Promise.all([
+      import("@/stores/auth/auth-store"),
+      import("@/stores/composer/composer-run-settings-store"),
+      import("@/stores/composer/composer-harness-memory-store"),
+      import("@/stores/worktree/worktree-intent-memory-store"),
+      import("@/stores/host/surface-host-selection-store"),
+      import("@/stores/composer/github-mention-filter-store"),
+      loadBridges(),
+    ]);
+  const session: Session = {
+    main,
+    storage,
+    auth,
+    composer,
+    harness,
+    worktree,
+    surface,
+    github,
+  };
+  main.persistNameFor = (key) => persistName(key, session);
+  signIn(session, userId, email);
+  renderAccountApp(bridges);
+  await flush();
+  return session;
+}
+
+async function loadBridges(): Promise<{
+  readonly Composer: typeof import("@/providers/composer-run-settings-persist-lifecycle-bridge").ComposerRunSettingsPersistLifecycleBridge;
+  readonly Surface: typeof import("@/providers/surface-host-selection-persist-lifecycle-bridge").SurfaceHostSelectionPersistLifecycleBridge;
+  readonly Github: typeof import("@/providers/github-mention-filters-persist-lifecycle-bridge").GithubMentionFiltersPersistLifecycleBridge;
+  readonly Harness: typeof import("@/providers/composer-harness-memory-persist-lifecycle-bridge").ComposerHarnessMemoryPersistLifecycleBridge;
+  readonly Worktree: typeof import("@/providers/worktree-intent-memory-persist-lifecycle-bridge").WorktreeIntentMemoryPersistLifecycleBridge;
+  readonly Gate: typeof import("@/providers/account-preferences-gate").AccountPreferencesGate;
+}> {
+  const [composer, surface, github, harness, worktree, gate] =
+    await Promise.all([
+      import("@/providers/composer-run-settings-persist-lifecycle-bridge"),
+      import("@/providers/surface-host-selection-persist-lifecycle-bridge"),
+      import("@/providers/github-mention-filters-persist-lifecycle-bridge"),
+      import("@/providers/composer-harness-memory-persist-lifecycle-bridge"),
+      import("@/providers/worktree-intent-memory-persist-lifecycle-bridge"),
+      import("@/providers/account-preferences-gate"),
+    ]);
+  return {
+    Composer: composer.ComposerRunSettingsPersistLifecycleBridge,
+    Surface: surface.SurfaceHostSelectionPersistLifecycleBridge,
+    Github: github.GithubMentionFiltersPersistLifecycleBridge,
+    Harness: harness.ComposerHarnessMemoryPersistLifecycleBridge,
+    Worktree: worktree.WorktreeIntentMemoryPersistLifecycleBridge,
+    Gate: gate.AccountPreferencesGate,
+  };
+}
+
+function renderAccountApp(bridges: {
+  readonly Composer: typeof import("@/providers/composer-run-settings-persist-lifecycle-bridge").ComposerRunSettingsPersistLifecycleBridge;
+  readonly Surface: typeof import("@/providers/surface-host-selection-persist-lifecycle-bridge").SurfaceHostSelectionPersistLifecycleBridge;
+  readonly Github: typeof import("@/providers/github-mention-filters-persist-lifecycle-bridge").GithubMentionFiltersPersistLifecycleBridge;
+  readonly Harness: typeof import("@/providers/composer-harness-memory-persist-lifecycle-bridge").ComposerHarnessMemoryPersistLifecycleBridge;
+  readonly Worktree: typeof import("@/providers/worktree-intent-memory-persist-lifecycle-bridge").WorktreeIntentMemoryPersistLifecycleBridge;
+  readonly Gate: typeof import("@/providers/account-preferences-gate").AccountPreferencesGate;
+}): void {
+  render(
+    <bridges.Composer>
+      <bridges.Surface>
+        <bridges.Github>
+          <bridges.Harness>
+            <bridges.Worktree>
+              <bridges.Gate>
+                <div>{MARKER}</div>
+              </bridges.Gate>
+            </bridges.Worktree>
+          </bridges.Harness>
+        </bridges.Github>
+      </bridges.Surface>
+    </bridges.Composer>,
+  );
+}
+
+function persistName(
+  key: string,
+  stores: Pick<
+    Session,
+    "composer" | "harness" | "worktree" | "surface" | "github"
+  >,
+): string | null {
+  if (key === RUN_KEY) {
+    return (
+      stores.composer.useComposerRunSettingsStore.persist.getOptions().name ??
+      null
+    );
+  }
+  if (key === "traycer-gui-app:composer-harness-memory") {
+    return (
+      stores.harness.useComposerHarnessMemoryStore.persist.getOptions().name ??
+      null
+    );
+  }
+  if (key === "traycer-gui-app:worktree-intent-memory") {
+    return (
+      stores.worktree.useWorktreeIntentMemoryStore.persist.getOptions().name ??
+      null
+    );
+  }
+  if (key === PINS_KEY) {
+    return (
+      stores.surface.useSurfaceHostSelectionStore.persist.getOptions().name ??
+      null
+    );
+  }
+  if (key === "traycer-gui-app:github-mention-filters") {
+    return (
+      stores.github.useGithubMentionFilterStore.persist.getOptions().name ??
+      null
+    );
+  }
+  return null;
+}
+
+function signIn(session: Session, userId: string, email: string): void {
+  session.auth.useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId, userName: email, email },
+    contextMetadata: { userId, username: email },
+    signedOutCause: null,
+  });
+}
+
+async function admit(
+  session: Session,
+  userId: string,
+  email: string,
+): Promise<void> {
+  act(() => {
+    signIn(session, userId, email);
+  });
+  session.main.admit(userId);
+  await flush();
+}
+
+function modelOf(session: Session): string | null {
+  return (
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .getGlobalRunSettings(HOST_ID)?.model ?? null
+  );
+}
+
+function markerShown(): boolean {
+  return screen.queryByText(MARKER) !== null;
+}
+
+function callsFor(
+  calls: readonly AccountCall[],
+  accountId: string,
+): AccountCall[] {
+  return calls.filter((call) => call.accountId === accountId);
+}
+
+function emitCleared(session: Session, revision: number): void {
+  session.main.emit({ kind: "cleared", requestId: "reset", revision });
+}
+
+/** Names the five account records the way the stores persist them. */
+function accountRecordNames(accountId: string): readonly string[] {
+  return [
+    composerRunSettingsKey(accountId),
+    composerHarnessMemoryKey(accountId),
+    worktreeIntentMemoryKey(accountId),
+    surfaceHostSelectionKey(accountId),
+    githubMentionFiltersKey(accountId),
+  ];
+}
+
+function divergeStores(session: Session): void {
+  const at = 1;
+  session.composer.useComposerRunSettingsStore
+    .getState()
+    .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-held" }, at);
+  session.harness.useComposerHarnessMemoryStore
+    .getState()
+    .record(HOST_ID, { ...SETTINGS, model: "model-held" });
+  session.worktree.useWorktreeIntentMemoryStore
+    .getState()
+    .setFolderIntent(HOST_ID, FOLDER_INTENT, at);
+  session.surface.useSurfaceHostSelectionStore
+    .getState()
+    .setSelection("surface-a", "host-kept");
+  session.github.useGithubMentionFilterStore.getState().setFilter({
+    epicId: "epic-1",
+    section: "pull-requests",
+    filter: {
+      state: "closed",
+      involvement: "authored",
+      repository: null,
+    },
+  });
+}
+
+function expectStoresDiverged(session: Session): void {
+  expect(modelOf(session)).toBe("model-held");
+  expect(
+    session.harness.useComposerHarnessMemoryStore.getState().byHost[HOST_ID]
+      ?.lastModelByHarness.codex,
+  ).toBe("model-held");
+  expect(
+    session.worktree.useWorktreeIntentMemoryStore
+      .getState()
+      .getFolderIntent(HOST_ID, FOLDER_INTENT.workspacePath)?.kind,
+  ).toBe("worktree");
+  expect(
+    session.surface.useSurfaceHostSelectionStore.getState().selections[
+      "surface-a"
+    ],
+  ).toBe("host-kept");
+  expect(
+    Object.keys(
+      session.github.useGithubMentionFilterStore.getState().filtersByKey,
+    ).length,
+  ).toBeGreaterThan(0);
+}
+
+function expectStoreInitial(store: {
+  getState(): unknown;
+  getInitialState(): unknown;
+}): void {
+  expect(store.getState()).toEqual(store.getInitialState());
+}
+
+function expectStoresInitial(session: Session): void {
+  expectStoreInitial(session.composer.useComposerRunSettingsStore);
+  expectStoreInitial(session.harness.useComposerHarnessMemoryStore);
+  expectStoreInitial(session.worktree.useWorktreeIntentMemoryStore);
+  expectStoreInitial(session.surface.useSurfaceHostSelectionStore);
+  expectStoreInitial(session.github.useGithubMentionFilterStore);
+}
+
+function serialized(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item instanceof Error) {
+      return { name: item.name, message: item.message };
+    }
+    return item;
+  });
+}
+
+async function releaseInstalledLoad(session: Session): Promise<void> {
+  await act(async () => {
+    session.main.releaseLoad(0);
+    await microtasks();
+  });
+}
+
+/** One millisecond short of the account-load fallback, then the millisecond that fires it. */
+const FALLBACK_WAIT_MS = 2_000;
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await microtasks();
+  });
+}
+
+function seedLocal(name: string, value: PreferenceRecordValue): void {
+  window.localStorage.setItem(name, JSON.stringify(value));
+}
+
+function harnessRecord(model: string): PreferenceRecordValue {
+  const bucket: PreferenceRecordValue = {
+    lastProfileByHarness: {},
+    lastModelByHarness: { codex: model },
+    effortByHarnessModel: {},
+  };
+  return {
+    version: 3,
+    state: {
+      byHost: { [HOST_ID]: bucket },
+      legacy: {
+        lastProfileByHarness: {},
+        lastModelByHarness: {},
+        effortByHarnessModel: {},
+      },
+    },
+  };
+}
+
+function worktreeRecord(): string {
+  return JSON.stringify({
+    version: 2,
+    state: {
+      byHost: {
+        [HOST_ID]: {
+          folderIntentByPath: {
+            [FOLDER_INTENT.workspacePath]: {
+              intent: FOLDER_INTENT,
+              updatedAt: 1,
+            },
+          },
+          epicIntentByEpicId: {},
+        },
+      },
+      legacyFolderIntentByPath: {},
+      legacyEpicIntentByEpicId: {},
+    },
+  });
+}
+
+function githubRecord(): PreferenceRecordValue {
+  return {
+    version: 1,
+    state: {
+      filtersByKey: {
+        "epic-1\x1fpull-requests": {
+          state: "closed",
+          involvement: "authored",
+          repository: null,
+        },
+      },
+    },
+  };
+}
+
+/** The old email-named buckets the fallback adopts, plus the pin key it reads directly. */
+function seedFallbackBuckets(): void {
+  seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
+  seedLocal(
+    composerHarnessMemoryKey(ALICE_EMAIL),
+    harnessRecord("model-email-harness"),
+  );
+  window.localStorage.setItem(
+    worktreeIntentMemoryKey(ALICE_EMAIL),
+    worktreeRecord(),
+  );
+  seedLocal(githubMentionFiltersKey(ALICE_EMAIL), githubRecord());
+  seedLocal(
+    surfaceHostSelectionKey(ALICE_ID),
+    pinRecord({ "surface-a": "host-from-ls" }),
+  );
+}
+
+function expectFallbackRead(session: Session): void {
+  expect(modelOf(session)).toBe("model-email");
+  expect(
+    session.harness.useComposerHarnessMemoryStore.getState().byHost[HOST_ID]
+      ?.lastModelByHarness.codex,
+  ).toBe("model-email-harness");
+  expect(
+    session.worktree.useWorktreeIntentMemoryStore
+      .getState()
+      .getFolderIntent(HOST_ID, FOLDER_INTENT.workspacePath)?.kind,
+  ).toBe("worktree");
+  expect(
+    session.surface.useSurfaceHostSelectionStore.getState().selections[
+      "surface-a"
+    ],
+  ).toBe("host-from-ls");
+  expect(
+    session.github.useGithubMentionFilterStore.getState().filtersByKey[
+      "epic-1\x1fpull-requests"
+    ],
+  ).toEqual({
+    state: "closed",
+    involvement: "authored",
+    repository: null,
+  });
+  for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+    expect(window.localStorage.getItem(`${key}:${ALICE_EMAIL}`)).toBeNull();
+    expect(window.localStorage.getItem(`${key}:${ALICE_ID}`)).not.toBeNull();
+  }
+}
+
+function storedSelections(raw: string | null): Record<string, string> {
+  if (raw === null) return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (!isPreferenceJson(parsed) || !isRecordValue(parsed)) return {};
+  return selectionsOf(parsed);
+}
+
+describe("account preferences on the desktop", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("drops a late loadAccount for A and keeps the app on B's defaults until B's records install", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    session.main.seed(BOB_ID, RUN_KEY, runRecord("model-bob"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-alice-shown" },
+        1,
+      );
+    expect(modelOf(session)).toBe("model-alice-shown");
+    await admit(session, BOB_ID, BOB_EMAIL);
+
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+    expect(modelOf(session)).toBeNull();
+    expect(session.main.loads).toHaveLength(2);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-gap" }, 1);
+    expect(callsFor(session.main.setItemCalls, BOB_ID)).toEqual([]);
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(BOB_ID),
+      ),
+    ).toBeNull();
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(BOB_ID),
+      ),
+    ).toBeNull();
+    expect(callsFor(session.main.setItemCalls, BOB_ID)).toEqual([]);
+
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBe(BOB_ID);
+    expect(modelOf(session)).toBe("model-bob");
+    const bobRaw = session.storage.accountPreferenceStorage.getItem(
+      composerRunSettingsKey(BOB_ID),
+    );
+    expect(bobRaw).toContain("model-bob");
+    expect(bobRaw).not.toContain("model-alice");
+    expect(bobRaw).not.toContain("model-gap");
+    expect(callsFor(session.main.setItemCalls, BOB_ID)).toEqual([]);
+  });
+
+  it("a late write reply for A does not change B's records, and the app stays on B's defaults until they install", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    session.main.seed(BOB_ID, RUN_KEY, runRecord("model-bob"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBe("model-alice");
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-inflight" },
+        1,
+      );
+    expect(session.main.writes[0]?.accountId).toBe(ALICE_ID);
+
+    await admit(session, BOB_ID, BOB_EMAIL);
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBe("model-bob");
+
+    await act(async () => {
+      session.main.releaseWrite(0);
+      await microtasks();
+    });
+
+    expect(modelOf(session)).toBe("model-bob");
+    const bobRaw = session.storage.accountPreferenceStorage.getItem(
+      composerRunSettingsKey(BOB_ID),
+    );
+    expect(bobRaw).toContain("model-bob");
+    expect(bobRaw).not.toContain("model-inflight");
+    expect(
+      session.main.writes.filter((write) => write.accountId === BOB_ID),
+    ).toEqual([]);
+  });
+
+  it("deletes each account bucket on a retired sign-out before retargeting, and a later sign-in stays at defaults", async () => {
+    const session = await start();
+    window.localStorage.setItem(
+      composerRunSettingsKey(ALICE_ID),
+      JSON.stringify(runRecord("model-alice")),
+    );
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    expect(session.main.loads[0]?.ownByKey[RUN_KEY]).toContain("model-alice");
+
+    session.main.admit(null);
+    act(() => {
+      session.auth.useAuthStore.getState().setSignedOut();
+    });
+
+    expect(session.main.removes.map((removed) => removed.key).sort()).toEqual(
+      [...ACCOUNT_PREFERENCE_KEYS].sort(),
+    );
+    for (const removed of session.main.removes) {
+      expect(removed.accountId).toBe(ALICE_ID);
+      expect(removed.persistName).toBe(`${removed.key}:${ALICE_ID}`);
+    }
+    expect(
+      session.composer.useComposerRunSettingsStore.persist.getOptions().name,
+    ).toBe(composerRunSettingsKey(null));
+    expect(
+      session.harness.useComposerHarnessMemoryStore.persist.getOptions().name,
+    ).toBe(composerHarnessMemoryKey(null));
+    expect(
+      session.worktree.useWorktreeIntentMemoryStore.persist.getOptions().name,
+    ).toBe(worktreeIntentMemoryKey(null));
+    expect(
+      session.surface.useSurfaceHostSelectionStore.persist.getOptions().name,
+    ).toBe(surfaceHostSelectionKey(null));
+    expect(
+      session.github.useGithubMentionFilterStore.persist.getOptions().name,
+    ).toBe(githubMentionFiltersKey(null));
+
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    const second = session.main.loads.at(1);
+    if (second === undefined) throw new Error("the second load was not issued");
+    expect(second.ownByKey[RUN_KEY]).toContain("model-alice");
+
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(modelOf(session)).toBeNull();
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
+    ).toBeNull();
+  });
+
+  it("a failed sign-in deletes nothing and leaves the signed-in app up", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-alice"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBe("model-alice");
+    const removesBefore = session.main.removes.length;
+
+    act(() => {
+      session.auth.useAuthStore.getState().setSigningIn("link");
+    });
+    act(() => {
+      session.auth.useAuthStore.getState().setInteractiveAttemptFailed();
+    });
+    act(() => {
+      session.auth.useAuthStore
+        .getState()
+        .setUnverifiedSession(
+          { userId: ALICE_ID, userName: ALICE_EMAIL, email: ALICE_EMAIL },
+          { userId: ALICE_ID, username: ALICE_EMAIL },
+        );
+    });
+
+    expect(session.main.removes).toHaveLength(removesBefore);
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBe("model-alice");
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+  });
+
+  it("loads an unverified identity's records without using the network", async () => {
+    const fetchCalls: string[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL): Promise<Response> => {
+      void input;
+      fetchCalls.push("fetch");
+      return Promise.reject(new Error("offline"));
+    });
+    const session = await start();
+    fetchCalls.splice(0);
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-offline"));
+
+    act(() => {
+      session.auth.useAuthStore
+        .getState()
+        .setUnverifiedSession(
+          { userId: ALICE_ID, userName: ALICE_EMAIL, email: ALICE_EMAIL },
+          { userId: ALICE_ID, username: ALICE_EMAIL },
+        );
+    });
+    session.main.admit(ALICE_ID);
+    await flush();
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(fetchCalls).toEqual([]);
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expect(modelOf(session)).toBe("model-offline");
+    expect(session.auth.useAuthStore.getState().status).toBe("unverified");
+  });
+
+  it("sends only the pins this window changed, so another writer's pin stays and an unpin stays deleted", async () => {
+    const session = await start();
+    session.main.seed(
+      ALICE_ID,
+      PINS_KEY,
+      pinRecord({ kept: "host-kept", doomed: "host-doomed" }),
+    );
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    expect(
+      session.surface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ kept: "host-kept", doomed: "host-doomed" });
+
+    session.main.replaceSelections(ALICE_ID, {
+      kept: "host-kept",
+      foreign: "host-foreign",
+    });
+    act(() => {
+      session.surface.useSurfaceHostSelectionStore
+        .getState()
+        .setSelection("fresh", "host-fresh");
+    });
+
+    expect(session.main.pins[0]?.changes).toEqual([
+      { surfaceKey: "fresh", hostId: "host-fresh" },
+    ]);
+
+    await act(async () => {
+      session.main.releasePins(0);
+      await microtasks();
+    });
+    expect(
+      storedSelections(
+        session.storage.accountPreferenceStorage.getItem(
+          surfaceHostSelectionKey(ALICE_ID),
+        ),
+      ),
+    ).toEqual({
+      kept: "host-kept",
+      foreign: "host-foreign",
+      fresh: "host-fresh",
+    });
+
+    act(() => {
+      session.surface.useSurfaceHostSelectionStore
+        .getState()
+        .setSelection("kept", null);
+    });
+    expect(session.main.pins[1]?.changes).toEqual([
+      { surfaceKey: "kept", hostId: null },
+    ]);
+
+    await act(async () => {
+      session.main.releasePins(1);
+      await microtasks();
+    });
+    expect(
+      storedSelections(
+        session.storage.accountPreferenceStorage.getItem(
+          surfaceHostSelectionKey(ALICE_ID),
+        ),
+      ),
+    ).toEqual({ foreign: "host-foreign", fresh: "host-fresh" });
+  });
+
+  it("drops a late write older than a clear, ignores an older change, and applies a newer one", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-installed"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-inflight" },
+        1,
+      );
+    expect(session.main.writes[0]?.value).toBeDefined();
+
+    session.main.emit({
+      kind: "cleared",
+      requestId: "reset",
+      revision: CLEAR_REVISION,
+    });
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
+    ).toBeNull();
+
+    await act(async () => {
+      session.main.releaseWrite(0);
+      await microtasks();
+    });
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
+    ).toBeNull();
+
+    session.main.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: RUN_KEY, accountId: ALICE_ID },
+      record: { value: runRecord("model-below"), revision: CLEAR_REVISION - 1 },
+    });
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
+    ).toBeNull();
+
+    session.main.emit({
+      kind: "record",
+      requestId: null,
+      id: { key: RUN_KEY, accountId: ALICE_ID },
+      record: { value: runRecord("model-above"), revision: CLEAR_REVISION + 1 },
+    });
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerRunSettingsKey(ALICE_ID),
+      ),
+    ).toContain("model-above");
+  });
+
+  it("a clear does not write the defaults back", async () => {
+    const session = await start();
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+    expect(markerShown()).toBe(true);
+
+    divergeStores(session);
+    expectStoresDiverged(session);
+    const itemsBefore = callsFor(session.main.setItemCalls, ALICE_ID).length;
+    const pinsBefore = callsFor(session.main.setPinsCalls, ALICE_ID).length;
+    expect(itemsBefore).toBeGreaterThan(0);
+    expect(pinsBefore).toBeGreaterThan(0);
+
+    emitCleared(session, CLEAR_REVISION);
+
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toHaveLength(
+      itemsBefore,
+    );
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toHaveLength(
+      pinsBefore,
+    );
+    expectStoresInitial(session);
+    expect(modelOf(session)).toBeNull();
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-after" }, 2);
+    const items = callsFor(session.main.setItemCalls, ALICE_ID);
+    expect(items).toHaveLength(itemsBefore + 1);
+    expect(items.at(-1)).toEqual({ accountId: ALICE_ID, key: RUN_KEY });
+  });
+
+  it("a load answered before a clear installs as cleared", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-seeded"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    const pending = session.main.loads.at(0);
+    if (pending === undefined) throw new Error("the load was not issued");
+    if (pending.result.kind !== "loaded") {
+      throw new Error("the load was answered stale");
+    }
+    expect(pending.result.revision).toBeLessThan(CLEAR_REVISION);
+    expect(pending.result.records[RUN_KEY]?.value).toEqual(
+      runRecord("model-seeded"),
+    );
+
+    emitCleared(session, CLEAR_REVISION);
+    await releaseInstalledLoad(session);
+
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expectStoresInitial(session);
+    expect(modelOf(session)).toBeNull();
+    for (const name of accountRecordNames(ALICE_ID)) {
+      expect(session.storage.accountPreferenceStorage.getItem(name)).toBeNull();
+    }
+  });
+
+  it("a read installs nothing until an edit", async () => {
+    const session = await start();
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-read"));
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBe("model-read");
+    expect(
+      session.storage.accountPreferenceStorage.getItem(
+        composerHarnessMemoryKey(ALICE_ID),
+      ),
+    ).toBeNull();
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
+
+    session.surface.useSurfaceHostSelectionStore
+      .getState()
+      .setSelection("surface-a", "host-kept");
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([
+      { accountId: ALICE_ID, key: PINS_KEY },
+    ]);
+  });
+
+  it("a clear notifies a store subscriber", async () => {
+    const session = await start();
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+    divergeStores(session);
+    expect(modelOf(session)).toBe("model-held");
+
+    const seen: Array<string | null> = [];
+    const stop = session.composer.useComposerRunSettingsStore.subscribe(
+      (state) => {
+        seen.push(state.getGlobalRunSettings(HOST_ID)?.model ?? null);
+      },
+    );
+    emitCleared(session, CLEAR_REVISION);
+    stop();
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.at(-1)).toBeNull();
+    expectStoresInitial(session);
+  });
+
+  it("a failed account write logs no account id", async () => {
+    const session = await start();
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+    expect(markerShown()).toBe(true);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      session.main.failNextSetItem = true;
+      session.composer.useComposerRunSettingsStore
+        .getState()
+        .setGlobalRunSettings(
+          HOST_ID,
+          { ...SETTINGS, model: "model-failed" },
+          1,
+        );
+      await flush();
+
+      const logged = serialized(warn.mock.calls);
+      expect(logged).toContain("[preferences] a write failed");
+      expect(logged).toContain(RUN_KEY);
+      expect(logged).not.toContain(ALICE_ID);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("serves a launch with no admission from Local Storage after 2s, then installs a later admission from main", async () => {
+    vi.useFakeTimers();
+    seedFallbackBuckets();
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+
+    expect(markerShown()).toBe(false);
+    expect(session.main.loads).toHaveLength(0);
+    await advance(FALLBACK_WAIT_MS - 1);
+    expect(markerShown()).toBe(false);
+
+    await advance(1);
+
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expectFallbackRead(session);
+
+    divergeStores(session);
+    expectStoresDiverged(session);
+    for (const name of accountRecordNames(ALICE_ID)) {
+      expect(window.localStorage.getItem(name)).not.toBeNull();
+    }
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
+
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-from-main"));
+    session.main.admit(ALICE_ID);
+    await flush();
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expect(modelOf(session)).toBe("model-from-main");
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-to-main" },
+        2,
+      );
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
+      { accountId: ALICE_ID, key: RUN_KEY },
+    ]);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).not.toContain("model-to-main");
+  });
+
+  it("serves Local Storage at once when loadAccount is stale for another account", async () => {
+    vi.useFakeTimers();
+    seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-refused"));
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    expect(markerShown()).toBe(false);
+
+    session.main.refuseNextLoad(BOB_ID);
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(markerShown()).toBe(false);
+    expect(session.main.loads).toHaveLength(1);
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expect(modelOf(session)).toBe("model-refused");
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_EMAIL)),
+    ).toBeNull();
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-local" }, 1);
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toContain("model-local");
+  });
+
+  it("drops a loaded answer for the admission the fallback gave up on", async () => {
+    vi.useFakeTimers();
+    seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-local"));
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    session.main.seed(ALICE_ID, RUN_KEY, runRecord("model-main"));
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(session.main.loads).toHaveLength(1);
+
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBe("model-local");
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(modelOf(session)).toBe("model-local");
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([]);
+
+    session.main.admit(null);
+    session.main.admit(ALICE_ID);
+    await flush();
+    expect(session.main.loads).toHaveLength(2);
+    await act(async () => {
+      session.main.releaseLoad(1);
+      await microtasks();
+    });
+
+    expect(modelOf(session)).toBe("model-main");
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-to-main" },
+        2,
+      );
+    expect(callsFor(session.main.setItemCalls, ALICE_ID)).toEqual([
+      { accountId: ALICE_ID, key: RUN_KEY },
+    ]);
+  });
+
+  it("a real sign-out removes the account's email-named buckets, and a later launch does not adopt them", async () => {
+    vi.useFakeTimers();
+    seedLocal(composerRunSettingsKey(ALICE_EMAIL), runRecord("model-email"));
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      const name = `${key}:${ALICE_EMAIL}`;
+      if (window.localStorage.getItem(name) === null) {
+        window.localStorage.setItem(name, "email-bucket");
+      }
+    }
+    window.localStorage.setItem("traycer-unrelated", "keep");
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    session.main.admit(ALICE_ID);
+    await flush();
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    act(() => {
+      session.main.admit(null);
+      session.auth.useAuthStore.getState().setSignedOut();
+    });
+    expect(window.localStorage.getItem("traycer-unrelated")).toBe("keep");
+
+    act(() => {
+      signIn(session, ALICE_ID, ALICE_EMAIL);
+    });
+    await flush();
+    await advance(FALLBACK_WAIT_MS);
+
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(window.localStorage.getItem(`${key}:${ALICE_EMAIL}`)).toBeNull();
+    }
+  });
+
+  it("a clear drops Local Storage values for a fallback account once, and the same clear again keeps a later edit", async () => {
+    vi.useFakeTimers();
+    const session = await startAtLaunch(ALICE_ID, ALICE_EMAIL);
+    await advance(FALLBACK_WAIT_MS);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+
+    divergeStores(session);
+    expectStoresDiverged(session);
+    for (const name of accountRecordNames(ALICE_ID)) {
+      expect(window.localStorage.getItem(name)).not.toBeNull();
+    }
+
+    emitCleared(session, CLEAR_REVISION);
+
+    expectStoresInitial(session);
+    for (const name of accountRecordNames(ALICE_ID)) {
+      expect(window.localStorage.getItem(name)).toBeNull();
+    }
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, { ...SETTINGS, model: "model-kept" }, 3);
+    expect(modelOf(session)).toBe("model-kept");
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toContain("model-kept");
+
+    emitCleared(session, CLEAR_REVISION);
+
+    expect(modelOf(session)).toBe("model-kept");
+    expect(
+      window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
+    ).toContain("model-kept");
+  });
+});

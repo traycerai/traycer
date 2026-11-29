@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 import {
   worktreeFolderIntentSchema,
   worktreeIntentSchema,
@@ -296,7 +297,7 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
     {
       ...basePersistOptions(worktreeIntentMemoryKey(null)),
       version: 2,
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => accountPreferenceStorage),
       partialize: (state) => ({
         byHost: state.byHost,
         legacyFolderIntentByPath: state.legacyFolderIntentByPath,

@@ -6,10 +6,8 @@ import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
-import {
-  clearAndResetPersistedStore,
-  retargetPersistedStore,
-} from "@/lib/persist/zustand-persist-lifecycle";
+import { clearAndResetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
+import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 
 export interface SurfaceHostSelectionPersistLifecycleBridgeProps {
   readonly children: ReactNode;
@@ -28,7 +26,7 @@ export function SurfaceHostSelectionPersistLifecycleBridge(
 
   const onTransition = useCallback((transition: AuthIdentityTransition) => {
     if (transition.kind === "signedIn" || transition.kind === "userSwitched") {
-      retargetPersistedStore({
+      retargetAccountPreferenceStore({
         store: useSurfaceHostSelectionStore,
         name: surfaceHostSelectionKey(transition.userId),
         // New in this release: no email-keyed predecessor was ever written, so there is nothing to adopt.

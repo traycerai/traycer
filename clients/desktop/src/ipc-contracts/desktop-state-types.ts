@@ -105,6 +105,76 @@ export interface DesktopStateSnapshot {
   readonly retiredKeys: readonly string[];
 }
 
+/**
+ * The account the main process's session holds, under the id it gave that
+ * admission. A new id is given every time the session's account changes,
+ * including to and from no account, so an id names one stretch of one
+ * account. `accountId` is `null` while the session holds none.
+ */
+export interface DesktopStateAdmission {
+  readonly admissionId: number;
+  readonly accountId: string | null;
+}
+
+/**
+ * What a window found in Local Storage for one account-scoped key: the value
+ * in this account's bucket, and the value in the bucket its old email-named
+ * key used, each `null` when there was none.
+ */
+export interface DesktopStateAccountScan {
+  readonly own: string | null;
+  readonly legacy: string | null;
+}
+
+/**
+ * A window's scan of an account's buckets. `legacyEmail` is the email the
+ * `legacy` values were read under; the main process adopts them only when it
+ * is its own session's email.
+ */
+export type DesktopStateAccountImportReport =
+  | {
+      readonly kind: "complete";
+      readonly values: Readonly<Record<string, DesktopStateAccountScan>>;
+      readonly legacyEmail: string | null;
+    }
+  | { readonly kind: "failed" };
+
+export interface DesktopStateLoadAccountRequest {
+  readonly requestId: string;
+  readonly admissionId: number;
+  readonly accountId: string;
+  readonly importReport: DesktopStateAccountImportReport;
+}
+
+/**
+ * The answer to `loadAccount`.
+ *
+ * - `loaded`: the account's records, as `open()` answers for device records;
+ *   the window is now bound to the account under `admissionId`. `revision`
+ *   is the main process's revision when it answered: a change no newer is
+ *   already in `records`. `retiredLegacyKeys` names the keys whose old
+ *   email-named bucket is retired and may be deleted from Local Storage.
+ * - `stale`: the admission is no longer current, or names another account;
+ *   `admission` is the current one.
+ */
+export type DesktopStateLoadAccountResult =
+  | {
+      readonly kind: "loaded";
+      readonly requestId: string;
+      readonly admissionId: number;
+      readonly accountId: string;
+      readonly revision: number;
+      readonly records: Readonly<Record<string, DesktopStateRecord>>;
+      readonly localStorageKeys: readonly string[];
+      readonly retiredKeys: readonly string[];
+      readonly retiredLegacyKeys: readonly string[];
+    }
+  | {
+      readonly kind: "stale";
+      readonly requestId: string;
+      readonly admission: DesktopStateAdmission;
+    };
+
 export interface DesktopStateSetItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;

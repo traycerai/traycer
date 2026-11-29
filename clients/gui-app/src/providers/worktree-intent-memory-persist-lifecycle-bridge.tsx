@@ -6,10 +6,8 @@ import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
-import {
-  clearAndResetPersistedStore,
-  retargetPersistedStore,
-} from "@/lib/persist/zustand-persist-lifecycle";
+import { clearAndResetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
+import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 
 export interface WorktreeIntentMemoryPersistLifecycleBridgeProps {
   readonly children: ReactNode;
@@ -29,7 +27,7 @@ export function WorktreeIntentMemoryPersistLifecycleBridge(
         transition.kind === "signedIn" ||
         transition.kind === "userSwitched"
       ) {
-        retargetPersistedStore({
+        retargetAccountPreferenceStore({
           store: useWorktreeIntentMemoryStore,
           name: worktreeIntentMemoryKey(transition.userId),
           // Never the anonymous bucket: a null email must not adopt shared state into an account.

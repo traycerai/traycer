@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 import type { GuiHarnessId } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
@@ -538,7 +539,7 @@ export const useComposerHarnessMemoryStore =
       {
         ...basePersistOptions(composerHarnessMemoryKey(null)),
         version: 3,
-        storage: createJSONStorage(() => window.localStorage),
+        storage: createJSONStorage(() => accountPreferenceStorage),
         partialize: (state) => ({
           byHost: state.byHost,
           legacy: state.legacy,

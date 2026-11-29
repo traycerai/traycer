@@ -137,10 +137,8 @@ import {
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
-import {
-  registerDesktopStateIpc,
-  type DesktopStateAccountBinding,
-} from "./desktop-state-ipc";
+import { registerDesktopStateIpc } from "./desktop-state-ipc";
+import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import type { DesktopStateService } from "../desktop-state/desktop-state-service";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
@@ -795,7 +793,7 @@ export class RunnerIpcBridge {
    */
   installDesktopState(
     service: DesktopStateService,
-    accounts: DesktopStateAccountBinding,
+    accounts: DesktopStateAdmissions,
   ): void {
     registerDesktopStateIpc(this, service, accounts);
   }

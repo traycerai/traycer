@@ -1,9 +1,10 @@
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import type {
+  DesktopStateAccountImportReport,
   DesktopStateChange,
   DesktopStateImportReport,
-  DesktopStateRecordId,
+  DesktopStateLoadAccountResult,
   DesktopStateRecordValue,
 } from "../../ipc-contracts/desktop-state-types";
 import {
@@ -11,25 +12,23 @@ import {
   RunnerHostInvoke,
 } from "../../ipc-contracts/ipc-channels";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
+import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
   asRecordValue,
   type DesktopStateService,
+  type DesktopStateWrites,
 } from "../desktop-state/desktop-state-service";
-import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+import type { IpcWindowRegistry, RunnerIpcBridge } from "./runner-ipc-bridge";
 
-/**
- * Which windows an account's records belong to. Account-scoped records are
- * read, written and heard only by windows bound to that account.
- */
-export interface DesktopStateAccountBinding {
-  isBound(windowId: string, accountId: string): boolean;
-  windowsBoundTo(accountId: string): readonly string[];
-}
-
-/** No window is bound to any account: every account-scoped operation is refused. */
-export const UNBOUND_DESKTOP_STATE_ACCOUNTS: DesktopStateAccountBinding = {
-  isBound: () => false,
-  windowsBoundTo: () => [],
+/** The part of the runner bridge the desktop state surface uses. */
+export type DesktopStateIpcBridge = Pick<
+  RunnerIpcBridge,
+  "handleInvoke" | "fanOut" | "safeSendToWindow" | "disposeFns"
+> & {
+  readonly windowRegistry: Pick<
+    IpcWindowRegistry,
+    "getRecordByWebContentsId" | "getRecordById" | "on" | "off"
+  >;
 };
 
 const MAX_ID_LENGTH = 512;
@@ -48,6 +47,25 @@ const importReportSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("failed") }),
 ]);
+
+const accountScanSchema = z.strictObject({
+  own: z.string().nullable(),
+  legacy: z.string().nullable(),
+});
+const accountImportReportSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("complete"),
+    values: z.record(z.string(), accountScanSchema),
+    legacyEmail: z.string().min(1).max(MAX_ID_LENGTH).nullable(),
+  }),
+  z.strictObject({ kind: z.literal("failed") }),
+]);
+const loadAccountSchema = z.strictObject({
+  requestId: requestIdSchema,
+  admissionId: z.number().int().positive(),
+  accountId: z.string().min(1).max(MAX_ID_LENGTH),
+  importReport: accountImportReportSchema,
+});
 
 const openSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -96,29 +114,74 @@ const markSeenSchema = z.strictObject({
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
 
 export function registerDesktopStateIpc(
-  bridge: RunnerIpcBridge,
+  bridge: DesktopStateIpcBridge,
   service: DesktopStateService,
-  accounts: DesktopStateAccountBinding,
+  accounts: DesktopStateAdmissions,
 ): void {
-  const record = (event: IpcMainInvokeEvent, id: DesktopStateRecordId) => {
-    const route = service.routeOf(id.key);
-    if (route === null) {
-      throw new Error(`not a routed desktop state key: ${id.key}`);
-    }
-    if (route.scope === "account") {
-      const windowId =
-        bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)
-          ?.windowId ?? null;
-      if (
-        id.accountId === null ||
-        windowId === null ||
-        !accounts.isBound(windowId, id.accountId)
-      ) {
+  const windowOf = (event: IpcMainInvokeEvent): string | null =>
+    bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
+    null;
+
+  // The binding is judged in the operation's own turn, so a write that waited
+  // behind a sign-out or a switch is refused even though it arrived first.
+  const writes = (event: IpcMainInvokeEvent): DesktopStateWrites => {
+    const windowId = windowOf(event);
+    return service.admitting((id, operation) => {
+      if (service.routeOf(id.key)?.scope !== "account") return;
+      const allowed =
+        id.accountId !== null &&
+        windowId !== null &&
+        (operation === "write"
+          ? accounts.canWrite(windowId, id.accountId)
+          : // A sign-out's delete arrives after the session left the account.
+            accounts.canRemove(windowId, id.accountId));
+      if (!allowed) {
         throw new Error(`window is not bound to the account for ${id.key}`);
       }
-    }
-    return id;
+    });
   };
+
+  bridge.handleInvoke(RunnerHostInvoke.desktopStateAdmission, () =>
+    accounts.current(),
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateLoadAccount,
+    async (event, raw): Promise<DesktopStateLoadAccountResult> => {
+      const request = loadAccountSchema.parse(raw);
+      const windowId = windowOf(event);
+      const importReport: DesktopStateAccountImportReport =
+        request.importReport;
+      const loaded =
+        windowId === null
+          ? null
+          : await service.loadAccount({
+              requestId: request.requestId,
+              accountId: request.accountId,
+              importReport,
+              admit: () =>
+                accounts.bind(windowId, request.admissionId, request.accountId)
+                  ? { sessionEmail: accounts.currentEmail() }
+                  : null,
+              stillAdmitted: () =>
+                accounts.isCurrent(request.admissionId, request.accountId),
+            });
+      if (loaded === null) {
+        return {
+          kind: "stale",
+          requestId: request.requestId,
+          admission: accounts.current(),
+        };
+      }
+      return {
+        kind: "loaded",
+        requestId: request.requestId,
+        admissionId: request.admissionId,
+        accountId: request.accountId,
+        ...loaded,
+      };
+    },
+  );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateOpen, (_event, raw) => {
     const request = openSchema.parse(raw);
@@ -128,18 +191,18 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateSetItem, (event, raw) => {
     const request = writeSchema.parse(raw);
-    return service.setItem({
+    return writes(event).setItem({
       requestId: request.requestId,
-      id: record(event, request.id),
+      id: request.id,
       value: parseRecordValue(request.value),
     });
   });
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateRemoveItem, (event, raw) => {
     const request = removeSchema.parse(raw);
-    return service.removeItem({
+    return writes(event).removeItem({
       requestId: request.requestId,
-      id: record(event, request.id),
+      id: request.id,
     });
   });
 
@@ -147,9 +210,9 @@ export function registerDesktopStateIpc(
     RunnerHostInvoke.desktopStateSaveConfirmed,
     (event, raw) => {
       const request = saveConfirmedSchema.parse(raw);
-      return service.saveConfirmed({
+      return writes(event).saveConfirmed({
         requestId: request.requestId,
-        id: record(event, request.id),
+        id: request.id,
         value: parseRecordValue(request.value),
         baseRevision: request.baseRevision,
       });
@@ -158,23 +221,20 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateSetPins, (event, raw) => {
     const request = setPinsSchema.parse(raw);
-    return service.setPins({ ...request, id: record(event, request.id) });
+    return writes(event).setPins(request);
   });
 
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateSetClearTime,
     (event, raw) => {
       const request = setClearTimeSchema.parse(raw);
-      return service.setClearTime({
-        ...request,
-        id: record(event, request.id),
-      });
+      return writes(event).setClearTime(request);
     },
   );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateMarkSeen, (event, raw) => {
     const request = markSeenSchema.parse(raw);
-    return service.markSeen({ ...request, id: record(event, request.id) });
+    return writes(event).markSeen(request);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateClear, (_event, raw) => {
@@ -182,16 +242,32 @@ export function registerDesktopStateIpc(
     return service.clear({ requestId: request.requestId });
   });
 
+  // A closed window's binding goes with it.
+  const forgetClosedWindows = (): void => {
+    for (const windowId of accounts.boundWindows()) {
+      if (bridge.windowRegistry.getRecordById(windowId) === null) {
+        accounts.forgetWindow(windowId);
+      }
+    }
+  };
+  bridge.windowRegistry.on("change", forgetClosedWindows);
+
   bridge.disposeFns.push(
+    () => {
+      bridge.windowRegistry.off("change", forgetClosedWindows);
+    },
     service.onChange((change) => {
       publishChange(bridge, accounts, change);
+    }),
+    accounts.onAdmission((admission) => {
+      bridge.fanOut(RunnerHostEvent.desktopStateAdmission, admission);
     }),
   );
 }
 
 function publishChange(
-  bridge: RunnerIpcBridge,
-  accounts: DesktopStateAccountBinding,
+  bridge: DesktopStateIpcBridge,
+  accounts: DesktopStateAdmissions,
   change: DesktopStateChange,
 ): void {
   const accountId = change.kind === "record" ? change.id.accountId : null;

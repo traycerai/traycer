@@ -1,6 +1,7 @@
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
@@ -363,7 +364,7 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
     {
       ...basePersistOptions(composerRunSettingsKey(null)),
       version: 2,
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => accountPreferenceStorage),
       partialize: (state) => ({
         globalLastRunSettingsByHostId: state.globalLastRunSettingsByHostId,
         epicRunSettingsByEpicHost: state.epicRunSettingsByEpicHost,
