@@ -68,8 +68,12 @@ function sandboxSetupReadInterval<Answer>(
     errorCountAtLastAnswer.set(query, errorUpdateCount);
   if (data !== undefined && notThere(data)) return false;
   if (error !== null) {
-    const answeredAt =
+    // A failure raises the count past the base recorded at a good fetch, so a
+    // base not below it was recorded before `Query.reset()` restarted the
+    // count: the streak then counts from 0, and is never under 1.
+    const recorded =
       data === undefined ? 0 : (errorCountAtLastAnswer.get(query) ?? 0);
+    const answeredAt = recorded < errorUpdateCount ? recorded : 0;
     const streak = errorUpdateCount - answeredAt;
     return Math.min(
       SANDBOX_SETUP_POLL_MS * 2 ** (streak - 1),
