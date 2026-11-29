@@ -910,6 +910,8 @@ function CourierApprovalSurface(props: {
           onDecision={model.approvals.onApprovalDecision}
           ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
           onOpenSettings={model.approvals.onOpenSettings}
+          highlightedApprovalId={model.approvals.highlightedApprovalId}
+          highlightGeneration={model.approvals.highlightedGeneration ?? 0}
         />
       </div>
     </ComposerSlotShell>
