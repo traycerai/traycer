@@ -57,13 +57,15 @@ const state = vi.hoisted(() => ({
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
   // "hung": the real list call over a transport that never answers, so the
-  // call's own bound decides when the read fails.
+  // call's own bound decides when the read fails. "wire": the real list call
+  // over a transport that answers `builds` as JSON, so its schema reads them.
   buildsReply: "ok" as
     | "ok"
     | "unavailable"
     | "no-response"
     | "route-missing"
-    | "hung",
+    | "hung"
+    | "wire",
   writeReply: "ok" as "ok" | "route-missing",
   rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
@@ -310,6 +312,16 @@ function makeAuth(cloud: EnvironmentCloud) {
           "https://server.example.invalid",
           () => Promise.resolve(null),
           () => new Promise(() => undefined),
+        ).listSandboxSetupBuilds("bearer", environmentId);
+      if (state.buildsReply === "wire")
+        return createSandboxSetupBuildCalls(
+          "https://server.example.invalid",
+          () => Promise.resolve(null),
+          () =>
+            Promise.resolve({
+              status: 200,
+              text: JSON.stringify({ builds: state.builds }),
+            }),
         ).listSandboxSetupBuilds("bearer", environmentId);
       if (state.buildsReply !== "ok")
         return Promise.resolve({ kind: state.buildsReply });
@@ -610,7 +622,7 @@ type ProposalBuildSpec = {
     }
   | {
       readonly state: "failed";
-      readonly failureKind: "script" | "platform" | "replaced" | "stopped";
+      readonly failureKind: string;
     }
 );
 
@@ -2060,6 +2072,27 @@ describe("sandbox setup Settings boundary", () => {
     expect(await screen.findByText("Image ready")).toBeTruthy();
     expect(screen.queryByText("Build failed")).toBeNull();
     expect(screen.queryByText("Replaced")).toBeNull();
+  });
+
+  it("draws a build failure of a kind this app does not know as Build failed", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.buildsReply = "wire";
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "image-expired",
+      }),
+    ];
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText("Build failed")).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
   });
 
   it("shows Building before the currently approved version has a build row", async () => {

@@ -2,7 +2,10 @@ import {
   useSandboxSetupVersionAction,
   type SandboxSetupVersionIntent,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import {
+  knownSandboxSetupFailureKind,
+  type SandboxSetupBuild,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   isSandboxSetupOn,
   useSandboxSetupBuilds,
@@ -243,9 +246,10 @@ function buildPill(build: SandboxSetupBuild): SandboxSetupVersionPill | null {
     case "nothing-new":
       return "built";
     case "failed":
-      switch (build.failureKind) {
+      switch (knownSandboxSetupFailureKind(build.failureKind)) {
         case "script":
         case "platform":
+        case null:
           return "failed";
         case "replaced":
           return "replaced";
