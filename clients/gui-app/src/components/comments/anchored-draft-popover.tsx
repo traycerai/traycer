@@ -106,6 +106,14 @@ function preparedCommentIsCurrent(
   );
 }
 
+function isFrameCommentPending(
+  draft: AnchoredCommentDraft | null,
+  createPending: boolean,
+  editPending: boolean,
+): boolean {
+  return createPending || editPending || draft?.submitting === true;
+}
+
 export function AnchoredDraftPopover(props: {
   readonly epicId: string;
   readonly artifactId: string;
@@ -149,8 +157,11 @@ export function AnchoredDraftPopover(props: {
   const focused = usePaneFocused();
   const insets = useSafeAreaCollisionPadding();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
-  const pending =
-    createThread.isPending || edit.isPending || draft?.submitting === true;
+  const pending = isFrameCommentPending(
+    draft,
+    createThread.isPending,
+    edit.isPending,
+  );
   const dismiss = useCallback((): boolean => {
     if (draft === null || pending) return false;
     if (
