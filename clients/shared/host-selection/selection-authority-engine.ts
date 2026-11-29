@@ -559,7 +559,7 @@ interface HostEvidence {
    */
   provedAliveAtLeastOnce: boolean;
   /**
-   * When this host's last live session ended WHILE IT WAS THE EFFECTIVE HOST,
+   * When this host's last live session ended as the effective or serving host,
    * or null (B1/C6). Only armed for the host the app is actually pointed at:
    * an idle host nobody is talking to produces no evidence either, and
    * `connecting` - "no evidence yet", neither usable-by-proof nor dead - is
@@ -568,6 +568,10 @@ interface HostEvidence {
    * direction.
    */
   effectiveSessionLostAt: number | null;
+  /** This outage's silence deadline actually declared the effective host dead. */
+  silenceDead: boolean;
+  /** An explicit activation can re-arm observation without clearing the verdict. */
+  explicitSilenceRetry: boolean;
 }
 
 function emptyHostEvidence(): HostEvidence {
@@ -577,6 +581,8 @@ function emptyHostEvidence(): HostEvidence {
     restartEpisodeEndsAt: null,
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
+    silenceDead: false,
+    explicitSilenceRetry: false,
   };
 }
 
@@ -912,6 +918,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private servedByComputer = false;
   /**
+   * Remote preference at the start of failover, before discovery can update MRU.
+   * A new incumbent loss or an explicit choice starts a fresh ordering. A
+   * replacement becoming ready alone cannot change the order of its peers.
+   */
+  private failoverRemoteOrder: readonly string[] | null = null;
+  /**
    * Whether the pool took over after a computer had served and was given up
    * on. From there the app returns to a computer only once its lease has been
    * `ready` continuously for {@link FAILOVER_CANDIDATE_STABILITY_MS}.
@@ -1187,8 +1199,22 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         return Promise.resolve({ ok: false, reason: "persist-failed" });
       }
       this.preferredHostId = hostId;
-      this.commit("activate");
+    } else if (
+      this.evidence.get(hostId)?.silenceDead !== true ||
+      this.selection.effectiveHostId === hostId
+    ) {
+      return Promise.resolve({ ok: true });
     }
+
+    const evidence = this.evidence.get(hostId);
+    if (evidence?.silenceDead === true) {
+      evidence.explicitSilenceRetry = true;
+      evidence.effectiveSessionLostAt = this.options.clock.now();
+    }
+    if (this.failoverRemoteOrder !== null) {
+      this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
+    }
+    this.commit("activate");
     return Promise.resolve({ ok: true });
   }
 
@@ -1440,13 +1466,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * Arms B1's corpse ceiling when the host the app is POINTED AT just lost its
+   * Arms B1's corpse ceiling when the effective or serving host just lost its
    * last session (C6).
    *
    * Two conditions, both load-bearing, and both about not manufacturing a
    * death from silence:
    *
-   * - **Effective only.** An idle host nobody is talking to also produces no
+   * - **Incumbent only.** An idle host nobody is talking to also produces no
    *   evidence, and `connecting` - "no evidence yet" - is the honest answer
    *   there. B1's harm is specifically *"the app looks healthy while pointed
    *   at a machine that is not answering"*, which only the effective host can
@@ -1461,11 +1487,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * host that flaps between brief sessions outrun it for ever.
    */
   private armPostSessionCeilingIfPointedAt(hostId: string): void {
-    if (this.selection.effectiveHostId !== hostId) return;
-    if (this.hasLiveSession(hostId)) return;
+    if (!this.isIncumbentHost(hostId) || this.hasLiveSession(hostId)) return;
     const evidence = this.hostEvidence(hostId);
     if (evidence.effectiveSessionLostAt !== null) return;
     evidence.effectiveSessionLostAt = this.options.clock.now();
+  }
+
+  private isIncumbentHost(hostId: string): boolean {
+    const peer = this.selection.servingPeer;
+    return (
+      this.selection.effectiveHostId === hostId ||
+      (peer?.kind === "computer" && peer.hostId === hostId)
+    );
   }
 
   /**
@@ -1540,6 +1573,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // through here - a dial success, a session appearing, an announcement,
     // and a successful ensure.
     evidence.effectiveSessionLostAt = null;
+    evidence.silenceDead = false;
+    evidence.explicitSilenceRetry = false;
     if (hostId !== this.fleet.localHostId) return;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.
@@ -2100,6 +2135,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // incoming one has not been served by a computer, and nothing it sees is
     // a return to one.
     this.servedByComputer = false;
+    this.failoverRemoteOrder = null;
     this.poolAfterLoss = false;
     this.returnReady = null;
     this.noPeerOfflineAt = null;
@@ -2193,7 +2229,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       preferredHostId,
       targetHostId,
       effectiveHostId,
-      ...this.deriveServing(effectiveHostId, targetHostId, leases, now),
+      ...this.deriveServing(effectiveHostId, targetHostId, leases, cause, now),
     };
   }
 
@@ -2204,22 +2240,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * `applyDamping` answered. Read before this pass's selection is committed,
    * so `coldStartArmApplies` sees the same incumbent derivation just saw.
    *
-   * With a pool address, in order:
-   *
-   *  - The effective computer with a `ready` lease serves, unless the pool
-   *    took over after a loss and that computer has not yet been `ready` for
-   *    {@link FAILOVER_CANDIDATE_STABILITY_MS} without a break. At app start
-   *    there is no such wait: the first `ready` proof moves the app.
-   *  - While the pool serves after a loss, it keeps serving until that return.
-   *  - A computer an existing hold is waiting on keeps today's presentation:
-   *    a `restarting-expected` incumbent, and the local computer while it is
-   *    `connecting` (its in-flight ensure) unless its ensure has already
-   *    failed or expired. The pool never comes before them.
-   *  - Before a computer has served, an effective remote that has not proved
-   *    itself yields to the open pool; once one has served, the effective
-   *    computer is today's answer until derivation gives it up.
-   *  - With no effective computer, once discovery has concluded and no
-   *    cold-start hold is waiting, the open pool serves.
+   * An incumbent keeps its existing loss observation and restart holds.
+   * After it is given up, a replacement computer needs a current ready lease.
+   * Candidate discovery can continue against the effective host while the
+   * pool or a different ready computer serves.
    *
    * Anything else is a window neither peer can serve, timed by
    * {@link noPeerPresentation}.
@@ -2228,6 +2252,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     effectiveHostId: string | null,
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
+    cause: SelectionChangeCause,
     now: number,
   ): ServingState {
     if (!this.options.poolConfigured) {
@@ -2254,6 +2279,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       targetHostId,
       leases,
       poolOpen,
+      cause,
       now,
     );
     if (choice !== "no-peer") {
@@ -2276,45 +2302,108 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
     poolOpen: boolean,
+    cause: SelectionChangeCause,
     now: number,
   ): ServingPeer | null | "no-peer" {
-    if (effectiveHostId === null) {
+    if (
+      effectiveHostId === null &&
+      (!this.hasFleetAnswer ||
+        this.coldStartTargetHeld(targetHostId, leases, now))
+    ) {
       this.returnReady = null;
-      if (
-        !this.hasFleetAnswer ||
-        this.coldStartTargetHeld(targetHostId, leases, now)
-      ) {
-        return null;
-      }
-      if (!poolOpen) return "no-peer";
-      if (this.servedByComputer) this.poolAfterLoss = true;
-      return POOL_SERVING_PEER;
+      return null;
     }
-    const computer: ServingPeer = { kind: "computer", hostId: effectiveHostId };
-    const status = this.leaseFor(effectiveHostId, leases)?.status ?? null;
-    if (status === "ready") {
+
+    const incumbent = this.selection.servingPeer;
+    const incumbentLease =
+      incumbent?.kind === "computer"
+        ? this.leaseFor(incumbent.hostId, leases)
+        : null;
+    const effective = this.leaseFor(effectiveHostId, leases);
+
+    // A ready fallback can serve while discovery points at another computer.
+    // Its next session loss still gets the serving incumbent's normal hold.
+    const heldDuringDiscovery =
+      cause !== "activate" &&
+      incumbent?.kind === "computer" &&
+      incumbent.hostId !== this.selection.effectiveHostId &&
+      (incumbentLease?.status === "restarting-expected" ||
+        (incumbentLease?.status === "connecting" &&
+          effective?.status !== "ready"));
+    if (heldDuringDiscovery) {
+      this.returnReady = null;
+      return incumbent;
+    }
+
+    const heldEffective =
+      effective?.status === "restarting-expected" ||
+      (effective?.status === "connecting" &&
+        (incumbentLease?.hostId === effective.hostId ||
+          (!this.servedByComputer &&
+            effective.hostId === this.fleet.localHostId &&
+            !this.localEnsureGaveUp)));
+    if (
+      effective !== null &&
+      heldEffective &&
+      !(this.poolAfterLoss && poolOpen)
+    ) {
+      this.returnReady = null;
+      return { kind: "computer", hostId: effective.hostId };
+    }
+
+    if (
+      this.servedByComputer &&
+      incumbent?.kind === "computer" &&
+      incumbentLease?.status !== "ready"
+    ) {
+      this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
+    }
+
+    const readyHostId =
+      this.failoverRemoteOrder === null
+        ? effective?.status === "ready"
+          ? effective.hostId
+          : null
+        : this.firstReadyComputer(
+            targetHostId,
+            leases,
+            this.failoverRemoteOrder,
+          );
+    if (readyHostId !== null) {
       if (
         this.poolAfterLoss &&
         poolOpen &&
-        !this.returnCredited(effectiveHostId, now)
+        !this.returnCredited(readyHostId, now)
       ) {
         return POOL_SERVING_PEER;
       }
       this.returnReady = null;
       this.poolAfterLoss = false;
       this.servedByComputer = true;
-      return computer;
+      return { kind: "computer", hostId: readyHostId };
     }
+
     this.returnReady = null;
-    if (this.poolAfterLoss && poolOpen) return POOL_SERVING_PEER;
-    const held =
-      status === "restarting-expected" ||
-      (status === "connecting" &&
-        effectiveHostId === this.fleet.localHostId &&
-        !this.localEnsureGaveUp);
-    if (held) return computer;
-    if (this.servedByComputer && !this.poolAfterLoss) return computer;
-    return poolOpen && this.hasFleetAnswer ? POOL_SERVING_PEER : "no-peer";
+    if (!poolOpen || !this.hasFleetAnswer) return "no-peer";
+    if (this.servedByComputer) this.poolAfterLoss = true;
+    return POOL_SERVING_PEER;
+  }
+
+  private firstReadyComputer(
+    targetHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
+  ): string | null {
+    if (this.leaseFor(targetHostId, leases)?.status === "ready")
+      return targetHostId;
+    const localHostId = this.fleet.localHostId;
+    if (this.leaseFor(localHostId, leases)?.status === "ready")
+      return localHostId;
+    return this.mostRecentlyEffectiveUsableRemote(
+      localHostId,
+      leases.filter((lease) => lease.status === "ready"),
+      remoteOrder,
+    );
   }
 
   /**
@@ -2481,7 +2570,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (localHostId !== null && this.isUsable(localHostId, leases)) {
       return localHostId;
     }
-    return this.mostRecentlyEffectiveUsableRemote(localHostId, leases);
+    return this.mostRecentlyEffectiveUsableRemote(
+      localHostId,
+      leases,
+      this.mruEffectiveHostIds,
+    );
   }
 
   /**
@@ -2637,7 +2730,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   private leaseFor(
-    hostId: string,
+    hostId: string | null,
     leases: readonly HostLeaseSnapshot[],
   ): HostLeaseSnapshot | null {
     return leases.find((entry) => entry.hostId === hostId) ?? null;
@@ -2708,6 +2801,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private mostRecentlyEffectiveUsableRemote(
     localHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
   ): string | null {
     // B3's eligibility half. `isUsableForSelection` answers on lease status
     // alone, so it cannot tell "proved compatible" from "never asked" - both
@@ -2726,20 +2820,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // Deliberately NOT applied to the preferred-host arm: preference is the
     // user's intent (D1/D5), and intent outranks the engine's ranking of
     // hosts it picked for them. This is only the arm where the engine chooses.
-    const proved = this.firstUsableRemote(localHostId, leases, (hostId) =>
-      this.hasProvedCompatible(hostId),
+    const proved = this.firstUsableRemote(
+      localHostId,
+      leases,
+      remoteOrder,
+      (hostId) => this.hasProvedCompatible(hostId),
     );
     if (proved !== null) return proved;
-    return this.firstUsableRemote(localHostId, leases, () => true);
+    return this.firstUsableRemote(localHostId, leases, remoteOrder, () => true);
   }
 
   /** MRU order first, then the fleet's own (hostId-sorted) order. */
   private firstUsableRemote(
     localHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
     admits: (hostId: string) => boolean,
   ): string | null {
-    for (const hostId of this.mruEffectiveHostIds) {
+    for (const hostId of remoteOrder) {
       if (hostId === localHostId) continue;
       if (!this.allowsAutomaticFallback(hostId)) continue;
       if (!admits(hostId)) continue;
@@ -2813,14 +2911,22 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): void {
     if (effectiveHostId === null) return;
     const evidence = this.evidence.get(effectiveHostId) ?? null;
-    if (evidence === null || evidence.effectiveSessionLostAt === null) return;
-    if (this.hasLiveSession(effectiveHostId)) return;
+    if (
+      evidence === null ||
+      evidence.effectiveSessionLostAt === null ||
+      evidence.silenceDead ||
+      this.hasLiveSession(effectiveHostId)
+    )
+      return;
     evidence.effectiveSessionLostAt = now;
   }
 
-  private deriveLeases(now: number): readonly HostLeaseSnapshot[] {
+  private deriveLeases(
+    now: number,
+    cause: SelectionChangeCause,
+  ): readonly HostLeaseSnapshot[] {
     return this.fleet.hosts.map((entry) =>
-      this.deriveLease(entry.hostId, entry.kind === "local", now),
+      this.deriveLease(entry.hostId, entry.kind === "local", now, cause),
     );
   }
 
@@ -3092,8 +3198,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     hostId: string,
     isLocal: boolean,
     now: number,
+    cause: SelectionChangeCause,
   ): HostLeaseSnapshot {
     const evidence = this.evidence.get(hostId) ?? null;
+    const lostAt = evidence?.effectiveSessionLostAt ?? null;
+    const silenceExpired =
+      lostAt !== null && now >= lostAt + EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
+    const explicitlyRetrying =
+      evidence?.explicitSilenceRetry === true &&
+      !silenceExpired &&
+      this.preferredHostId === hostId &&
+      (cause === "activate" || this.selection.effectiveHostId === hostId);
+    const silenceDead = evidence?.silenceDead === true && !explicitlyRetrying;
     const compat = evidence?.compat ?? null;
     if (compat !== null && compat.incompatibility !== null) {
       return {
@@ -3121,6 +3237,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // stands guard over - see the next paragraph.
       if (this.hasLiveSession(hostId)) {
         return { hostId, status: "ready", dead: null };
+      }
+      if (silenceDead) {
+        return { hostId, status: "dead", dead: { reason: "offline" } };
       }
       // The engine's own provisioning request is in flight (D14). It outranks
       // the expected-outage arm below deliberately: that arm's signal is the
@@ -3184,20 +3303,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // refuted. Hence the clear, rather than a rule about which arm wins.
       return { hostId, status: "dead", dead: { reason: "offline" } };
     }
-    if (
-      evidence !== null &&
-      evidence.effectiveSessionLostAt !== null &&
-      now >=
-        evidence.effectiveSessionLostAt +
-          EFFECTIVE_HOST_POST_SESSION_CEILING_MS &&
-      this.selection.effectiveHostId === hostId
-    ) {
-      // B1/C6. Below the expected-outage and live-session arms by position, so
-      // a deliberate restart still holds the lease and any session anywhere
-      // still wins. Effectiveness is re-checked HERE and not only at arm time:
-      // if the app moved off this host for some other reason, the deadline
-      // stops being a statement anyone needs, and a stale one must not be able
-      // to kill a host the moment it is selected again.
+    if (silenceDead) {
+      return { hostId, status: "dead", dead: { reason: "offline" } };
+    }
+    if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
+      evidence.silenceDead = true;
+      evidence.explicitSilenceRetry = false;
       return { hostId, status: "dead", dead: { reason: "offline" } };
     }
     if (
@@ -3424,9 +3535,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // keeps both answers from the same instant; the alternative - deciding
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
-    const initialLeases = this.deriveLeases(now);
+    const initialLeases = this.deriveLeases(now, cause);
     const leases = this.requestLocalEnsureIfDown(initialLeases, now)
-      ? this.deriveLeases(now)
+      ? this.deriveLeases(now, cause)
       : initialLeases;
     this.trackUsability(leases, now);
     const selection = this.deriveSelection(leases, cause, now);
