@@ -89,6 +89,7 @@ export function TaskListRow(props: {
     props.stoppedAt,
   );
   const inDrawer = useTaskListInDrawer();
+  const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected && !inDrawer ? props.onTogglePanel : null;
   const [cardOpen, setCardOpen] = useState(false);
   const markNode = props.selected ? (
@@ -116,6 +117,7 @@ export function TaskListRow(props: {
       className={cn(
         "group/side-tab relative flex items-center rounded-lg select-none",
         TASK_ROW_CONTAINER_CLASS,
+        box.row,
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
         !props.selected && cardOpen && SIDE_TAB_CARD_OPEN_CLASS,
         props.dragSource && "opacity-0",
@@ -125,8 +127,8 @@ export function TaskListRow(props: {
       <div
         {...frame}
         className={cn(
-          "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-          rowFrameHeight(inDrawer),
+          "flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          box.frame,
           frame.className,
         )}
       >
@@ -137,6 +139,7 @@ export function TaskListRow(props: {
           className={cn(
             SIDE_TAB_TITLE_CLASS,
             "flex min-w-0 flex-1 items-center truncate",
+            box.title,
           )}
         >
           {props.title}
@@ -148,6 +151,7 @@ export function TaskListRow(props: {
           mark={
             inDrawer ? (
               <CardOpener
+                selected={props.selected}
                 open={cardOpen}
                 onOpen={() => {
                   setCardOpen(true);
@@ -241,9 +245,33 @@ function RowTrailing(props: {
   );
 }
 
-/** A finger's row in the phone's drawer; the strip's dense one elsewhere. */
-function rowFrameHeight(inDrawer: boolean): string {
-  return inDrawer ? "h-11" : "h-8";
+/** A row's classes: on the row, on its frame, and on its name. */
+interface RowBox {
+  readonly row: string;
+  readonly frame: string;
+  readonly title: string;
+}
+
+const STRIP_ROW_BOX: RowBox = { row: "", frame: "h-8 gap-2 px-2", title: "" };
+const DRAWER_ROW_BOX: RowBox = {
+  row: "pl-2",
+  frame: "min-h-8.5 gap-1.5 px-2 pt-1.5 pb-0.5",
+  title: "text-ui-sm",
+};
+const DRAWER_SELECTED_ROW_BOX: RowBox = {
+  row: "pr-1",
+  frame: "min-h-8.5 gap-1.5 pl-2",
+  title: "text-ui-sm",
+};
+
+/**
+ * The strip's dense 32px row, or in the phone's drawer the row its board draws
+ * (`phone.css`): a 34px line with 6px above it and 2px below, inset by the row
+ * and again by its frame, or for the selected row the 34px line alone.
+ */
+function rowBox(inDrawer: boolean, selected: boolean): RowBox {
+  if (!inDrawer) return STRIP_ROW_BOX;
+  return selected ? DRAWER_SELECTED_ROW_BOX : DRAWER_ROW_BOX;
 }
 
 const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
@@ -254,6 +282,7 @@ const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
  * long-press menu), so the name alone opens the task.
  */
 function CardOpener(props: {
+  readonly selected: boolean;
   readonly open: boolean;
   readonly onOpen: () => void;
   readonly children: ReactNode;
@@ -264,7 +293,11 @@ function CardOpener(props: {
       aria-label="Show its card"
       aria-expanded={props.open}
       data-testid="task-list-row-card-opener"
-      className="-me-1 flex h-11 min-w-11 shrink-0 items-center justify-end rounded-md px-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className={cn(
+        "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        // The board's state words on the selected row, its mark on the rest.
+        props.selected ? "px-1" : "min-w-8.5 pr-2 pl-1",
+      )}
       onPointerDown={(event) => {
         event.stopPropagation();
       }}

@@ -1,4 +1,10 @@
-import { useMemo, useState, type ReactNode, type RefObject } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown, Layers } from "lucide-react";
 import {
@@ -52,6 +58,8 @@ export function TaskListEnvironmentSwitcher(props: {
   const [menuWidth, setMenuWidth] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const inDrawer = useTaskListInDrawer();
+  // Whether the pointer that is down began on the switcher.
+  const pressedHere = useRef(false);
   const changeOpen = (next: boolean) => {
     if (next) {
       const row = props.rowRef.current;
@@ -76,19 +84,34 @@ export function TaskListEnvironmentSwitcher(props: {
     <DropdownMenu open={open} onOpenChange={changeOpen}>
       <DropdownMenuTrigger
         asChild
-        // In the phone's drawer the menu opens on a click, a press and a
-        // release both on the switcher, never on a touch that lands on it as
-        // the drawer slides in under the finger. Keys still open it.
+        // In the phone's drawer the menu opens only on a click whose press
+        // began on the switcher. The touch that opened the drawer began on the
+        // menu button, and a touch's pointer events stay with the element it
+        // began on, so the mouse events that follow it, which can land here
+        // once the drawer is in, carry no press from here and open nothing,
+        // whatever their timing. A key's or a screen reader's click carries no
+        // press at all (`detail` 0) and opens it; Radix opens it on keys too.
         onPointerDown={
           inDrawer
             ? (event) => {
                 event.preventDefault();
+                pressedHere.current = true;
+              }
+            : undefined
+        }
+        onPointerCancel={
+          inDrawer
+            ? () => {
+                pressedHere.current = false;
               }
             : undefined
         }
         onClick={
           inDrawer
-            ? () => {
+            ? (event) => {
+                const fromPress = pressedHere.current;
+                pressedHere.current = false;
+                if (!fromPress && event.detail !== 0) return;
                 changeOpen(!open);
               }
             : undefined
