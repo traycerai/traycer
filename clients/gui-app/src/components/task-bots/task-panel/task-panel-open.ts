@@ -45,7 +45,7 @@ export function openBotTab(
   const node = taskChatTileRef({
     taskId,
     chatId: bot.id,
-    name: displayTitle(bot.title, "agent"),
+    name: displayTitle(bot.title, "bot"),
     ownerHostId: bot.hostId,
     ownerUserId: bot.userId,
     sessionHostId,

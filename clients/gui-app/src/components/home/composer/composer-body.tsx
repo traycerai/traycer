@@ -28,8 +28,6 @@ import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-st
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { cn } from "@/lib/utils";
 
-const COMPOSER_PLACEHOLDER = "Ask Traycer anything. @ mention for context";
-
 export interface ComposerBodyProps {
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
@@ -45,6 +43,8 @@ export interface ComposerBodyProps {
   readonly canSubmit: boolean;
   readonly isSubmitting: boolean;
   readonly editorReadOnly: boolean;
+  /** What the empty editor says. */
+  readonly placeholder: string;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
   /** A staged sandbox takes a terminal Start ahead of its handoff - see
@@ -130,6 +130,7 @@ export function ComposerBody({
   canSubmit,
   isSubmitting,
   editorReadOnly,
+  placeholder,
   attachmentPending,
   workspaceDisabledHint,
   stagedAhead,
@@ -215,7 +216,7 @@ export function ComposerBody({
                 ingestPastedComposerImages={ingestPastedComposerImages}
                 isActive={chatEditorIsActive}
                 disabled={isSubmitting || editorReadOnly}
-                placeholder={COMPOSER_PLACEHOLDER}
+                placeholder={placeholder}
                 editorClassName={editorClassName}
                 stabilizeImageAttachmentCaret
                 onDocumentChange={onDocumentChange}

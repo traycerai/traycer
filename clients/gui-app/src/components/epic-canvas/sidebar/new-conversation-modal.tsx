@@ -235,6 +235,8 @@ import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
 import { ComposerBody } from "@/components/home/composer/composer-body";
+import { CHAT_COMPOSER_PLACEHOLDER } from "@/components/chat/composer/chat-composer-placeholder";
+import { LANDING_COMPOSER_PLACEHOLDER } from "@/components/home/composer/composer-placeholder";
 import { VisibleDraftImagePrefetch } from "@/components/home/visible-draft-image-prefetch";
 import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
@@ -883,6 +885,25 @@ function newConversationComposerMode(
   return greetsNewBot ? "chat" : stored;
 }
 
+/**
+ * A new bot's composer reads as the chat it starts, and its failed create
+ * names a bot; any other new conversation reads as the Start Page's.
+ */
+function newConversationCopy(greetsNewBot: boolean): {
+  readonly placeholder: string;
+  readonly createFailure: string;
+} {
+  return greetsNewBot
+    ? {
+        placeholder: CHAT_COMPOSER_PLACEHOLDER,
+        createFailure: "Couldn't create the bot.",
+      }
+    : {
+        placeholder: LANDING_COMPOSER_PLACEHOLDER,
+        createFailure: "Couldn't create the agent.",
+      };
+}
+
 function newConversationSwitcher(
   greetsNewBot: boolean,
   switcher: ReactNode,
@@ -1097,6 +1118,7 @@ export function NewConversationModalBody(props: {
   // greeting offers no Terminal: a terminal agent would be created with no
   // answer and would not be the bot it promised.
   const greetsNewBot = useNewBotConversationGreeting() !== null;
+  const { placeholder, createFailure } = newConversationCopy(greetsNewBot);
   const draftComposerMode = newConversationComposerMode(
     greetsNewBot,
     storedComposerMode,
@@ -1910,7 +1932,7 @@ export function NewConversationModalBody(props: {
                 { hostId: activeHostId, userId, epicId },
                 chatId,
                 clientActionId,
-                "Couldn't create the agent.",
+                createFailure,
               );
             return;
           }
@@ -1937,7 +1959,7 @@ export function NewConversationModalBody(props: {
               { hostId: activeHostId, userId, epicId },
               chatId,
               clientActionId,
-              "Couldn't create the agent.",
+              createFailure,
             );
         });
       // The toast (with the host's reason) is the shared create hook's, which
@@ -1948,6 +1970,7 @@ export function NewConversationModalBody(props: {
       canSubmit,
       cleanupAfterSubmit,
       createChat,
+      createFailure,
       // The placement this submit re-validates MUST be the current one: a stale
       // closure would check a host the chip stopped showing renders ago.
       submitTarget,
@@ -2682,6 +2705,7 @@ export function NewConversationModalBody(props: {
         canSubmit={canSubmit}
         isSubmitting={isSubmitting}
         editorReadOnly={false}
+        placeholder={placeholder}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
         stagedAhead={workspaceGate.stagedAhead}

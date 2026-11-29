@@ -24,6 +24,7 @@ import type {
   PastedComposerImageOutcome,
 } from "./editor/extensions/chat-paste-handler";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { CHAT_COMPOSER_PLACEHOLDER } from "./chat-composer-placeholder";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
 import { isPromptSuggestionAcceptEvent } from "./prompt-suggestion";
 import {
@@ -31,8 +32,6 @@ import {
   usePromptSuggestionSwipe,
 } from "./use-prompt-suggestion-swipe";
 
-const PLACEHOLDER =
-  "Ask anything, @tag files/folder, or use / to show available commands";
 const NARROW_PLACEHOLDER = "Ask anything…";
 // Mid-turn steer discovery hint (decision 8): shown as the empty-composer
 // placeholder while a steer-capable turn runs, naming both keys.
@@ -115,7 +114,9 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onFocus,
   } = props;
   const isNarrow = useIsComposerNarrow();
-  const basePlaceholder = isNarrow ? NARROW_PLACEHOLDER : PLACEHOLDER;
+  const basePlaceholder = isNarrow
+    ? NARROW_PLACEHOLDER
+    : CHAT_COMPOSER_PLACEHOLDER;
   let placeholder = basePlaceholder;
   // The steer hint is entirely a naming of two keys, so where shortcut hints
   // are suppressed there is nothing left of it to show - the composer keeps

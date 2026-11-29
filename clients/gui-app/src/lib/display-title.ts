@@ -39,10 +39,15 @@ import { createEpicName } from "@/lib/epic-name";
 /**
  * Kinds that carry a display title. Superset of `EpicNodeKind` with the two
  * top-level task kinds (`epic`, `phase`) that live outside the node tree, plus
- * the interface-agnostic `agent` kind - all share the same empty-title fallback
- * contract.
+ * the interface-agnostic `agent` kind and the `bot` a task's bot surfaces
+ * name - all share the same empty-title fallback contract.
  */
-export type DisplayTitleKind = EpicNodeKind | "epic" | "phase" | "agent";
+export type DisplayTitleKind =
+  | EpicNodeKind
+  | "epic"
+  | "phase"
+  | "agent"
+  | "bot";
 
 /**
  * Per-kind "Untitled <kind>" labels. Note `terminal-agent` renders as
@@ -61,6 +66,7 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   epic: "Untitled task",
   phase: "Untitled phase",
   agent: "Untitled agent",
+  bot: "Untitled bot",
   chat: "Untitled chat",
   "terminal-agent": "Untitled terminal agent",
   terminal: "Untitled terminal",

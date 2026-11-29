@@ -48,6 +48,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { ComposerBody } from "@/components/home/composer/composer-body";
+import { LANDING_COMPOSER_PLACEHOLDER } from "@/components/home/composer/composer-placeholder";
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
@@ -1379,6 +1380,7 @@ export function LandingComposer(props: LandingComposerProps) {
         canSubmit={canSubmit}
         isSubmitting={isSubmitting}
         editorReadOnly={false}
+        placeholder={LANDING_COMPOSER_PLACEHOLDER}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         stagedAhead={workspaceGate.stagedAhead}

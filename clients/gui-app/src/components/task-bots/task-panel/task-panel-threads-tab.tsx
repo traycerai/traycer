@@ -96,7 +96,7 @@ export function TaskPanelThreadsTab(props: {
           groups.map(({ bot, threads }) => (
             <div key={bot.chat.id} className="flex flex-col">
               <PanelGroupHeading
-                label={displayTitle(bot.chat.title, "agent")}
+                label={displayTitle(bot.chat.title, "bot")}
                 count={threads.length}
                 add={null}
                 end={null}
@@ -151,7 +151,7 @@ function ThreadRow(props: {
       subtitle={
         newest === null
           ? null
-          : `${newest.mine ? "You" : displayTitle(bot.chat.title, "agent")}: ${threadTitleFromText(newest.text)}`
+          : `${newest.mine ? "You" : displayTitle(bot.chat.title, "bot")}: ${threadTitleFromText(newest.text)}`
       }
       right={
         <>

@@ -329,7 +329,7 @@ function TaskArtifactRowView(props: {
                 size="xs"
               />
             </span>{" "}
-            {displayTitle(entry.bot.title, "agent")}
+            {displayTitle(entry.bot.title, "bot")}
           </>
         )
       }

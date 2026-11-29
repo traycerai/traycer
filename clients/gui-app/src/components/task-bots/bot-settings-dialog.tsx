@@ -59,6 +59,7 @@ import {
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   botsForPane,
@@ -988,8 +989,8 @@ function ArchiveConfirm(props: {
     <>
       <span className="text-ui-sm text-foreground sm:mr-auto">
         {archiveBot.data === false
-          ? `Couldn't archive ${chat.title}. Try again.`
-          : `Archive ${chat.title}? Its threads go with it. You can restore it from the panel's menu, Show archived bots.`}
+          ? `Couldn't archive ${displayTitle(chat.title, "bot")}. Try again.`
+          : `Archive ${displayTitle(chat.title, "bot")}? Its threads go with it. You can restore it from the panel's menu, Show archived bots.`}
         {isContact ? " Who do people talk to instead?" : null}
       </span>
       {isContact ? (
@@ -1004,7 +1005,7 @@ function ArchiveConfirm(props: {
           <SelectContent>
             {others.map((bot) => (
               <SelectItem key={bot.id} value={bot.id}>
-                {bot.title.length > 0 ? bot.title : "Untitled bot"}
+                {displayTitle(bot.title, "bot")}
               </SelectItem>
             ))}
           </SelectContent>

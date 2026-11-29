@@ -26,6 +26,7 @@ import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -203,7 +204,7 @@ function ArchivedBotRow(props: {
       />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="truncate text-ui-sm text-muted-foreground">
-          {bot.chat.title.length > 0 ? bot.chat.title : "Untitled bot"}
+          {displayTitle(bot.chat.title, "bot")}
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">
           {threads === 1 ? "1 thread" : `${String(threads)} threads`}
@@ -289,7 +290,7 @@ function TaskBotBlock(props: {
                 openBotTab(epicId, bot.chat, props.sessionHostId);
               }}
             >
-              {bot.chat.title.length > 0 ? bot.chat.title : "Untitled bot"}
+              {displayTitle(bot.chat.title, "bot")}
             </button>
             {props.contact ? <FactoryPocMarker /> : null}
           </div>
