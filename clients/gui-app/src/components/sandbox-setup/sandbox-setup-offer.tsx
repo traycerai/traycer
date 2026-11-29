@@ -51,11 +51,16 @@ function ReadableOffer(props: SetupOfferProps) {
   const { repository, target, settings, showDescription } = props;
   const openFor = useOpenSandboxSetupDraft(target.environmentId, null);
   const open = openFor(target.os);
-  const offer = useSandboxSetupDecline(target, repository);
-  const decline = useDeclineSandboxSetup(target.environmentId);
   const turnOnCount = settings.setup.turnOnCount;
+  const offer = useSandboxSetupDecline(target, repository, turnOnCount);
+  const decline = useDeclineSandboxSetup(target.environmentId);
   if (offer.isError) return <SandboxSetupError operation="load" />;
   const reply = offer.data;
+  // A decline is of one generation: one sent before setup was turned on
+  // again does not hide this generation's offer.
+  const declinedNow =
+    decline.data?.declined === true &&
+    decline.variables?.turnOnCount === turnOnCount;
   if (
     open === null ||
     reply === undefined ||
@@ -63,7 +68,7 @@ function ReadableOffer(props: SetupOfferProps) {
     !reply.setup.enabled ||
     reply.declined ||
     reply.setup.turnOnCount !== turnOnCount ||
-    decline.data?.declined === true
+    declinedNow
   )
     return null;
 

@@ -69,6 +69,7 @@ const state = vi.hoisted<{
   recordRequest: Mock<(method: string, params: unknown) => Promise<unknown>>;
   binding: TestBinding | null;
   client: TestHostClient | null;
+  toastFromHostError: Mock<(error: unknown, fallback: string) => void>;
 }>(() => ({
   environments: [] as Array<{
     readonly environmentId: string;
@@ -80,6 +81,12 @@ const state = vi.hoisted<{
   recordRequest: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
   binding: null,
   client: null,
+  toastFromHostError: vi.fn<(error: unknown, fallback: string) => void>(),
+}));
+
+vi.mock("@/lib/host-error-toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host-error-toast")>()),
+  toastFromHostError: state.toastFromHostError,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -173,6 +180,7 @@ function configureOriginHost(): void {
   state.recordRequest.mockReset();
   state.recordRequest.mockResolvedValue({ recorded: true });
   state.requestedHostIds.length = 0;
+  state.toastFromHostError.mockReset();
   const host: TestHostEntry = {
     hostId: ORIGIN.hostId,
     label: "Origin host",
@@ -269,6 +277,33 @@ describe("useRecordSandboxSetupTask", () => {
     });
     expect(state.originSignIn).toHaveBeenCalledOnce();
     expect(state.requestedHostIds).toEqual([ORIGIN.hostId]);
+    queryClient.clear();
+  });
+
+  it("tells the person when linking the created task to its setup fails", async () => {
+    installOriginDraft();
+    state.recordRequest.mockRejectedValue(
+      new Error("origin host refused the record"),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(() => useRecordSandboxSetupTask(DRAFT_ID), {
+      wrapper: queryWrapper(queryClient),
+    });
+    const onCreated = result.current(STAGE);
+    if (onCreated === undefined)
+      throw new Error(
+        "expected an origin record callback for the matching stage",
+      );
+    act(() => onCreated(sandboxSetupSetupEpicId));
+
+    await waitFor(() =>
+      expect(state.toastFromHostError).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Error),
+        "Couldn't link this task to its setup.",
+      ),
+    );
     queryClient.clear();
   });
 

@@ -5,12 +5,20 @@ import type { ReactNode } from "react";
 import type { SandboxSetupToolSwitch } from "@traycer/protocol/host/sandbox-setup";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
+/**
+ * Where the setup rows paint around the transcript's own. A row's extras
+ * (`afterWorktree`, `beforeRows`) render inside its list item, so they are
+ * part of the height a hydrated row records; the placeholder that later
+ * stands in for it reserves that height and paints none of them.
+ */
 interface SetupTranscriptRows {
   readonly header: ReactNode;
   readonly afterWorktree: {
     readonly rowKey: string;
     readonly content: ReactNode;
   } | null;
+  /** The hydrated row the cards follow, for the next call's `lastWorktreeKey`. */
+  readonly worktreeKey: string | null;
   readonly beforeRows: ReadonlyMap<string, readonly SandboxSetupToolSwitch[]>;
   readonly footer: readonly SandboxSetupToolSwitch[];
 }
@@ -18,13 +26,20 @@ interface SetupTranscriptRows {
 const EMPTY_ROWS: SetupTranscriptRows = {
   header: null,
   afterWorktree: null,
+  worktreeKey: null,
   beforeRows: new Map(),
   footer: [],
 };
 
+/**
+ * `lastWorktreeKey` is the row the cards last followed. While that row is a
+ * placeholder the cards stay with it, unpainted, instead of moving to the
+ * header: its reserved height already holds them.
+ */
 export function setupTranscriptRows(
   rows: readonly TranscriptListRow[],
   setup: SandboxSetupTranscript,
+  lastWorktreeKey: string | null,
 ): SetupTranscriptRows {
   const { cards, toolSwitches, binding } = setup;
   if (cards === null && toolSwitches.length === 0) return EMPTY_ROWS;
@@ -38,10 +53,17 @@ export function setupTranscriptRows(
         );
   const content = cards?.(failedSetupRepositories(worktree, binding)) ?? null;
   const switches = placeToolSwitches(rows, toolSwitches);
+  const coldWorktree =
+    worktree === undefined &&
+    lastWorktreeKey !== null &&
+    rows.some(
+      (row) => row.kind === "placeholder" && row.key === lastWorktreeKey,
+    );
   return {
-    header: worktree === undefined ? content : null,
+    header: worktree === undefined && !coldWorktree ? content : null,
     afterWorktree:
       worktree === undefined ? null : { rowKey: worktree.key, content },
+    worktreeKey: worktree?.key ?? (coldWorktree ? lastWorktreeKey : null),
     ...switches,
   };
 }

@@ -48,6 +48,7 @@ export const sandboxSetupQueryKeys = {
     input: {
       readonly target: SandboxSetupTarget;
       readonly repository: SandboxSetupRepository;
+      readonly turnOnCount: number;
     },
   ) =>
     [

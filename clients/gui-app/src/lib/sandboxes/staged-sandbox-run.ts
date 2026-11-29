@@ -54,7 +54,11 @@ import {
   sandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  landingDraftIdOfOwnSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   handoffOwnerLive,
@@ -893,7 +897,9 @@ export function settleVerdict(
  * stage with no send to resubmit ends here, its terminal asked of the landing
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
- * with no other send claiming it since.
+ * with no other send claiming it since. A draft staged under its own surface
+ * reads its destination from that stage, so before the stage goes the draft
+ * is fixed to the sandbox, as a draft opened for one machine is.
  */
 function handOff(surfaceKey: string, hostId: string): void {
   useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, hostId);
@@ -902,6 +908,10 @@ function handOff(surfaceKey: string, hostId: string): void {
     stage !== null &&
     (!stage.sendTaken || !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
+    const ownDraftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
+    if (ownDraftId !== null) {
+      useLandingDraftStore.getState().nameHandedDraftHost(ownDraftId, hostId);
+    }
     if (stage.openTerminal) {
       useLandingPanelStore.getState().requestTerminal(surfaceKey, hostId);
     }

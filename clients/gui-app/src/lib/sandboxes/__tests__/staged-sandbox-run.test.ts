@@ -29,7 +29,12 @@ import {
   STAGED_CREATE_BUDGET_MS,
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  landingDraftOwnSurfaceKey,
+  landingDraftSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   holdHandoffOwner,
@@ -498,6 +503,92 @@ describe("runStagedSandbox settling", () => {
       ).toBe(NEW_HOST_ID);
     },
   );
+
+  describe("a landing draft staged under its own surface", () => {
+    function stageOwnSurfaceDraft(): { id: string; ownKey: string } {
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      onTestFinished(() => {
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      });
+      const id = useLandingDraftStore.getState().createDraft(null);
+      const ownKey = landingDraftOwnSurfaceKey(id);
+      useStagedSandboxStore.getState().stage(ownKey, PERSONAL_NEW);
+      useStagedSandboxStore.getState().report(ownKey, { openTerminal: true });
+      return { id, ownKey };
+    }
+
+    function namedHostOf(id: string): string | null {
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === id);
+      if (draft === undefined) throw new Error("draft is gone");
+      return draft.namedHostId;
+    }
+
+    it("is fixed to the sandbox once its stage hands off with no send, so its surface key stays its own", async () => {
+      const { id, ownKey } = stageOwnSurfaceDraft();
+      const { deps } = harness({}, true);
+
+      await runStagedSandbox(
+        ownKey,
+        false,
+        { taskId: null, resume: false },
+        deps,
+      );
+
+      expect(readStagedSandbox(ownKey)).toBeNull();
+      expect(namedHostOf(id)).toBe(NEW_HOST_ID);
+      expect(
+        landingDraftSurfaceKey("composer:window", id, namedHostOf(id)),
+      ).toBe(ownKey);
+      expect(useLandingPanelStore.getState().terminalRequest).toMatchObject({
+        surfaceKey: ownKey,
+        hostId: NEW_HOST_ID,
+      });
+    });
+
+    it("keeps the host a draft already names", async () => {
+      const { id, ownKey } = stageOwnSurfaceDraft();
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === id ? { ...draft, namedHostId: "host-named" } : draft,
+        ),
+      }));
+      const { deps } = harness({}, true);
+
+      await runStagedSandbox(
+        ownKey,
+        false,
+        { taskId: null, resume: false },
+        deps,
+      );
+
+      expect(namedHostOf(id)).toBe("host-named");
+    });
+
+    it("names no draft's host when the stage is the window's, not a draft's own", async () => {
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      onTestFinished(() => {
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      });
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      useStagedSandboxStore
+        .getState()
+        .report(surfaceKey, { openTerminal: true });
+      const { deps } = harness({}, true);
+
+      await runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        deps,
+      );
+
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+      expect(namedHostOf(id)).toBeNull();
+    });
+  });
 
   it("ends a boot whose send was abandoned and not claimed again, on the new host with nothing sent", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);

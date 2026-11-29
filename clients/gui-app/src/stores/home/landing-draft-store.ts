@@ -352,6 +352,13 @@ interface LandingDraftStoreState {
     id: string,
     returned: ReturnedSandbox | StoredReturnedSandbox | null,
   ) => void;
+  /**
+   * Fixes a draft that staged under its own surface to the sandbox its stage
+   * handed it, once the stage is gone, so it keeps that destination until it
+   * is sent or closed. Only a row this device alone holds: an adopted one is
+   * already an ordinary draft elsewhere, and a named one keeps its host.
+   */
+  nameHandedDraftHost: (id: string, hostId: string) => void;
   // Returns the paths EVICTED by the 50-folder cap (empty when nothing was
   // evicted) so callers can unstage any in-flight worktree intent for them.
   addDraftResolvedFolders: (
@@ -1157,6 +1164,22 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id ? { ...d, returnedSandbox: returned } : d,
+          ),
+        }));
+      },
+
+      nameHandedDraftHost: (id, hostId) => {
+        const draft = get().drafts.find((d) => d.id === id);
+        if (
+          draft === undefined ||
+          landingDraftIsRetired(id) ||
+          draft.namedHostId !== null ||
+          draft.adoption.state !== "unadopted"
+        )
+          return;
+        set((state) => ({
+          drafts: state.drafts.map((d) =>
+            d.id === id ? { ...d, namedHostId: hostId } : d,
           ),
         }));
       },

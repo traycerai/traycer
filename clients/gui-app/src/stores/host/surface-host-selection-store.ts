@@ -95,8 +95,19 @@ export function landingDraftSurfaceKey(
   return landingDraftOwnSurfaceKey(draftId);
 }
 
+const LANDING_DRAFT_OWN_SURFACE_PREFIX = surfaceHostKey("composer", "draft:");
+
 export function landingDraftOwnSurfaceKey(draftId: string): string {
-  return surfaceHostKey("composer", `draft:${draftId}`);
+  return `${LANDING_DRAFT_OWN_SURFACE_PREFIX}${draftId}`;
+}
+
+/** The draft a {@link landingDraftOwnSurfaceKey} names, or `null` for any other surface. */
+export function landingDraftIdOfOwnSurfaceKey(
+  surfaceKey: string,
+): string | null {
+  if (!surfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)) return null;
+  const draftId = surfaceKey.slice(LANDING_DRAFT_OWN_SURFACE_PREFIX.length);
+  return draftId.length === 0 ? null : draftId;
 }
 
 /**

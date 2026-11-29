@@ -8,6 +8,7 @@ import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { useOptionalHostClient } from "@/lib/host/runtime";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
@@ -50,6 +51,8 @@ export function useRecordSandboxSetupTask(draftId: string | null) {
     options: {
       mutationKey: sandboxSetupQueryKeys.recordTaskStarted(),
       retry: false,
+      onError: (error) =>
+        toastFromHostError(error, "Couldn't link this task to its setup."),
     },
   });
   return useCallback(
