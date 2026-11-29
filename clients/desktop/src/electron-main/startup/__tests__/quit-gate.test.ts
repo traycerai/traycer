@@ -1,10 +1,34 @@
 import { describe, expect, it, vi } from "vitest";
-import { QuitGate } from "../quit-gate";
+import {
+  QUIT_STATE_FLUSH_TIMEOUT_MS,
+  QuitGate,
+  type QuitGateTimer,
+} from "../quit-gate";
 
 async function turn(): Promise<void> {
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
+}
+
+interface ScheduledQuit {
+  readonly delayMs: number;
+  readonly callback: () => void;
+  cancelled: boolean;
+}
+
+function scheduleQuit(
+  timers: ScheduledQuit[],
+): (delayMs: number, callback: () => void) => QuitGateTimer {
+  return (delayMs, callback) => {
+    const timer: ScheduledQuit = { delayMs, callback, cancelled: false };
+    timers.push(timer);
+    return {
+      cancel: () => {
+        timer.cancelled = true;
+      },
+    };
+  };
 }
 
 describe("QuitGate", () => {
@@ -15,9 +39,14 @@ describe("QuitGate", () => {
         resolve();
       };
     });
+    const timers: ScheduledQuit[] = [];
     const quit = vi.fn();
+    const onFlushTimeout = vi.fn();
     const gate = new QuitGate({
       flushState: () => flush,
+      flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
+      schedule: scheduleQuit(timers),
+      onFlushTimeout,
       quit,
     });
 
@@ -25,11 +54,18 @@ describe("QuitGate", () => {
     gate.release(Promise.resolve());
     await turn();
     expect(quit).not.toHaveBeenCalled();
+    expect(onFlushTimeout).not.toHaveBeenCalled();
     expect(gate.isAuthorized()).toBe(false);
+    expect(timers).toHaveLength(1);
+    const timer = timers[0];
+    if (timer === undefined) throw new Error("flush timer was not scheduled");
+    expect(timer.delayMs).toBe(QUIT_STATE_FLUSH_TIMEOUT_MS);
+    expect(timer.cancelled).toBe(false);
 
     gate.release(Promise.resolve());
     await turn();
     expect(quit).not.toHaveBeenCalled();
+    expect(timers).toHaveLength(1);
     expect(gate.isAuthorized()).toBe(false);
 
     const releaseFlush = held.release;
@@ -37,6 +73,44 @@ describe("QuitGate", () => {
     releaseFlush();
     await turn();
     expect(quit).toHaveBeenCalledTimes(1);
+    expect(onFlushTimeout).not.toHaveBeenCalled();
+    expect(timer.cancelled).toBe(true);
     expect(gate.isAuthorized()).toBe(true);
+  });
+
+  it("quits once after the flush bound when the flush never resolves", async () => {
+    const timers: ScheduledQuit[] = [];
+    const quit = vi.fn();
+    const onFlushTimeout = vi.fn();
+    const gate = new QuitGate({
+      flushState: () => new Promise<void>(() => undefined),
+      flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
+      schedule: scheduleQuit(timers),
+      onFlushTimeout,
+      quit,
+    });
+
+    expect(QUIT_STATE_FLUSH_TIMEOUT_MS).toBe(5_000);
+    gate.release(Promise.resolve());
+    await turn();
+    expect(quit).not.toHaveBeenCalled();
+    expect(onFlushTimeout).not.toHaveBeenCalled();
+    expect(gate.isAuthorized()).toBe(false);
+    expect(timers).toHaveLength(1);
+    const timer = timers[0];
+    if (timer === undefined) throw new Error("flush timer was not scheduled");
+    expect(timer.delayMs).toBe(QUIT_STATE_FLUSH_TIMEOUT_MS);
+    expect(timer.cancelled).toBe(false);
+
+    timer.callback();
+    await turn();
+    expect(onFlushTimeout).toHaveBeenCalledTimes(1);
+    expect(quit).toHaveBeenCalledTimes(1);
+    expect(gate.isAuthorized()).toBe(true);
+
+    gate.release(Promise.resolve());
+    await turn();
+    expect(onFlushTimeout).toHaveBeenCalledTimes(1);
+    expect(quit).toHaveBeenCalledTimes(1);
   });
 });

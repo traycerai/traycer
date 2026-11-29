@@ -154,7 +154,7 @@ import {
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
-import { QuitGate } from "./quit-gate";
+import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { UNBOUND_DESKTOP_STATE_ACCOUNTS } from "../ipc/desktop-state-ipc";
 import {
   createWindowZoomController,
@@ -1679,6 +1679,20 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   // short-circuit so `app.quit()` can complete.
   const quitGate = new QuitGate({
     flushState: flushShellState,
+    flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
+    schedule: (delayMs, callback) => {
+      const handle = setTimeout(callback, delayMs);
+      return {
+        cancel: () => {
+          clearTimeout(handle);
+        },
+      };
+    },
+    onFlushTimeout: () => {
+      log.error("[desktop] state flush did not finish - quitting anyway", {
+        desktopStateUnsaved: services.desktopStateService.unsavedStores(),
+      });
+    },
     quit: () => {
       app.quit();
     },
