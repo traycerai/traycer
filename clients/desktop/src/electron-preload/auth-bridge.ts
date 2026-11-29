@@ -1,3 +1,7 @@
+import {
+  type SandboxSetupBuildCalls,
+  type SandboxSetupBuildReturn,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import type {
   TeamChatAutoArchiveReadResult,
   TeamChatAutoArchiveSetRequest,
@@ -198,6 +202,10 @@ export interface AuthBridgeSurface {
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
   readSoundtrackSet(): Promise<SoundtrackSetReadResult>;
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
@@ -438,6 +446,38 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ipcRenderer.invoke(
         RunnerHostInvoke.readSoundtrackSet,
       ) as Promise<SoundtrackSetReadResult>,
+
+    listSandboxSetupBuilds: (bearer, environmentId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.listSandboxSetupBuilds,
+        bearer,
+        environmentId,
+      ) as SandboxSetupBuildReturn<"listSandboxSetupBuilds">,
+
+    readSandboxSetupBuildLog: (bearer, environmentId, buildId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.readSandboxSetupBuildLog,
+        bearer,
+        environmentId,
+        buildId,
+      ) as SandboxSetupBuildReturn<"readSandboxSetupBuildLog">,
+
+    rebuildSandboxSetup: (bearer, environmentId, approval) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.rebuildSandboxSetup,
+        bearer,
+        environmentId,
+        approval,
+      ) as SandboxSetupBuildReturn<"rebuildSandboxSetup">,
+
+    useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.useSandboxSetupBuild,
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
     listSandboxes: (bearerToken) =>
       ipcRenderer.invoke(

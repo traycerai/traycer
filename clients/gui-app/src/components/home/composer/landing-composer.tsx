@@ -79,6 +79,7 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import { stagedSandboxCheckingNotice } from "@/lib/sandboxes/sandbox-agent-refusal";
+import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import {
   selectGlobalLastRunSettings,
@@ -123,7 +124,7 @@ import {
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
-import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
+import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
@@ -149,10 +150,7 @@ import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
-import {
-  landingDraftSurfaceKey,
-  subscribeFollowingSurfaceReset,
-} from "@/stores/host/surface-host-selection-store";
+import { subscribeFollowingSurfaceReset } from "@/stores/host/surface-host-selection-store";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -441,8 +439,7 @@ export function LandingComposer(props: LandingComposerProps) {
   // The window's pin key, which a staged sandbox is staged under; a draft
   // opened for one machine stages under its own, so no sandbox picked for the
   // window's other drafts takes its Send.
-  const composerSurfaceKey = landingDraftSurfaceKey(
-    useComposerSurfaceHostKey(),
+  const composerSurfaceKey = useLandingDraftSandboxSurfaceKey(
     props.draftId,
     namedHostId,
   );
@@ -996,6 +993,7 @@ export function LandingComposer(props: LandingComposerProps) {
   );
 
   const stagedSubmitAttempt = useRef<symbol | null>(null);
+  const captureSetupTaskOrigin = useRecordSandboxSetupTask();
   useEffect(
     () => () => {
       stagedSubmitAttempt.current = null;
@@ -1053,6 +1051,7 @@ export function LandingComposer(props: LandingComposerProps) {
           }
           const refusal = actions.startTaskOnStagedSandbox({
             draftId: draftId ?? createdUnboundDraftIdRef.current,
+            onCreated: captureSetupTaskOrigin(draftId, staged),
             owner: resolvedOwner,
             sandboxTeamId:
               staged.target.configuration.kind === "team"
@@ -1087,6 +1086,7 @@ export function LandingComposer(props: LandingComposerProps) {
     },
     [
       actions,
+      captureSetupTaskOrigin,
       composerSurfaceKey,
       draftId,
       owner,
@@ -1131,6 +1131,9 @@ export function LandingComposer(props: LandingComposerProps) {
       // Without this fallback `ensureSubmissionDraft` would mint a SECOND
       // draft and strand the one already holding the user's content.
       draftId: draftId ?? createdUnboundDraftIdRef.current,
+      ...(staged?.phase === "handoff"
+        ? { onCreated: captureSetupTaskOrigin(draftId, staged) }
+        : {}),
       editor: editorRef.current,
       slashCatalog: pickerStore.getState().knownSlashCommands,
       toolbar: {
@@ -1160,6 +1163,7 @@ export function LandingComposer(props: LandingComposerProps) {
     return refusal === null;
   }, [
     actions,
+    captureSetupTaskOrigin,
     canSubmit,
     draftId,
     owner,

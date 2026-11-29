@@ -92,6 +92,10 @@ export function landingDraftSurfaceKey(
   namedHostId: string | null,
 ): string {
   if (draftId === null || namedHostId === null) return windowSurfaceKey;
+  return landingDraftOwnSurfaceKey(draftId);
+}
+
+export function landingDraftOwnSurfaceKey(draftId: string): string {
   return surfaceHostKey("composer", `draft:${draftId}`);
 }
 

@@ -383,12 +383,16 @@ function toolCallBlockContentVersion(
 ): number {
   const delivery = absentAsNull(block.agentMessageDelivery);
   const receipt = absentAsNull(block.agentMessageReceipt);
-  if (delivery === null && receipt === null) return 0;
+  const proposal = block.sandboxSetupProposal;
+  if (delivery === null && receipt === null && proposal === undefined) return 0;
   const hash = hashStringField(
     TURN_SIGNATURE_HASH_OFFSET,
     JSON.stringify(delivery),
   );
-  return hashStringField(hash, JSON.stringify(receipt));
+  const withReceipt = hashStringField(hash, JSON.stringify(receipt));
+  return proposal === undefined
+    ? withReceipt
+    : hashStringField(withReceipt, JSON.stringify(proposal));
 }
 
 function errorBlockContentVersion(
@@ -5441,6 +5445,9 @@ const BLOCK_HANDLERS: {
     artifact: toolCallArtifactStamp(block),
     mcpApp: toolCallMcpAppStamp(block),
     feedbackDraft: toolCallFeedbackDraftStamp(block),
+    ...(block.sandboxSetupProposal === undefined
+      ? {}
+      : { sandboxSetupProposal: block.sandboxSetupProposal }),
   }),
   file_change: (block) => ({
     kind: "file_change",

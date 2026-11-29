@@ -1,0 +1,87 @@
+import type { ReactNode } from "react";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { useDeclineSandboxSetup } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
+import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
+import { useSandboxSetupDecline } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
+import {
+  sandboxSetupRepositoryKey,
+  type SandboxSetupRepository,
+  type SandboxSetupSettings,
+  type SandboxSetupTarget,
+} from "./sandbox-setup-account";
+import {
+  SandboxSetupError,
+  SandboxSetupOfferCard,
+} from "./sandbox-setup-cards";
+
+interface SetupOfferProps {
+  readonly repository: SandboxSetupRepository;
+  readonly origin: Pick<SandboxSetupDraftOrigin, "hostId" | "epicId">;
+  readonly target: SandboxSetupTarget;
+  readonly settings: SandboxSetupSettings;
+  readonly builds: readonly SandboxSetupBuild[];
+  readonly review: ReactNode;
+  readonly showDescription: boolean;
+}
+
+export function SandboxSetupOffer(props: SetupOfferProps) {
+  const { repository, target, settings } = props;
+  if (props.review !== null) return props.review;
+  const approved = settings.approved;
+  const buildingCoverage =
+    approved !== null &&
+    approved.versionId !== settings.running?.versionId &&
+    approved.repositories.some(
+      (entry) =>
+        sandboxSetupRepositoryKey(entry) ===
+        sandboxSetupRepositoryKey(repository),
+    ) &&
+    props.builds.some(
+      (build) =>
+        build.os === target.os &&
+        build.turnOnCount === settings.setup.turnOnCount &&
+        build.versionId === approved.versionId &&
+        (build.state === "queued" || build.state === "running"),
+    );
+  return buildingCoverage ? null : <ReadableOffer {...props} />;
+}
+
+function ReadableOffer(props: SetupOfferProps) {
+  const { repository, target, settings, showDescription } = props;
+  const openFor = useOpenSandboxSetupDraft(target.environmentId, null);
+  const open = openFor(target.os);
+  const offer = useSandboxSetupDecline(target, repository);
+  const decline = useDeclineSandboxSetup(target.environmentId);
+  const turnOnCount = settings.setup.turnOnCount;
+  if (offer.isError) return <SandboxSetupError operation="load" />;
+  const reply = offer.data;
+  if (
+    open === null ||
+    reply === undefined ||
+    reply === null ||
+    !reply.setup.enabled ||
+    reply.declined ||
+    reply.setup.turnOnCount !== turnOnCount ||
+    decline.data?.declined === true
+  )
+    return null;
+
+  return (
+    <>
+      <SandboxSetupOfferCard
+        repository={repository}
+        showDescription={showDescription}
+        pending={decline.isPending}
+        onStart={() =>
+          open(
+            `Set up ${repository.owner}/${repository.repo} for this environment.`,
+            { ...props.origin, repository },
+          )
+        }
+        onDecline={() => decline.mutate({ repository, turnOnCount })}
+      />
+      {decline.isError ? <SandboxSetupError operation="save" /> : null}
+    </>
+  );
+}

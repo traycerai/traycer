@@ -1,0 +1,762 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { useContext, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  sandboxSetupEnvironmentId,
+  sandboxSetupEpicId,
+  sandboxSetupOfferCards,
+  sandboxSetupTaskFrames,
+  sandboxSetupProposalStamp,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SandboxSetupSubscribeServerFrame } from "@traycer/protocol/host/sandbox-setup";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  IHostStreamClient,
+  ReconnectAllOptions,
+} from "@traycer-clients/shared/host-transport/host-stream-client";
+import type {
+  IStreamSession,
+  ServerFrameHandler,
+  StatusChangeHandler,
+  StreamFrameEnvelope,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
+import type {
+  ParamsOf,
+  StreamMethodSupport,
+} from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
+import { SandboxSetupTaskTranscript } from "../sandbox-setup-task-transcript";
+import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
+import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
+import type { SandboxSetupProposalRead } from "../sandbox-setup-account";
+
+type FakeSessionContract = IStreamSession & {
+  emit(frame: SandboxSetupSubscribeServerFrame): void;
+  closed: boolean;
+};
+
+type FakeStreamClient = IHostStreamClient<HostStreamRpcRegistry> & {
+  readonly sessions: FakeSessionContract[];
+};
+
+const state = vi.hoisted(() => ({
+  streamClient: null as FakeStreamClient | null,
+  sessions: [] as FakeSessionContract[],
+  sessionWaiters: [] as Array<(session: FakeSessionContract) => void>,
+  openRequests: [] as Array<{
+    readonly method: string;
+    readonly params: unknown;
+  }>,
+  setupAccountReads: [] as string[],
+  buildListReads: [] as string[],
+  taskRows: new Map<
+    string,
+    { readonly epic: { readonly light: { readonly title: string } } }
+  >(),
+  recordMutations: [] as unknown[],
+  viewerId: "viewer-creator",
+  streamSupport: "supported" as StreamMethodSupport,
+  chatTarget: { environmentId: "environment-1", os: "linux" as const } as {
+    readonly environmentId: string;
+    readonly os: "linux";
+  } | null,
+  sandboxState: "none" as "none" | "released",
+  versionRead: null as SandboxSetupProposalRead | null,
+  originClient: {},
+  hostClient: {},
+  hostBinding: null as {
+    readonly auth: {
+      readonly environmentCloud: () => EnvironmentCloud;
+      listSandboxSetupBuilds: (environmentId: string) => Promise<{
+        kind: "ok";
+        value: { builds: SandboxSetupBuild[] };
+      }>;
+    };
+    readonly directory: { findById: (hostId: string) => object | null };
+  } | null,
+  catalogue: null as SandboxCatalogue | null,
+}));
+
+class FakeSetupSession implements FakeSessionContract {
+  private frameHandler: ServerFrameHandler = () => undefined;
+  closed = false;
+
+  sendClientFrame(
+    _envelope: StreamFrameEnvelope,
+    _binaryPayload: Uint8Array | null,
+  ): void {}
+
+  onServerFrame(handler: ServerFrameHandler): void {
+    this.frameHandler = handler;
+  }
+
+  onStatusChange(_handler: StatusChangeHandler): void {}
+
+  requestReconnect(): void {}
+
+  hasSentOpenRequest(): boolean {
+    return false;
+  }
+
+  getNegotiatedSchemaVersion(): SchemaVersion | null {
+    return null;
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  emit(frame: SandboxSetupSubscribeServerFrame): void {
+    const envelope: StreamFrameEnvelope = { ...frame };
+    this.frameHandler(envelope, null);
+  }
+}
+
+class FakeSetupStreamClient implements FakeStreamClient {
+  readonly instanceId = "setup-task-transcript-test";
+  readonly sessions: FakeSessionContract[] = [];
+
+  subscribe<Method extends keyof HostStreamRpcRegistry & string>(
+    method: Method,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    if (method !== "sandboxSetup.subscribe")
+      throw new Error(`unexpected stream method ${method}`);
+    state.openRequests.push({ method, params });
+    const session = new FakeSetupSession();
+    this.sessions.push(session);
+    state.sessions.push(session);
+    state.sessionWaiters.shift()?.(session);
+    return session;
+  }
+
+  subscribeWithParamsProvider<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    _method: Method,
+    _paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return new FakeSetupSession();
+  }
+
+  getMethodSchemaVersion<Method extends keyof HostStreamRpcRegistry & string>(
+    _method: Method,
+  ): SchemaVersion | null {
+    return null;
+  }
+
+  getMethodSupport<Method extends keyof HostStreamRpcRegistry & string>(
+    _method: Method,
+  ): StreamMethodSupport {
+    return "supported";
+  }
+
+  subscribeMethodSupport(_listener: () => void): () => void {
+    return () => undefined;
+  }
+
+  subscribeAvailabilityRecovered(
+    _listener: (kind: AvailabilityRecoveryKind) => void,
+  ): () => void {
+    return () => undefined;
+  }
+
+  close(_reason: string): void {}
+
+  isClosed(): boolean {
+    return false;
+  }
+
+  getClosedReason(): string | null {
+    return null;
+  }
+
+  onClosed(_listener: () => void): () => void {
+    return () => undefined;
+  }
+
+  notifyBearerRotated(): void {}
+
+  notifyCloudVerdictChanged(): void {}
+
+  reconnectAll(_reason: string, _options: ReconnectAllOptions): void {}
+
+  isReady(): boolean {
+    return true;
+  }
+}
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === null ? null : { hostId },
+}));
+
+vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
+  useHostStreamClientFor: () => state.streamClient,
+}));
+
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
+}));
+
+vi.mock("@/lib/host/stream-runtime-context", () => ({
+  useStreamMethodSupportFor: () => state.streamSupport,
+}));
+
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => ({ epicId: "task-epic" }),
+}));
+
+vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", () => ({
+  useChatSandboxState: () =>
+    state.sandboxState === "released" ? { kind: "released" } : { kind: "none" },
+}));
+
+vi.mock(
+  "@/hooks/sandbox-setup/use-sandbox-setup-reads",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/sandbox-setup/use-sandbox-setup-reads")
+      >();
+    return {
+      ...actual,
+      useChatSandboxTarget: () => state.chatTarget,
+    };
+  },
+);
+
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-actions", () => ({
+  useDeclineSandboxSetup: () => ({
+    mutate: () => undefined,
+    isPending: false,
+    isError: false,
+  }),
+  useSandboxSetupVersionAction: () => ({
+    mutate: () => undefined,
+    isPending: false,
+    pendingAction: undefined,
+    isError: false,
+    data: undefined,
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
+  useEpicGetTaskContextsForClient: () => ({ tasksById: state.taskRows }),
+}));
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => ({ hostId: "task-host" }),
+}));
+
+vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    isSuccess: true,
+    data: {
+      environments: [
+        {
+          environmentId: "decoy-environment",
+          ownerKind: "team",
+          ownerId: "decoy-team",
+          label: "Decoy team",
+        },
+        {
+          environmentId: sandboxSetupEnvironmentId,
+          ownerKind: "user",
+          ownerId: state.viewerId,
+          label: "Personal",
+        },
+      ],
+    },
+  }),
+}));
+
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+  useSandboxCatalogue: () => ({ data: state.catalogue }),
+}));
+
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+  useSandboxDefaults: () => new Map(),
+}));
+
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  buildDialableHostClient: () => state.originClient,
+}));
+
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => state.hostBinding,
+}));
+
+vi.mock("@/lib/host/runtime", () => ({
+  useOptionalHostClient: () => state.hostClient,
+}));
+
+vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostMutation: () => ({
+    mutate: (variables: unknown) => state.recordMutations.push(variables),
+  }),
+}));
+
+vi.mock("@/components/diff/diff-content-primitive", () => ({
+  DiffContentPrimitive: (props: {
+    readonly cacheScope: string;
+    readonly patch: string;
+  }) => <pre data-version-id={props.cacheScope}>{props.patch}</pre>,
+}));
+
+function setupSettingsReply() {
+  return {
+    setup: { enabled: true, turnOnCount: 4 },
+    canEdit: true,
+    waiting: [],
+    waitingRepositories: [],
+    approved: null,
+    running: null,
+    history: [],
+  };
+}
+
+function makeSetupAuth() {
+  const cloud: EnvironmentCloud = {
+    authnBaseUrl: "https://auth.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "setup-test-token" },
+    onOriginSignIn: () => true,
+    transport: (request) => {
+      const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
+      state.setupAccountReads.push(operation);
+      if (operation === "settings")
+        return Promise.resolve({
+          status: 200,
+          text: JSON.stringify(setupSettingsReply()),
+        });
+      if (operation === "read-decline")
+        return Promise.resolve({
+          status: 200,
+          text: JSON.stringify({
+            setup: { enabled: true, turnOnCount: 4 },
+            declined: false,
+          }),
+        });
+      if (operation === "version" && state.versionRead !== null)
+        return Promise.resolve({
+          status: 200,
+          text: JSON.stringify(state.versionRead),
+        });
+      return Promise.resolve({ status: 404, text: "{}" });
+    },
+  };
+  return {
+    environmentCloud: () => cloud,
+    listSandboxSetupBuilds: (_environmentId: string) => {
+      state.buildListReads.push(_environmentId);
+      return Promise.resolve({ kind: "ok" as const, value: { builds: [] } });
+    },
+  };
+}
+
+import { useTaskLossRegister } from "@/stores/epics/task-loss-register-store";
+
+function setViewer(viewerId: string): void {
+  state.viewerId = viewerId;
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: viewerId,
+      userName: viewerId,
+      email: `${viewerId}@example.test`,
+    },
+    { userId: viewerId, username: viewerId },
+    [],
+  );
+}
+
+function transcriptTree(
+  canAct: boolean,
+  chatId: string,
+  queryClient: QueryClient,
+) {
+  return (
+    <TestRouterProvider>
+      <QueryClientProvider client={queryClient}>
+        <TabHostContext.Provider value="task-host">
+          <SandboxSetupTaskTranscript
+            hostId="task-host"
+            epicId={sandboxSetupEpicId}
+            chatId={chatId}
+            visible
+            canAct={canAct}
+            worktreeBinding={null}
+          >
+            <TranscriptCards />
+          </SandboxSetupTaskTranscript>
+        </TabHostContext.Provider>
+      </QueryClientProvider>
+    </TestRouterProvider>
+  );
+}
+
+function makeQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+}
+
+function TranscriptCards() {
+  const transcript = useContext(SandboxSetupTranscriptContext);
+  return transcript?.cards?.(new Set()) ?? null;
+}
+
+function nextSession(): Promise<FakeSessionContract> {
+  return new Promise((resolve) => state.sessionWaiters.push(resolve));
+}
+
+function queryWrapper(queryClient: QueryClient) {
+  return function QueryWrapper(props: { readonly children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    );
+  };
+}
+
+beforeEach(() => {
+  state.streamClient = new FakeSetupStreamClient();
+  state.sessions.length = 0;
+  state.sessionWaiters.length = 0;
+  state.openRequests.length = 0;
+  state.setupAccountReads.length = 0;
+  state.buildListReads.length = 0;
+  state.taskRows.clear();
+  for (const [
+    index,
+    taskId,
+  ] of sandboxSetupOfferCards.linked.setupEpicIds.entries()) {
+    state.taskRows.set(taskId, {
+      epic: { light: { title: `Setup task ${index + 1}` } },
+    });
+  }
+  state.recordMutations.length = 0;
+  state.streamSupport = "supported";
+  state.chatTarget = {
+    environmentId: sandboxSetupEnvironmentId,
+    os: "linux",
+  };
+  state.sandboxState = "none";
+  state.versionRead = null;
+  state.originClient = {};
+  state.hostClient = {};
+  state.catalogue = budgetCatalogue(480_000);
+  state.hostBinding = {
+    auth: makeSetupAuth(),
+    directory: { findById: () => ({ hostId: "task-host" }) },
+  };
+  localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useStagedSandboxStore.setState({ bySurface: {} });
+  useTaskLossRegister.setState({ byUserId: {} });
+  setViewer("viewer-creator");
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useStagedSandboxStore.setState({ bySurface: {} });
+  useTaskLossRegister.setState({ byUserId: {} });
+  useAuthStore.getState().setSignedOut();
+});
+
+describe("sandbox setup task transcript projection", () => {
+  it("restores the ordinary offer, then reloads the linked task for the same viewer and another eligible viewer", async () => {
+    const firstSessionReady = nextSession();
+    const firstQueryClient = makeQueryClient();
+    const firstView = render(
+      transcriptTree(true, "creator-chat", firstQueryClient),
+    );
+    const firstSession = await firstSessionReady;
+
+    expect(state.openRequests).toEqual([
+      {
+        method: "sandboxSetup.subscribe",
+        params: { kind: "task", epicId: sandboxSetupEpicId },
+      },
+    ]);
+    act(() => firstSession.emit(sandboxSetupTaskFrames.offer));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected Set up to open a draft");
+    const openedDraft = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    if (openedDraft === undefined)
+      throw new Error("expected the opened draft row");
+    expect(openedDraft.content.content?.[0]).toEqual({
+      type: "paragraph",
+      content: [
+        {
+          type: "text",
+          text: `Set up ${sandboxSetupOfferCards.unlinked.repository.owner}/${sandboxSetupOfferCards.unlinked.repository.repo} for this environment.`,
+        },
+      ],
+    });
+    expect(openedDraft.sandboxSetupOrigin).toEqual({
+      hostId: "task-host",
+      epicId: sandboxSetupEpicId,
+      environmentId: sandboxSetupEnvironmentId,
+      repository: sandboxSetupOfferCards.unlinked.repository,
+    });
+    expect(openedDraft.sandboxSetupOrigin).not.toHaveProperty("chatId");
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(draftId))).toMatchObject(
+      {
+        phase: "staged",
+        target: {
+          kind: "new",
+          configuration: { kind: "personal" },
+          shape: { os: "linux" },
+        },
+      },
+    );
+
+    const persisted: unknown = JSON.parse(
+      localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+    );
+    expect(persisted).toHaveProperty("state.drafts[0].id", draftId);
+    expect(persisted).toHaveProperty("state.drafts[0].content.content[0]", {
+      type: "paragraph",
+      content: [
+        {
+          type: "text",
+          text: `Set up ${sandboxSetupOfferCards.unlinked.repository.owner}/${sandboxSetupOfferCards.unlinked.repository.repo} for this environment.`,
+        },
+      ],
+    });
+    expect(persisted).not.toHaveProperty("state.drafts[0].sandboxSetupOrigin");
+
+    firstView.unmount();
+    await useLandingDraftStore.persist.rehydrate();
+    const restoredDraft = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    if (restoredDraft === undefined)
+      throw new Error("expected the opened draft to survive rehydration");
+    expect(restoredDraft.sandboxSetupOrigin).toBeUndefined();
+
+    const restoredSessionReady = nextSession();
+    const restoredQueryClient = makeQueryClient();
+    const restoredView = render(
+      transcriptTree(true, "creator-chat", restoredQueryClient),
+    );
+    const restoredSession = await restoredSessionReady;
+    act(() => restoredSession.emit(sandboxSetupTaskFrames.offer));
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const staged = readStagedSandbox(landingDraftOwnSurfaceKey(draftId));
+    if (staged === null) throw new Error("expected the restored staged target");
+    const { result } = renderHook(() => useRecordSandboxSetupTask(), {
+      wrapper: queryWrapper(queryClient),
+    });
+    expect(result.current(draftId, staged)).toBeUndefined();
+    expect(state.recordMutations).toEqual([]);
+
+    act(() => restoredSession.emit(sandboxSetupTaskFrames.linkedOffer));
+    expect(screen.getByText("Setting up traycerai/traycer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open task" })).toBeTruthy();
+    restoredView.unmount();
+
+    const sameViewerSessionReady = nextSession();
+    const sameViewerQueryClient = makeQueryClient();
+    const sameViewerView = render(
+      transcriptTree(true, "creator-chat", sameViewerQueryClient),
+    );
+    const sameViewerSession = await sameViewerSessionReady;
+    act(() => sameViewerSession.emit(sandboxSetupTaskFrames.linkedOffer));
+    expect(
+      await screen.findByText("Setting up traycerai/traycer"),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Open task" }),
+    ).toBeTruthy();
+    sameViewerView.unmount();
+
+    setViewer("viewer-second");
+    useTaskLossRegister.setState({ byUserId: {} });
+    const secondSessionReady = nextSession();
+    const secondQueryClient = makeQueryClient();
+    const secondView = render(
+      transcriptTree(false, "another-chat", secondQueryClient),
+    );
+    const secondSession = await secondSessionReady;
+    act(() => secondSession.emit(sandboxSetupTaskFrames.linkedOffer));
+
+    expect(
+      await screen.findByText("Setting up traycerai/traycer"),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Open task" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+    expect(state.openRequests).toHaveLength(4);
+    secondView.unmount();
+    firstQueryClient.clear();
+    restoredQueryClient.clear();
+    sameViewerQueryClient.clear();
+    secondQueryClient.clear();
+    queryClient.clear();
+  });
+
+  it.each([
+    ["an older host without a sandbox target", null, "supported"],
+    [
+      "a host that does not support setup subscriptions",
+      { environmentId: sandboxSetupEnvironmentId, os: "linux" as const },
+      "unsupported",
+    ],
+  ] as const)("does not read setup data for %s", (_label, target, support) => {
+    state.chatTarget = target;
+    state.streamSupport = support;
+    const queryClient = makeQueryClient();
+
+    render(transcriptTree(true, "legacy-chat", queryClient));
+
+    expect(state.openRequests).toEqual([]);
+    expect(state.setupAccountReads).toEqual([]);
+    expect(state.buildListReads).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+    queryClient.clear();
+  });
+
+  it("opens a released proposal Update through the real ordinary draft opener", async () => {
+    state.sandboxState = "released";
+    state.versionRead = outOfDateProposalRead();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const onSend = vi.fn(() => true);
+    render(
+      <TestRouterProvider>
+        <QueryClientProvider client={queryClient}>
+          <ChatTranscriptProvider
+            value={{
+              chatId: "proposal-chat",
+              hostId: "task-host",
+              payerHostId: null,
+            }}
+          >
+            <StampedSandboxSetupProposal
+              stamp={sandboxSetupProposalStamp}
+              nextStepActions={{ canSend: true, onSend }}
+              findUnitId="released-proposal"
+            />
+          </ChatTranscriptProvider>
+        </QueryClientProvider>
+      </TestRouterProvider>,
+    );
+
+    expect(await screen.findByText("The setup changed")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected Update to open a draft");
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === draftId);
+    if (draft === undefined)
+      throw new Error("expected the opened Update draft");
+    expect(draft.content.content?.[0]).toEqual({
+      type: "paragraph",
+      content: [
+        { type: "text", text: "The setup changed. Update this proposal." },
+      ],
+    });
+    expect(draft.sandboxSetupOrigin).toBeUndefined();
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(draftId))).toMatchObject(
+      {
+        target: {
+          kind: "new",
+          configuration: { kind: "personal" },
+          shape: { os: "linux" },
+        },
+      },
+    );
+    const persisted: unknown = JSON.parse(
+      localStorage.getItem(LANDING_DRAFT_PERSIST_KEY) ?? "null",
+    );
+    expect(persisted).toHaveProperty("state.drafts[0].id", draftId);
+    expect(persisted).toHaveProperty("state.drafts[0].content.content[0]", {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "The setup changed. Update this proposal." },
+      ],
+    });
+    expect(persisted).not.toHaveProperty("state.drafts[0].sandboxSetupOrigin");
+    expect(onSend).not.toHaveBeenCalled();
+    queryClient.clear();
+  });
+});
+
+function outOfDateProposalRead(): SandboxSetupProposalRead {
+  const repositories = sandboxSetupProposalStamp.repositories;
+  return {
+    setup: { enabled: true, turnOnCount: 4 },
+    version: {
+      versionId: sandboxSetupProposalStamp.versionId,
+      os: "linux",
+      state: "sent",
+      current: false,
+      replaced: false,
+      sender: null,
+      approver: null,
+      discarder: null,
+      baseVersionId: null,
+      sourceHostId: null,
+      author: null,
+      proposalRepositories: repositories,
+      baseScript: "#!/bin/sh\necho base\n",
+      content: {
+        script: "#!/bin/sh\necho proposed\n",
+        needsSecrets: false,
+        repositories,
+        card: {
+          summary: "Install tools",
+          installed: [],
+          checks: [],
+          toCommit: [],
+          updates: [],
+          downloadUrls: [],
+        },
+      },
+    },
+  };
+}

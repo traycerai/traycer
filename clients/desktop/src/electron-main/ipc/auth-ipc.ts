@@ -1,3 +1,7 @@
+import {
+  createSandboxSetupBuildCalls,
+  sandboxSetupApprovalSchema,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { readSandboxCostsForAccount } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
@@ -510,6 +514,79 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     now: Date.now,
     warn: (message) => log.warn(message),
   });
+
+  const sandboxSetupBuildCalls = createSandboxSetupBuildCalls(
+    config.serverBaseUrl,
+    iapProxyToken,
+    fetchEnvironmentTransport,
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.listSandboxSetupBuilds,
+    async (_event, bearer: unknown, environmentId: unknown) => {
+      assertString(bearer, "listSandboxSetupBuilds.bearer");
+      assertString(environmentId, "listSandboxSetupBuilds.environmentId");
+      return sandboxSetupBuildCalls.listSandboxSetupBuilds(
+        bearer,
+        environmentId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.readSandboxSetupBuildLog,
+    async (
+      _event,
+      bearer: unknown,
+      environmentId: unknown,
+      buildId: unknown,
+    ) => {
+      assertString(bearer, "readSandboxSetupBuildLog.bearer");
+      assertString(environmentId, "readSandboxSetupBuildLog.environmentId");
+      assertString(buildId, "readSandboxSetupBuildLog.buildId");
+      return sandboxSetupBuildCalls.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.rebuildSandboxSetup,
+    async (_event, bearer: unknown, environmentId: unknown, input: unknown) => {
+      assertString(bearer, "rebuildSandboxSetup.bearer");
+      assertString(environmentId, "rebuildSandboxSetup.environmentId");
+      const approval = sandboxSetupApprovalSchema.parse(input);
+      return sandboxSetupBuildCalls.rebuildSandboxSetup(
+        bearer,
+        environmentId,
+        approval,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.useSandboxSetupBuild,
+    async (
+      _event,
+      bearer: unknown,
+      environmentId: unknown,
+      buildId: unknown,
+      turnOnCount: unknown,
+    ) => {
+      assertString(bearer, "useSandboxSetupBuild.bearer");
+      assertString(environmentId, "useSandboxSetupBuild.environmentId");
+      assertString(buildId, "useSandboxSetupBuild.buildId");
+      assertNumber(turnOnCount, "useSandboxSetupBuild.turnOnCount");
+      return sandboxSetupBuildCalls.useSandboxSetupBuild(
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      );
+    },
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.listSandboxes,

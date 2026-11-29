@@ -1,3 +1,5 @@
+import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
+import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -127,8 +129,12 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
  * picker, and the empty page's `New task` goes there.
  */
 export function SandboxesSettingsPanel(): ReactNode {
-  const { configurations, teamEnvironmentIds, complete } =
-    useSandboxConfigurations();
+  const {
+    configurations,
+    teamEnvironmentIds,
+    complete,
+    personalEnvironmentId,
+  } = useSandboxConfigurations();
   // The configuration is the Environment group's pick; a caller that opens
   // the page on one moves that pick.
   const pick = useEnvironmentPick();
@@ -166,6 +172,15 @@ export function SandboxesSettingsPanel(): ReactNode {
         </div>
       }
     >
+      <EnvironmentSandboxSetup
+        key={configurationKey(configuration)}
+        configuration={configuration}
+        environmentId={
+          configuration.kind === "team"
+            ? configuration.environmentId
+            : personalEnvironmentId
+        }
+      />
       <SandboxDefaultsSection
         // A configuration's form and save outcome are its own: two can share a
         // revision, so the form's own key does not tell them apart.
@@ -180,6 +195,33 @@ export function SandboxesSettingsPanel(): ReactNode {
         teamsComplete={complete}
       />
     </SettingsPanelShell>
+  );
+}
+
+function EnvironmentSandboxSetup(props: {
+  readonly configuration: SandboxPageConfiguration;
+  readonly environmentId: string | null;
+}): ReactNode {
+  const { configuration, environmentId } = props;
+  const { close } = useSystemTabModalActions();
+  const openFor = useOpenSandboxSetupDraft(environmentId, close);
+  if (environmentId === null) return null;
+
+  const linux = openFor("linux");
+  const windows = openFor("windows");
+  return (
+    <SandboxSetupSettingsSection
+      environmentId={environmentId}
+      payerName={configuration.kind === "team" ? configuration.teamName : "You"}
+      onNewTask={{
+        linux:
+          linux === null ? null : () => linux("Set up this environment.", null),
+        windows:
+          windows === null
+            ? null
+            : () => windows("Set up this environment.", null),
+      }}
+    />
   );
 }
 

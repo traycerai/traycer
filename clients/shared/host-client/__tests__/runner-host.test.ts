@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HostInstallResult,
   LocalHostSnapshot,
 } from "../../platform/runner-host";
 import { mockLocalHostEntry } from "../mock/mock-host-directory";
 import { MockRunnerHost } from "../mock/mock-runner-host";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function makeSnapshot(hostId: string): LocalHostSnapshot {
   return {
@@ -19,6 +23,143 @@ function makeSnapshot(hostId: string): LocalHostSnapshot {
 }
 
 describe("MockRunnerHost - IRunnerHost contract", () => {
+  it("routes sandbox setup build calls through the browser HTTP transport", async () => {
+    const requests: Array<{
+      url: string;
+      method: string;
+      body: string | null;
+    }> = [];
+    const responses = [
+      { status: 200, body: { builds: [] } },
+      { status: 200, body: { log: "build log" } },
+      { status: 200, body: { buildId: "build-new" } },
+      {
+        status: 200,
+        body: {
+          os: "linux",
+          turnOnCount: 7,
+          approvalNumber: 3,
+          versionId: "version-4",
+        },
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const response = responses.shift();
+        if (response === undefined) throw new Error("unexpected request");
+        requests.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          body: typeof init?.body === "string" ? init.body : null,
+        });
+        return new Response(JSON.stringify(response.body), {
+          status: response.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const approval = {
+      os: "linux" as const,
+      turnOnCount: 7,
+      approvalNumber: 3,
+    };
+
+    await expect(
+      host.listSandboxSetupBuilds("bearer", "env-1"),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { builds: [] },
+    });
+    await expect(
+      host.readSandboxSetupBuildLog("bearer", "env-1", "build-1"),
+    ).resolves.toEqual({ kind: "ok", value: { log: "build log" } });
+    await expect(
+      host.rebuildSandboxSetup("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
+    await expect(
+      host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { ...approval, versionId: "version-4" },
+    });
+
+    expect(requests).toEqual([
+      {
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/builds",
+        method: "GET",
+        body: null,
+      },
+      {
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/builds/build-1/log",
+        method: "GET",
+        body: null,
+      },
+      {
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/builds/build-1/use",
+        method: "POST",
+        body: JSON.stringify({ turnOnCount: 7 }),
+      },
+    ]);
+  });
+
+  it("distinguishes a missing setup route from a missing build", async () => {
+    const bodies = [
+      JSON.stringify({ code: "ROUTE_NOT_FOUND" }),
+      JSON.stringify({ statusCode: 404 }),
+      "<html>404</html>",
+      JSON.stringify({ code: "SANDBOX_SETUP_BUILD_NOT_FOUND" }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        const body = bodies.shift();
+        if (body === undefined) throw new Error("unexpected request");
+        return new Response(body, { status: 404 });
+      }),
+    );
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+
+    await expect(
+      host.listSandboxSetupBuilds("bearer", "env-1"),
+    ).resolves.toEqual({ kind: "route-missing" });
+    await expect(
+      host.rebuildSandboxSetup("bearer", "env-1", {
+        os: "linux",
+        turnOnCount: 7,
+        approvalNumber: 3,
+      }),
+    ).resolves.toEqual({ kind: "route-missing" });
+    await expect(
+      host.useSandboxSetupBuild("bearer", "env-1", "older", 7),
+    ).resolves.toEqual({ kind: "route-missing" });
+    await expect(
+      host.readSandboxSetupBuildLog("bearer", "env-1", "gone"),
+    ).resolves.toEqual({ kind: "refused", status: 404 });
+  });
+
   it("emits the current local-host snapshot synchronously on subscribe", () => {
     const snapshot = makeSnapshot("mock-1");
     const host = new MockRunnerHost({
