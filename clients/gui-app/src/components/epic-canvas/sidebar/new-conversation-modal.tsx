@@ -1,11 +1,6 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
-import { NewBotConversationIntro } from "@/components/task-bots/intro-conversation";
-import {
-  useNewBotConversationChoices,
-  useNewBotConversationGreeting,
-} from "@/components/task-bots/new-bot-conversation";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   transitionPendingSend,
@@ -788,7 +783,6 @@ function NewConversationModalDialog(props: {
   // closed-picker leader digits are swallowed here instead of switching the
   // tabs behind the modal, and the picker's own scope layers on top when open.
   useLeaderScopeAbsorber(open, LEADER_SCOPE_NEW_CONVERSATION_MODAL);
-  const greetsNewBot = useNewBotConversationGreeting() !== null;
   // The composer's @/slash picker (see `ComposerMenu`) is a plain portalled
   // floating menu, not a Radix dismissable layer, so Radix can't coordinate
   // Escape with it. Radix's escape listener runs first (document, capture) and
@@ -856,9 +850,7 @@ function NewConversationModalDialog(props: {
             <XIcon className="size-3.5" />
           </Button>
         </DialogClose>
-        <DialogTitle className="sr-only">
-          {greetsNewBot ? NEW_BOT_TITLE : "New agent"}
-        </DialogTitle>
+        <DialogTitle className="sr-only">New agent</DialogTitle>
         {open ? (
           <div
             ref={attachBody}
@@ -871,33 +863,13 @@ function NewConversationModalDialog(props: {
   );
 }
 
-const NEW_BOT_NEEDS_ANSWER = "Answer the greeting to start this bot.";
-
-/** What the dialog is called while a task's "new bot" greets in it. */
-const NEW_BOT_TITLE = "New bot";
-
-function newConversationComposerMode(
-  greetsNewBot: boolean,
-  stored: ComposerMode,
-): ComposerMode {
-  return greetsNewBot ? "chat" : stored;
-}
-
-function newConversationSwitcher(
-  greetsNewBot: boolean,
-  switcher: ReactNode,
-): ReactNode {
-  return greetsNewBot ? null : switcher;
-}
-
 export function NewConversationModalHeader(props: {
   readonly switcher: ReactNode;
 }) {
-  const greetsNewBot = useNewBotConversationGreeting() !== null;
   return (
     <div className="flex min-w-0 flex-col items-start gap-2">
       <span className="text-sm font-medium text-foreground">
-        {greetsNewBot ? NEW_BOT_TITLE : "Start a new agent"}
+        Start a new agent
       </span>
       {props.switcher}
     </div>
@@ -1090,17 +1062,9 @@ export function NewConversationModalBody(props: {
   );
   const {
     settings: draftSettings,
-    composerMode: storedComposerMode,
+    composerMode: draftComposerMode,
     workspace: draftWorkspace,
   } = useNewConversationDraftFields(epicId, seed);
-  // A new bot is a top-level chat started by its first message, so its
-  // greeting offers no Terminal: a terminal agent would be created with no
-  // answer and would not be the bot it promised.
-  const greetsNewBot = useNewBotConversationGreeting() !== null;
-  const draftComposerMode = newConversationComposerMode(
-    greetsNewBot,
-    storedComposerMode,
-  );
   const hasSubmittableContent = useHasSubmittableContent(epicId, seed);
   const hasPendingFileAttachment = useHasPendingFileAttachment(epicId, seed);
   const [initialContent] = useState<JsonContent>(
@@ -1581,14 +1545,7 @@ export function NewConversationModalBody(props: {
       }}
     />
   );
-  const header = (
-    <>
-      <NewConversationModalHeader
-        switcher={newConversationSwitcher(greetsNewBot, switcher)}
-      />
-      <NewBotConversationIntro />
-    </>
-  );
+  const header = <NewConversationModalHeader switcher={switcher} />;
   // §54 refusal copy, as on the landing composer. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
   // reset staged intent.
@@ -2517,19 +2474,10 @@ export function NewConversationModalBody(props: {
     submitReentryQueued.current = false;
     handleSubmit();
   }, [submitReentryTick, handleSubmit]);
-  useNewBotConversationChoices({ editorRef, canSubmit, submit: handleSubmit });
   // Whether the create was sent: false on a refusal, which says why inline.
   const dispatchStartTerminal = useCallback(
     (launch: TerminalAgentLaunch): boolean => {
       if (!canMutate || !workspaceCanStart) return false;
-      if (greetsNewBot) {
-        raiseHostNotice({
-          kind: "refused",
-          message: NEW_BOT_NEEDS_ANSWER,
-          action: null,
-        });
-        return false;
-      }
       if (teamSandboxHarnessBlocked(launch.harnessId)) {
         raiseHostNotice({
           kind: "refused",
@@ -2591,7 +2539,6 @@ export function NewConversationModalBody(props: {
       cleanupAfterSubmit,
       submitTarget,
       draftWorkspaceFolderCount,
-      greetsNewBot,
       epicId,
       parentId,
       placement,

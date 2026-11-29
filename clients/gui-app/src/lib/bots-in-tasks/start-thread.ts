@@ -1,5 +1,8 @@
 import { v4 as uuidv4 } from "uuid";
-import type { CreateChatRequestV16 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateChatRequestV16,
+  CreateChatThread,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
@@ -17,6 +20,10 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  readChatGreeting,
+  recordChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -29,8 +36,10 @@ import {
 } from "./classify-task-chat";
 import {
   openCreatedThread,
+  openInBotsPane,
   openInSidePane,
   openThread,
+  taskChatTileRef,
 } from "./open-task-pane";
 
 /** The bot message a thread is branched from. */
@@ -99,7 +108,7 @@ const creating = new Set<string>();
 
 function creationKey(
   taskId: string,
-  botChatId: string,
+  botChatId: string | null,
   anchorMessageId: string | null,
 ): string {
   return JSON.stringify([taskId, botChatId, anchorMessageId]);
@@ -148,24 +157,110 @@ export function createBotThread(
   const hostId = chats[botChatId].hostId ?? handle.hostId;
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return;
-  const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-  if (client === null) return;
-  const chatId = uuidv4();
-  const thread = {
-    botChatId,
-    anchorMessageId,
-    anchorAt:
-      anchor === null || anchor.at === null ? null : Math.round(anchor.at),
-  };
-  const request: CreateChatRequestV16 = {
-    epicId: taskId,
+  sendTaskChatCreate({
+    handle,
+    key,
+    hostId,
     // The host files a thread under its bot either way; naming the bot here
     // keeps a host that reads `parentId` from filing it at the top level.
     parentId: botChatId,
+    thread: {
+      botChatId,
+      anchorMessageId,
+      anchorAt:
+        anchor === null || anchor.at === null ? null : Math.round(anchor.at),
+    },
+    failure: "Couldn't create the thread.",
+    created: (createdChatId, ownerUserId) => {
+      openCreatedThread({
+        taskId,
+        chatId: createdChatId,
+        name: anchor === null ? "" : threadTitleFromText(anchor.text),
+        ownerHostId: hostId,
+        ownerUserId,
+        sessionHostId: handle.hostId,
+      });
+    },
+  });
+}
+
+/** What a new bot's tab is called until its first message titles it. */
+const NEW_BOT_TAB_NAME = "New bot";
+
+/**
+ * Add a bot to `taskId`: an untitled top-level chat on the task's own
+ * computer, opened as a tab in its bots pane. Its empty chat greets the
+ * person, and its first message titles it. A new bot of this device's whose
+ * tab is open with nothing written in it is focused instead of making
+ * another.
+ *
+ * Not a hook, as {@link createBotThread}. Does nothing when the task has no
+ * live session.
+ */
+export function createTaskBot(taskId: string): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const reusable = openUnwrittenNewBot(handle, taskId);
+  if (reusable !== null) {
+    openInBotsPane(taskId, reusable);
+    return;
+  }
+  const key = creationKey(taskId, null, null);
+  if (creating.has(key)) return;
+  const hostId = handle.hostId;
+  const greetedAt = Date.now();
+  sendTaskChatCreate({
+    handle,
+    key,
+    hostId,
+    parentId: null,
+    thread: undefined,
+    failure: "Couldn't add the bot.",
+    created: (chatId, ownerUserId) => {
+      recordChatGreeting({ chatId, taskId, script: "bot", at: greetedAt });
+      openInBotsPane(
+        taskId,
+        taskChatTileRef({
+          taskId,
+          chatId,
+          name: NEW_BOT_TAB_NAME,
+          ownerHostId: hostId,
+          ownerUserId,
+          sessionHostId: handle.hostId,
+        }),
+      );
+    },
+  });
+}
+
+/**
+ * Create an untitled chat of the task on `hostId`, show it in the task at
+ * once, and hand `created` the chat and its owner. `key` is held from now
+ * until the chat is in the task's rows or the create fails, so the same click
+ * cannot create twice.
+ */
+function sendTaskChatCreate(input: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly key: string;
+  readonly hostId: string;
+  readonly parentId: string | null;
+  /** The bot thread to open, or `undefined` for any other chat. */
+  readonly thread: CreateChatThread | undefined;
+  readonly failure: string;
+  readonly created: (chatId: string, ownerUserId: string | null) => void;
+}): void {
+  const { handle, key, hostId, parentId, thread } = input;
+  const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
+  if (client === null) return;
+  const taskId = handle.epicId;
+  const chatId = uuidv4();
+  const request: CreateChatRequestV16 = {
+    epicId: taskId,
+    parentId,
     hostId,
     title: "",
     chatId,
-    thread,
+    ...(thread === undefined ? {} : { thread }),
   };
   const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
   creating.add(key);
@@ -183,28 +278,21 @@ export function createBotThread(
       beginPendingChatCreation(taskId, {
         chatId: response.chatId,
         hostId,
-        parentChatId: botChatId,
-        title: request.title,
+        parentChatId: parentId,
+        title: "",
         ownerUserId,
         thread,
       });
       releaseOnceProjected(handle, response.chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
-      openCreatedThread({
-        taskId,
-        chatId: response.chatId,
-        name: anchor === null ? "" : threadTitleFromText(anchor.text),
-        ownerHostId: hostId,
-        ownerUserId,
-        sessionHostId: handle.hostId,
-      });
+      input.created(response.chatId, ownerUserId);
     })
     .catch((error: unknown) => {
       release();
       clearPendingChatCreation(taskId, chatId);
       toastFromHostErrorWithDetail(
         toHostRpcError(error, "epic.createChat"),
-        "Couldn't create the thread.",
+        input.failure,
       );
     });
 }
@@ -295,8 +383,36 @@ function isViewersThread(
   );
 }
 
+/**
+ * The tab of a new bot this device added to the task, open with nothing
+ * written in it yet, or `null`.
+ */
+function openUnwrittenNewBot(
+  handle: OpenEpicStoreHandle,
+  taskId: string,
+): EpicCanvasTileRef | null {
+  const canvasStore = useEpicCanvasStore.getState();
+  const tabId = canvasStore.resolveTabIdForEpic(taskId);
+  if (tabId === null) return null;
+  const canvas = canvasStore.canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const chats = handle.store.getState().chats.byId;
+  const sessions = getChatSessionRegistry();
+  for (const ref of Object.values(canvas.tilesByInstanceId)) {
+    if (ref?.type !== "chat" || !Object.hasOwn(chats, ref.id)) continue;
+    const chat = chats[ref.id];
+    if (!chat.ownedByViewer || chat.archivedAt !== null) continue;
+    if (readChatGreeting(ref.id)?.script !== "bot") continue;
+    const session = sessions.peek(taskId, ref.id, ref.hostId);
+    if (session !== null && isUnwritten(session.store.getState())) {
+      return ref;
+    }
+  }
+  return null;
+}
+
 /** A loaded conversation with nothing in it and nothing waiting to be sent. */
-function isUnwritten(state: ChatSessionState): boolean {
+export function isUnwritten(state: ChatSessionState): boolean {
   return (
     state.snapshotLoaded &&
     state.messages.length === 0 &&

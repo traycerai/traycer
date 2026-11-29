@@ -20,10 +20,7 @@ import {
   useSomethingElseChosen,
 } from "./intro-choices";
 import type { IntroDraft } from "./intro-drafts";
-import {
-  useNewBotConversationGreeting,
-  type NewBotGreeting,
-} from "./new-bot-conversation";
+import type { NewBotGreeting } from "./new-bot-conversation";
 
 /** What the bot says first, and the question it asks with its choices. */
 interface IntroScript {
@@ -125,21 +122,6 @@ export function NewBotIntro(props: {
           script={NEW_BOT_SCRIPT}
         />
       </div>
-    </div>
-  );
-}
-
-/** The greeting above the New Conversation composer, when a task's "new bot" opened it. */
-export function NewBotConversationIntro(): ReactNode {
-  const greeting = useNewBotConversationGreeting();
-  if (greeting === null) return null;
-  return (
-    <div data-testid="new-bot-conversation-intro" className="w-full pb-2">
-      <IntroThread
-        composerKey={greeting.composerKey}
-        at={greeting.at}
-        script={NEW_BOT_SCRIPT}
-      />
     </div>
   );
 }

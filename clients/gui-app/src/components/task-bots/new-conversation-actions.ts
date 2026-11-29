@@ -3,8 +3,9 @@ import type {
   TaskListBadgeColor,
   TaskListGroupInput,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { openNewBotConversation } from "./new-bot-conversation";
 
 /**
  * What only the task list can do: start a task or a factory under the
@@ -79,15 +80,16 @@ export function useListedTaskFactoryBadgeColor(
 }
 
 /**
- * Add a bot to `taskId`: its New Conversation composer with the new bot's
- * greeting, a draft until the first message. Works wherever the task is
- * open, with or without the task list; a task that is not open is opened
- * through the list.
+ * Add a bot to `taskId`: a new tab in its bots pane, whose bot greets the
+ * person until their first message. Works wherever the task is open, with or
+ * without the task list; a task that is not open is opened through the list.
  */
 export function startNewBot(taskId: string): void {
   currentActions()?.openTask(taskId);
-  whenTaskTab(taskId, (tabId) => {
-    openNewBotConversation(taskId, tabId);
+  whenTaskTab(taskId, () => {
+    whenTaskSession(taskId, () => {
+      createTaskBot(taskId);
+    });
   });
 }
 
@@ -144,7 +146,7 @@ export function changeFactoryContactAction(
   };
 }
 
-/** How long a task may take to get its tab before the gesture is dropped. */
+/** How long a task may take to get its tab, or its session, before the gesture is dropped. */
 const TASK_TAB_WAIT_MS = 5_000;
 
 /**
@@ -170,6 +172,27 @@ function whenTaskTab(taskId: string, then: (tabId: string) => void): void {
     if (tabId === null) return;
     stop();
     then(tabId);
+  });
+  timer = window.setTimeout(stop, TASK_TAB_WAIT_MS);
+}
+
+/** Run `then` once `taskId` has a live session: now, or when its opening starts one. */
+function whenTaskSession(taskId: string, then: () => void): void {
+  const registry = getOpenEpicRegistry();
+  if (registry.peek(taskId) !== null) {
+    then();
+    return;
+  }
+  let unsubscribe: () => void = () => undefined;
+  let timer: number | null = null;
+  const stop = (): void => {
+    unsubscribe();
+    if (timer !== null) window.clearTimeout(timer);
+  };
+  unsubscribe = registry.subscribe(() => {
+    if (registry.peek(taskId) === null) return;
+    stop();
+    then();
   });
   timer = window.setTimeout(stop, TASK_TAB_WAIT_MS);
 }

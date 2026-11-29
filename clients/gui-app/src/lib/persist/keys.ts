@@ -540,6 +540,13 @@ export const PERSIST_STORES = [
     leaf: "task-thread-reads",
     kind: "static",
   },
+  // The chats this device started with a bot's greeting, by chat id: which
+  // greeting and when (`chat-greeting-store.ts`).
+  {
+    camelName: "chatGreetings",
+    leaf: "chat-greetings",
+    kind: "static",
+  },
 
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).
