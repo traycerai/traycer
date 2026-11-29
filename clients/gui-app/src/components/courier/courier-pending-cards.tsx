@@ -196,8 +196,9 @@ interface CourierQuestionProps {
 
 /**
  * A question with choices: the bot's bubble with the choices as chips under
- * it, or, for longer or more choices, a card listing them by letter. A choice
- * answers at once, and Skip skips it. "Something else", when the question
+ * it, or, for longer or more choices, a card listing them by letter under the
+ * marker approvals waiting on the person carry. A choice answers at once, and
+ * Skip skips it. "Something else", when the question
  * takes a written answer, opens the full question card. A notification that
  * lands on the question pulses and focuses it, as it does the full card.
  */
@@ -323,64 +324,64 @@ function CourierQuestionBody(props: CourierQuestionProps) {
     );
   }
   return (
-    <div
-      className="flex w-full max-w-lg flex-col gap-2 rounded-xl border border-border bg-card p-3"
-      data-testid="courier-question-list"
-    >
-      <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
-        {question.question}
-      </h3>
-      {question.options.map((option, index) => (
-        <Button
-          key={option.label}
-          type="button"
-          variant="card-row"
-          size="card-row"
-          className="w-full"
-          disabled={disabled}
-          onClick={() => {
-            pick(option, index);
-          }}
-        >
-          <OptionKey index={index} />
-          <span className="flex min-w-0 flex-col">
-            <span className="whitespace-normal text-foreground">
-              {option.label}
+    <CourierCard tone="waiting" testId="courier-question-list">
+      <WaitingForYou />
+      <div className="flex flex-col gap-2 p-3">
+        <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
+          {question.question}
+        </h3>
+        {question.options.map((option, index) => (
+          <Button
+            key={option.label}
+            type="button"
+            variant="card-row"
+            size="card-row"
+            className="w-full"
+            disabled={disabled}
+            onClick={() => {
+              pick(option, index);
+            }}
+          >
+            <OptionKey index={index} />
+            <span className="flex min-w-0 flex-col">
+              <span className="whitespace-normal text-foreground">
+                {option.label}
+              </span>
+              {option.description === null ||
+              option.description === option.label ? null : (
+                <small className="whitespace-normal text-ui-xs text-muted-foreground">
+                  {option.description}
+                </small>
+              )}
             </span>
-            {option.description === null ||
-            option.description === option.label ? null : (
-              <small className="whitespace-normal text-ui-xs text-muted-foreground">
-                {option.description}
-              </small>
-            )}
-          </span>
-        </Button>
-      ))}
-      {somethingElse ? (
-        <Button
-          type="button"
-          variant="card-row"
-          size="card-row"
-          className="w-full"
-          disabled={disabled}
-          onClick={props.onSomethingElse}
-        >
-          <OptionKey index={question.options.length} />
-          <span className="text-muted-foreground">Something else</span>
-        </Button>
-      ) : null}
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={skipDisabled}
-          onClick={props.onSkip ?? undefined}
-        >
-          Skip
-        </Button>
+          </Button>
+        ))}
+        {somethingElse ? (
+          <Button
+            type="button"
+            variant="card-row"
+            size="card-row"
+            className="w-full"
+            disabled={disabled}
+            onClick={props.onSomethingElse}
+          >
+            <OptionKey index={question.options.length} />
+            <span className="text-muted-foreground">Something else</span>
+          </Button>
+        ) : null}
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={skipDisabled}
+            onClick={props.onSkip ?? undefined}
+          >
+            Skip
+          </Button>
+        </div>
       </div>
-    </div>
+    </CourierCard>
   );
 }
 
