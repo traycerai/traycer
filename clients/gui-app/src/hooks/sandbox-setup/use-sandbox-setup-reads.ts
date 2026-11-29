@@ -80,19 +80,36 @@ export function useSandboxSetupBuilds(
         userId !== null &&
         environmentId !== null &&
         enabled,
-      refetchInterval: enabled ? 5_000 : false,
+      // "No such route" (`null`) stops the interval, as it does for Settings.
+      refetchInterval: (query) =>
+        enabled && query.state.data !== null ? 5_000 : false,
     }),
   );
 }
 
+export interface SandboxSetupAnswer {
+  readonly target: SandboxSetupTarget;
+  readonly settings: SandboxSetupSettings;
+  readonly builds: readonly SandboxSetupBuild[];
+}
+
+/**
+ * `error` is a failed check after an answer said setup is on. It carries the
+ * last answer (`last`), so a surface already showing it keeps it, with the
+ * error beside it, until a later check answers.
+ */
 export type SandboxSetupData =
-  | { readonly kind: "idle" | "error" }
-  | {
-      readonly kind: "active";
-      readonly target: SandboxSetupTarget;
-      readonly settings: SandboxSetupSettings;
-      readonly builds: readonly SandboxSetupBuild[];
-    };
+  | { readonly kind: "idle" }
+  | { readonly kind: "error"; readonly last: SandboxSetupAnswer | null }
+  | ({ readonly kind: "active" } & SandboxSetupAnswer);
+
+/** The answer a surface shows: the current one, or the last through a failure. */
+export function shownSandboxSetupAnswer(
+  data: SandboxSetupData,
+): SandboxSetupAnswer | null {
+  if (data.kind === "active") return data;
+  return data.kind === "error" ? data.last : null;
+}
 
 export function useSandboxSetupData(
   target: SandboxSetupTarget | null,
@@ -114,10 +131,10 @@ export function useSandboxSetupData(
       !isSandboxSetupOn(settings)
     )
       return { kind: "idle" };
-    if (settingsFailed) return { kind: "error" };
-    if (buildsFailed) return { kind: "error" };
-    if (!Array.isArray(builds)) return { kind: "idle" };
-    return { kind: "active", target, settings, builds };
+    const last = Array.isArray(builds) ? { target, settings, builds } : null;
+    if (settingsFailed || buildsFailed) return { kind: "error", last };
+    if (last === null) return { kind: "idle" };
+    return { kind: "active", ...last };
   }, [builds, buildsFailed, settings, settingsFailed, target]);
 }
 

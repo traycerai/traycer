@@ -55,6 +55,9 @@ const state = vi.hoisted(() => ({
   >(),
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
+  buildsReply: "ok" as "ok" | "unavailable" | "route-missing",
+  writeReply: "ok" as "ok" | "route-missing",
+  rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReads: [] as Array<{
     environmentId: string;
@@ -290,6 +293,8 @@ function makeAuth(cloud: EnvironmentCloud) {
     environmentCloud: () => cloud,
     listSandboxSetupBuilds: (environmentId: string) => {
       state.buildListCalls.push(environmentId);
+      if (state.buildsReply !== "ok")
+        return Promise.resolve({ kind: state.buildsReply });
       return Promise.resolve({
         kind: "ok" as const,
         value: { builds: state.builds },
@@ -308,15 +313,24 @@ function makeAuth(cloud: EnvironmentCloud) {
           : { kind: "ok" as const, value },
       );
     },
-    rebuildSandboxSetup: () =>
-      Promise.resolve({ kind: "route-missing" as const }),
+    rebuildSandboxSetup: (
+      _environmentId: string,
+      approval: { readonly approvalNumber: number },
+    ) => {
+      state.rebuilds.push({ approvalNumber: approval.approvalNumber });
+      return Promise.resolve(
+        state.writeReply === "ok"
+          ? { kind: "ok" as const, value: { buildId: "rebuilt" } }
+          : { kind: "route-missing" as const },
+      );
+    },
     selectSandboxSetupBuild: (
       environmentId: string,
       buildId: string,
       turnOnCount: number,
     ) => {
       state.selectedBuilds.push({ environmentId, buildId, turnOnCount });
-      return Promise.resolve({ kind: "ok" as const });
+      return Promise.resolve({ kind: state.writeReply });
     },
   };
 }
@@ -569,6 +583,9 @@ beforeEach(() => {
   state.accountResponses.clear();
   state.builds = [];
   state.buildListCalls.length = 0;
+  state.buildsReply = "ok";
+  state.writeReply = "ok";
+  state.rebuilds.length = 0;
   state.logPages.clear();
   state.logReads.length = 0;
   state.fixOpenerAvailable = false;
@@ -856,6 +873,27 @@ describe("sandbox setup Settings boundary", () => {
       expect(
         await screen.findByRole("button", { name: "Not now" }),
       ).toBeTruthy();
+    });
+
+    it("keeps the offer, with the error beside it, when a later decline read fails", async () => {
+      state.accountResponses.set("read-decline", offerReply(4, false));
+      const client = queryClient();
+      renderOffer(client, 4);
+      const notNow = await screen.findByRole("button", { name: "Not now" });
+
+      state.accountResponses.set("read-decline", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          environmentId,
+        ),
+      });
+
+      expect(screen.getByRole("button", { name: "Not now" })).toBe(notNow);
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
     });
 
     it("does not hide a later generation's offer after a decline of the earlier one", async () => {
@@ -2186,3 +2224,210 @@ function setupBuild(input: {
     payer: null,
   };
 }
+
+describe("sandbox setup Settings through failed checks", () => {
+  /** Runs the app's real query defaults (one retry, 60 s stale) on fake time. */
+  function appClientOnFakeTime(): QueryClient {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    return createAppQueryClient();
+  }
+
+  /** Lets the reads that follow one another (Settings, then builds) land. */
+  async function settle(): Promise<void> {
+    for (let step = 0; step < 5; step += 1)
+      await act(() => vi.advanceTimersByTimeAsync(10));
+  }
+
+  /** One 5 s poll and its single retry. */
+  async function oneFailedPoll(): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+  }
+
+  function editableSettings() {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, script: "npm ci" },
+      },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+  }
+
+  it.each(["settings", "builds"] as const)(
+    "keeps the section and an open script editor's unsaved text through two failed %s polls",
+    async (failing) => {
+      editableSettings();
+      const client = appClientOnFakeTime();
+      renderSettings(client);
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Script" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+      await settle();
+      const editor = screen.getByRole("textbox", { name: "Script" });
+      fireEvent.change(editor, { target: { value: "npm ci && npm test" } });
+
+      if (failing === "settings")
+        state.accountResponses.set("settings", {
+          status: 500,
+          body: { statusCode: 500 },
+        });
+      else state.buildsReply = "unavailable";
+      await oneFailedPoll();
+
+      const error = screen.getByText("Could not load setup.");
+      // The open dialog hides the page behind it from the accessibility tree.
+      expect(error.closest("section")).toBe(
+        screen
+          .getByRole("heading", { name: "Setup", hidden: true })
+          .closest("section"),
+      );
+      expect(screen.getByRole("textbox", { name: "Script" })).toBe(editor);
+      expect(editor).toHaveProperty("value", "npm ci && npm test");
+
+      editableSettings();
+      state.buildsReply = "ok";
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
+      expect(editor).toHaveProperty("value", "npm ci && npm test");
+      client.clear();
+    },
+  );
+
+  it("keeps an open review through two failed Settings polls", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
+    await settle();
+    const dialog = screen.getByRole("dialog");
+
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await oneFailedPoll();
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(
+      within(dialog).getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it("stops polling the builds route after an answer of no such route", async () => {
+    state.buildsReply = "route-missing";
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(state.buildListCalls).toHaveLength(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(state.buildListCalls).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    client.clear();
+  });
+
+  it("reads nothing when Settings is opened again within a minute of its last answer", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+    });
+    const client = appClientOnFakeTime();
+    const first = renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const reads = () => state.accountCalls.length;
+    expect(reads()).toBe(2);
+
+    first.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(2);
+
+    cleanup();
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(4);
+    client.clear();
+  });
+
+  it("keeps Rebuild after a rebuild answered with a missing route", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.writeReply = "route-missing";
+    renderSettings(queryClient());
+
+    const [rebuild] = await screen.findAllByRole("button", { name: "Rebuild" });
+    fireEvent.click(rebuild);
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(state.rebuilds).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "Rebuild" }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("keeps Use this after a use answered with a missing route", async () => {
+    const runningVersionId = "33333333-3333-4333-8333-333333333333";
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, versionId: runningVersionId },
+        running: {
+          versionId: runningVersionId,
+          approvalNumber: 3,
+          buildNumber: 4,
+          heldLock: null,
+          repositories: [],
+        },
+      },
+    });
+    state.builds = [
+      setupBuild({
+        buildId: "linux-running",
+        versionId: runningVersionId,
+        os: "linux",
+        buildNumber: 4,
+        approvalNumber: 3,
+      }),
+      setupBuild({
+        buildId: "linux-old",
+        versionId,
+        os: "linux",
+        buildNumber: 3,
+        approvalNumber: 2,
+      }),
+    ];
+    state.writeReply = "route-missing";
+    renderSettings(queryClient());
+
+    const [use] = await screen.findAllByRole("button", { name: "Use this" });
+    fireEvent.click(use);
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(state.selectedBuilds).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "Use this" }).length,
+    ).toBeGreaterThan(0);
+  });
+});
