@@ -1112,11 +1112,20 @@ describe("sandbox setup Settings boundary", () => {
     const client = queryClient();
     renderSettings(client);
 
-    await client.refetchQueries({
+    await refetchAndRender(client, {
       queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
       type: "active",
     });
 
+    for (const os of ["linux", "windows"] as const)
+      expect(
+        client.getQueryData(
+          sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+            environmentId,
+            os,
+          }),
+        ),
+      ).toBeNull();
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -1139,18 +1148,21 @@ describe("sandbox setup Settings boundary", () => {
       sandboxSetupProposalStamp.environmentId,
       sandboxSetupProposalStamp.versionId,
     );
-    await waitFor(() => expect(client.getQueryData(versionKey)).toBeNull());
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
 
-    expect(state.accountCalls).toEqual([
-      {
-        operation: "version",
-        method: "POST",
-        body: {
-          environmentId: sandboxSetupProposalStamp.environmentId,
-          versionId: sandboxSetupProposalStamp.versionId,
-        },
+    expect(client.getQueryData(versionKey)).toBeNull();
+    const versionRead = {
+      operation: "version",
+      method: "POST",
+      body: {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        versionId: sandboxSetupProposalStamp.versionId,
       },
-    ]);
+    };
+    expect(state.accountCalls.length).toBeGreaterThan(0);
+    expect(state.accountCalls).toEqual(
+      state.accountCalls.map(() => versionRead),
+    );
     expect(state.buildListCalls).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
     client.clear();
@@ -1603,14 +1615,20 @@ describe("sandbox setup Settings boundary", () => {
     ).rejects.toThrow("cached build request failure");
 
     renderSettings(client);
-    for (const os of ["linux", "windows"] as const) {
-      const settingsKey = sandboxSetupQueryKeys.settings(auth, "setup-user", {
-        environmentId,
-        os,
-      });
-      await waitFor(() => expect(client.getQueryData(settingsKey)).toBeNull());
-    }
+    await refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
+      type: "active",
+    });
 
+    for (const os of ["linux", "windows"] as const)
+      expect(
+        client.getQueryData(
+          sandboxSetupQueryKeys.settings(auth, "setup-user", {
+            environmentId,
+            os,
+          }),
+        ),
+      ).toBeNull();
     expect(client.getQueryState(buildsKey)?.status).toBe("error");
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1812,7 +1830,7 @@ describe("sandbox setup Settings boundary", () => {
       environmentId,
       versionId,
     );
-    await client.refetchQueries({
+    await refetchAndRender(client, {
       queryKey: versionQueryKey,
       exact: true,
       type: "active",
@@ -2192,6 +2210,34 @@ describe("sandbox setup Settings boundary", () => {
     expect(await screen.findByText("Building")).toBeTruthy();
   });
 
+  /**
+   * Reads and renders an approved stamped card's chain in order: each answer
+   * mounts the next read (version, then Settings, then builds), and the
+   * card's head draws before the last two, so a missing pill proves nothing
+   * until the builds answer has rendered.
+   */
+  async function approvedCardReadsRendered(client: QueryClient): Promise<void> {
+    const stampEnvironmentId = sandboxSetupProposalStamp.environmentId;
+    for (const queryKey of [
+      sandboxSetupQueryKeys.version(
+        state.auth,
+        "setup-user",
+        stampEnvironmentId,
+        sandboxSetupProposalStamp.versionId,
+      ),
+      sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+        environmentId: stampEnvironmentId,
+        os: "linux",
+      }),
+      sandboxSetupQueryKeys.builds(
+        state.auth,
+        "setup-user",
+        stampEnvironmentId,
+      ),
+    ])
+      await refetchAndRender(client, { queryKey, exact: true });
+  }
+
   it("shows no build pill for a previous approval without a matching row", async () => {
     state.accountResponses.set("version", {
       status: 200,
@@ -2208,15 +2254,18 @@ describe("sandbox setup Settings boundary", () => {
         },
       },
     });
-    renderStampedProposal(queryClient());
+    const client = queryClient();
+    renderStampedProposal(client);
+    await approvedCardReadsRendered(client);
 
     expect(
-      await screen.findByText(
+      screen.getByText(
         "Setup for traycerai/traycer, traycerai/traycer-website",
       ),
     ).toBeTruthy();
     expect(screen.queryByText("Building")).toBeNull();
     expect(screen.queryByText("Image ready")).toBeNull();
+    client.clear();
   });
 
   it("hides the approved card without a build row when Settings turns setup off", async () => {
@@ -2361,11 +2410,13 @@ describe("sandbox setup Settings boundary", () => {
         body: approvedVersionRead(),
       });
       state.builds = [proposalBuild(build)];
-      renderStampedProposal(queryClient());
+      const client = queryClient();
+      renderStampedProposal(client);
 
       if (pill === null) {
+        await approvedCardReadsRendered(client);
         expect(
-          await screen.findByText(
+          screen.getByText(
             "Setup for traycerai/traycer, traycerai/traycer-website",
           ),
         ).toBeTruthy();
@@ -2722,6 +2773,105 @@ describe("sandbox setup Settings through failed checks", () => {
     },
   );
 
+  /**
+   * Answers each OS's Settings read with its own entry of the returned map,
+   * changed in place; every other request goes through the shared fake cloud.
+   */
+  function settingsPerOs(
+    initial: Readonly<Record<SandboxSetupBuild["os"], object>>,
+  ): Record<SandboxSetupBuild["os"], object> {
+    const answers = { ...initial };
+    const base = makeCloud();
+    state.auth = makeAuth({
+      ...base,
+      transport: (request) => {
+        if (new URL(request.url).pathname.split("/").at(-1) !== "settings")
+          return base.transport(request);
+        const answer = answers[isWindowsRequest(request) ? "windows" : "linux"];
+        return Promise.resolve({ status: 200, text: JSON.stringify(answer) });
+      },
+    });
+    return answers;
+  }
+
+  /** The server lists a version on one platform only. */
+  const windowsVersionId = "77777777-7777-4777-8777-777777777777";
+
+  const readSetupAgain = (client: QueryClient) =>
+    refetchAndRender(client, {
+      queryKey: sandboxSetupQueryKeys.environment("setup-user", environmentId),
+      type: "active",
+    });
+
+  it.each([
+    {
+      label: "answers off while Windows keeps its script",
+      linux: { setup: { enabled: false, turnOnCount: 4 } },
+      linuxAfter: {},
+      windowsScript: true,
+    },
+    {
+      label: "answers no edit",
+      linux: { canEdit: false },
+      linuxAfter: {},
+      windowsScript: true,
+    },
+    {
+      label: "answers a new turn-on",
+      linux: { setup: { enabled: true, turnOnCount: 5 } },
+      linuxAfter: { setup: { enabled: true, turnOnCount: 5 } },
+      windowsScript: true,
+    },
+    {
+      label: "answers off while Windows has no script",
+      linux: { setup: { enabled: false, turnOnCount: 4 } },
+      linuxAfter: {},
+      windowsScript: false,
+    },
+  ])(
+    "closes an open Linux script editor for good once Linux $label",
+    async ({ linux, linuxAfter, windowsScript }) => {
+      editableSettings();
+      const editable = {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, script: "npm ci" },
+      };
+      const answers = settingsPerOs({
+        linux: editable,
+        windows: {
+          ...editable,
+          approved: windowsScript
+            ? { ...editable.approved, versionId: windowsVersionId }
+            : null,
+        },
+      });
+      const client = appClientOnFakeTime();
+      renderSettings(client);
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Script" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+      await settle();
+      fireEvent.change(screen.getByRole("textbox", { name: "Script" }), {
+        target: { value: "npm ci && npm test" },
+      });
+
+      answers.linux = { ...editable, ...linux };
+      await readSetupAgain(client);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+      answers.linux = { ...editable, ...linuxAfter };
+      await readSetupAgain(client);
+
+      expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(
+        windowsScript ? 2 : 1,
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      client.clear();
+    },
+  );
+
   it("keeps an open review through one failed Settings poll and its retry", async () => {
     state.accountResponses.set("version", {
       status: 200,
@@ -2747,6 +2897,35 @@ describe("sandbox setup Settings through failed checks", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it("closes an open Linux review for good once Linux answers off", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const answers = settingsPerOs({
+      linux: settings,
+      windows: {
+        ...settings,
+        waiting: [{ ...settings.waiting[0], versionId: windowsVersionId }],
+      },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await openReview();
+
+    answers.linux = { ...settings, setup: { enabled: false, turnOnCount: 4 } };
+    await readSetupAgain(client);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    answers.linux = settings;
+    await readSetupAgain(client);
+
+    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
     client.clear();
   });
 
