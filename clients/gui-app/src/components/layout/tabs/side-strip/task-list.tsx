@@ -500,7 +500,7 @@ function TaskListSectionRows(props: {
           {section.dotClass === null ? null : (
             <span
               aria-hidden
-              className={cn("size-2 shrink-0 rounded-full", section.dotClass)}
+              className={cn("size-2 shrink-0 rounded-xs", section.dotClass)}
             />
           )}
           <span className="truncate">{props.heading}</span>
