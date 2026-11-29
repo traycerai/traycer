@@ -40,7 +40,7 @@ const MAX_CHAT_GREETINGS = 300;
  */
 const MISSING_CHAT_GRACE_MS = 10 * 60_000;
 
-export const useChatGreetingStore = create<ChatGreetingState>()(
+const useChatGreetingStore = create<ChatGreetingState>()(
   persist(() => ({ byChatId: {} }), {
     ...basePersistOptions(CHAT_GREETINGS_PERSIST_KEY),
     storage: createJSONStorage(() => localStorage),
