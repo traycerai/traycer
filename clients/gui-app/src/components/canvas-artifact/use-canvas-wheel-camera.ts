@@ -174,6 +174,15 @@ export function useCanvasWheelCamera({
       paintLayer();
     }
   }, [applyQueued, commit, paintLayer]);
+  // A quiet timer can fire before the frame it was behind when no frame comes
+  // while the main thread is free: a hidden window, or a compositor waiting
+  // on the GPU. It does that frame's work first, or a pan a playing board
+  // handed back would be settled without React Flow ever drawing it.
+  const runOwedFrame = useCallback((): void => {
+    if (frame.current === null) return;
+    window.cancelAnimationFrame(frame.current);
+    onFrame();
+  }, [onFrame]);
 
   const dropQueued = useCallback((): void => {
     if (frame.current !== null) window.cancelAnimationFrame(frame.current);
@@ -224,8 +233,7 @@ export function useCanvasWheelCamera({
         window.clearTimeout(settleTimer.current);
       settleTimer.current = window.setTimeout(() => {
         settleTimer.current = null;
-        // Timers can fire out of order under load; settle on what is shown.
-        applyQueued();
+        runOwedFrame();
         commitZoom();
         const settled = camera.current ?? shown.current;
         if (settled !== null) onSettle(settled);
@@ -235,14 +243,13 @@ export function useCanvasWheelCamera({
           window.clearTimeout(commitTimer.current);
         commitTimer.current = window.setTimeout(() => {
           commitTimer.current = null;
-          // A busy main thread can run this before the frame it was behind.
-          applyQueued();
+          runOwedFrame();
           commitZoom();
         }, ZOOM_COMMIT_QUIET_MS);
       }
       frame.current ??= window.requestAnimationFrame(onFrame);
     },
-    [applyQueued, commitZoom, onFrame, onSettle],
+    [runOwedFrame, commitZoom, onFrame, onSettle],
   );
   const push = useCallback(
     (step: CanvasWheelStep): void => {
