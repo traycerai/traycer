@@ -140,6 +140,18 @@ const settings = {
   running: null,
   history: [],
 };
+const approvedSettings = {
+  ...settings,
+  waiting: [],
+  approved: {
+    versionId,
+    approvalNumber: 3,
+    approvedAt: "2026-11-28T00:00:00.000Z",
+    approver: settings.waiting[0].author,
+    repositories: sandboxSetupProposalStamp.repositories,
+    script: null,
+  },
+};
 
 function isWindowsRequest(
   request: Parameters<EnvironmentCloud["transport"]>[0],
@@ -336,7 +348,7 @@ function contentProposal(stateName: "ready" | "sent" | "approved") {
       versionId,
       os: "linux",
       state: stateName,
-      current: true,
+      current: stateName !== "approved",
       replaced: false,
       sender: {
         userId: "22222222-2222-4222-8222-222222222222",
@@ -975,6 +987,114 @@ describe("sandbox setup Settings boundary", () => {
     expect(screen.queryByText("Build failed")).toBeNull();
     expect(screen.queryByText("Replaced")).toBeNull();
   });
+
+  it("shows Building before the currently approved version has a build row", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText("Building")).toBeTruthy();
+  });
+
+  it("shows no build pill for a previous approval without a matching row", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: {
+          ...approvedSettings.approved,
+          versionId: "55555555-5555-4555-8555-555555555555",
+          approvalNumber: 4,
+        },
+      },
+    });
+    renderStampedProposal(queryClient());
+
+    expect(
+      await screen.findByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Building")).toBeNull();
+    expect(screen.queryByText("Image ready")).toBeNull();
+  });
+
+  it("hides the approved card without a build row when Settings turns setup off", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+    expect(await screen.findByText("Building")).toBeTruthy();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        setup: { ...approvedSettings.setup, enabled: false },
+      },
+    });
+    await client.refetchQueries({
+      queryKey: sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        os: "linux",
+      }),
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(
+          "Setup for traycerai/traycer, traycerai/traycer-website",
+        ),
+      ).toBeNull();
+    });
+  });
+
+  it.each([false, true])(
+    "shows Image ready for a newest nothing-new build (older built row: %s)",
+    async (hasOlderBuild) => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      const build = proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "nothing-new",
+        failureKind: null,
+      });
+      state.builds = [{ ...build, reason: "chosen-versions" }];
+      if (hasOlderBuild) {
+        const olderBuild = proposalBuild({
+          versionId,
+          os: "linux",
+          turnOnCount: 4,
+          state: "built",
+          failureKind: null,
+        });
+        state.builds.push({ ...olderBuild, buildNumber: 4 });
+      }
+      renderStampedProposal(queryClient());
+
+      expect(await screen.findByText("Image ready")).toBeTruthy();
+    },
+  );
 
   it.each([
     {

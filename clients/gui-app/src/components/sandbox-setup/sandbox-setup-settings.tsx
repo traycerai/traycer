@@ -570,8 +570,7 @@ function SettingsReview(props: {
           repositories={props.entry.repositories}
           source={{
             kind: "review",
-            canEdit: props.settings.canEdit,
-            turnOnCount: props.settings.setup.turnOnCount,
+            settings: props.settings,
             onDecided: props.onClose,
           }}
         />

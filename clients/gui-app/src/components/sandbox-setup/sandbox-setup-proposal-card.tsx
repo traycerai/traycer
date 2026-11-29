@@ -12,6 +12,7 @@ import {
 import type {
   SandboxSetupProposalRead,
   SandboxSetupRepository,
+  SandboxSetupSettings,
   SandboxSetupTarget,
   SandboxSetupVersion,
   SandboxSetupVersionStatus,
@@ -29,8 +30,7 @@ interface SandboxSetupProposalCardProps {
   readonly source:
     | {
         readonly kind: "review";
-        readonly canEdit: boolean;
-        readonly turnOnCount: number;
+        readonly settings: SandboxSetupSettings;
         readonly onDecided: (() => void) | undefined;
       }
     | {
@@ -49,14 +49,7 @@ export function SandboxSetupProposalCard(props: SandboxSetupProposalCardProps) {
   if (read === undefined || read === null || !read.setup.enabled) return null;
   if (source.kind === "transcript")
     return <TranscriptProposalCard {...props} read={read} />;
-  return (
-    <ReadProposalCard
-      {...props}
-      read={read}
-      canEdit={source.canEdit}
-      turnOnCount={source.turnOnCount}
-    />
-  );
+  return <ReadProposalCard {...props} read={read} settings={source.settings} />;
 }
 
 function TranscriptProposalCard(
@@ -69,24 +62,18 @@ function TranscriptProposalCard(
     os: props.read.version.os,
   });
   if (settings.isError) return <SandboxSetupError operation="load" />;
-  if (settings.data?.setup.enabled !== true) return null;
-  return (
-    <ReadProposalCard
-      {...props}
-      canEdit={settings.data.canEdit}
-      turnOnCount={settings.data.setup.turnOnCount}
-    />
-  );
+  if (settings.data === undefined || settings.data === null) return null;
+  return <ReadProposalCard {...props} settings={settings.data} />;
 }
 
 function ReadProposalCard(
   props: SandboxSetupProposalCardProps & {
     readonly read: SandboxSetupProposalRead;
-    readonly canEdit: boolean;
-    readonly turnOnCount: number;
+    readonly settings: SandboxSetupSettings;
   },
 ) {
-  const { environmentId, read, source } = props;
+  const { environmentId, read, source, settings } = props;
+  if (!settings.setup.enabled) return null;
   const { version, setup } = read;
   const evidence = "content" in version ? version : null;
   const repositories =
@@ -102,7 +89,8 @@ function ReadProposalCard(
         environmentId={environmentId}
         version={version}
         repositories={repositories}
-        turnOnCount={props.turnOnCount}
+        turnOnCount={settings.setup.turnOnCount}
+        isCurrentApproval={settings.approved?.versionId === version.versionId}
       />
     );
   if (version.state === "discarded")
@@ -125,6 +113,7 @@ function ReadProposalCard(
       repositories={repositories}
       view={version}
       evidence={evidence}
+      canEdit={settings.canEdit}
       expectedState={version.state}
       turnOnCount={setup.turnOnCount}
     />
@@ -136,8 +125,15 @@ function ApprovedSandboxSetup(props: {
   readonly version: SandboxSetupVersionStatus;
   readonly repositories: readonly SandboxSetupRepository[];
   readonly turnOnCount: number;
+  readonly isCurrentApproval: boolean;
 }) {
-  const { environmentId, version, repositories, turnOnCount } = props;
+  const {
+    environmentId,
+    version,
+    repositories,
+    turnOnCount,
+    isCurrentApproval,
+  } = props;
   const builds = useSandboxSetupBuilds(environmentId, true);
   if (builds.isError) return <SandboxSetupError operation="load" />;
   if (builds.data === undefined || builds.data === null) return null;
@@ -147,11 +143,13 @@ function ApprovedSandboxSetup(props: {
       entry.os === version.os &&
       entry.turnOnCount === turnOnCount,
   );
+  const missingBuildPill = isCurrentApproval ? "building" : null;
+  const pill = build === undefined ? missingBuildPill : buildPill(build);
   return (
     <SandboxSetupVersionCard
       repositories={repositories}
       version={null}
-      pill={build === undefined ? null : buildPill(build)}
+      pill={pill}
       actions={null}
     />
   );
@@ -163,9 +161,8 @@ function buildPill(build: SandboxSetupBuild): SandboxSetupVersionPill | null {
     case "running":
       return "building";
     case "built":
-      return "built";
     case "nothing-new":
-      return null;
+      return "built";
     case "failed":
       switch (build.failureKind) {
         case "script":

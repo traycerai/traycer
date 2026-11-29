@@ -150,8 +150,7 @@ function TaskSetupOffer(props: {
         versionId={versionId}
         source={{
           kind: "review",
-          canEdit: settings.canEdit,
-          turnOnCount: settings.setup.turnOnCount,
+          settings,
           onDecided: undefined,
         }}
       />

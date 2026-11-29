@@ -83,7 +83,7 @@ describe("sandbox setup capability probe", () => {
     },
   );
 
-  it("keeps a coded version refusal distinct from capability and rejects an uncoded version 404", async () => {
+  it("treats an unavailable version as absent only on the version route", async () => {
     const versionUnavailable = settingsCloud(404, {
       code: "setup_version_unavailable",
     });
@@ -101,13 +101,24 @@ describe("sandbox setup capability probe", () => {
       code: "setup_version_unavailable",
       status: 404,
     });
+  });
+
+  it("hides an uncoded version 404 and rejects a coded environment error", async () => {
     await expect(
       readSandboxSetupVersion(
         settingsCloud(404, oldRoute),
         target.environmentId,
         versionId,
       ),
-    ).rejects.toMatchObject({ code: null, status: 404 });
+    ).resolves.toBeNull();
+    const code = "setup_environment_unavailable";
+    await expect(
+      readSandboxSetupVersion(
+        settingsCloud(404, { code }),
+        target.environmentId,
+        versionId,
+      ),
+    ).rejects.toMatchObject({ code, status: 404 });
   });
 
   it("rejects both service and transport failures on the probe", async () => {
