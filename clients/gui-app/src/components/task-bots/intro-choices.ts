@@ -122,8 +122,9 @@ export interface IntroSendGate {
  * composer a choice is put in and sent as the first message, through the
  * composer's own submit, once the composer can send it: `canSubmit` and, when
  * given, `sendGate` both open. Typing anything else first drops the choice.
- * A composer already holding text or files keeps them: the choice is added at
- * the caret and waits for the person's Send. What the greeting chose before
+ * A composer holding only that choice, or only the choice it waits to send,
+ * holds the new one alone instead. A composer holding anything else keeps
+ * it: the choice is added at the caret and waits for the person's Send. What the greeting chose before
  * this composer's editor was ready is taken once it is.
  *
  * Returns the prompt the composer shows while the greeting has "Something
@@ -153,11 +154,20 @@ export function useIntroChoiceSubmit(input: {
       choose: (text) => {
         const editor = editorRef.current;
         if (editor === null || !editor.isReady()) return false;
-        if (!editor.isEmpty()) {
+        const boxText = composerDisplayPlainText(editor.getJSON()).trim();
+        // A box holding only this choice, or only the choice it waits to
+        // send, holds it again rather than twice.
+        if (
+          !editor.isEmpty() &&
+          boxText !== text &&
+          boxText !== pendingRef.current
+        ) {
           editor.insertDictatedText(text);
           return true;
         }
-        editor.setContent(plainTextPromptContent(text), null);
+        if (boxText !== text) {
+          editor.setContent(plainTextPromptContent(text), null);
+        }
         pendingRef.current = text;
         setRequested((count) => count + 1);
         return true;
