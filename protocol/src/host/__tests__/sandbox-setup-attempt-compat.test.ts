@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { environmentSetupAttemptsResponseSchema } from "../environment-schemas";
+import { z } from "zod";
+import { upgradeResponseToVersion } from "../../framework/versioned-rpc";
+import { hostRpcRegistry } from "../index";
 import { environmentSetupAttemptsResponseSchema as releasedResponseSchema } from "./__fixtures__/desktop-v1.5.4-setup-attempt-schema";
 
 const legacyAttempt = {
@@ -15,28 +17,44 @@ const legacyAttempt = {
 };
 
 describe("sandbox setup attempt metadata compatibility", () => {
-  it("lets the released schema accept the legacy trigger and strip new details", () => {
-    const current = environmentSetupAttemptsResponseSchema.parse({
+  const method = hostRpcRegistry["environment.setup.attempts"];
+  const versions = method[1].versions;
+
+  it("keeps the registered 1.0 response schema identical to the released response", () => {
+    expect(z.toJSONSchema(versions[0].contract.responseSchema)).toEqual(
+      z.toJSONSchema(releasedResponseSchema),
+    );
+  });
+
+  it("retains metadata on 1.1 and drops it at the host's 1.0 wire projection", () => {
+    const latest = {
       attempts: [
         {
           ...legacyAttempt,
-          trigger: "change",
           sandboxSetup: { trigger: "approval", startNumber: 8 },
         },
       ],
-    });
-    const parsed = releasedResponseSchema.parse(current);
+    };
+    const canonical = versions[1].contract.responseSchema.parse(latest);
 
-    expect(parsed).toEqual({
-      attempts: [{ ...legacyAttempt, trigger: "change" }],
+    expect(canonical).toEqual(latest);
+    expect(versions[0].contract.responseSchema.parse(canonical)).toEqual({
+      attempts: [legacyAttempt],
     });
   });
 
-  it("lets the current schema accept a released attempt without new details", () => {
-    expect(
-      environmentSetupAttemptsResponseSchema.parse({
-        attempts: [legacyAttempt],
-      }),
-    ).toEqual({ attempts: [legacyAttempt] });
+  it("upgrades an older host's 1.0 response without inventing metadata", () => {
+    const released = releasedResponseSchema.parse({
+      attempts: [legacyAttempt],
+    });
+    const upgraded = upgradeResponseToVersion(
+      method,
+      { major: 1, minor: 0 },
+      { major: 1, minor: 1 },
+      released,
+    );
+    expect(versions[1].contract.responseSchema.parse(upgraded)).toEqual(
+      released,
+    );
   });
 });

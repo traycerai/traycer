@@ -850,7 +850,7 @@ export type SandboxSetupAttemptMetadata = z.infer<
  * revision, trigger, started, ended, exit status, stage reached, result. Closed
  * codes and typed arguments only, never script output.
  */
-export const setupAttemptSchema = lazySchema(() =>
+const setupAttemptSchemaV10 = lazySchema(() =>
   z.object({
     attemptId: z.string().min(1),
     scriptHash: z.string().min(1).max(128),
@@ -863,6 +863,11 @@ export const setupAttemptSchema = lazySchema(() =>
     result: z
       .enum(["succeeded", "failed", "timed_out", "cancelled", "unknown"])
       .nullable(),
+  }),
+);
+
+export const setupAttemptSchema = lazySchema(() =>
+  setupAttemptSchemaV10.extend({
     sandboxSetup: sandboxSetupAttemptMetadataSchema.optional(),
   }),
 );
@@ -872,6 +877,10 @@ export const environmentSetupAttemptsRequestSchema = emptyRequestSchema;
 export type EnvironmentSetupAttemptsRequest = z.infer<
   typeof environmentSetupAttemptsRequestSchema
 >;
+
+export const environmentSetupAttemptsResponseSchemaV10 = lazySchema(() =>
+  z.object({ attempts: z.array(setupAttemptSchemaV10) }),
+);
 
 export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
   z.object({ attempts: z.array(setupAttemptSchema) }),

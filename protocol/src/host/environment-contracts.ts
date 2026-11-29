@@ -26,6 +26,30 @@ import { RETIRED_PROVIDER_VARIABLES } from "./released-wire-rows";
  * why the fields those releases require are filled from
  * `host/released-wire-rows.ts` rather than dropped.
  */
+const environmentSetupAttemptsV10 = defineRpcContract({
+  method: "environment.setup.attempts",
+  schemaVersion: { major: 1, minor: 0 },
+  requestSchema: schemas.environmentSetupAttemptsRequestSchema,
+  responseSchema: schemas.environmentSetupAttemptsResponseSchemaV10,
+});
+
+const environmentSetupAttemptsV11 = defineRpcContract({
+  method: "environment.setup.attempts",
+  schemaVersion: { major: 1, minor: 1 },
+  requestSchema: schemas.environmentSetupAttemptsRequestSchema,
+  responseSchema: schemas.environmentSetupAttemptsResponseSchema,
+});
+
+const environmentSetupAttemptsUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentSetupAttemptsV10,
+  typeof environmentSetupAttemptsV11
+>({
+  from: environmentSetupAttemptsV10.schemaVersion,
+  to: environmentSetupAttemptsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const environmentSecretsListV10 = defineRpcContract({
   method: "environment.secrets.list",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -848,16 +872,16 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.setup.attempts": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
-          contract: defineRpcContract({
-            method: "environment.setup.attempts",
-            schemaVersion: { major: 1, minor: 0 },
-            requestSchema: schemas.environmentSetupAttemptsRequestSchema,
-            responseSchema: schemas.environmentSetupAttemptsResponseSchema,
-          }),
+          // The caller's response schema strips the added field for 1.0.
+          contract: environmentSetupAttemptsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: environmentSetupAttemptsV11,
+          upgradeFromPreviousVersion: environmentSetupAttemptsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
