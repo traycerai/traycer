@@ -547,6 +547,17 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     return Object.hasOwn(block, "sandboxSetupProposal");
   }
 
+  function withoutProposalStamp(message: unknown): unknown {
+    const row = z
+      .object({ blocks: z.array(z.record(z.string(), z.unknown())) })
+      .passthrough()
+      .parse(message);
+    return {
+      ...row,
+      blocks: row.blocks.map(({ sandboxSetupProposal: _stamp, ...block }) => block),
+    };
+  }
+
   it("keeps the proposal stamp on 1.48 and projects ordinary blocks on 1.47", () => {
     const liveSnapshot = projectedFrame(
       chatSubscribeV148.serverFrameSchema.parse(snapshotFrame()),
@@ -605,19 +616,13 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       })
       .passthrough()
       .parse(projectedSnapshot).snapshot.tail.messages;
-    expect(hasProposalStamp(projectedSnapshotMessages[0])).toBe(false);
-    expect(projectedSnapshotMessages[0]).toMatchObject({
-      blocks: [
-        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
-      ],
-    });
     const projectedRangeMessages = messagesFromFrame(projectedRange);
-    expect(hasProposalStamp(projectedRangeMessages[0])).toBe(false);
-    expect(projectedRangeMessages[0]).toMatchObject({
-      blocks: [
-        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
-      ],
-    });
+    expect(projectedSnapshotMessages).toEqual(
+      liveSnapshotMessages.map(withoutProposalStamp),
+    );
+    expect(projectedRangeMessages).toEqual(
+      liveRangeMessages.map(withoutProposalStamp),
+    );
     expect(
       chatSubscribeV147.serverFrameSchema.parse(projectedSnapshot),
     ).toEqual(projectedSnapshot);
