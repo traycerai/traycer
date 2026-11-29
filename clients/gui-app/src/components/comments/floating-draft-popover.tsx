@@ -1,4 +1,6 @@
-import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { useEditorOverlayAttachment } from "@/editor-core/editor-overlay-scope";
+import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
@@ -6,9 +8,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useRef,
-  useState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   autoUpdate,
   computePosition,
@@ -114,7 +114,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
-  const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
+  const attachment = useEditorOverlayAttachment(editor);
+  useEpicDraftGuard(
+    epicId,
+    attachment === null && ownedDraft?.composer?.dirty === true,
+  );
   // Render into the pane's portal host so this kept-mounted composer (its typed
   // draft survives focus changes) is hidden with the pane instead of covering a
   // focused split partner. `null` outside a pane falls back to `document.body`.
@@ -141,81 +145,82 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   );
   const draftActive = ownedDraft !== null;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key === "Escape") {
+    if (
+      event.key === "Escape" &&
+      attachment?.read(() => floatingRef.current?.open) === true
+    ) {
       event.preventDefault();
       dismiss(false);
     }
   });
 
-  // Pin the popover to the saved doc range using the editor's coordsAtPos.
-  // Floating UI's autoUpdate handles re-flow on edits, scroll, and resize.
+  // Pin the dialog to a live selection range on its owning attachment.
   useLayoutEffect(() => {
     const floating = floatingRef.current;
-    if (floating === null) return;
-    const hide = () => {
-      floating.style.visibility = "hidden";
-      setPositionedEditor(null);
-    };
-    if (editor.isDestroyed) hide();
-    return observeMountedEditorView(editor, () => hide);
-  }, [editor, paneContainer, draftActive]);
-
-  useLayoutEffect(() => {
-    const floating = floatingRef.current;
-    return observeMountedEditorView(editor, (view) => {
-      if (floating === null || ownedDraft === null) return;
-      const virtualReference = {
-        getBoundingClientRect: () =>
+    if (floating === null || ownedDraft === null || attachment === null) return;
+    const contextElement = attachment.read((view) => view.dom);
+    if (contextElement === null) return;
+    const virtualReference = {
+      contextElement,
+      getBoundingClientRect: () =>
+        attachment.read((view) =>
           coordsRectFor(view, ownedDraft.from, ownedDraft.to),
-      };
-      let active = true;
-      const reposition = () => {
-        if (!active) return;
-        void computePosition(virtualReference, floating, {
-          placement: "bottom-start",
-          // A selection taller than the pane has room neither below nor above
-          // it, so the box moves over the selection rather than out of view,
-          // clear of the device insets.
-          middleware: [
-            offset(8),
-            flip(),
-            shift({
-              crossAxis: true,
-              padding: {
-                top: insets.top + 8,
-                right: insets.right + 8,
-                bottom: insets.bottom + 8,
-                left: insets.left + 8,
-              },
-            }),
-          ],
+        ) ?? new DOMRect(),
+    };
+    let active = true;
+    let positioning = 0;
+    const reposition = () => {
+      const attempt = ++positioning;
+      if (!active || attachment.read(() => true) !== true) return;
+      floating.open = true;
+      void computePosition(virtualReference, floating, {
+        placement: "bottom-start",
+        // A selection taller than the pane has room neither below nor above
+        // it, so the box moves over the selection rather than out of view,
+        // clear of the device insets.
+        middleware: [
+          offset(8),
+          flip(),
+          shift({
+            crossAxis: true,
+            padding: {
+              top: insets.top + 8,
+              right: insets.right + 8,
+              bottom: insets.bottom + 8,
+              left: insets.left + 8,
+            },
+          }),
+        ],
+      })
+        .then(({ x, y }) => {
+          if (
+            !active ||
+            attempt !== positioning ||
+            attachment.read(() => true) !== true
+          )
+            return;
+          floating.style.visibility = "visible";
+          floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
         })
-          .then(({ x, y }) => {
-            if (!active) return;
-            floating.style.visibility = "visible";
-            setPositionedEditor(editor);
-            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-          })
-          .catch(() => undefined);
-      };
-      reposition();
-      const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
-      return () => {
-        active = false;
-        stopAutoUpdate();
-      };
-      // `paneContainer` is a dependency: when the portal host settles (initially
-      // null → the pane container), createPortal remounts the floating node, so
-      // the positioning effect must re-run to bind `autoUpdate` to the live node
-      // instead of the detached first-mount node.
-    });
-  }, [editor, ownedDraft, paneContainer, insets]);
+        .catch(() => undefined);
+    };
+    reposition();
+    const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
+    return () => {
+      active = false;
+      stopAutoUpdate();
+    };
+    // `paneContainer` is a dependency: when the portal host settles (initially
+    // null → the pane container), createPortal remounts the floating node, so
+    // the positioning effect must re-run to bind `autoUpdate` to the live node
+    // instead of the detached first-mount node.
+  }, [attachment, ownedDraft, paneContainer, insets]);
 
   // Esc cancels (with dirty-confirm) at the document level so the editor
   // doesn't have to forward keystrokes. The Tiptap editor's own Escape
   // handler already lets unhandled keys bubble.
   useEffect(() => {
-    if (!draftActive || !paneFocused) return;
+    if (!draftActive || !paneFocused || attachment === null) return;
     window.addEventListener("keydown", handleDocumentKeyDown, {
       capture: true,
     });
@@ -224,7 +229,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         capture: true,
       });
     };
-  }, [draftActive, paneFocused]);
+  }, [attachment, draftActive, paneFocused]);
 
   // The range belongs to the draft independently of the editor selection.
   // Collaborative projections resolve its Yjs endpoints; local edits use
@@ -339,44 +344,46 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   if (ownedDraft === null) return null;
   if (typeof document === "undefined") return null;
 
-  return createPortal(
-    <dialog
-      ref={floatingRef}
-      open
-      aria-label="New comment"
-      data-slot="floating-draft-popover"
-      className={cn(
-        "absolute top-0 left-0 z-50 m-0 w-[min(90vw,22rem)] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
-      )}
+  return (
+    <EditorOverlayPortal
+      editor={editor}
+      container={paneContainer ?? document.body}
     >
-      <CommentComposer
-        key={ownedDraft.draftId}
-        epicId={epicId}
-        hostClient={hostClient}
-        initialContent={null}
-        sharedDraft={{
-          ...(ownedDraft.composer ?? EMPTY_DRAFT_COMPOSER),
-          onChange: (content, empty) => {
-            updateDraftComposer(epicId, ownedDraft.draftId, {
-              content: empty ? null : content,
-              dirty: !empty,
-            });
-          },
-        }}
-        placeholder="Start a thread…"
-        focusOnMount
-        suppressMentionMenu={positionedEditor !== editor}
-        submitLabel="Comment"
-        isPending={
-          createThread.isPending || ownedDraft.composer?.pending === true
-        }
-        onSubmit={handleSubmit}
-        onCancel={() => dismiss(false)}
-        leadingActions={null}
-        className={undefined}
-      />
-    </dialog>,
-    paneContainer ?? document.body,
+      <dialog
+        ref={floatingRef}
+        aria-label="New comment"
+        data-slot="floating-draft-popover"
+        className={cn(
+          "absolute top-0 left-0 z-50 m-0 w-[min(90vw,22rem)] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
+        )}
+      >
+        <CommentComposer
+          key={ownedDraft.draftId}
+          epicId={epicId}
+          hostClient={hostClient}
+          initialContent={null}
+          sharedDraft={{
+            ...(ownedDraft.composer ?? EMPTY_DRAFT_COMPOSER),
+            onChange: (content, empty) => {
+              updateDraftComposer(epicId, ownedDraft.draftId, {
+                content: empty ? null : content,
+                dirty: !empty,
+              });
+            },
+          }}
+          placeholder="Start a thread…"
+          focusOnMount
+          submitLabel="Comment"
+          isPending={
+            createThread.isPending || ownedDraft.composer?.pending === true
+          }
+          onSubmit={handleSubmit}
+          onCancel={() => dismiss(false)}
+          leadingActions={null}
+          className={undefined}
+        />
+      </dialog>
+    </EditorOverlayPortal>
   );
 }
 
