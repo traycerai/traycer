@@ -1066,6 +1066,14 @@ function appendArtifactParagraph(
   fragment.insert(fragment.length, [paragraph]);
 }
 
+function retainsDirtyPoolBody(
+  dirty: boolean,
+  host: string,
+  nextGuid: string,
+): boolean {
+  return dirty && host === "pool" && nextGuid === "guid-original";
+}
+
 function deliverArtifactDocAck(
   lane: CapturedPoolBodyLane,
   authorityEpoch: string,
@@ -5108,8 +5116,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       if (!replace) {
         expect(registry.peek(EPIC_ID)).toBe(originalHandle);
         expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
-        const preserveDirtyBody =
-          dirty && host === "pool" && nextGuid === "guid-original";
+        const preserveDirtyBody = retainsDirtyPoolBody(dirty, host, nextGuid);
         const replayComputerBody =
           dirty && host === "computer" && nextGuid === "guid-next";
         if (replayComputerBody) {
@@ -5126,8 +5133,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             const authorityBody = authority.getXmlFragment(
               artifactBodyFragmentName(ARTIFACT_ID),
             );
-            expect(authorityBody.toString()).toContain("replacement body");
-            expect(authorityBody.toString()).toContain("local edit");
+            expect(authorityBody.toJSON()).toContain("replacement body");
+            expect(authorityBody.toJSON()).toContain("local edit");
             expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
             expect(originalHandle.store.getState().isDirty).toBe(true);
             await act(async () => {
@@ -5583,37 +5590,43 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(sourceFragment, "expected the source body");
-      if (edit === "outage") {
-        appendArtifactParagraph(sourceFragment, "outage word");
-      } else if (edit === "delete-only") {
-        const paragraph = sourceFragment.get(0);
-        if (!(paragraph instanceof Y.XmlElement)) {
-          throw new Error("expected the source body paragraph");
+      async function publishSourceEdit(): Promise<void> {
+        if (edit === "outage") {
+          appendArtifactParagraph(sourceFragment, "outage word");
+        } else if (edit === "delete-only") {
+          const paragraph = sourceFragment.get(0);
+          if (!(paragraph instanceof Y.XmlElement)) {
+            throw new Error("expected the source body paragraph");
+          }
+          const text = paragraph.get(0);
+          if (!(text instanceof Y.XmlText)) {
+            throw new Error("expected the source paragraph text");
+          }
+          text.delete(0, text.length);
         }
-        const text = paragraph.get(0);
-        if (!(text instanceof Y.XmlText)) {
-          throw new Error("expected the source paragraph text");
+        const sourceWorker = spy.workers.at(0);
+        assertTestFixture(sourceWorker, "expected the source runtime worker");
+        if (edit !== "none") {
+          await sourceWorker.flush();
+          await waitFor(() => expect(sourceBodyLane.updates).toHaveLength(1));
         }
-        text.delete(0, text.length);
+        expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(edit !== "none");
+        if (edit === "delete-only") {
+          const sourceUpdate = sourceBodyLane.updates.at(0);
+          assertTestFixture(
+            sourceUpdate,
+            "expected the delete-only source update",
+          );
+          const sourceAfterEdit = new Y.Doc();
+          Y.applyUpdate(sourceAfterEdit, sourceSeedUpdate);
+          Y.applyUpdate(sourceAfterEdit, sourceUpdate.update);
+          expect(encodeDocStateVectorBase64(sourceAfterEdit)).toBe(
+            sourceSeedStateVector,
+          );
+          sourceAfterEdit.destroy();
+        }
       }
-      const sourceWorker = spy.workers.at(0);
-      assertTestFixture(sourceWorker, "expected the source runtime worker");
-      if (edit !== "none") {
-        await sourceWorker.flush();
-        await waitFor(() => expect(sourceBodyLane.updates).toHaveLength(1));
-      }
-      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(edit !== "none");
-      if (edit === "delete-only") {
-        const sourceUpdate = sourceBodyLane.updates.at(0);
-        assertTestFixture(sourceUpdate, "expected the delete-only source update");
-        const sourceAfterEdit = new Y.Doc();
-        Y.applyUpdate(sourceAfterEdit, sourceSeedUpdate);
-        Y.applyUpdate(sourceAfterEdit, sourceUpdate.update);
-        expect(encodeDocStateVectorBase64(sourceAfterEdit)).toBe(
-          sourceSeedStateVector,
-        );
-        sourceAfterEdit.destroy();
-      }
+      await publishSourceEdit();
 
       setTestEffectiveHost(successorHostId, true);
       await waitFor(() => expect(spy.sessions).toHaveLength(2));
@@ -5655,30 +5668,36 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       });
       const successorHandle = registry.peek(EPIC_ID);
       assertTestFixture(successorHandle, "expected the successor handle");
-      const releaseSuccessorBody =
-        edit === "none" || successorSeedIncludesEdit
-          ? successorHandle.store
-              .getState()
-              .acquireArtifactBodyLease(ARTIFACT_ID)
-          : () => undefined;
+      function acquireSuccessorBodyLease(): () => void {
+        if (edit !== "none" && !successorSeedIncludesEdit) {
+          return () => undefined;
+        }
+        return successorHandle.store
+          .getState()
+          .acquireArtifactBodyLease(ARTIFACT_ID);
+      }
+      const releaseSuccessorBody = acquireSuccessorBodyLease();
       await waitFor(() =>
         expect(successorSession.bodyLanes.length).toBeGreaterThan(0),
       );
       const successorBodyLane = successorSession.bodyLanes.at(0);
       assertTestFixture(successorBodyLane, "expected the successor body lane");
-      const successorSeedDoc = successorSeedIncludesEdit
-        ? new Y.Doc()
-        : paragraphBodyDoc(
+      function makeSuccessorSeedDoc(): Y.Doc {
+        if (!successorSeedIncludesEdit) {
+          return paragraphBodyDoc(
             ARTIFACT_ID,
             "published words",
             successorClientId,
           );
-      if (successorSeedIncludesEdit) {
+        }
         const sourceUpdate = sourceBodyLane.updates.at(0);
         assertTestFixture(sourceUpdate, "expected the retained source update");
-        Y.applyUpdate(successorSeedDoc, sourceSeedUpdate);
-        Y.applyUpdate(successorSeedDoc, sourceUpdate.update);
+        const doc = new Y.Doc();
+        Y.applyUpdate(doc, sourceSeedUpdate);
+        Y.applyUpdate(doc, sourceUpdate.update);
+        return doc;
       }
+      const successorSeedDoc = makeSuccessorSeedDoc();
       const successorSeedUpdate = Y.encodeStateAsUpdate(successorSeedDoc);
       const successorSeedStateVector = encodeDocStateVectorBase64(
         successorSeedDoc,
@@ -5721,7 +5740,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       });
       expect(result.current).toBe(dirty ? "syncing" : "synced");
 
-      if (dirty) {
+      async function verifyDirtySuccessor(): Promise<void> {
         const successorUpdates = successorSession.bodyLanes.flatMap(
           (lane) => lane.updates,
         );
@@ -5740,9 +5759,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           artifactBodyFragmentName(ARTIFACT_ID),
         );
         if (edit === "outage") {
-          expect(carriedBody.toString()).toContain("outage word");
+          expect(carriedBody.toJSON()).toContain("outage word");
         } else {
-          expect(carriedBody.toString()).not.toContain("published words");
+          expect(carriedBody.toJSON()).not.toContain("published words");
           const paragraph = carriedBody.get(0);
           if (!(paragraph instanceof Y.XmlElement)) {
             throw new Error("expected the carried body paragraph");
@@ -5756,8 +5775,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             successorSeedStateVector,
           );
         }
-        const carriedBodyText = carriedBody.toString();
-        expect(successorFragment.toString()).toBe(carriedBodyText);
+        const carriedBodyText = carriedBody.toJSON();
+        expect(successorFragment.toJSON()).toBe(carriedBodyText);
         carriedDoc.destroy();
         expect(successorHandle.store.getState().retainedUnsyncedEdits).toEqual({
           liveIsDirty: true,
@@ -5795,7 +5814,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             resetSeedDoc,
           );
           await successorWorker.flush();
-          resetSeedDoc.destroy();
           await waitFor(() => {
             expect(
               successorHandle.store
@@ -5817,7 +5835,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           const resetHostBody = resetSeedDoc.getXmlFragment(
             artifactBodyFragmentName(ARTIFACT_ID),
           );
-          expect(resetHostBody.toString().match(/outage word/g)).toHaveLength(1);
+          expect(resetHostBody.toJSON().match(/outage word/g)).toHaveLength(1);
           const resetCoverageStateVectorBase64 =
             encodeDocStateVectorBase64(resetSeedDoc);
           expect(resetCoverageStateVectorBase64).toBe(
@@ -5828,7 +5846,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               .getState()
               .getArtifactFragment(ARTIFACT_ID);
             assertTestFixture(resetFragment, "expected the reset body");
-            expect(resetFragment.toString().match(/outage word/g)).toHaveLength(
+            expect(resetFragment.toJSON().match(/outage word/g)).toHaveLength(
               1,
             );
           });
@@ -5872,16 +5890,22 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           expect(successorHandle.store.getState().isDirty).toBe(false);
         });
         await waitFor(() => expect(result.current).toBe("synced"));
-      } else {
+      }
+      function verifyCleanSuccessor(): void {
         expect(
           successorSession.bodyLanes.flatMap((lane) => lane.updates),
         ).toHaveLength(0);
-        expect(successorFragment.toString()).toContain("published words");
+        expect(successorFragment.toJSON()).toContain("published words");
         if (successorSeedIncludesEdit) {
-          expect(successorFragment.toString().match(/outage word/g)).toHaveLength(
+          expect(successorFragment.toJSON().match(/outage word/g)).toHaveLength(
             1,
           );
         }
+      }
+      if (dirty) {
+        await verifyDirtySuccessor();
+      } else {
+        verifyCleanSuccessor();
       }
 
       sourceSeedDoc.destroy();

@@ -162,9 +162,8 @@ export interface ArtifactRoomReplicaEntry {
   lastLocalSequence: number;
   readonly replayedSources: Map<string, number>;
   readonly carryWaiters: Map<(covered: boolean) => void, Uint8Array>;
-  /** What this renderer saw after placement, before it typed its own tail. */
+  /** Covered authority content plus replays whose original source still owns them. */
   carryBaseline: Y.Doc | null;
-  carryStartSequence: number;
   /**
    * Local dirty watermark for the artifactRoom replica (base64 state vector at
    * the time of the most recent local edit). `null` when there is no
@@ -878,7 +877,15 @@ export function createArtifactRoomTier(
       entry.carryWaiters.delete(resolve);
       resolve(true);
     }
-    if (entry.carryWaiters.size === 0) releaseCarryBaseline(entry);
+  }
+
+  function recordCarryPlacement(entry: ArtifactRoomReplicaEntry, update: Uint8Array): void {
+    if (entry.coveredDoc === null) return;
+    if (entry.carryBaseline === null) {
+      entry.carryBaseline = new Y.Doc();
+      Y.applyUpdate(entry.carryBaseline, Y.encodeStateAsUpdate(entry.coveredDoc));
+    }
+    Y.applyUpdate(entry.carryBaseline, update);
   }
 
   function writableReplayTarget(
@@ -897,8 +904,8 @@ export function createArtifactRoomTier(
   function encodeSeedRequirement(
     artifactId: string,
     entry: ArtifactRoomReplicaEntry,
+    sourceDocGuid: string | null,
   ): NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number] {
-    const sourceDocGuid = docGuidByRoom.get(artifactId) ?? null;
     const covered = entry.coveredDoc ?? (hasLocalWork(entry) ? null : entry.doc);
     const coveredUpdate = covered === null ? null : Y.encodeStateAsUpdate(covered);
     if (covered === null || coveredUpdate === null || sourceDocGuid === null) {
@@ -1296,7 +1303,6 @@ export function createArtifactRoomTier(
       replayedSources: new Map(),
       carryWaiters: new Map(),
       carryBaseline: null,
-      carryStartSequence: 0,
       dirtyWatermarkStateVectorBase64: null,
       latestHostStateVectorBase64: null,
       hotBytesSinceSettle: 0,
@@ -1358,7 +1364,6 @@ export function createArtifactRoomTier(
       target.offeredUpdate = source.offeredUpdate;
       target.carryBaseline = source.carryBaseline;
       source.carryBaseline = null;
-      target.carryStartSequence = source.carryStartSequence;
       target.lastLocalSequence = source.lastLocalSequence;
       target.dirtyWatermarkStateVectorBase64 =
         source.dirtyWatermarkStateVectorBase64;
@@ -1966,30 +1971,39 @@ export function createArtifactRoomTier(
     readCarryManifest({ includeSeedRequirements, artifactId: requestedArtifactId }) {
       const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
       const bodies: ArtifactBodyCarryManifest["bodies"][number][] = [];
-      // A same-handle replay may still own a detached body. In that case
-      // the live replica alone cannot establish a complete source cutoff.
-      let complete =
-        requestedArtifactId === undefined
-          ? replacedBodies.size === 0
-          : !replacedBodies.has(requestedArtifactId);
+      let complete = true;
+      function capture(
+        artifactId: string,
+        guid: string | undefined,
+        entry: ArtifactRoomReplicaEntry,
+      ): void {
+        if (!hasLocalWork(entry)) return;
+        const base = entry.carryBaseline ?? entry.coveredDoc;
+        if (guid === undefined || base === null) {
+          complete = false;
+          return;
+        }
+        if (Y.equalSnapshots(Y.snapshot(base), Y.snapshot(entry.doc))) return;
+        bodies.push({ artifactId, source: encodeReplaySource(entry, guid) });
+      }
+      // Read archived incarnations first. A held renderer may still display
+      // the archived GUID even when the worker has seeded its successor.
+      for (const [artifactId, byGuid] of replacedBodies) {
+        if (requestedArtifactId !== undefined && artifactId !== requestedArtifactId) continue;
+        for (const [guid, entry] of byGuid) {
+          if (includeSeedRequirements === true) {
+            seedRequirements.push(encodeSeedRequirement(artifactId, entry, guid));
+          }
+          capture(artifactId, guid, entry);
+        }
+      }
       for (const [artifactId, entry] of replicas) {
         if (requestedArtifactId !== undefined && artifactId !== requestedArtifactId) continue;
-        if (includeSeedRequirements === true) {
-          seedRequirements.push(encodeSeedRequirement(artifactId, entry));
-        }
-        if (!hasLocalWork(entry)) continue;
-        if (
-          entry.carryBaseline !== null &&
-          entry.carryStartSequence === entry.lastLocalSequence
-        ) {
-          continue;
-        }
         const guid = docGuidByRoom.get(artifactId);
-        if (guid === undefined || (entry.coveredDoc === null && entry.carryBaseline === null)) {
-          complete = false;
-          continue;
+        if (includeSeedRequirements === true) {
+          seedRequirements.push(encodeSeedRequirement(artifactId, entry, guid ?? null));
         }
-        bodies.push({ artifactId, source: encodeReplaySource(entry, guid) });
+        capture(artifactId, guid, entry);
       }
       return {
         bodies,
@@ -2017,14 +2031,8 @@ export function createArtifactRoomTier(
       return new Promise((resolve, reject) => {
         target.carryWaiters.set(resolve, update);
         try {
+          recordCarryPlacement(target, update);
           Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
-          if (target.carryBaseline === null) {
-            target.carryBaseline = new Y.Doc();
-            Y.applyUpdate(target.carryBaseline, Y.encodeStateAsUpdate(target.doc));
-            target.carryStartSequence = target.lastLocalSequence;
-          } else {
-            Y.applyUpdate(target.carryBaseline, update);
-          }
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
           reject(new Error("Could not apply the carried artifact edit", { cause }));
@@ -2050,6 +2058,7 @@ export function createArtifactRoomTier(
         return true;
       }
       target.replayedSources.set(sourceDocGuid, throughLocalSequence);
+      recordCarryPlacement(target, update);
       Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
       return true;
     },
@@ -2302,6 +2311,7 @@ export function createArtifactRoomTier(
           ) {
             entry.offeredUpdate = null;
           }
+          if (entry.carryBaseline !== null) Y.applyUpdate(entry.carryBaseline, batch);
           noteHotGrowth(artifactRoomId, batch.byteLength);
         }
         entry.inFlightUpdate = null;
@@ -2323,6 +2333,7 @@ export function createArtifactRoomTier(
         entry.replayedSources.clear();
       }
       flushPending(artifactRoomId);
+      if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
     },

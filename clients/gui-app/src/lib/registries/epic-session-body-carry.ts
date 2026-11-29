@@ -23,30 +23,23 @@ interface BodyCarryReservation {
 
 type BodyCapture = ArtifactBodyCarryManifest["bodies"][number];
 
-interface SettledBodyCut {
-  readonly docGuid: string;
-  readonly localSequence: number;
-}
-
 const settledBodyCuts = new WeakMap<
   OpenEpicStoreHandle,
-  Map<string, SettledBodyCut>
+  Map<string, number>
 >();
 
+function bodyCutKey(capture: BodyCapture): string {
+  return JSON.stringify([capture.artifactId, capture.source.sourceDocGuid]);
+}
+
 function isUncovered(source: OpenEpicStoreHandle, capture: BodyCapture): boolean {
-  const last = settledBodyCuts.get(source)?.get(capture.artifactId);
-  return (
-    last?.docGuid !== capture.source.sourceDocGuid ||
-    last.localSequence < capture.source.includedLocalSequence
-  );
+  const last = settledBodyCuts.get(source)?.get(bodyCutKey(capture));
+  return last === undefined || last < capture.source.includedLocalSequence;
 }
 
 function markCovered(source: OpenEpicStoreHandle, capture: BodyCapture): void {
-  const previous = settledBodyCuts.get(source) ?? new Map<string, SettledBodyCut>();
-  previous.set(capture.artifactId, {
-    docGuid: capture.source.sourceDocGuid,
-    localSequence: capture.source.includedLocalSequence,
-  });
+  const previous = settledBodyCuts.get(source) ?? new Map<string, number>();
+  previous.set(bodyCutKey(capture), capture.source.includedLocalSequence);
   settledBodyCuts.set(source, previous);
 }
 
