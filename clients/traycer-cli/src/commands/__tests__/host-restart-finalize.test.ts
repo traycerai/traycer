@@ -1834,6 +1834,40 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       serviceStartError: null,
     });
     expect(marker.errorMessage).toContain("manifest rename failed");
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const { reconcilePostFinalizeMarker } =
+      await import("../../upgrade/finalize-helper");
+    const legacyPath = cliPostFinalizeMarkerPath(args.environment);
+    const recovery = JSON.parse(readFileSync(legacyPath, "utf8"));
+    expect(recovery).toMatchObject({
+      status: "swapped",
+      livePath: liveBinaryPath,
+      stagedBinaryPath,
+      pendingStagedAt: manifest.pendingUpgrade.stagedAt,
+    });
+    expect(Date.parse(recovery.attemptedAt)).toBeGreaterThanOrEqual(
+      Date.parse(manifest.pendingUpgrade.stagedAt),
+    );
+    fsMocks.failManifestRenameTarget = manifestPath;
+    await expect(
+      reconcilePostFinalizeMarker({ environment: args.environment }),
+    ).rejects.toThrow("manifest rename failed");
+    expect(JSON.parse(readFileSync(legacyPath, "utf8"))).toEqual(recovery);
+
+    await expect(
+      reconcilePostFinalizeMarker({ environment: args.environment }),
+    ).resolves.toMatchObject({
+      status: "applied-swapped",
+      version: "1.5.0",
+    });
+    expect(existsSync(legacyPath)).toBe(false);
+    expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toMatchObject({
+      version: "1.5.0",
+      pendingUpgrade: null,
+    });
+    await expect(
+      reconcilePostFinalizeMarker({ environment: args.environment }),
+    ).resolves.toEqual({ status: "no-marker" });
   });
 
   it("returns no-pending and still cycles the service when no upgrade is staged", async () => {
@@ -2165,7 +2199,9 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         .update(Buffer.from("staged-bytes-1.5.0"))
         .digest("hex"),
     );
-    expect(script).toContain("('traycer-cli-' + [Guid]::NewGuid())");
+    expect(script).toContain(
+      "('traycer-cli-' + $PID + '-' + [Guid]::NewGuid())",
+    );
     expect(script).toContain(
       "$invokeBinary = Join-Path $invokeDir 'traycer.exe'",
     );

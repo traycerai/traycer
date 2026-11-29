@@ -11,7 +11,6 @@ import {
   pendingUpgradeStageState,
   type FinalizePendingCliUpgradeOutcome,
 } from "./cli-upgrade";
-import { writePostFinalizeMarkerFile } from "./cli-finalize-upgrade";
 import {
   readCliManifest,
   type CliPendingUpgrade,
@@ -67,6 +66,7 @@ import {
   discardSupersededFinalizeStartFailures,
   reconcilePostFinalizeMarker,
   scheduleFinalizationHelper,
+  writePostFinalizeMarkerFile,
   WINDOWS_RESTART_STOP_WAIT_MS,
   type HelperArmWaitDeps,
   type ReconcileOutcome,

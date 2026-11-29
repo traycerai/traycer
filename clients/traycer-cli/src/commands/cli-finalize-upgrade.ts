@@ -24,9 +24,7 @@ import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
 } from "../host/install-auth";
-import { link, mkdir, open, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { uptime } from "node:os";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
@@ -35,12 +33,7 @@ import { finalizePendingCliUpgrade } from "./cli-upgrade";
 import type { CliPendingUpgrade } from "../manifest/cli-manifest";
 import { createCliLogger, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
-import {
-  CLI_ERROR_CODES,
-  CliError,
-  cliError,
-  isErrnoException,
-} from "../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { createServiceController, serviceLabelFor } from "../service";
 import { newCliPostFinalizeReceiptPath } from "../store/paths";
@@ -57,15 +50,15 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
-import type {
-  PostFinalizeMarker,
-  WindowsServiceObservation,
+import {
+  writePostFinalizeMarkerFile,
+  type PostFinalizeMarker,
+  type WindowsServiceObservation,
 } from "../upgrade/finalize-helper";
 import { publicWindowsCliDiagnostic } from "../upgrade/windows-cli-publication";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
-  WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
   WINDOWS_RESTORE_UNCONFIRMED,
 } from "../service/windows-task-restoration";
 
@@ -1077,36 +1070,6 @@ async function startServiceBestEffort(
       errorMessage,
     });
     return errorMessage;
-  }
-}
-
-class FinalizeReceiptAlreadyWritten extends Error {}
-
-export async function writePostFinalizeMarkerFile(
-  markerPath: string,
-  marker: PostFinalizeMarker,
-): Promise<void> {
-  await mkdir(dirname(markerPath), { recursive: true });
-  const tmpPath = `${markerPath}.${randomUUID()}.tmp`;
-  const handle = await open(tmpPath, "wx");
-  try {
-    try {
-      await handle.writeFile(JSON.stringify(marker));
-    } finally {
-      await handle.close();
-    }
-    try {
-      await link(tmpPath, markerPath);
-    } catch (error) {
-      if (isErrnoException(error) && error.code === "EEXIST") {
-        throw new FinalizeReceiptAlreadyWritten(
-          WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
-        );
-      }
-      throw error;
-    }
-  } finally {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
   }
 }
 

@@ -1,12 +1,15 @@
 import { DRAIN_WATCHDOG_MS } from "../runner/exit";
 import type { WindowsRestartIncumbent } from "../host/windows-restart-incumbent";
 import {
+  link,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rename,
+  rm,
   rmdir,
   unlink,
   writeFile,
@@ -16,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { spawn, type SpawnOptions } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
 import {
   HARD_EXIT_DEADLINE_MS,
@@ -23,7 +27,10 @@ import {
   WINDOWS_RESTART_SEQUENCE_TIMEOUT_MS,
 } from "@traycer/protocol/host/lifecycle-constants";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
-import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records";
+import {
+  probeProcessLivenessAsync,
+  type ProcessLivenessVerdict,
+} from "@traycer/protocol/config/process-liveness";
 import { windowsSystemPath } from "../service/windows-system-path";
 import {
   WINDOWS_FINALIZE_FILE_IO_MS,
@@ -31,7 +38,11 @@ import {
   WINDOWS_RESTORE_RECEIPT_WRITE_WARNING,
   WINDOWS_RESTORE_UNCONFIRMED,
 } from "../service/windows-task-restoration";
-import { clearPendingUpgrade, readCliManifest } from "../manifest/cli-manifest";
+import {
+  clearPendingUpgrade,
+  readCliManifest,
+  type CliPendingUpgrade,
+} from "../manifest/cli-manifest";
 import type { Environment } from "../runner/environment";
 import { isErrnoException } from "../runner/errors";
 import { UNVERIFIED_WINDOWS_CLI_MESSAGE } from "./windows-cli-publication";
@@ -927,7 +938,7 @@ function renderWindowsHelperScript(opts: {
   return `${UTF8_BOM}$ErrorActionPreference = 'Stop'
 $NotArmedPath = ${psString(opts.notArmedPath)}
 function Publish-ExclusiveFile([string]$Destination, [byte[]]$Bytes, [switch]$IgnoreDestinationCollision) {
-  $scratch = "$Destination.$([Guid]::NewGuid()).tmp"
+  $scratch = "$Destination.writing-$PID-$([Guid]::NewGuid()).tmp"
   $stream = [System.IO.File]::Open($scratch, 'CreateNew', 'Write', 'None')
   try {
     try {
@@ -1053,7 +1064,7 @@ function Close-VerifiedCopy {
 $RefusalReason = 'runner-unverified'
 try {
   $invokeDir = (New-Item -ItemType Directory -ErrorAction Stop -Path (
-    Join-Path (Split-Path -Parent $MarkerPath) ('traycer-cli-' + [Guid]::NewGuid())
+    Join-Path (Split-Path -Parent $MarkerPath) ('traycer-cli-' + $PID + '-' + [Guid]::NewGuid())
   )).FullName
   $invokeBinary = Join-Path $invokeDir 'traycer.exe'
   [System.IO.File]::Copy(${psString(opts.runner.path)}, $invokeBinary, $false)
@@ -1292,14 +1303,18 @@ try {
     $receiptUntil = [Math]::Min($deadline, (Get-BootMilliseconds) + ${WINDOWS_FINALIZE_FILE_IO_MS})
     $writer = [PowerShell]::Create()
     $null = $writer.AddScript({
-      param($write, $publish, $payload, $path, $live, $staged, $copyDir)
+      param($write, $publish, $payload, $path, $live, $staged, $copyDir, $commitPath)
       Set-Item -Path 'Function:\\Publish-ExclusiveFile' -Value ([scriptblock]::Create($publish))
-      if ($null -ne $payload) { & ([scriptblock]::Create($write)) $payload $path $live $staged }
-      Remove-Item -LiteralPath $copyDir -Recurse -Force -ErrorAction SilentlyContinue
+      try {
+        if ($null -ne $payload) { & ([scriptblock]::Create($write)) $payload $path $live $staged }
+      } finally {
+        Remove-Item -LiteralPath $commitPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $copyDir -Recurse -Force -ErrorAction SilentlyContinue
+      }
     }).AddArgument((Get-Item 'Function:\\Write-Marker').ScriptBlock.ToString())
     $null = $writer.AddArgument((Get-Item 'Function:\\Publish-ExclusiveFile').ScriptBlock.ToString())
     $null = $writer.AddArgument($payload).AddArgument($MarkerPath)
-    $null = $writer.AddArgument($receiptLive).AddArgument($receiptStaged).AddArgument($invokeDir)
+    $null = $writer.AddArgument($receiptLive).AddArgument($receiptStaged).AddArgument($invokeDir).AddArgument($CommittedPath)
     $writing = $writer.BeginInvoke()
     if ($writing.AsyncWaitHandle.WaitOne((Read-Remaining $receiptUntil))) {
       $null = $writer.EndInvoke($writing)
@@ -1368,7 +1383,7 @@ write_marker() {
   status="$1"; errmsg="$2"
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   mkdir -p "$(dirname "$MARKER")"
-  scratch="$(mktemp "$MARKER.XXXXXX")" || return
+  scratch="$(mktemp "$MARKER.writing-$$-XXXXXX")" || return
   if (
     if command -v python3 >/dev/null 2>&1; then
       python3 -c 'import json,sys; sys.stdout.write(json.dumps({"status":sys.argv[1],"attemptedAt":sys.argv[2],"livePath":sys.argv[3],"stagedBinaryPath":sys.argv[4],"errorMessage":(sys.argv[5] or None),"serviceStartError":None}))' \\
@@ -1463,6 +1478,68 @@ export interface PostFinalizeMarker {
   readonly pendingStagedAt?: string | null;
 }
 
+export async function writePostFinalizeMarkerFile(
+  markerPath: string,
+  marker: PostFinalizeMarker,
+): Promise<void> {
+  await publishFinalizeReceipt(markerPath, marker, false);
+}
+
+async function publishFinalizeReceipt(
+  markerPath: string,
+  marker: PostFinalizeMarker,
+  replace: boolean,
+): Promise<void> {
+  await mkdir(dirname(markerPath), { recursive: true });
+  const scratch = `${markerPath}.writing-${process.pid}-${randomUUID()}.tmp`;
+  const handle = await open(scratch, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(marker));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (replace) {
+      await rename(scratch, markerPath);
+    } else {
+      try {
+        await link(scratch, markerPath);
+      } catch (error) {
+        if (isErrnoException(error) && error.code === "EEXIST")
+          throw new Error(WINDOWS_RESTORE_RECEIPT_WRITE_WARNING);
+        throw error;
+      }
+    }
+  } finally {
+    await rm(scratch, { force: true }).catch(() => undefined);
+  }
+}
+
+/** Publish only after a swap has committed, while the CLI lock still
+ * binds its pending record. The released CLI reads this name. */
+export async function publishLegacySwapRecovery(input: {
+  readonly environment: Environment;
+  readonly livePath: string;
+  readonly pending: CliPendingUpgrade;
+  readonly errorMessage: string;
+}): Promise<void> {
+  const marker: PostFinalizeMarker = {
+    status: "swapped",
+    attemptedAt: new Date().toISOString(),
+    livePath: input.livePath,
+    stagedBinaryPath: input.pending.stagedBinaryPath,
+    pendingStagedAt: input.pending.stagedAt,
+    errorMessage: input.errorMessage,
+    serviceStartError: null,
+  };
+  await publishFinalizeReceipt(
+    cliPostFinalizeMarkerPath(input.environment),
+    marker,
+    true,
+  );
+}
+
 function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return false;
@@ -1491,8 +1568,8 @@ function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
     return false;
   }
   const observation = obj.serviceObservation;
-  if (observation === undefined) return true;
   const pendingStagedAt = obj.pendingStagedAt;
+  if (observation === undefined && pendingStagedAt === undefined) return true;
   if (
     pendingStagedAt === null
       ? obj.status === "swapped"
@@ -1500,6 +1577,7 @@ function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
         !Number.isFinite(Date.parse(pendingStagedAt))
   )
     return false;
+  if (observation === undefined) return true;
   if (
     observation === null ||
     typeof observation !== "object" ||
@@ -1602,6 +1680,65 @@ interface LocatedFinalizeReceipt {
 }
 
 const LEGACY_FINALIZE_CLAIM_PREFIX = ".post-finalize-legacy-";
+const RECEIPT_SCRATCH =
+  /^post-finalize(?:\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?\.json\.writing-([1-9]\d*)-(?:[a-z0-9]{6}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp)$/iu;
+const RUNNER_COPY =
+  /^traycer-cli-([1-9]\d*)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+
+async function removeRetiredFinalizeScratch(
+  directory: string,
+  names: readonly string[],
+): Promise<void> {
+  const verdicts = new Map<number, Promise<ProcessLivenessVerdict>>();
+  for (const name of names) {
+    const receipt = RECEIPT_SCRATCH.exec(name);
+    const runner = RUNNER_COPY.exec(name);
+    const owner = receipt?.[1] ?? runner?.[1];
+    if (owner === undefined) continue;
+    const pid = Number(owner);
+    if (!Number.isSafeInteger(pid) || pid > 0xffffffff) continue;
+    const verdict = verdicts.get(pid) ?? probeProcessLivenessAsync(pid);
+    verdicts.set(pid, verdict);
+    if ((await verdict) !== "dead") continue;
+    const path = join(directory, name);
+    if (receipt !== null) {
+      await safeUnlink(path);
+    } else {
+      const stats = await lstat(path).catch(() => null);
+      if (stats?.isDirectory() !== true) continue;
+      // An inherited worker may still be running after its helper dies.
+      // Windows refuses deletion while it has the executable mapped.
+      await safeUnlink(join(path, "traycer.exe"));
+      await rmdir(path).catch(() => undefined);
+    }
+  }
+}
+
+async function removeRetiredWindowsCommits(
+  environment: Environment,
+): Promise<void> {
+  const temp = tmpdir();
+  const prefix = `traycer-cli-finalize-${environment}-`;
+  const names = await readdir(temp).catch(() => []);
+  for (const name of names) {
+    if (
+      !name.startsWith(prefix) ||
+      !/^\d+-[1-9]\d*-[a-f0-9]{1,6}\.committed$/u.test(
+        name.slice(prefix.length),
+      )
+    )
+      continue;
+    const path = join(temp, name);
+    const stats = await lstat(path).catch(() => null);
+    if (stats?.isFile() !== true || stats.size > 10) continue;
+    const sentinel = await readArmedSentinel(path);
+    if (
+      sentinel.armed &&
+      (await probeProcessLivenessAsync(sentinel.pid)) === "dead"
+    )
+      await safeUnlink(path);
+  }
+}
 
 async function readFinalizeReceipts(
   environment: Environment,
@@ -1616,7 +1753,14 @@ async function readFinalizeReceipts(
     const receipt = finalizeReceiptReadFailure(error);
     return receipt.status === "absent" ? [] : [{ path: legacyPath, receipt }];
   }
-  const existing = names.flatMap((name) => {
+  if (mode === "reconcile") {
+    await removeRetiredFinalizeScratch(dir, names);
+    if (process.platform === "win32")
+      await removeRetiredWindowsCommits(environment);
+  }
+  const existing = names.flatMap<
+    Pick<LocatedFinalizeReceipt, "path" | "claimDir">
+  >((name) => {
     if (
       /^post-finalize\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
         name,
@@ -1634,16 +1778,34 @@ async function readFinalizeReceipts(
     return [];
   });
   const receipts = await Promise.all([
-    mode === "reconcile"
-      ? readClaimedLegacyFinalizeReceipt(legacyPath)
-      : readFinalizeReceipt(legacyPath).then((receipt) => ({
-          path: legacyPath,
-          receipt,
-        })),
-    ...existing.map(async (entry) => ({
-      ...entry,
-      receipt: await readFinalizeReceipt(entry.path),
-    })),
+    readFinalizeReceipt(legacyPath).then(async (receipt) => {
+      if (
+        mode === "inspect" ||
+        receipt.status === "absent" ||
+        (receipt.status === "present" && receipt.marker.status === "swapped")
+      ) {
+        return { path: legacyPath, receipt };
+      }
+      const claimed = await readClaimedLegacyFinalizeReceipt(legacyPath);
+      if (
+        claimed.receipt.status === "present" &&
+        claimed.receipt.marker.status === "swapped"
+      ) {
+        return restoreClaimedLegacyFinalizeReceipt(legacyPath, claimed);
+      }
+      return claimed;
+    }),
+    ...existing.map(async (entry) => {
+      const receipt = await readFinalizeReceipt(entry.path);
+      if (
+        mode === "reconcile" &&
+        receipt.status === "absent" &&
+        entry.claimDir !== undefined
+      ) {
+        await rmdir(entry.claimDir).catch(() => undefined);
+      }
+      return { ...entry, receipt };
+    }),
   ]);
   return receipts
     .filter(({ receipt }) => receipt.status !== "absent")
@@ -1669,6 +1831,22 @@ async function readClaimedLegacyFinalizeReceipt(
     return { path: legacyPath, receipt: finalizeReceiptReadFailure(error) };
   }
   return { path, claimDir, receipt: await readFinalizeReceipt(path) };
+}
+
+async function restoreClaimedLegacyFinalizeReceipt(
+  legacyPath: string,
+  claimed: LocatedFinalizeReceipt,
+): Promise<LocatedFinalizeReceipt> {
+  if (claimed.claimDir === undefined) return claimed;
+  try {
+    await link(claimed.path, legacyPath);
+  } catch {
+    // Another publication or a filesystem refusal leaves the claim for the next reader.
+    return claimed;
+  }
+  await safeUnlink(claimed.path);
+  await rmdir(claimed.claimDir).catch(() => undefined);
+  return { path: legacyPath, receipt: claimed.receipt };
 }
 
 function finalizeReceiptReadFailure(error: unknown): PostFinalizeMarkerRead {
@@ -1740,7 +1918,7 @@ export function markerDescribesUpgrade(
 ): boolean {
   if (marker.stagedBinaryPath !== pending.stagedBinaryPath) return false;
   if (marker.livePath !== pending.livePath) return false;
-  if (marker.serviceObservation !== undefined)
+  if (marker.pendingStagedAt !== undefined)
     return marker.pendingStagedAt === pending.stagedAt;
   const markerAt = Date.parse(marker.attemptedAt);
   const stagedAt = Date.parse(pending.stagedAt);
@@ -1792,6 +1970,7 @@ export async function reconcilePostFinalizeMarker(opts: {
   readonly environment: Environment;
 }): Promise<ReconcileOutcome> {
   let outcome: ReconcileOutcome = { status: "no-marker" };
+  const legacyPath = cliPostFinalizeMarkerPath(opts.environment);
   const receipts = await readFinalizeReceipts(opts.environment, "reconcile");
   const mostRecentReady = receipts.findLast(
     ({ receipt }) =>
@@ -1810,7 +1989,25 @@ export async function reconcilePostFinalizeMarker(opts: {
         : receipt.marker;
       handled = await reconcileFinalizeReceipt(opts.environment, marker);
       if (marker.serviceStartError === null) {
-        await safeUnlink(path);
+        if (path === legacyPath) {
+          // Until manifest commit succeeds a released reader must still see
+          // the recovery receipt. Claim only after applying it. A released
+          // helper can publish a different receipt while we hold the lock.
+          const claimed = await readClaimedLegacyFinalizeReceipt(path);
+          if (claimed.claimDir !== undefined) {
+            if (
+              claimed.receipt.status === "present" &&
+              isDeepStrictEqual(claimed.receipt.marker, receipt.marker)
+            ) {
+              await safeUnlink(claimed.path);
+            } else {
+              await restoreClaimedLegacyFinalizeReceipt(path, claimed);
+            }
+            await rmdir(claimed.claimDir).catch(() => undefined);
+          }
+        } else {
+          await safeUnlink(path);
+        }
       }
     } else {
       if (receipt.status === "invalid") await safeUnlink(path);
@@ -1843,10 +2040,28 @@ export async function discardSupersededFinalizeStartFailures(
   const legacyPath = cliPostFinalizeMarkerPath(environment);
   for (const entry of await readFinalizeReceipts(environment, "inspect")) {
     if (!isOlderStartFailure(entry.receipt, startBeganAt)) continue;
-    const { receipt, path, claimDir } =
+    if (
+      entry.path === legacyPath &&
+      entry.receipt.status === "present" &&
+      entry.receipt.marker.status === "swapped"
+    ) {
+      const pending = (await readCliManifest(environment))?.pendingUpgrade;
+      if (pending !== null && pending !== undefined) continue;
+    }
+    const claimed =
       entry.path === legacyPath
         ? await readClaimedLegacyFinalizeReceipt(legacyPath)
         : entry;
+    if (
+      entry.path === legacyPath &&
+      claimed.receipt.status === "present" &&
+      claimed.receipt.marker.status === "swapped" &&
+      !isDeepStrictEqual(claimed.receipt, entry.receipt)
+    ) {
+      await restoreClaimedLegacyFinalizeReceipt(legacyPath, claimed);
+      continue;
+    }
+    const { receipt, path, claimDir } = claimed;
     if (
       !isOlderStartFailure(receipt, startBeganAt) ||
       receipt.status !== "present"
@@ -1856,9 +2071,7 @@ export async function discardSupersededFinalizeStartFailures(
       // A healthy host resolves the start failure, but the receipt may be
       // the only evidence available to repair a failed manifest commit.
       const marker = { ...receipt.marker, serviceStartError: null };
-      await writeFileAtomic(path, JSON.stringify(marker)).catch(
-        () => undefined,
-      );
+      await publishFinalizeReceipt(path, marker, true).catch(() => undefined);
       continue;
     }
     await safeUnlink(path);

@@ -38,6 +38,7 @@ import { stageWellKnownCliBinary } from "../store/well-known-cli";
 import { createCliLogger, errorFromUnknown, type ILogger } from "../logger";
 import { withCliLock } from "../store/cli-lock";
 import { wouldDowngradeCli } from "../upgrade/downgrade-floor";
+import { publishLegacySwapRecovery } from "../upgrade/finalize-helper";
 import { serviceLabelFor } from "../service/label";
 import {
   admitWindowsCliPublication,
@@ -1355,6 +1356,22 @@ export async function finalizePendingCliUpgrade(opts: {
       },
       errorFromUnknown(err),
     );
+    try {
+      // The swap has committed and this exact pending record still needs
+      // recovery. Publish before handing the service back or waiting for
+      // the detached coordinator's readiness receipt.
+      await publishLegacySwapRecovery({
+        environment: opts.environment,
+        livePath: manifest.binaryPath,
+        pending,
+        errorMessage,
+      });
+    } catch (cause) {
+      logger.warn("CLI upgrade recovery receipt could not be saved", {
+        environment: opts.environment,
+        errorMessage: errorFromUnknown(cause).message,
+      });
+    }
     return {
       status: "manifest-update-failed",
       previousVersion: manifest.version,

@@ -1475,6 +1475,56 @@ describe("reconcilePostFinalizeMarker", () => {
     expect(readdirSync(cliDir)).toEqual([]);
   });
 
+  it("retires orphaned finalize files and keeps a live writer's scratch", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const receipt = newCliPostFinalizeReceiptPath(environment);
+    const parent = dirname(receipt);
+    const deadPid = 2147483647;
+    const deadScratch = `${receipt}.writing-${deadPid}-abc123`;
+    const activeScratch = `${receipt}.writing-${process.pid}-abc123`;
+    const abandonedClaim = join(parent, ".post-finalize-legacy-abc123");
+    const deadCommit = join(
+      tmpdir(),
+      "traycer-cli-finalize-production-42-12-ab1234.committed",
+    );
+    const activeCommit = join(
+      tmpdir(),
+      "traycer-cli-finalize-production-42-12-ab1235.committed",
+    );
+    const copiedRunner = join(
+      parent,
+      `traycer-cli-${deadPid}-00000000-0000-0000-0000-000000000001`,
+    );
+    mkdirSync(copiedRunner, { recursive: true });
+    mkdirSync(abandonedClaim);
+    writeFileSync(join(copiedRunner, "traycer.exe"), "private runner");
+    writeFileSync(deadScratch, "interrupted writer");
+    writeFileSync(activeScratch, "in-flight writer");
+    if (process.platform === "win32") {
+      writeFileSync(deadCommit, String(deadPid));
+      writeFileSync(activeCommit, String(process.pid));
+    }
+
+    await expect(readPostFinalizeMarker({ environment })).resolves.toEqual({
+      status: "absent",
+    });
+    expect(existsSync(deadScratch)).toBe(true);
+    await expect(reconcilePostFinalizeMarker({ environment })).resolves.toEqual(
+      { status: "no-marker" },
+    );
+    expect(existsSync(deadScratch)).toBe(false);
+    expect(existsSync(copiedRunner)).toBe(false);
+    expect(existsSync(abandonedClaim)).toBe(false);
+    expect(readFileSync(activeScratch, "utf8")).toBe("in-flight writer");
+    if (process.platform === "win32") {
+      expect(existsSync(deadCommit)).toBe(false);
+      expect(readFileSync(activeCommit, "utf8")).toBe(String(process.pid));
+    }
+  });
+
   it("keeps a claimed legacy receipt discoverable when it cannot be read", async () => {
     const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
     const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =

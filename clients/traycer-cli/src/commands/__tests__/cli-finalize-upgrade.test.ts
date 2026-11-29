@@ -254,14 +254,14 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
   }
 
   describe("receipt publication", () => {
-    let writePostFinalizeMarkerFile: typeof import("../cli-finalize-upgrade").writePostFinalizeMarkerFile;
+    let writePostFinalizeMarkerFile: typeof import("../../upgrade/finalize-helper").writePostFinalizeMarkerFile;
     let path: string;
 
     beforeEach(async () => {
       // Load after the outer hook resets the module cache and isolates the
       // home. Cold imports do not belong to the timed receipt race.
       ({ writePostFinalizeMarkerFile } =
-        await import("../cli-finalize-upgrade"));
+        await import("../../upgrade/finalize-helper"));
       const { newCliPostFinalizeReceiptPath } =
         await import("../../store/paths");
       path = newCliPostFinalizeReceiptPath("production");
