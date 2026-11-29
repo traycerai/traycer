@@ -867,62 +867,108 @@ const ONBOARDING_FILE = "onboarding.json";
 /** A finished tour, distinct from the store's default `completedAt: null`. */
 const USER_COMPLETED_AT = 1_711_111_111_111;
 
-type ProbeOpenMode = "read" | "read-write";
+type ProbeOp =
+  | "readdir"
+  | "openForReading"
+  | "requireReadWrite"
+  | "createFile"
+  | "unlink";
 
-interface OpenFault {
-  readonly name: string;
-  readonly mode: ProbeOpenMode;
-  readonly error: Error;
+interface ProbeCall {
+  readonly op: ProbeOp;
+  readonly path: string;
 }
 
-/** The files Chromium's leveldb keeps, opened the way the probe opens them. */
+/**
+ * Chromium's leveldb directory. Names live in one set: a created file shows
+ * up in a later listing, and an unlink removes it. `createFile` of a name
+ * already there throws EEXIST, as an exclusive create does.
+ */
 class FakeLocalStorage implements LocalStorageProbeFs {
-  readonly readdirCalls: string[] = [];
+  readonly calls: ProbeCall[] = [];
   private readonly readdirFaults = new Map<string, Error>();
-  private openFault: OpenFault | null = null;
-  private writableFault: Error | null = null;
-  private readonly levelDbNames: readonly string[] = [
-    "CURRENT",
-    "000001.ldb",
-    "LOCK",
-  ];
+  private readonly openFaults = new Map<string, Error>();
+  private readonly readWriteFaults = new Map<string, Error>();
+  private createFault: Error | null = null;
+  private readonly names = new Set<string>(["CURRENT", "000001.ldb", "LOCK"]);
+
+  /** Listings already recorded stay in `calls`. */
+  get readdirCalls(): readonly string[] {
+    return this.calls.flatMap((call) =>
+      call.op === "readdir" ? [call.path] : [],
+    );
+  }
+
+  add(name: string): void {
+    this.names.add(name);
+  }
 
   failReaddir(path: string, error: Error): void {
     this.readdirFaults.set(path, error);
   }
 
-  /** Later listings succeed. Listings already made stay in `readdirCalls`. */
+  /** Later listings succeed. Listings already made stay in `calls`. */
   allowReads(): void {
     this.readdirFaults.clear();
   }
 
-  failOpen(name: string, mode: ProbeOpenMode, error: Error): void {
-    this.openFault = { name, mode, error };
+  failOpenForReading(name: string, error: Error): void {
+    this.openFaults.set(name, error);
   }
 
-  failWritable(error: Error): void {
-    this.writableFault = error;
+  failReadWrite(name: string, error: Error): void {
+    this.readWriteFaults.set(name, error);
+  }
+
+  /**
+   * An access list can refuse the create while every permission check still
+   * passes. libuv reports that refusal as EPERM.
+   */
+  failCreate(error: Error): void {
+    this.createFault = error;
   }
 
   async readdir(path: string): Promise<readonly string[]> {
-    this.readdirCalls.push(path);
+    this.record("readdir", path);
     const fault = this.readdirFaults.get(path);
     if (fault !== undefined) throw fault;
     if (path === LOCAL_STORAGE_DIR) return ["leveldb"];
-    if (path === LEVELDB_DIR) return this.levelDbNames;
+    if (path === LEVELDB_DIR) return [...this.names];
     throw enoent(path);
   }
 
-  async openFile(path: string, mode: ProbeOpenMode): Promise<void> {
-    const fault = this.openFault;
-    if (fault === null) return;
-    if (basename(path) !== fault.name || mode !== fault.mode) return;
-    throw fault.error;
+  async openForReading(path: string): Promise<void> {
+    this.record("openForReading", path);
+    const name = basename(path);
+    const fault = this.openFaults.get(name);
+    if (fault !== undefined) throw fault;
+    if (!this.names.has(name)) throw enoent(path);
   }
 
-  async requireWritableFolder(path: string): Promise<void> {
-    if (path !== LEVELDB_DIR) throw enoent(path);
-    if (this.writableFault !== null) throw this.writableFault;
+  async requireReadWrite(path: string): Promise<void> {
+    this.record("requireReadWrite", path);
+    const name = basename(path);
+    const fault = this.readWriteFaults.get(name);
+    if (fault !== undefined) throw fault;
+    if (!this.names.has(name)) throw enoent(path);
+  }
+
+  async createFile(path: string): Promise<void> {
+    this.record("createFile", path);
+    const name = basename(path);
+    if (this.names.has(name)) throw fsError("EEXIST", path);
+    if (this.createFault !== null) throw this.createFault;
+    this.names.add(name);
+  }
+
+  async unlink(path: string): Promise<void> {
+    this.record("unlink", path);
+    const name = basename(path);
+    if (!this.names.delete(name)) throw enoent(path);
+  }
+
+  private record(op: ProbeOp, path: string): void {
+    this.calls.push({ op, path });
   }
 }
 
@@ -1042,9 +1088,8 @@ const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
   [
     "a leveldb table cannot be opened",
     unreadableProbe((files) => {
-      files.failOpen(
+      files.failOpenForReading(
         "000001.ldb",
-        "read",
         fsError("EIO", join(LEVELDB_DIR, "000001.ldb")),
       );
     }),
@@ -1052,17 +1097,13 @@ const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
   [
     "the leveldb lock cannot be opened for writing",
     unreadableProbe((files) => {
-      files.failOpen(
-        "LOCK",
-        "read-write",
-        fsError("EACCES", join(LEVELDB_DIR, "LOCK")),
-      );
+      files.failReadWrite("LOCK", fsError("EACCES", join(LEVELDB_DIR, "LOCK")));
     }),
   ],
   [
-    "leveldb cannot be written",
+    "creating a file in leveldb is refused",
     unreadableProbe((files) => {
-      files.failWritable(fsError("EACCES", LEVELDB_DIR));
+      files.failCreate(fsError("EPERM", LEVELDB_DIR));
     }),
   ],
   ["the probe rejects", () => Promise.reject(new Error("probe exploded"))],
@@ -1107,6 +1148,34 @@ async function expectProbeLatchedForTheLaunch(): Promise<void> {
 
   vi.resetModules();
   await putFinishedOnboarding();
+  await openWindow(
+    createProbingService(fs, new FakeClock(), readableProbe()),
+    new SaveGate(),
+  );
+  expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+}
+
+/** A trusted, readable store imports the finished tour and writes its file. */
+async function importFinishedOnboarding(
+  probe: () => Promise<LocalStorageProbe>,
+): Promise<MemoryFs> {
+  await putFinishedOnboarding();
+  vi.resetModules();
+  const fs = new MemoryFs();
+  await openWindow(
+    createProbingService(fs, new FakeClock(), probe),
+    new SaveGate(),
+  );
+  expect(fs.hasFile(ONBOARDING_FILE)).toBe(true);
+  return fs;
+}
+
+/** The next launch serves the file after Local Storage no longer holds it. */
+async function expectFileServesAfterLocalStorageCleared(
+  fs: MemoryFs,
+): Promise<void> {
+  window.localStorage.clear();
+  vi.resetModules();
   await openWindow(
     createProbingService(fs, new FakeClock(), readableProbe()),
     new SaveGate(),
@@ -1697,22 +1766,55 @@ describe("desktop preference import", () => {
   );
 
   it("imports a readable onboarding record on the first launch and serves it after local storage is empty", async () => {
-    await putFinishedOnboarding();
-    vi.resetModules();
-    const fs = new MemoryFs();
-    await openWindow(
-      createProbingService(fs, new FakeClock(), readableProbe()),
-      new SaveGate(),
-    );
-    expect(fs.hasFile(ONBOARDING_FILE)).toBe(true);
+    const fs = await importFinishedOnboarding(readableProbe());
+    await expectFileServesAfterLocalStorageCleared(fs);
+  });
 
-    window.localStorage.clear();
-    vi.resetModules();
-    await openWindow(
-      createProbingService(fs, new FakeClock(), readableProbe()),
-      new SaveGate(),
+  it("imports a readable onboarding record when leveldb holds unreadable files it ignores", async () => {
+    const files = new FakeLocalStorage();
+    for (const name of [".DS_Store", "LOG"]) {
+      files.add(name);
+      files.failOpenForReading(
+        name,
+        fsError("EACCES", join(LEVELDB_DIR, name)),
+      );
+    }
+    const fs = await importFinishedOnboarding(boundProbe(files));
+    const opened = files.calls.flatMap((call) =>
+      call.op === "openForReading" ? [basename(call.path)] : [],
     );
-    expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+    expect(opened).not.toContain(".DS_Store");
+    expect(opened).not.toContain("LOG");
+    await expectFileServesAfterLocalStorageCleared(fs);
+  });
+
+  it("never opens the leveldb lock, and serves the imported onboarding after local storage is empty", async () => {
+    const files = new FakeLocalStorage();
+    const fs = await importFinishedOnboarding(boundProbe(files));
+    const lockPath = join(LEVELDB_DIR, "LOCK");
+    expect(
+      files.calls
+        .filter((call) => call.path === lockPath)
+        .map((call) => call.op),
+    ).toEqual(["requireReadWrite"]);
+    await expectFileServesAfterLocalStorageCleared(fs);
+  });
+
+  it("removes a leftover write probe and then serves the imported onboarding", async () => {
+    const files = new FakeLocalStorage();
+    const leftover = "traycer-write-probe-old";
+    files.add(leftover);
+    const fs = await importFinishedOnboarding(boundProbe(files));
+    expect(files.calls).toContainEqual({
+      op: "unlink",
+      path: join(LEVELDB_DIR, leftover),
+    });
+    const listed = await files.readdir(LEVELDB_DIR);
+    expect(listed).not.toContain(leftover);
+    expect(listed.some((name) => name.startsWith("traycer-write-probe-"))).toBe(
+      false,
+    );
+    await expectFileServesAfterLocalStorageCleared(fs);
   });
 
   it("lists Local Storage once, and a second window does not import when the folder becomes readable", async () => {

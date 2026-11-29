@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, open, readdir } from "node:fs/promises";
+import { access, open, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Chromium's Local Storage folder inside a session's data folder. */
@@ -8,26 +9,47 @@ export const LOCAL_STORAGE_FOLDER_NAME = "Local Storage";
 /** The leveldb database inside it; Chromium names it so for its leveldb backend. */
 const LEVELDB_FOLDER_NAME = "leveldb";
 
-/** leveldb opens its lock file for reading and writing. */
+/** leveldb's lock file, which Chromium holds an OS lock on while open. */
 const LEVELDB_LOCK_FILE_NAME = "LOCK";
+
+/**
+ * The files leveldb reads to open a database, by its `ParseFileName` rules:
+ * the current-manifest pointer, manifests, write-ahead logs and tables. It
+ * ignores every other name.
+ */
+const LEVELDB_INPUT_PATTERN = /^(?:CURRENT|MANIFEST-\d+|\d+\.(?:log|ldb|sst))$/;
+
+/** The probe's own scratch file; leveldb ignores the name. */
+const WRITE_PROBE_PREFIX = "traycer-write-probe-";
 
 /** The file operations the probe performs; tests fake it to fail one. */
 export interface LocalStorageProbeFs {
   readdir(path: string): Promise<readonly string[]>;
-  /** Open an existing file and close it again. */
-  openFile(path: string, mode: "read" | "read-write"): Promise<void>;
-  /** Throw unless new files can be made in the folder. */
-  requireWritableFolder(path: string): Promise<void>;
+  /** Open an existing file for reading and close it again. */
+  openForReading(path: string): Promise<void>;
+  /**
+   * Throw unless the file's permissions allow reading and writing. Opens
+   * nothing: closing any descriptor on leveldb's lock file drops the OS lock
+   * Chromium holds on it.
+   */
+  requireReadWrite(path: string): Promise<void>;
+  /** Create a file that must not exist yet, and close it. */
+  createFile(path: string): Promise<void>;
+  unlink(path: string): Promise<void>;
 }
 
 export const nodeLocalStorageProbeFs: LocalStorageProbeFs = {
   readdir: (path) => readdir(path),
-  openFile: async (path, mode) => {
-    const handle = await open(path, mode === "read" ? "r" : "r+");
+  openForReading: async (path) => {
+    const handle = await open(path, "r");
     await handle.close();
   },
-  requireWritableFolder: (path) =>
-    access(path, constants.W_OK | constants.X_OK),
+  requireReadWrite: (path) => access(path, constants.R_OK | constants.W_OK),
+  createFile: async (path) => {
+    const handle = await open(path, "wx");
+    await handle.close();
+  },
+  unlink: (path) => unlink(path),
 };
 
 /**
@@ -51,10 +73,13 @@ export type LocalStorageProbe =
  * when that fails too it serves an empty store in memory, without telling the
  * page. The destroy keeps the data whenever it cannot list, lock or unlink the
  * files, so that empty store hides the person's values: the case here. A
- * folder that cannot be listed or written, or a file that cannot be opened as
- * leveldb opens it, fails the open that way. A failure that lets the destroy
- * through (a corrupt file, a full disk) leaves no data, so the empty scan is
- * true then.
+ * folder that cannot be listed, a database folder where no file can be made
+ * and removed, a lock file that cannot be written, or an input leveldb cannot
+ * read fails the open that way. A failure that lets the destroy through (a
+ * corrupt file, a full disk) leaves no data, so the empty scan is true then.
+ *
+ * The write test makes a real file, since a permission check on a folder
+ * misses what Windows access lists deny.
  */
 export async function probeLocalStorage(
   directory: string,
@@ -72,18 +97,33 @@ export async function probeLocalStorage(
       return { kind: "untrusted", path: folder, error };
     }
   }
-  try {
-    await fs.requireWritableFolder(database);
-  } catch (error) {
-    return { kind: "untrusted", path: database, error };
+
+  for (const name of names) {
+    if (!name.startsWith(WRITE_PROBE_PREFIX)) continue;
+    // Left by a launch that stopped mid-probe. A folder that refuses the
+    // removal fails the write test below.
+    try {
+      await fs.unlink(join(database, name));
+    } catch {
+      continue;
+    }
   }
+  const scratch = join(database, `${WRITE_PROBE_PREFIX}${randomUUID()}`);
+  try {
+    await fs.createFile(scratch);
+    await fs.unlink(scratch);
+  } catch (error) {
+    return { kind: "untrusted", path: scratch, error };
+  }
+
   for (const name of names) {
     const path = join(database, name);
     try {
-      await fs.openFile(
-        path,
-        name === LEVELDB_LOCK_FILE_NAME ? "read-write" : "read",
-      );
+      if (name === LEVELDB_LOCK_FILE_NAME) {
+        await fs.requireReadWrite(path);
+      } else if (LEVELDB_INPUT_PATTERN.test(name)) {
+        await fs.openForReading(path);
+      }
     } catch (error) {
       // leveldb removes old files as it goes; one gone since the listing is fine.
       if (errorCode(error) === "ENOENT") continue;
