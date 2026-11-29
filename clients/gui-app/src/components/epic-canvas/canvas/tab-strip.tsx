@@ -42,11 +42,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
-import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
+import {
+  taskPanelChatList,
+  useOwningBotChatId,
+} from "@/components/task-bots/chat-rows";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useShallow } from "zustand/react/shallow";
@@ -590,13 +593,20 @@ function TabItemIcon(props: {
   readonly titleGenerationPending: boolean;
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
-  if (props.taskPane && props.tab.type === "chat") {
-    return <TaskChatTabIcon chatId={props.tab.id} />;
-  }
   // A bot's or thread's published copy is still that chat: it carries its
   // read-only mark in the body, not in place of the bot's face.
-  if (props.taskPane && isPublishedChatTileRef(props.tab)) {
-    return <TaskChatTabIcon chatId={props.tab.chatId} />;
+  const chatId = tabChatId(props.tab);
+  // A bot or thread moved into a tile of its own keeps its face there; any
+  // other chat in such a tile, a bot's agent, keeps its status.
+  const botOrThread = useMaybeEpicStore(
+    (state: OpenEpicState) =>
+      !props.taskPane &&
+      chatId !== null &&
+      taskPanelChatList(state, chatId) !== null,
+    false,
+  );
+  if (chatId !== null && (props.taskPane || botOrThread)) {
+    return <TaskChatTabIcon chatId={chatId} />;
   }
   return (
     <TabIcon
@@ -606,6 +616,12 @@ function TabItemIcon(props: {
       browserPresentation={props.browserPresentation}
     />
   );
+}
+
+/** The chat a tab shows, live or as its published copy, or `null`. */
+function tabChatId(tab: EpicCanvasTileRef): string | null {
+  if (isPublishedChatTileRef(tab)) return tab.chatId;
+  return tab.type === "chat" ? tab.id : null;
 }
 
 /** A bot's tab draws its mascot; a thread's, the thread mark. */
@@ -1232,7 +1248,7 @@ function TabItemBody(
               isEditing={rename.isEditing}
               isPreview={isPreview}
               leaderBadge={leaderBadge}
-              pinClose={taskPane ? isActive : false}
+              pinClose={isActive}
               taskPane={taskPane}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
@@ -1272,7 +1288,7 @@ interface TabItemLabelSlotProps {
   readonly isEditing: boolean;
   readonly isPreview: boolean;
   readonly leaderBadge: CanvasLeaderBadge | null;
-  /** The active task-pane tab keeps its close button visible. */
+  /** A tile's front tab keeps its close button visible. */
   readonly pinClose: boolean;
   /**
    * A task pane's tabs keep room for the close button beside the title, so
