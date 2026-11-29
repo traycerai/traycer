@@ -1,6 +1,7 @@
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { SandboxSetupTranscript } from "../sandbox-setup-transcript-context";
 import { setupTranscriptRows } from "../sandbox-setup-transcript-model";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -61,6 +62,7 @@ function failedRepositories(
       },
     ],
     transcript,
+    null,
   );
   return received;
 }
@@ -169,11 +171,69 @@ describe("setup transcript tool switches", () => {
           afterRow,
         ],
       },
+      null,
     );
 
     expect([...result.beforeRows.entries()]).toEqual([
       [message.id, [replacement]],
     ]);
     expect(result.footer).toEqual([afterRow]);
+  });
+});
+
+describe("setup cards once their worktree row is cold", () => {
+  const cardMarker = "setup cards";
+  const transcript: SandboxSetupTranscript = {
+    cards: () => cardMarker,
+    binding: null,
+    toolSwitches: [],
+  };
+  const message = setupMessage(failedWorkspace(null, "ready"));
+  const hydrated: TranscriptListRow = {
+    kind: "hydrated",
+    key: message.id,
+    ordinal: 0,
+    model: message,
+    part: null,
+  };
+  const coldRow: TranscriptListRow = {
+    kind: "placeholder",
+    key: message.id,
+    ordinal: 0,
+    entry: null,
+    provenance: "index",
+  };
+
+  it("names the hydrated row the cards follow", () => {
+    const result = setupTranscriptRows([hydrated], transcript, null);
+
+    expect(result.worktreeKey).toBe(message.id);
+    expect(result.afterWorktree).toEqual({
+      rowKey: message.id,
+      content: cardMarker,
+    });
+  });
+
+  it("leaves the cards to the placeholder's reserved height instead of moving them to the header", () => {
+    const result = setupTranscriptRows([coldRow], transcript, message.id);
+
+    expect(result.header).toBeNull();
+    expect(result.afterWorktree).toBeNull();
+    expect(result.worktreeKey).toBe(message.id);
+  });
+
+  it("moves the cards to the header when the remembered row is gone from the list", () => {
+    const result = setupTranscriptRows([coldRow], transcript, "other-row");
+
+    expect(result.header).toBe(cardMarker);
+    expect(result.afterWorktree).toBeNull();
+    expect(result.worktreeKey).toBeNull();
+  });
+
+  it("puts the cards in the header when no row ever carried them", () => {
+    const result = setupTranscriptRows([coldRow], transcript, null);
+
+    expect(result.header).toBe(cardMarker);
+    expect(result.worktreeKey).toBeNull();
   });
 });

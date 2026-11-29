@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type RefObject,
 } from "react";
 import {
@@ -348,13 +349,20 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   const header = use(ChatTimelineHeaderContext);
   const setupTranscript = use(SandboxSetupTranscriptContext);
+  const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
+    string | null
+  >(null);
   const setupRows = useMemo(
     () =>
       setupTranscript === null
         ? null
-        : setupTranscriptRows(rows, setupTranscript),
-    [rows, setupTranscript],
+        : setupTranscriptRows(rows, setupTranscript, lastSetupWorktreeKey),
+    [lastSetupWorktreeKey, rows, setupTranscript],
   );
+  const setupWorktreeKey = setupRows?.worktreeKey ?? null;
+  if (setupWorktreeKey !== lastSetupWorktreeKey) {
+    setLastSetupWorktreeKey(setupWorktreeKey);
+  }
   const listHeader = useMemo(
     () => (
       <>
@@ -412,20 +420,24 @@ export const ChatTimeline = memo(function ChatTimeline({
   // LegendList's memo.
   const renderItem = useCallback(
     ({ item }: { item: TranscriptListRow }) => {
-      const row =
-        item.kind === "placeholder" ? (
+      // A placeholder's reserved height already holds the setup rows its
+      // hydrated item was measured with, so it paints none of them.
+      if (item.kind === "placeholder") {
+        return (
           <ChatTranscriptPlaceholderRow
             entry={item.entry}
             ordinal={item.ordinal}
             heightMemory={rowHeightMemory}
           />
-        ) : (
-          <ChatTimelineRow
-            rowKey={item.key}
-            message={item.model}
-            part={item.part}
-          />
         );
+      }
+      const row = (
+        <ChatTimelineRow
+          rowKey={item.key}
+          message={item.model}
+          part={item.part}
+        />
+      );
       if (setupRows === null) return row;
       const updates = setupRows.beforeRows.get(item.key);
       return (

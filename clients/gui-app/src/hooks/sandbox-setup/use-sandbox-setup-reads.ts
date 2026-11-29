@@ -121,9 +121,15 @@ export function useSandboxSetupVersion(
   );
 }
 
+/**
+ * The offer's decline read for one setup generation (`turnOnCount`): a
+ * generation the Settings poll observes changing starts a new read, since a
+ * reply about another generation says nothing about this one.
+ */
 export function useSandboxSetupDecline(
   target: SandboxSetupTarget,
   repository: SandboxSetupRepository,
+  turnOnCount: number,
 ) {
   const { auth, userId } = useSandboxSetupIdentity();
   return useQuery(
@@ -131,6 +137,7 @@ export function useSandboxSetupDecline(
       queryKey: sandboxSetupQueryKeys.offer(auth, userId, {
         target,
         repository,
+        turnOnCount,
       }),
       queryFn: () =>
         auth === null

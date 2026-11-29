@@ -29,7 +29,15 @@ import {
   STAGED_CREATE_BUDGET_MS,
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  landingDraftOwnSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+  type InstallLandingDraftInput,
+} from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   holdHandoffOwner,
@@ -61,6 +69,7 @@ import {
   SHAPE,
   ScriptedDirectory,
   type Script,
+  WINDOW_SURFACE_KEY,
 } from "./staged-sandbox-run-harness";
 
 const TEAM_NEW: StagedSandboxTarget = {
@@ -498,6 +507,127 @@ describe("runStagedSandbox settling", () => {
       ).toBe(NEW_HOST_ID);
     },
   );
+
+  describe("a landing draft staged under its own surface", () => {
+    const OFFER_DRAFT = {
+      sandboxSetupOrigin: {
+        hostId: "host-origin",
+        epicId: "epic-1",
+        environmentId: "env-1",
+        repository: { owner: "acme", repo: "api" },
+      },
+    };
+    const FIX_DRAFT = {
+      sandboxSetupFixFile: {
+        environmentId: "env-1",
+        versionId: "version-1",
+        buildId: "build-1",
+        nodeId: "node-1",
+      },
+    };
+
+    function installSetupDraft(
+      id: string,
+      extra: Pick<
+        InstallLandingDraftInput,
+        "sandboxSetupOrigin" | "sandboxSetupFixFile"
+      >,
+    ): void {
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      onTestFinished(() => {
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      });
+      const installed = useLandingDraftStore.getState().installLandingDraft({
+        id,
+        content: { type: "doc", content: [{ type: "paragraph" }] },
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        composerMode: "chat",
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        closed: false,
+        returnedSandbox: null,
+        namedHostId: null,
+        durability: "in-memory",
+        ...extra,
+      });
+      expect(installed).toBe(true);
+    }
+
+    function draftRow(id: string) {
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === id);
+      if (draft === undefined) throw new Error("draft is gone");
+      return draft;
+    }
+
+    it.each([
+      { name: "an adopted offer draft", extra: OFFER_DRAFT, adopted: true },
+      { name: "an unadopted offer draft", extra: OFFER_DRAFT, adopted: false },
+      { name: "a fix draft", extra: FIX_DRAFT, adopted: false },
+    ])(
+      "pins the window to the sandbox for $name and leaves its row untouched, so it stays an ordinary draft",
+      async ({ extra, adopted }) => {
+        const id = "draft-setup";
+        installSetupDraft(id, extra);
+        if (adopted) {
+          useLandingDraftStore.setState((state) => ({
+            drafts: state.drafts.map((draft) =>
+              draft.id === id
+                ? {
+                    ...draft,
+                    adoption: { state: "adopted", hostId: "host-mirror" },
+                  }
+                : draft,
+            ),
+          }));
+        }
+        const ownKey = landingDraftOwnSurfaceKey(id);
+        useStagedSandboxStore.getState().stage(ownKey, PERSONAL_NEW);
+        useStagedSandboxStore.getState().report(ownKey, { openTerminal: true });
+        const before = structuredClone(draftRow(id));
+        const { deps } = harness({}, true);
+
+        await runStagedSandbox(
+          ownKey,
+          false,
+          { taskId: null, resume: false },
+          deps,
+        );
+
+        const { selections } = useSurfaceHostSelectionStore.getState();
+        expect(readStagedSandbox(ownKey)).toBeNull();
+        expect(selections[WINDOW_SURFACE_KEY]).toBe(NEW_HOST_ID);
+        expect(selections[ownKey]).toBeUndefined();
+        expect(useLandingPanelStore.getState().terminalRequest).toMatchObject({
+          surfaceKey: WINDOW_SURFACE_KEY,
+          hostId: NEW_HOST_ID,
+        });
+        expect(draftRow(id)).toEqual(before);
+      },
+    );
+
+    it("keeps the stage in handoff under its own key when a mounted draft took the send, with the window pinned so the draft's placement reaches the host and resubmits", async () => {
+      const ownKey = landingDraftOwnSurfaceKey("draft-sending");
+      useStagedSandboxStore.getState().stage(ownKey, PERSONAL_NEW);
+      useStagedSandboxStore.getState().report(ownKey, { sendTaken: true });
+      onTestFinished(holdHandoffOwner(ownKey, null, ownerGoneOnUnmount));
+      const { deps } = harness({}, true);
+
+      await runStagedSandbox(
+        ownKey,
+        false,
+        { taskId: null, resume: false },
+        deps,
+      );
+
+      expect(readStagedSandbox(ownKey)?.phase).toBe("handoff");
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
+      ).toBe(NEW_HOST_ID);
+    });
+  });
 
   it("ends a boot whose send was abandoned and not claimed again, on the new host with nothing sent", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);

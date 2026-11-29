@@ -3378,7 +3378,15 @@ export class AuthService
     return reason === null ? null : { kind: "unavailable", reason };
   }
 
+  /**
+   * A read answered across a credential change is dropped, for the new era's
+   * own read to replace. A write the server accepted has happened, so only a
+   * different account since it was sent discards its answer: a same-account
+   * refresh must not report an accepted rebuild as failed and invite a
+   * duplicate.
+   */
   private async withSandboxSetupBuildBearer<T>(
+    operation: "read" | "write",
     run: (bearer: string) => Promise<SandboxSetupServerResult<T>>,
   ): Promise<SandboxSetupServerResult<T>> {
     if (this.sandboxControlUnavailableReason() !== null) {
@@ -3388,12 +3396,14 @@ export class AuthService
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
     const result = await run(bearer);
-    this.assertLiveAuthEra(era);
+    if (operation === "read") this.assertLiveAuthEra(era);
+    else if (this.currentAuthEra().identity !== era.identity)
+      throw new SupersededAuthEraError();
     return result;
   }
 
   listSandboxSetupBuilds(environmentId: string) {
-    return this.withSandboxSetupBuildBearer((bearer) =>
+    return this.withSandboxSetupBuildBearer("read", (bearer) =>
       this.runnerHost.listSandboxSetupBuilds(bearer, environmentId),
     );
   }
@@ -3403,7 +3413,7 @@ export class AuthService
     buildId: string,
     before: string | null,
   ) {
-    return this.withSandboxSetupBuildBearer((bearer) =>
+    return this.withSandboxSetupBuildBearer("read", (bearer) =>
       this.runnerHost.readSandboxSetupBuildLog(
         bearer,
         environmentId,
@@ -3414,7 +3424,7 @@ export class AuthService
   }
 
   rebuildSandboxSetup(environmentId: string, approval: SandboxSetupApproval) {
-    return this.withSandboxSetupBuildBearer((bearer) =>
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
       this.runnerHost.rebuildSandboxSetup(bearer, environmentId, approval),
     );
   }
@@ -3424,7 +3434,7 @@ export class AuthService
     buildId: string,
     turnOnCount: number,
   ) {
-    return this.withSandboxSetupBuildBearer((bearer) =>
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
       this.runnerHost.useSandboxSetupBuild(
         bearer,
         environmentId,

@@ -8,19 +8,27 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+} from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   SandboxSetupBuild,
   SandboxSetupBuildLogPage,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
-import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import {
+  sandboxSetupProposalStamp,
+  sandboxSetupRepository,
+} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
+import { SandboxSetupOffer } from "../sandbox-setup-offer";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
 
 const state = vi.hoisted(() => ({
@@ -308,6 +316,43 @@ function renderSettings(client: QueryClient) {
       />
     </QueryClientProvider>,
   );
+}
+
+function offerTree(turnOnCount: number) {
+  return (
+    <SandboxSetupOffer
+      repository={sandboxSetupRepository}
+      origin={{ hostId: "offer-host", epicId: "offer-epic" }}
+      target={{ environmentId, os: "linux" }}
+      settings={{ ...settings, setup: { enabled: true, turnOnCount } }}
+      builds={[]}
+      review={null}
+      showDescription={false}
+    />
+  );
+}
+
+function offerReply(turnOnCount: number, declined: boolean) {
+  return {
+    status: 200,
+    body: { setup: { enabled: true, turnOnCount }, declined },
+  };
+}
+
+function renderOffer(client: QueryClient, turnOnCount: number) {
+  const view = render(
+    <QueryClientProvider client={client}>
+      {offerTree(turnOnCount)}
+    </QueryClientProvider>,
+  );
+  return {
+    showGeneration: (next: number) =>
+      view.rerender(
+        <QueryClientProvider client={client}>
+          {offerTree(next)}
+        </QueryClientProvider>,
+      ),
+  };
 }
 
 function renderStampedProposal(client: QueryClient) {
@@ -743,6 +788,115 @@ describe("sandbox setup Settings boundary", () => {
       }
     },
   );
+  describe("setup offer across turn-on generations", () => {
+    beforeEach(() => {
+      state.fixOpenerAvailable = true;
+    });
+
+    it("reads the offer again when Settings report a new turn-on generation", async () => {
+      state.accountResponses.set("read-decline", offerReply(4, false));
+      const offer = renderOffer(queryClient(), 4);
+      expect(
+        await screen.findByRole("button", { name: "Not now" }),
+      ).toBeTruthy();
+
+      state.accountResponses.set("read-decline", offerReply(5, false));
+      offer.showGeneration(5);
+
+      await waitFor(() =>
+        expect(
+          state.accountCalls.filter(
+            (call) => call.operation === "read-decline",
+          ),
+        ).toHaveLength(2),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Not now" }),
+      ).toBeTruthy();
+    });
+
+    it("does not hide a later generation's offer after a decline of the earlier one", async () => {
+      state.accountResponses.set("read-decline", offerReply(4, false));
+      state.accountResponses.set("decline", offerReply(4, true));
+      const offer = renderOffer(queryClient(), 4);
+      fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Not now" })).toBeNull(),
+      );
+      expect(
+        state.accountCalls.find((call) => call.operation === "decline")?.body,
+      ).toMatchObject({ turnOnCount: 4 });
+
+      state.accountResponses.set("read-decline", offerReply(5, false));
+      offer.showGeneration(5);
+
+      expect(
+        await screen.findByRole("button", { name: "Not now" }),
+      ).toBeTruthy();
+    });
+  });
+
+  it("lists a repository once across states, ignoring case, and keeps its written casing", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...settings,
+        waiting: [],
+        waitingRepositories: [{ owner: "acme", repo: "widget" }],
+        running: {
+          versionId,
+          approvalNumber: 3,
+          buildNumber: 5,
+          heldLock: null,
+          repositories: [{ owner: "Acme", repo: "Widget" }],
+        },
+      },
+    });
+    renderSettings(queryClient());
+
+    const name = await screen.findByText("Acme/Widget");
+    const row = name.closest("li");
+    if (row === null) throw new Error("Repository row is missing");
+    expect(within(row).getByText("Set up")).toBeTruthy();
+    expect(within(row).queryByText("Waiting")).toBeNull();
+    expect(screen.queryAllByText(/^acme\/widget$/i)).toHaveLength(1);
+  });
+
+  it("does not list a case-only change between approvals as an added repository", async () => {
+    const previousVersionId = "55555555-5555-4555-8555-555555555558";
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "built",
+        failureKind: null,
+      }),
+    ];
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        history: [
+          {
+            ...approvedSettings.approved,
+            repositories: [{ owner: "org", repo: "Widget" }],
+          },
+          {
+            ...approvedSettings.approved,
+            versionId: previousVersionId,
+            approvalNumber: 2,
+            repositories: [{ owner: "org", repo: "widget" }],
+          },
+        ],
+      },
+    });
+    renderSettings(queryClient());
+
+    expect(await screen.findByText("org/Widget")).toBeTruthy();
+    expect(screen.queryByText(/^Added /)).toBeNull();
+  });
+
   it("hides an uncoded old Settings route 404", async () => {
     state.accountResponses.set("settings", {
       status: 404,
@@ -863,7 +1017,56 @@ describe("sandbox setup Settings boundary", () => {
     },
   );
 
-  it("keeps an uncoded Settings route 404 hidden when a disabled setup has a cached build error", async () => {
+  it("keeps an uncoded Settings route 404 hidden when the builds read has a cached error", async () => {
+    const auth = makeAuth(makeCloud());
+    state.auth = auth;
+    state.accountResponses.set("settings", {
+      status: 404,
+      body: {
+        statusCode: 404,
+        error: "Not Found",
+        message: "Route POST:/api/v3/sandbox-setup/settings not found",
+      },
+    });
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          gcTime: Number.POSITIVE_INFINITY,
+          staleTime: Number.POSITIVE_INFINITY,
+        },
+      },
+    });
+    const buildsKey = sandboxSetupQueryKeys.builds(
+      auth,
+      "setup-user",
+      environmentId,
+    );
+    await expect(
+      client.fetchQuery(
+        queryOptions({
+          queryKey: buildsKey,
+          queryFn: () =>
+            Promise.reject(new Error("cached build request failure")),
+        }),
+      ),
+    ).rejects.toThrow("cached build request failure");
+
+    renderSettings(client);
+    for (const os of ["linux", "windows"] as const) {
+      const settingsKey = sandboxSetupQueryKeys.settings(auth, "setup-user", {
+        environmentId,
+        os,
+      });
+      await waitFor(() => expect(client.getQueryData(settingsKey)).toBeNull());
+    }
+
+    expect(client.getQueryState(buildsKey)?.status).toBe("error");
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a disabled setup hidden when its builds read has a cached error", async () => {
     const auth = makeAuth(makeCloud());
     state.auth = auth;
     const client = queryClient();

@@ -124,6 +124,7 @@ import {
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
+import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
@@ -150,7 +151,10 @@ import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { pickedRunSettings } from "@/lib/sandboxes/pending-sandbox-send";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
-import { subscribeFollowingSurfaceReset } from "@/stores/host/surface-host-selection-store";
+import {
+  stagedSandboxPinSurfaceKey,
+  subscribeFollowingSurfaceReset,
+} from "@/stores/host/surface-host-selection-store";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -443,6 +447,7 @@ export function LandingComposer(props: LandingComposerProps) {
     props.draftId,
     namedHostId,
   );
+  const windowSurfaceKey = useComposerSurfaceHostKey();
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
   const settingsSeed = useMemo(
     () =>
@@ -751,7 +756,10 @@ export function LandingComposer(props: LandingComposerProps) {
       if (readStagedSandbox(composerSurfaceKey)?.openTerminal === true) {
         useLandingPanelStore
           .getState()
-          .requestTerminal(composerSurfaceKey, hostId);
+          .requestTerminal(
+            stagedSandboxPinSurfaceKey(composerSurfaceKey, windowSurfaceKey),
+            hostId,
+          );
         useStagedSandboxStore
           .getState()
           .report(composerSurfaceKey, { openTerminal: false });
@@ -760,7 +768,7 @@ export function LandingComposer(props: LandingComposerProps) {
       if (id === null) return;
       useLandingDraftStore.getState().restoreDraftWorkspaceForHost(id, hostId);
     },
-    [composerSurfaceKey, draftId],
+    [composerSurfaceKey, draftId, windowSurfaceKey],
   );
   const submitOnSandbox = useCallback(
     (): StagedResubmit => stagedSubmitRef.current(),

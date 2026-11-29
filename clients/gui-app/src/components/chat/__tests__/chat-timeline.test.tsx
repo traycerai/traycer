@@ -31,7 +31,17 @@ import {
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import { makeMessage, makeMessages } from "./chat-message-fixtures";
+import {
+  makeMessage,
+  makeMessageAt,
+  makeMessages,
+} from "./chat-message-fixtures";
+import {
+  SandboxSetupTranscriptContext,
+  type SandboxSetupTranscript,
+} from "@/components/sandbox-setup/sandbox-setup-transcript-context";
+import type { SetupCardViewModel } from "@/components/chat/segments/setup-card-segment";
+import { sandboxSetupToolSwitch } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import {
   advanceLegendListFrames,
   installLegendListTestClock,
@@ -39,6 +49,12 @@ import {
   restoreLegendListTestClock,
   settleLegendList,
 } from "./legend-list-test-environment";
+
+// The segment's own host-runtime wiring is not under test: only that its
+// message is the row the setup cards follow.
+vi.mock("@/components/chat/segments/setup-card-segment", () => ({
+  SetupCardSegment: () => null,
+}));
 
 const MESSAGE_ROW_SELECTOR = "[data-message-id]";
 const LARGE_MESSAGE_COUNT = 400;
@@ -1446,5 +1462,127 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
       data: false,
       size: true,
     });
+  });
+});
+
+describe("ChatTimeline setup transcript rows", () => {
+  const SETUP_CARDS_TEST_ID = "setup-cards";
+  const setupCard: SetupCardViewModel = {
+    aggregate: {
+      epicId: "epic-1",
+      ownerId: "chat-1",
+      ownerKind: "chat",
+      state: "ready",
+    },
+    workspaces: [],
+    createdAt: 10,
+    isActive: false,
+  };
+  const worktreeMessage: ChatMessageModel = {
+    ...makeMessageAt(1, "system", 10),
+    segments: [
+      {
+        id: "setup-card-1",
+        kind: "setup-card",
+        model: setupCard,
+        viewTabId: "tab-1",
+        anchorMessageId: null,
+        isGenesisPin: false,
+      },
+    ],
+  };
+  const laterMessage = makeMessageAt(2, "user", 20);
+  const hydrated = (
+    message: ChatMessageModel,
+    ordinal: number,
+  ): TranscriptListRow => ({
+    kind: "hydrated",
+    key: message.id,
+    ordinal,
+    model: message,
+    part: null,
+  });
+  const placeholder = (
+    message: ChatMessageModel,
+    ordinal: number,
+  ): TranscriptListRow => ({
+    kind: "placeholder",
+    key: message.id,
+    ordinal,
+    entry: {
+      rowId: message.id,
+      createdAt: message.createdAt,
+      role: message.role === "user" ? "user" : "assistant",
+      byteLength: 32,
+      bodyDigest: `digest-${message.id}`,
+    },
+    provenance: "index",
+  });
+  const transcript: SandboxSetupTranscript = {
+    cards: () => <div data-testid={SETUP_CARDS_TEST_ID} />,
+    binding: null,
+    toolSwitches: [{ ...sandboxSetupToolSwitch, createdAt: 15 }],
+  };
+  // One ref for every commit: the committed row shape is cached per ref.
+  const listRef = createRef<LegendListRef | null>();
+  const timeline = (rows: ReadonlyArray<TranscriptListRow>): ReactElement => (
+    <SandboxSetupTranscriptContext value={transcript}>
+      <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
+        <ChatTimeline
+          rows={rows}
+          taskTitle="Test transcript"
+          backgroundToolBlockIds={new Set<string>()}
+          getMessageActions={() => null}
+          nextStepActions={null}
+          listRef={listRef}
+          isTranscriptWindowInvalidated={false}
+          className="h-full"
+        />
+      </div>
+    </SandboxSetupTranscriptContext>
+  );
+
+  beforeEach(() => {
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+  });
+
+  afterEach(() => {
+    cleanup();
+    restoreLegendListTestClock();
+    vi.restoreAllMocks();
+  });
+
+  it("paints the tools-updated row before a hydrated row", async () => {
+    render(timeline([hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)]));
+    await settleLegendList();
+
+    expect(screen.getAllByText("Tools updated")).toHaveLength(1);
+  });
+
+  it("paints no tools-updated row on a placeholder", async () => {
+    render(
+      timeline([hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)]),
+    );
+    await settleLegendList();
+
+    expect(screen.queryByText("Tools updated")).toBeNull();
+  });
+
+  it("keeps the setup cards out of the header while their worktree row is a placeholder", async () => {
+    const { rerender } = render(
+      timeline([hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)]),
+    );
+    await settleLegendList();
+    expect(screen.getAllByTestId(SETUP_CARDS_TEST_ID)).toHaveLength(1);
+
+    act(() => {
+      rerender(
+        timeline([placeholder(worktreeMessage, 0), hydrated(laterMessage, 1)]),
+      );
+    });
+    await settleLegendList();
+
+    expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
   });
 });

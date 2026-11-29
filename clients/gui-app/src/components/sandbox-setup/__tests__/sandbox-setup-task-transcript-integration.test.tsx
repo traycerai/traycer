@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -762,6 +763,68 @@ describe("sandbox setup task transcript projection", () => {
     expect(persisted).not.toHaveProperty("state.drafts[0].sandboxSetupOrigin");
     expect(onSend).not.toHaveBeenCalled();
     queryClient.clear();
+  });
+
+  it("keeps transcript find off the stamped proposal card's visible title", async () => {
+    state.sandboxState = "released";
+    state.versionRead = outOfDateProposalRead();
+    const queryClient = makeQueryClient();
+    const activeRanges: Range[] = [];
+    class RecordingHighlight {
+      constructor(...ranges: readonly Range[]) {
+        activeRanges.push(...ranges);
+      }
+    }
+    vi.stubGlobal("CSS", {
+      highlights: { set: () => undefined, delete: () => undefined },
+    });
+    vi.stubGlobal("Highlight", RecordingHighlight);
+    const { container } = render(
+      <TestRouterProvider>
+        <QueryClientProvider client={queryClient}>
+          <ChatTranscriptProvider
+            value={{
+              chatId: "proposal-chat",
+              hostId: "task-host",
+              payerHostId: null,
+            }}
+          >
+            <StampedSandboxSetupProposal
+              stamp={sandboxSetupProposalStamp}
+              nextStepActions={{ canSend: true, onSend: () => true }}
+              findUnitId="find-proposal"
+            />
+          </ChatTranscriptProvider>
+        </QueryClientProvider>
+      </TestRouterProvider>,
+    );
+    await screen.findByText("The setup changed");
+    const title = screen.getByText(/^Setup for/);
+    // Ordinary transcript text after the card, which find should reach.
+    const control = document.createElement("p");
+    control.textContent = "Setup for control";
+    container.append(control);
+    const highlighter = new ChatFindHighlighter();
+
+    try {
+      const painted = highlighter.paint({
+        root: container,
+        query: "Setup for",
+        matchCase: false,
+        activeMatchIndex: 0,
+        scrollActiveIntoView: false,
+      });
+
+      expect(title.closest("[data-chat-find-unit]")).not.toBeNull();
+      expect(painted).toBe(true);
+      expect(activeRanges.map((range) => range.startContainer)).toEqual([
+        control.firstChild,
+      ]);
+    } finally {
+      highlighter.dispose();
+      vi.unstubAllGlobals();
+      queryClient.clear();
+    }
   });
 
   it("opens Fix without a current host and restores its bounded log reference from the local draft", async () => {

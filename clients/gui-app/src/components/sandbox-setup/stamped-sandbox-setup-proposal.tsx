@@ -68,12 +68,16 @@ function ProposalTranscriptRow(
     readonly updateFor: UpdateFor | undefined;
   },
 ) {
+  // The card paints live setup state rather than the transcript's text, so
+  // find indexes none of it (`toolSegmentSearchText`) and skips all of it.
   return (
     <div data-chat-find-unit={props.findUnitId}>
-      <SandboxSetupProposalCard
-        {...props.stamp}
-        source={{ kind: "transcript", updateFor: props.updateFor }}
-      />
+      <div data-find-skip className="contents">
+        <SandboxSetupProposalCard
+          {...props.stamp}
+          source={{ kind: "transcript", updateFor: props.updateFor }}
+        />
+      </div>
     </div>
   );
 }

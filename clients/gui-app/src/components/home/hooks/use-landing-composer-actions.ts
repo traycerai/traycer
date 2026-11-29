@@ -1144,12 +1144,19 @@ export function useLandingComposerActions(
               { hostId, client: submitClient },
               stillCurrent,
             );
+      // Every exit settles the attempt: one left open keeps the draft
+      // submitting and refuses its next Send. `complete` is scoped to this
+      // attempt, so a newer one is untouched.
       void ready
         .then(() => {
           if (stillCurrent()) finalizePreparedSubmission(input);
+          else draftRuntimeRegistry.complete(attempt);
         })
         .catch(() => {
-          if (!stillCurrent()) return;
+          if (!stillCurrent()) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           reportableErrorToast(
             "Could not load setup.",
             {},
