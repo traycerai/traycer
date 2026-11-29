@@ -50,6 +50,7 @@ function enoent(path: string): Error {
 class MemoryFs implements DesktopStateFs {
   private readonly files = new Map<string, string>();
   private readonly dirs = new Set<string>([DIRECTORY]);
+  private readonly waiters = new Map<string, Array<() => void>>();
 
   async mkdir(path: string): Promise<void> {
     this.dirs.add(path);
@@ -82,6 +83,10 @@ class MemoryFs implements DesktopStateFs {
     if (data === undefined) throw enoent(from);
     this.files.delete(from);
     this.files.set(to, data);
+    const waiting = this.waiters.get(to);
+    if (waiting === undefined) return;
+    this.waiters.delete(to);
+    for (const resolve of waiting) resolve();
   }
 
   async syncDirectory(): Promise<void> {
@@ -94,6 +99,16 @@ class MemoryFs implements DesktopStateFs {
 
   hasFile(name: string): boolean {
     return this.files.has(`${DIRECTORY}/${name}`);
+  }
+
+  /** Resolves on the next rename onto `name`, including one that replaces a file. */
+  nextRename(name: string): Promise<void> {
+    const target = `${DIRECTORY}/${name}`;
+    return new Promise((resolve) => {
+      const waiting = this.waiters.get(target) ?? [];
+      waiting.push(resolve);
+      this.waiters.set(target, waiting);
+    });
   }
 }
 
@@ -239,6 +254,53 @@ function noHold(): Promise<void> {
   return Promise.resolve();
 }
 
+/** Holds every confirmed save until release, and keeps each body. */
+class SaveQueue {
+  readonly bodies: PreferenceRecordValue[] = [];
+  armed = false;
+
+  arm(): void {
+    this.armed = true;
+  }
+  private held: PreferenceRecordValue | null = null;
+  private readonly waiting: Array<() => void> = [];
+  private readonly arrived: Array<() => void> = [];
+
+  hold(value: PreferenceRecordValue): Promise<void> {
+    if (!this.armed) return Promise.resolve();
+    this.bodies.push(value);
+    this.held = value;
+    const arrived = this.arrived.splice(0);
+    for (const resolve of arrived) resolve();
+    return new Promise((resolve) => {
+      this.waiting.push(resolve);
+    });
+  }
+
+  release(): void {
+    const resume = this.waiting.shift();
+    if (resume === undefined) throw new Error("no save is held");
+    this.held = null;
+    resume();
+  }
+
+  releaseAll(): void {
+    this.armed = false;
+    this.held = null;
+    const pending = this.waiting.splice(0);
+    for (const resume of pending) resume();
+  }
+
+  async untilHeld(): Promise<PreferenceRecordValue> {
+    if (this.held !== null) return this.held;
+    await new Promise<void>((resolve) => {
+      this.arrived.push(resolve);
+    });
+    if (this.held === null) throw new Error("the save was not held");
+    return this.held;
+  }
+}
+
 function isJsonObject(
   value: JsonValue | undefined,
 ): value is { readonly [key: string]: JsonValue } {
@@ -340,17 +402,27 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   setItem: DesktopPreferenceBridge["setItem"] = async (request) => {
-    const result = await Promise.resolve(
-      this.service.setItem({
-        requestId: request.requestId,
-        id: { key: request.id.key, accountId: request.id.accountId },
-        value: recordBody(request.value),
-      }),
-    );
-    return {
-      requestId: result.requestId,
-      record: toPreferenceRecord(result.record),
-    };
+    this.writtenKeys.push(request.id.key);
+    let settleWrite: () => void = () => undefined;
+    const settled = new Promise<void>((resolve) => {
+      settleWrite = resolve;
+    });
+    this.writeSettled.push(settled);
+    try {
+      const result = await Promise.resolve(
+        this.service.setItem({
+          requestId: request.requestId,
+          id: { key: request.id.key, accountId: request.id.accountId },
+          value: recordBody(request.value),
+        }),
+      );
+      return {
+        requestId: result.requestId,
+        record: toPreferenceRecord(result.record),
+      };
+    } finally {
+      settleWrite();
+    }
   };
 
   removeItem: DesktopPreferenceBridge["removeItem"] = async (request) => {
@@ -417,10 +489,23 @@ class ServiceBridge implements DesktopPreferenceBridge {
 
   onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
     const unsubscribe = this.service.onChange((change) => {
+      if (
+        change.kind === "record" &&
+        change.id.key === LAYOUT_KEY &&
+        !this.deliverLayoutRecords
+      ) {
+        return;
+      }
       forwardChange(change, handler);
     });
     return { dispose: unsubscribe };
   };
+
+  /** When false, this window does not apply another window's layout record. */
+  deliverLayoutRecords = true;
+  readonly writtenKeys: string[] = [];
+  /** Resolves once each `setItem` has been accepted by the service. */
+  readonly writeSettled: Promise<void>[] = [];
 }
 
 function theme(id: string): ThemeDefinition {
@@ -436,15 +521,44 @@ function theme(id: string): ThemeDefinition {
 }
 
 function libraryHasTheme(value: PreferenceRecordValue, id: string): boolean {
-  const themes = value.themes;
-  if (!Array.isArray(themes)) return false;
-  for (const entry of themes) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-      continue;
-    }
-    if (entry.id === id) return true;
+  return themeIds(value).includes(id);
+}
+
+function themeIds(value: unknown): string[] {
+  if (!isRecord(value) || !Array.isArray(value.themes)) return [];
+  const ids: string[] = [];
+  for (const entry of value.themes) {
+    if (!isRecord(entry) || typeof entry.id !== "string") continue;
+    ids.push(entry.id);
   }
-  return false;
+  return ids;
+}
+
+function jsonObject(value: unknown): { readonly [key: string]: JsonValue } {
+  const decoded: unknown = JSON.parse(JSON.stringify(value));
+  const parsed = parseJsonValue(decoded);
+  if (!isJsonObject(parsed)) {
+    throw new Error("preference record is not a JSON object");
+  }
+  return parsed;
+}
+
+function layoutWrites(bridge: ServiceBridge): number {
+  return bridge.writtenKeys.filter((key) => key === LAYOUT_KEY).length;
+}
+
+async function fileBody(fs: MemoryFs, stem: string): Promise<unknown> {
+  const raw = await fs.readFile(`${DIRECTORY}/${stem}.json`);
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed) || !("body" in parsed)) {
+    throw new Error(`${stem} envelope has no body`);
+  }
+  return parsed.body;
+}
+
+function persistedTabStrip(body: unknown): string | null {
+  if (!isRecord(body) || !isRecord(body.state)) return null;
+  return textField(body.state.arrangement, "tabStripPlacement");
 }
 
 function textField(value: unknown, key: string): string | null {
@@ -462,12 +576,6 @@ function persistRecord(state: PreferenceRecordValue): string {
   return JSON.stringify({ state, version: 1 });
 }
 
-async function flush(): Promise<void> {
-  for (let step = 0; step < 30; step += 1) {
-    await Promise.resolve();
-  }
-}
-
 async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
   for (let step = 0; step < 30; step += 1) {
     if (hasHydrated()) return;
@@ -479,11 +587,17 @@ async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
 async function openWindow(
   service: DesktopStateService,
   holdSave: (value: PreferenceRecordValue) => Promise<void>,
-): Promise<void> {
+): Promise<ServiceBridge> {
+  const bridge = new ServiceBridge(service, holdSave);
   const preferences = await import("@/lib/persist/preference-storage");
-  await preferences.openDesktopPreferences(
-    new ServiceBridge(service, holdSave),
-  );
+  await preferences.openDesktopPreferences(bridge);
+  return bridge;
+}
+
+async function awaitLayoutWrite(bridge: ServiceBridge): Promise<void> {
+  const settled = bridge.writeSettled.at(-1);
+  if (settled === undefined) throw new Error("the layout edit was not sent");
+  await settled;
 }
 
 async function untilHeld(gate: HeldSave): Promise<void> {
@@ -509,32 +623,28 @@ describe("desktop preference reset", () => {
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
-    await openWindow(service, noHold);
+    const bridge = await openWindow(service, noHold);
     const layout = await import("@/stores/layout/layout-store");
     await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
-    await flush();
     const migrated = layout.useLayoutStore.getState();
     expect(textField(migrated.arrangement, "tabStripPlacement")).toBe("top");
     expect(textField(migrated.arrangement, "sidebarSide")).toBe("left");
     expect(textField(migrated.arrangement, "sideStripView")).toBe("layered");
     expect(fileTreeShown(migrated.overrides)).toBe("shown");
-    clock.advance(100);
-    await flush();
-    expect(fs.hasFile("layout.json")).toBe(true);
+    expect(layoutWrites(bridge)).toBe(0);
+    expect(fs.hasFile("layout.json")).toBe(false);
 
     await service.clear({ requestId: "clear" });
-    await flush();
     const cleared = layout.useLayoutStore.getState();
     expect(textField(cleared.arrangement, "tabStripPlacement")).toBe("left");
     expect(textField(cleared.arrangement, "sidebarSide")).toBe("right");
     expect(textField(cleared.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(cleared.overrides)).toBeNull();
-    clock.advance(100);
-    await flush();
+    expect(layoutWrites(bridge)).toBe(0);
     expect(fs.hasFile("layout.json")).toBe(false);
 
     vi.resetModules();
-    await openWindow(service, noHold);
+    const reopened = await openWindow(service, noHold);
     const reloaded = await import("@/stores/layout/layout-store");
     await untilHydrated(() => reloaded.useLayoutStore.persist.hasHydrated());
     const again = reloaded.useLayoutStore.getState();
@@ -542,6 +652,44 @@ describe("desktop preference reset", () => {
     expect(textField(again.arrangement, "sidebarSide")).toBe("right");
     expect(textField(again.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(again.overrides)).toBeNull();
+    expect(layoutWrites(reopened)).toBe(0);
+    expect(fs.hasFile("layout.json")).toBe(false);
+
+    const restarted = createService(fs, clock);
+    vi.resetModules();
+    const launchedBridge = await openWindow(restarted, noHold);
+    const launched = await import("@/stores/layout/layout-store");
+    await untilHydrated(() => launched.useLayoutStore.persist.hasHydrated());
+    expect(fs.hasFile("layout.json")).toBe(false);
+    expect(
+      textField(
+        launched.useLayoutStore.getState().arrangement,
+        "tabStripPlacement",
+      ),
+    ).toBe("left");
+    const written = fs.nextRename("layout.json");
+    const arrangement = launched.useLayoutStore.getState().arrangement;
+    launched.useLayoutStore.getState().setArrangement({
+      ...arrangement,
+      tabStripPlacement: "top",
+    });
+    await awaitLayoutWrite(launchedBridge);
+    clock.advance(100);
+    await written;
+    expect(fs.hasFile("layout.json")).toBe(true);
+    expect(persistedTabStrip(await fileBody(fs, "layout"))).toBe("top");
+
+    vi.resetModules();
+    const seen = createService(fs, clock);
+    await openWindow(seen, noHold);
+    const visible = await import("@/stores/layout/layout-store");
+    await untilHydrated(() => visible.useLayoutStore.persist.hasHydrated());
+    expect(
+      textField(
+        visible.useLayoutStore.getState().arrangement,
+        "tabStripPlacement",
+      ),
+    ).toBe("top");
   });
 
   it("answers false for a theme save whose result arrives after a clear", async () => {
@@ -553,7 +701,6 @@ describe("desktop preference reset", () => {
     vi.resetModules();
     await openWindow(service, gate.hold.bind(gate));
     const themes = await import("@/stores/settings/theme-library-store");
-    await flush();
     const kept = await themes.useThemeLibraryStore
       .getState()
       .saveTheme(theme(KEPT_THEME));
@@ -573,13 +720,10 @@ describe("desktop preference reset", () => {
     expect(libraryHasTheme(held, KEPT_THEME)).toBe(true);
 
     await service.clear({ requestId: "clear" });
-    await flush();
     expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
     gate.release();
     expect(await pending).toBe(false);
     expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
-    clock.advance(100);
-    await flush();
     expect(fs.hasFile("theme-library.json")).toBe(false);
     expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
   });
@@ -609,15 +753,138 @@ describe("desktop preference reset", () => {
       ).toBe(CUSTOM_CHORD);
 
       await service.clear({ requestId: "clear" });
-      await flush();
       expect(
         keybindings.useKeybindingStore.getState().bindings[SIDEBAR_ACTION],
       ).toBe("mod+b");
-      clock.advance(100);
-      await flush();
       expect(fs.hasFile("keybindings.json")).toBe(false);
     } finally {
       reads.stop();
     }
+  });
+
+  it("drops a queued theme edit when another window clears, and writes no library", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const queue = new SaveQueue();
+    await openWindow(service, queue.hold.bind(queue));
+    const themes = await import("@/stores/settings/theme-library-store");
+    queue.arm();
+    const first = themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(KEPT_THEME));
+    const held = await queue.untilHeld();
+    expect(libraryHasTheme(held, KEPT_THEME)).toBe(true);
+    const second = themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(LATER_THEME));
+    let secondSaved: boolean | null = null;
+    void second.then((saved) => {
+      secondSaved = saved;
+    });
+    try {
+      await service.clear({ requestId: "clear" });
+      expect(fs.hasFile("theme-library.json")).toBe(false);
+      queue.release();
+      expect(await first).toBe(false);
+      expect(secondSaved).toBe(false);
+      expect(queue.bodies).toHaveLength(1);
+      expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
+      expect(fs.hasFile("theme-library.json")).toBe(false);
+
+      vi.resetModules();
+      const restarted = createService(fs, clock);
+      await openWindow(restarted, noHold);
+      const reopened = await import("@/stores/settings/theme-library-store");
+      expect(reopened.useThemeLibraryStore.getState().themes).toEqual([]);
+      expect(fs.hasFile("theme-library.json")).toBe(false);
+    } finally {
+      queue.releaseAll();
+    }
+  });
+
+  it("saves an import and a following library reset as two confirmed writes", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const queue = new SaveQueue();
+    await openWindow(service, queue.hold.bind(queue));
+    const themes = await import("@/stores/settings/theme-library-store");
+    queue.arm();
+    const kept = themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(KEPT_THEME));
+    const firstBody = await queue.untilHeld();
+    expect(libraryHasTheme(firstBody, KEPT_THEME)).toBe(true);
+    const imported = themes.useThemeLibraryStore
+      .getState()
+      .installThemes([theme(LATER_THEME)], [], null);
+    const reset = themes.useThemeLibraryStore.getState().resetLibrary();
+    try {
+      queue.release();
+      expect(await kept).toBe(true);
+      const importBody = await queue.untilHeld();
+      expect(themeIds(importBody)).toEqual([KEPT_THEME, LATER_THEME]);
+      queue.release();
+      expect(await imported).toBe(true);
+      const resetBody = await queue.untilHeld();
+      expect(themeIds(resetBody)).toEqual([]);
+      queue.release();
+      expect(await reset).toBe(true);
+      expect(themeIds(await fileBody(fs, "theme-library"))).toEqual([]);
+
+      vi.resetModules();
+      const restarted = createService(fs, clock);
+      await openWindow(restarted, noHold);
+      const reopened = await import("@/stores/settings/theme-library-store");
+      expect(reopened.useThemeLibraryStore.getState().themes).toEqual([]);
+    } finally {
+      queue.releaseAll();
+    }
+  });
+
+  it("does not let a window opening on a missing layout overwrite another window's edit", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const bridge = await openWindow(service, noHold);
+    bridge.deliverLayoutRecords = false;
+    const arrangement = await import("@/lib/layout/layout-arrangement");
+    const written = fs.nextRename("layout.json");
+    await service.setItem({
+      requestId: "other-window-layout",
+      id: { key: LAYOUT_KEY, accountId: null },
+      value: jsonObject({
+        version: 9,
+        state: {
+          basePreset: "default",
+          overrides: {},
+          arrangement: {
+            ...arrangement.DEFAULT_ARRANGEMENT,
+            tabStripPlacement: "top",
+          },
+        },
+      }),
+    });
+    clock.advance(100);
+    await written;
+    expect(persistedTabStrip(await fileBody(fs, "layout"))).toBe("top");
+
+    const layout = await import("@/stores/layout/layout-store");
+    await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
+    expect(layoutWrites(bridge)).toBe(0);
+    expect(persistedTabStrip(await fileBody(fs, "layout"))).toBe("top");
+
+    vi.resetModules();
+    const restarted = createService(fs, clock);
+    await openWindow(restarted, noHold);
+    const again = await import("@/stores/layout/layout-store");
+    await untilHydrated(() => again.useLayoutStore.persist.hasHydrated());
+    expect(
+      textField(
+        again.useLayoutStore.getState().arrangement,
+        "tabStripPlacement",
+      ),
+    ).toBe("top");
   });
 });

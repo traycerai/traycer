@@ -167,11 +167,22 @@ const SAVE_FAILED = "Theme changes could not be saved.";
  *
  * Changes are saved one batch at a time: what arrives while a save is out
  * waits, then all of it is applied to the library as that save left it and
- * saved together, so a window's own changes never refuse each other.
+ * saved together, so a window's own changes never refuse each other. A
+ * library reset discards every change before it, so it is saved alone and
+ * each side of it answers for its own save.
+ *
+ * A reset of the record (Settings' reset, from any window) discards every
+ * change made before it that is still waiting: applied to the defaults, it
+ * would write back a library the person cleared.
  */
 export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   let pending: PendingChange[] = [];
   let saving = false;
+  const takeBatch = (): PendingChange[] => {
+    const resetAt = pending.findIndex((item) => !item.readsLibrary);
+    if (resetAt === -1) return pending.splice(0);
+    return pending.splice(0, Math.max(resetAt, 1));
+  };
   const saveBatch = async (batch: readonly PendingChange[]): Promise<void> => {
     let library: Library | null = null;
     let unreadable: string | null = null;
@@ -201,6 +212,8 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
       set({ error: refused });
       return;
     }
+    // A clear heard before the answer supersedes the save, and the storage
+    // answers it not saved.
     const saved = await preferenceStorage.saveConfirmed(
       key,
       JSON.stringify(library),
@@ -215,9 +228,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   const drain = async (): Promise<void> => {
     saving = true;
     while (pending.length > 0) {
-      const batch = pending;
-      pending = [];
-      await saveBatch(batch);
+      await saveBatch(takeBatch());
     }
     saving = false;
   };
@@ -230,6 +241,23 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
       pending.push({ change, readsLibrary, failure, resolve });
       if (!saving) void drain();
     });
+  if (typeof window !== "undefined") {
+    preferenceStorage.subscribe(key, (notice) => {
+      if (notice === "reset") {
+        const discarded = pending;
+        pending = [];
+        for (const item of discarded) item.resolve(false);
+      }
+      try {
+        set({ ...readLibrary(), error: null });
+      } catch {
+        set({
+          error:
+            "The theme library changed in another window but could not be read.",
+        });
+      }
+    });
+  }
   return {
     ...initial,
     draft: null,
@@ -369,15 +397,3 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
       ),
   };
 });
-if (typeof window !== "undefined") {
-  preferenceStorage.subscribe(key, () => {
-    try {
-      useThemeLibraryStore.setState({ ...readLibrary(), error: null });
-    } catch {
-      useThemeLibraryStore.setState({
-        error:
-          "The theme library changed in another window but could not be read.",
-      });
-    }
-  });
-}

@@ -139,6 +139,15 @@ class MemoryFs implements DesktopStateFs {
       this.waiters.set(target, waiting);
     });
   }
+
+  /** Resolves on the next rename onto `target`, even when that file already exists. */
+  nextRename(target: string): Promise<void> {
+    return new Promise((resolve) => {
+      const waiting = this.waiters.get(target) ?? [];
+      waiting.push(resolve);
+      this.waiters.set(target, waiting);
+    });
+  }
 }
 
 interface ScheduledTimer {
@@ -413,17 +422,26 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   setItem: DesktopPreferenceBridge["setItem"] = async (request) => {
-    const result = await Promise.resolve(
-      this.service.setItem({
-        requestId: request.requestId,
-        id: { key: request.id.key, accountId: request.id.accountId },
-        value: recordBody(request.value),
-      }),
-    );
-    return {
-      requestId: result.requestId,
-      record: toPreferenceRecord(result.record),
-    };
+    let settleWrite: () => void = () => undefined;
+    const settled = new Promise<void>((resolve) => {
+      settleWrite = resolve;
+    });
+    this.writeSettled.push(settled);
+    try {
+      const result = await Promise.resolve(
+        this.service.setItem({
+          requestId: request.requestId,
+          id: { key: request.id.key, accountId: request.id.accountId },
+          value: recordBody(request.value),
+        }),
+      );
+      return {
+        requestId: result.requestId,
+        record: toPreferenceRecord(result.record),
+      };
+    } finally {
+      settleWrite();
+    }
   };
 
   removeItem: DesktopPreferenceBridge["removeItem"] = async (request) => {
@@ -495,6 +513,9 @@ class ServiceBridge implements DesktopPreferenceBridge {
     });
     return { dispose: unsubscribe };
   };
+
+  /** Resolves once each `setItem` has been accepted by the service. */
+  readonly writeSettled: Promise<void>[] = [];
 }
 
 function theme(id: string): ThemeDefinition {
@@ -509,20 +530,14 @@ function theme(id: string): ThemeDefinition {
   };
 }
 
-async function flush(): Promise<void> {
-  for (let step = 0; step < 20; step += 1) {
-    await Promise.resolve();
-  }
-}
-
 async function openWindow(
   service: DesktopStateService,
   gate: SaveGate,
-): Promise<void> {
+): Promise<ServiceBridge> {
+  const bridge = new ServiceBridge(service, gate, []);
   const preferences = await import("@/lib/persist/preference-storage");
-  await preferences.openDesktopPreferences(
-    new ServiceBridge(service, gate, []),
-  );
+  await preferences.openDesktopPreferences(bridge);
+  return bridge;
 }
 
 async function seedInstall(): Promise<void> {
@@ -541,7 +556,6 @@ async function seedInstall(): Promise<void> {
   clears.useLocalSnapshotClearStore
     .getState()
     .markCleared("user-1", "host-1", CLEARED_AT);
-  await flush();
 }
 
 async function readInstall(): Promise<SeededInstall> {
@@ -550,7 +564,10 @@ async function readInstall(): Promise<SeededInstall> {
   const history = await import("@/stores/home/history-search-store");
   const seen = await import("@/stores/hosts/team-host-disclosure-seen-store");
   const clears = await import("@/stores/settings/local-snapshot-clear-store");
-  await flush();
+  await settings.useSettingsStore.persist.rehydrate();
+  await history.useHistorySearchStore.persist.rehydrate();
+  await seen.useTeamHostDisclosureSeenStore.persist.rehydrate();
+  await clears.useLocalSnapshotClearStore.persist.rehydrate();
   return {
     theme: settings.useSettingsStore.getState().theme,
     themeIds: themes.useThemeLibraryStore
@@ -636,26 +653,66 @@ function poisonDeviceKeys(): void {
 interface MemberWindow {
   markSeen: (viewer: string, host: string) => void;
   seen: (viewer: string, host: string) => boolean;
+  whenSeen: (viewer: string, host: string) => Promise<void>;
   markCleared: (user: string, host: string, at: number) => void;
+  clearedAt: (user: string, host: string) => number | null;
+  whenCleared: (user: string, host: string, at: number) => Promise<void>;
+}
+
+function whenTrue(
+  subscribe: (listener: () => void) => () => void,
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = subscribe(() => {
+      if (!ready()) return;
+      stop();
+      resolve();
+    });
+    if (ready()) {
+      stop();
+      resolve();
+    }
+  });
 }
 
 async function loadMemberWindow(): Promise<MemberWindow> {
   const seen = await import("@/stores/hosts/team-host-disclosure-seen-store");
   const clears = await import("@/stores/settings/local-snapshot-clear-store");
-  await flush();
+  await seen.useTeamHostDisclosureSeenStore.persist.rehydrate();
+  await clears.useLocalSnapshotClearStore.persist.rehydrate();
+  const seenNow = (viewer: string, host: string): boolean =>
+    seen.teamHostDisclosureSeen(
+      seen.useTeamHostDisclosureSeenStore.getState().seen,
+      viewer,
+      host,
+    );
+  const clearedNow = (user: string, host: string): number | null =>
+    clears.localSnapshotsClearedAt(
+      clears.useLocalSnapshotClearStore.getState().clearedAtByScope,
+      user,
+      host,
+    );
   return {
     markSeen: (viewer, host) => {
       seen.useTeamHostDisclosureSeenStore.getState().markSeen(viewer, host);
     },
-    seen: (viewer, host) =>
-      seen.teamHostDisclosureSeen(
-        seen.useTeamHostDisclosureSeenStore.getState().seen,
-        viewer,
-        host,
+    seen: seenNow,
+    whenSeen: (viewer, host) =>
+      whenTrue(
+        (listener) => seen.useTeamHostDisclosureSeenStore.subscribe(listener),
+        () => seenNow(viewer, host),
       ),
     markCleared: (user, host, at) => {
       clears.useLocalSnapshotClearStore.getState().markCleared(user, host, at);
     },
+    clearedAt: clearedNow,
+    whenCleared: (user, host, at) =>
+      whenTrue(
+        (listener) => clears.useLocalSnapshotClearStore.subscribe(listener),
+        () => clearedNow(user, host) === at,
+      ),
   };
 }
 
@@ -707,6 +764,76 @@ describe("desktop preference import", () => {
       expect(await readInstall()).toEqual(SEEDED);
       expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
       expect(fs.hasFile("settings.json")).toBe(true);
+    } finally {
+      reads.stop();
+    }
+  });
+
+  it("hands a failed scan's settings to main when another window imports them", async () => {
+    const seeded = JSON.stringify({ state: { theme: "dark" }, version: 1 });
+    window.localStorage.setItem(SETTINGS_KEY, seeded);
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const reads = new LocalReads();
+    try {
+      reads.blocked = true;
+      const bridge = await openWindow(service, new SaveGate());
+      reads.blocked = false;
+      const preferences = await import("@/lib/persist/preference-storage");
+      const settings = await import("@/stores/settings/settings-store");
+      expect(
+        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+      ).toBe(true);
+      await settings.useSettingsStore.persist.rehydrate();
+      expect(settings.useSettingsStore.getState().theme).toBe("dark");
+      const localCopy = window.localStorage.getItem(SETTINGS_KEY);
+      if (localCopy === null) {
+        throw new Error("settings stayed in local storage");
+      }
+
+      await service.open({
+        requestId: "window-b",
+        importReport: {
+          kind: "complete",
+          values: { [SETTINGS_KEY]: localCopy },
+        },
+      });
+      expect(
+        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+      ).toBe(false);
+      window.localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({ state: { theme: "poison" }, version: 1 }),
+      );
+      expect(preferences.preferenceStorage.getItem(SETTINGS_KEY)).not.toContain(
+        "poison",
+      );
+      await settings.useSettingsStore.persist.rehydrate();
+      expect(settings.useSettingsStore.getState().theme).toBe("dark");
+
+      const written = fs.nextRename(`${DIRECTORY}/settings.json`);
+      settings.useSettingsStore.getState().setTheme("light");
+      const settled = bridge.writeSettled.at(-1);
+      if (settled === undefined)
+        throw new Error("the settings edit was not sent");
+      await settled;
+      clock.advance(100);
+      await written;
+      expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+
+      vi.resetModules();
+      const restarted = createService(fs, clock);
+      await openWindow(restarted, new SaveGate());
+      const reopened = await import("@/stores/settings/settings-store");
+      await reopened.useSettingsStore.persist.rehydrate();
+      expect(reopened.useSettingsStore.getState().theme).toBe("light");
+
+      await service.removeItem({
+        requestId: "remote-delete",
+        id: { key: SETTINGS_KEY, accountId: null },
+      });
+      expect(settings.useSettingsStore.getState().theme).toBe("system");
     } finally {
       reads.stop();
     }
@@ -803,20 +930,25 @@ describe("desktop preference import", () => {
     const second = await loadMemberWindow();
     first.markSeen("alice", "host-1");
     second.markSeen("bob", "host-2");
-    await flush();
+    await first.whenSeen("bob", "host-2");
+    await second.whenSeen("alice", "host-1");
     expect(first.seen("alice", "host-1")).toBe(true);
     expect(first.seen("bob", "host-2")).toBe(true);
     expect(second.seen("alice", "host-1")).toBe(true);
     expect(second.seen("bob", "host-2")).toBe(true);
     first.markCleared("user-1", "host-1", 111);
     second.markCleared("user-2", "host-2", 222);
-    // The lane applies the clear on a later turn, and only that turn arms
-    // the batch timer. Advancing the clock before the timer exists never
-    // writes the file.
-    await flush();
+    await first.whenCleared("user-2", "host-2", 222);
+    await second.whenCleared("user-1", "host-1", 111);
+    expect(first.clearedAt("user-1", "host-1")).toBe(111);
+    expect(first.clearedAt("user-2", "host-2")).toBe(222);
+    const seenFile = fs.nextRename(
+      `${DIRECTORY}/team-host-disclosure-seen.json`,
+    );
+    const clearFile = fs.nextRename(`${DIRECTORY}/local-snapshot-clears.json`);
     clock.advance(100);
-    await fs.whenRenamed(`${DIRECTORY}/team-host-disclosure-seen.json`);
-    await fs.whenRenamed(`${DIRECTORY}/local-snapshot-clears.json`);
+    await seenFile;
+    await clearFile;
     const seenBody = await fileBody(fs, "team-host-disclosure-seen");
     expect(bodyHasMark(seenBody, "alice", "host-1")).toBe(true);
     expect(bodyHasMark(seenBody, "bob", "host-2")).toBe(true);
@@ -834,6 +966,13 @@ describe("desktop preference import", () => {
         clears.localSnapshotClearScopeKey("user-2", "host-2"),
       ),
     ).toBe(222);
+
+    vi.resetModules();
+    const restarted = createService(fs, clock);
+    await openWindow(restarted, new SaveGate());
+    const relaunched = await loadMemberWindow();
+    expect(relaunched.clearedAt("user-1", "host-1")).toBe(111);
+    expect(relaunched.clearedAt("user-2", "host-2")).toBe(222);
   });
 
   it("imports the theme library object and writes a confirmed save back", async () => {
