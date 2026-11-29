@@ -1491,6 +1491,55 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
   });
 
+  it("keeps the Overview's Try again pressable, spinning, while its status read is in flight, and a second press joins that read", async () => {
+    const queryClient = newQueryClient();
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.showPanel = true;
+    harness.standInNotices = false;
+    harness.observeStatus = false;
+    act(() => {
+      carryViewedHostIntoSettingsScope(X.hostId);
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = read;
+    renderPage(queryClient);
+    const retry = () => screen.getByTestId("host-overview-offline-retry");
+    fireEvent.click(await screen.findByTestId("host-overview-offline-retry"));
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(1));
+    await screen.findByTestId("host-overview-offline-retry-pending");
+
+    expect(retry().hasAttribute("disabled")).toBe(false);
+    // The spinner is no part of the button's name.
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(retry());
+    expect(retry().getAttribute("aria-busy")).toBe("true");
+    const pressed = vi.spyOn(queryClient, "fetchQuery");
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+    act(() => {
+      fireEvent.click(retry());
+    });
+
+    // The press reached the read and started no fetch beside it. A fetch is
+    // counted as it starts; the host counts its request only later.
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(fetches()).toBe(0);
+    expect(
+      screen.getByTestId("host-overview-offline-retry-pending"),
+    ).toBeTruthy();
+    act(() => {
+      read.reject(new Error("status read refused"));
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("host-overview-offline-retry-pending"),
+      ).toBeNull(),
+    );
+    expect(retry().getAttribute("aria-busy")).not.toBe("true");
+    expect(harness.statusCalls["host-x"]).toBe(1);
+  });
+
   it("closes A's removal confirmation before the real panel removes refused X", async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

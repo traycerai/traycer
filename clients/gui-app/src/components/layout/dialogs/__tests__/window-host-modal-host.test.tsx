@@ -96,10 +96,15 @@ import {
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   clearHostDoorState,
+  hostNobodySignedIn,
   hostDoorStateFor,
   noteHostDoorState,
   useHostDoorStateStore,
 } from "@/stores/host/host-door-state-store";
+import {
+  createDoorAwareRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
@@ -1383,7 +1388,7 @@ describe("<WindowHostModalHost />", () => {
           {},
         ),
       )?.fetchStatus;
-    return { hook, statusFetch };
+    return { hook, statusFetch, queryClient };
   }
 
   function inRuntime(fixture: ModalHostRuntimeFixture, children: ReactNode) {
@@ -1839,6 +1844,125 @@ describe("<WindowHostModalHost />", () => {
     expect(statusReads()).toBe(1);
     expect(sessions.startedCount()).toBe(1);
     expect(sessions.closed).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A tile's session to a computer nobody is signed in on, four dials down its
+   * ladder, and a status read parked on it until the 8s rung armed now. The
+   * read goes through the window's messenger under the retry layer the app
+   * composes, with the app's own door predicate.
+   */
+  async function startParkedStatusRead() {
+    const rig = await startRemoteHost();
+    const { hostId, peer, entry, fixture, dialed, lost, until } = rig;
+    peer.refuseEveryOpen = remoteDoorRefusal(NOBODY_SIGNED_IN_CASE);
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    applySnapshot({ targetHostId: ELSEWHERE_HOST_ID });
+    render(
+      inRuntime(
+        fixture,
+        <TabHostContext.Provider value={hostId}>
+          <SandboxTileStateFrame chat={null}>
+            <p>tile</p>
+          </SandboxTileStateFrame>
+        </TabHostContext.Provider>,
+      ),
+    );
+    messengerReads(fixture)(hostId, entry.websocketUrl ?? "");
+    for (let loss = 1; loss < 4; loss += 1) {
+      await until(() => lost.count() >= loss);
+      await advance(1_000 * 2 ** (loss - 1));
+      await until(() => dialed.count() > loss);
+    }
+    await until(() => lost.count() >= 4);
+    expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
+
+    const transport = windowMessenger(fixture);
+    const attempts = vi.spyOn(transport, "request");
+    const binding = bindingOver(
+      fixture,
+      createDoorAwareRetryingMessenger(
+        transport,
+        DEFAULT_TRANSPORT_RETRY_POLICY,
+        hostNobodySignedIn,
+      ),
+    );
+    const { hook: press, queryClient } = renderReadRefusal(
+      fixture,
+      binding,
+      hostId,
+    );
+    const options = environmentStatusQueryOptions(binding, hostId, true);
+    const statusOf = () => queryClient.getQueryState(options.queryKey);
+    const dialsBefore = dialed.count();
+    const opensBefore = peer.openCount;
+    const lostBefore = lost.count();
+    act(() => {
+      void queryClient
+        .fetchQuery({ ...options, retry: false })
+        .catch(() => undefined);
+    });
+    await until(() => attempts.mock.calls.length >= 1);
+    expect(statusOf()?.fetchStatus).toBe("fetching");
+    expect(dialed.count()).toBe(dialsBefore);
+
+    /**
+     * Past any retry backoff, and short of the rung after the next dial
+     * (16s, so at least 8s away).
+     */
+    const dialEnds = async (): Promise<void> => {
+      await until(() => lost.count() > lostBefore);
+      await advance(DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs);
+    };
+    return {
+      ...rig,
+      press,
+      attempts,
+      statusOf,
+      dialsBefore,
+      opensBefore,
+      dialEnds,
+    };
+  }
+
+  it("settles a status read of a computer nobody is signed in on when its session's next refused dial ends", async () => {
+    const parked = await startParkedStatusRead();
+
+    await advance(8_000);
+    await parked.dialEnds();
+
+    expect(parked.statusOf()?.fetchStatus).toBe("idle");
+    expect(parked.statusOf()?.status).toBe("error");
+    expect(parked.dialed.count() - parked.dialsBefore).toBe(1);
+    expect(parked.attempts).toHaveBeenCalledTimes(1);
+  });
+
+  it("redials at a Try again pressed while that status read is parked, and the press joins it", async () => {
+    const parked = await startParkedStatusRead();
+    const redialIfWaiting = vi.spyOn(
+      RemoteSession.prototype,
+      "redialIfWaiting",
+    );
+    onTestFinished(() => {
+      redialIfWaiting.mockRestore();
+    });
+    const pressedAt = Date.now();
+
+    act(() => {
+      parked.press.result.current.retryStatus();
+    });
+    // Only a woken session dials before its rung; without a wake nothing
+    // would dial on this instant, so the wait below is entered only after one.
+    expect(redialIfWaiting).toHaveBeenCalledTimes(1);
+    await parked.dialEnds();
+
+    expect(parked.dialedAt[parked.dialsBefore]).toBe(pressedAt);
+    expect(parked.dialed.count() - parked.dialsBefore).toBe(1);
+    expect(parked.peer.openCount - parked.opensBefore).toBe(1);
+    // One send: the press started no second read.
+    expect(parked.attempts).toHaveBeenCalledTimes(1);
+    expect(parked.statusOf()?.fetchStatus).toBe("idle");
+    expect(parked.statusOf()?.errorUpdateCount).toBe(1);
   });
 
   it("puts a computer's status read through to its transport's OPEN on the admitted session when an admission clears its host-claimed state inside the messenger's kept refusal", async () => {
