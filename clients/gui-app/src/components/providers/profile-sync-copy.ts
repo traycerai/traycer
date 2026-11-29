@@ -19,7 +19,6 @@ export function pausedOnProfileTitleText(
 export const PAUSED_ON_PROFILE_BODY_TEXT =
   "Messages are held until it is, or until you pick another profile.";
 export const USE_ANOTHER_PROFILE_TEXT = "Use another profile";
-export const MOVE_ALL_PAUSED_AGENTS_TEXT = "Move all paused agents";
 
 export function terminalAccountLineText(computerName: string | null): string {
   return computerName === null

@@ -689,7 +689,7 @@ export function ImagePreview(props: ImagePreviewProps) {
             {props.toolbarLabel}
             <span className="min-w-0 truncate">{caption}</span>
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
             <ZoomControls
               ready={!zoomDisabled}
               scalePercent={readoutScalePercent(

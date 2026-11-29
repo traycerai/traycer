@@ -2307,6 +2307,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   });
   const restoredTabState = mountRestore.restored;
   const rawSavedTabState = mountRestore.raw;
+  const restoreSourceSnapshotRef = useRef(rawSavedTabState);
   // A restored row becomes LegendList's own `initialScrollIndex`
   // measurement bootstrap - the same self-correcting path
   // `initialScrollAtEnd` uses, carrying the saved pixel offset. `null` for a
@@ -2344,6 +2345,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const pendingHydrationRestoreAnchorIdRef = useRef<string | null>(
     pendingHydrationRestoreAnchorId,
   );
+  const rememberVisibilityReplaySource = useCallback((): void => {
+    // An unresolved part keeps its semantic source across registry eviction.
+    // A whole-row fallback can publish a new saved view while retrying its
+    // original row; a later replay owns that published coordinate instead.
+    if (isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null)
+      return;
+    restoreSourceSnapshotRef.current = peekSavedChatTabState(identity);
+  }, [identity, isSavedTurnPart]);
   useLayoutEffect(() => {
     if (pendingHydrationRestoreAnchorId !== null && rawSavedTabState !== null) {
       rememberPendingHydrationRestore(identity, rawSavedTabState);
@@ -3285,9 +3294,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // A live tab already has both cache entries that this mount read. Do
         // not overwrite them from a transient bootstrap viewport. A permanent
         // close may have synchronously evicted the tab entry before cleanup;
-        // re-commit the pre-restore snapshot to the durable key in that case.
-        if (!isLive && rawSavedTabState !== null) {
-          commitChatTabStateToDurable({ identity, ...rawSavedTabState });
+        // keep the semantic source of the current restore durable. A later
+        // visibility replay may own a newer position than this mount opened at.
+        const restoreSource = restoreSourceSnapshotRef.current;
+        if (!isLive && restoreSource !== null) {
+          commitChatTabStateToDurable({ identity, ...restoreSource });
         }
         return;
       }
@@ -3318,13 +3329,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       persistCurrentScroll();
     };
-  }, [
-    captureLiveChatTabScrollSnapshot,
-    identity,
-    instanceId,
-    isSavedTurnPart,
-    rawSavedTabState,
-  ]);
+  }, [captureLiveChatTabScrollSnapshot, identity, instanceId, isSavedTurnPart]);
 
   // Structural moves can mount the replacement fiber before this fiber's
   // unmount cleanup. Publish the same coherent snapshot synchronously so the
@@ -4480,6 +4485,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (replay.anchorMessageId === null) return;
+    rememberVisibilityReplaySource();
     // Re-arm the same persistence/correction gate used by mount-time restore.
     // A top-level task canvas is kept mounted, so showing it again can deliver
     // ResizeObserver maintenance while LegendList still exposes its temporary
@@ -4517,6 +4523,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isSavedTurnPart,
     landScrollRequestRow,
     reconcileInvalidTimelineLanding,
+    rememberVisibilityReplaySource,
     restorePersistedTimelineLocation,
     resumeSuspendedScrollRequestLanding,
     suspendScrollRequestLandingForCollapse,
