@@ -569,7 +569,9 @@ export function handoffOwnerLive(
  * draft is gone (`watch`), its send is abandoned, the draft kept: a handoff
  * still waiting on it is cleared (the sandbox stays awake), and a stage still
  * on its way, or stopped short, is left to the surface's next send or line
- * action to claim, with any terminal ask it carries.
+ * action to claim, with any terminal ask it carries. A landing draft's own
+ * stage has no other surface to claim it, so the staged run releases it
+ * ({@link onHandoffOwnerGone}).
  */
 export function holdHandoffOwner(
   surfaceKey: string,
