@@ -6,6 +6,14 @@ const idSchema = z.string().min(1);
 const sequenceSchema = z.int().positive();
 const pathSegment = /^[A-Za-z0-9_-]{1,128}$/u;
 const codedResponseSchema = z.object({ code: z.string() });
+/**
+ * How long a setup-build call waits. A call the server can still complete
+ * after the app gave up must not be bounded shorter than the server bounds
+ * it: traycer-server forwards Rebuild and "Use this" to its write service
+ * with the 60 s standard forward tier, and the log route's 15 s storage read
+ * starts after its permission and database reads. One bound covers all four.
+ */
+const SETUP_BUILD_CALL_TIMEOUT_MS = 60_000;
 export const sandboxSetupApprovalSchema = z.object({
   os: z.enum(["linux", "windows"]),
   turnOnCount: sequenceSchema,
@@ -16,19 +24,13 @@ const buildFields = sandboxSetupApprovalSchema.extend({
   buildId: idSchema,
   versionId: idSchema,
   buildNumber: sequenceSchema.nullable(),
-  reason: z.enum([
-    "approved",
-    "chosen-versions",
-    "default-branch-version",
-    "failed-version",
-    "rebuild",
-    "broken-image",
-  ]),
+  // Not shown anywhere, so a value a later server adds is read, not refused.
+  reason: z.string(),
   startedAt: z.int().nonnegative().nullable(),
   endedAt: z.int().nonnegative().nullable(),
   imageCreatedAt: z.int().nonnegative().nullable(),
   costMillicredits: z.int().nonnegative(),
-  payer: z.object({ kind: z.enum(["user", "team"]), id: idSchema }).nullable(),
+  payer: z.object({ kind: z.string(), id: idSchema }).nullable(),
 });
 
 const buildSchema = z.discriminatedUnion("state", [
@@ -39,28 +41,30 @@ const buildSchema = z.discriminatedUnion("state", [
   }),
   buildFields.extend({
     state: z.literal("failed"),
-    failedStep: z.enum([
-      "resolve",
-      "system",
-      "record-system-packages",
-      "install",
-      "verify-install",
-      "check-tools",
-      "seal",
-      "export",
-      "check",
-      "prepare-build",
-      "create-sandbox",
-      "await-host",
-      "accept-result",
-    ]),
+    failedStep: z.string(),
     failureKind: z.enum(["script", "platform", "replaced", "stopped"]),
   }),
 ]);
 
+/**
+ * Every surface shows only its own platform's builds, so a row for a platform
+ * this app does not know is dropped rather than refusing the whole list.
+ */
+const knownPlatformRowSchema = z.looseObject({
+  os: sandboxSetupApprovalSchema.shape.os,
+});
+const buildListSchema = z.object({
+  builds: z
+    .array(z.unknown())
+    .transform((rows) =>
+      rows.filter((row) => knownPlatformRowSchema.safeParse(row).success),
+    )
+    .pipe(z.array(buildSchema)),
+});
+
 export type SandboxSetupBuild = z.infer<typeof buildSchema>;
 export type SandboxSetupApproval = z.infer<typeof sandboxSetupApprovalSchema>;
-const sandboxSetupBuildLogPageSchema = z.strictObject({
+const sandboxSetupBuildLogPageSchema = z.object({
   text: z.string(),
   before: z.string().min(1).nullable(),
   detail: z.string().nullable(),
@@ -135,7 +139,7 @@ export function createSandboxSetupBuildCalls(
     ) {
       return { kind: "unavailable" };
     }
-    const abort = composeRequestAbort(null, 10_000);
+    const abort = composeRequestAbort(null, SETUP_BUILD_CALL_TIMEOUT_MS);
     try {
       const proxyToken = await untilAborted(readProxyToken(), abort.signal);
       const headers: Record<string, string> = {
@@ -188,14 +192,7 @@ export function createSandboxSetupBuildCalls(
 
   return {
     listSandboxSetupBuilds: (bearer, environmentId) =>
-      request(
-        bearer,
-        environmentId,
-        ["builds"],
-        null,
-        z.object({ builds: z.array(buildSchema) }),
-        null,
-      ),
+      request(bearer, environmentId, ["builds"], null, buildListSchema, null),
     readSandboxSetupBuildLog: (bearer, environmentId, buildId, before) =>
       request(
         bearer,
