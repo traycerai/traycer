@@ -148,8 +148,8 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
               </TabStripIndicatorScope>
             </StripNeedsYouScope>
             <div aria-hidden className="min-h-0 flex-1" />
-            {/* The board's foot (`phone.css`): the account row, 4px, the host
-                line, then the list's 10px bottom inset. */}
+            {/* The host line sits 4px under the account row it qualifies, and
+                10px of bottom inset keeps the pair off the drawer's edge. */}
             <div className="flex flex-col gap-1 px-2 pt-2 pb-2.5">
               <SideStripAccount variant="expanded" />
               <SideStripHostStatus />
@@ -170,8 +170,8 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
 function MobileTaskListTop(props: { readonly onClose: () => void }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   return (
-    // The board's top row (`phone.css`): 34px under the list's 8px inset, then
-    // the list's own 8px, so the first header sits where the board puts it.
+    // A 34px line, a row's line, under the list's 8px inset, so the top
+    // buttons and the rows below them keep one rhythm down the drawer.
     <div
       ref={rowRef}
       className={cn(

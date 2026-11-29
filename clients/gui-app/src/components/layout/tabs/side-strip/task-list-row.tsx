@@ -269,9 +269,9 @@ const DRAWER_SELECTED_ROW_BOX: RowBox = {
 };
 
 /**
- * The strip's dense 32px row, or in the phone's drawer the row its board draws
- * (`phone.css`): a 34px line with 6px above it and 2px below, inset by the row
- * and again by its frame, or for the selected row the 34px line alone.
+ * The strip's dense 32px row, or in the phone's drawer a row a finger can
+ * take: a 34px line with 6px above it and 2px below, inset by the row and
+ * again by its frame, or for the selected row the 34px line alone.
  */
 function rowBox(inDrawer: boolean, selected: boolean): RowBox {
   if (!inDrawer) return STRIP_ROW_BOX;
@@ -280,8 +280,8 @@ function rowBox(inDrawer: boolean, selected: boolean): RowBox {
 
 const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
 /**
- * The card inside the drawer it opens in (`card.html`): the drawer's width,
- * 82% of the window and at most 24rem, less the row's 8px inset each side.
+ * The card stays inside the drawer it opens in: the drawer's width, 82% of
+ * the window and at most 24rem, less the row's 8px inset each side.
  */
 const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
 
@@ -304,7 +304,8 @@ function CardOpener(props: {
       data-testid="task-list-row-card-opener"
       className={cn(
         "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-        // The board's state words on the selected row, its mark on the rest.
+        // The selected row's opener holds its state words; every other row's
+        // holds the mark alone, at least 34px wide so a finger can take it.
         props.selected ? "px-1" : "min-w-8.5 pr-2 pl-1",
       )}
       onPointerDown={(event) => {
@@ -460,7 +461,8 @@ function SelectedRowState(props: {
 /**
  * Shows or hides what is in the selected task, beside its tab element: dim
  * while the panel is shut, lit on its own fill while it is open. In the phone's
- * drawer it is the board's 30px button (`phone.css`), at the row's own edge.
+ * drawer it is 30px, so it stays inside the row's 34px line, at the row's own
+ * edge.
  */
 function PanelToggle(props: {
   readonly expanded: boolean;

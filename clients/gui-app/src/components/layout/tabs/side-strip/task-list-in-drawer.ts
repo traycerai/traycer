@@ -12,8 +12,8 @@ export function useTaskListInDrawer(): boolean {
 }
 
 /**
- * The size of an icon button in the list's top row: in the drawer, the 34px
- * its board draws (`phone.css`); elsewhere the button's own.
+ * The size of an icon button in the list's top row: in the drawer 34px, the
+ * row's whole line, so a finger can take it; elsewhere the button's own.
  */
 export function useTaskListTopButtonClass(): string | undefined {
   return useContext(TaskListInDrawerContext) ? "size-8.5" : undefined;

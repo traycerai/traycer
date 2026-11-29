@@ -189,7 +189,7 @@ const DIALOG_FORM_BOXES: FormBoxes = {
 /**
  * In the phone's sheet the heading clears the sheet's close, the fields scroll
  * between the heading and the footer so the footer stays in reach, and the
- * footer is one row, as the board draws it.
+ * footer stays one row: its three small buttons fit a phone's width.
  */
 const SHEET_FORM_BOXES: FormBoxes = {
   header: "pe-8",

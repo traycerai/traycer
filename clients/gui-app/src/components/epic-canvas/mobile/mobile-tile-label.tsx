@@ -182,7 +182,10 @@ function TileLabelBody(props: {
   });
 }
 
-/** A page's address as the board writes it: host and path, no scheme. */
+/**
+ * A page's address, short enough to sit beside its title: host and path, no
+ * scheme.
+ */
 function browserAddress(url: string): string | null {
   const parsed = parseHttpUrl(url);
   if (parsed === null) return null;

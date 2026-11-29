@@ -506,8 +506,8 @@ const STRIP_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
   add: "size-6",
 };
 /**
- * In the phone's drawer, the header its board draws (`phone.css`): a 34px row
- * 6px below what is above it, its name and its + each 30px.
+ * In the phone's drawer, a 34px row 6px below what is above it, its name and
+ * its + each 30px so both stay inside the row's line.
  */
 const DRAWER_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
   row: "mt-1.5 h-8.5",

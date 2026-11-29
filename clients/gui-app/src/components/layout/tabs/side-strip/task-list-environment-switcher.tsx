@@ -124,7 +124,7 @@ export function TaskListEnvironmentSwitcher(props: {
           data-testid="task-list-environment-switcher"
           className={cn(
             "flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-border px-2 text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-foreground/8 [-webkit-app-region:no-drag]",
-            // The board's drawer switcher (`phone.css`): 30px, a step up in type.
+            // In the drawer a finger presses it: 30px, and a step up in type.
             inDrawer && "h-7.5 text-ui-sm",
           )}
         >
