@@ -56,8 +56,10 @@ export function MascotEditor(props: {
   const [open, setOpen] = useState(false);
   const look = chatMascot(chatId, mascot);
   const color = chatMascotColor(chatId, mascot);
+  // A field locked while open (Save running) closes its editor with it.
+  const shown: boolean = open && !props.disabled;
   return (
-    <Popover open={open ? !props.disabled : null} onOpenChange={setOpen}>
+    <Popover open={shown} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           type="button"
