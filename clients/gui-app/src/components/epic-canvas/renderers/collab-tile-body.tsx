@@ -20,6 +20,7 @@ import {
   resolveArtifactCommentThreads,
   useEpicLaneCommentThreads,
   useEpicLaneCommentThreadsDroppedAt,
+  type ArtifactCommentThreads,
 } from "@/hooks/comments/use-lane-comment-threads";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -95,6 +96,7 @@ import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-fi
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
 import { useCollabTileEditor } from "./use-collab-tile-editor";
+import { useRepairCommentHighlights } from "./use-repair-comment-highlights";
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactQuotePopover } from "./artifact-quote/artifact-quote-popover";
 import {
@@ -481,6 +483,31 @@ function useArtifactBodyPermissions(
   };
 }
 
+function currentThreadsForHighlightRepair(
+  resolved: ArtifactCommentThreads,
+  {
+    commentsSupported,
+    bodySyncing,
+    laneDroppedAt,
+    poll,
+  }: {
+    readonly commentsSupported: boolean;
+    readonly bodySyncing: boolean;
+    readonly laneDroppedAt: number | null;
+    readonly poll: {
+      readonly isStale: boolean;
+      readonly isPlaceholderData: boolean;
+    };
+  },
+): ArtifactCommentThreads["threads"] {
+  if (!commentsSupported || bodySyncing) return null;
+  const current =
+    resolved.source === "state-lane"
+      ? laneDroppedAt === null
+      : !poll.isStale && !poll.isPlaceholderData;
+  return current ? resolved.threads : null;
+}
+
 function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const readingWidth = useReadingWidthStyle();
   const {
@@ -638,6 +665,18 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     editor,
     bodyReadOnly,
     commentsUnavailable,
+  });
+  const bodySyncing = useEpicArtifactBodySyncing(node.id);
+  useRepairCommentHighlights({
+    editor,
+    fragment,
+    threads: currentThreadsForHighlightRepair(commentThreads, {
+      commentsSupported,
+      bodySyncing,
+      laneDroppedAt,
+      poll: threadsQuery,
+    }),
+    editable,
   });
   const artifactImagePaste = useArtifactImagePaste(editor, epicId, node.id);
 
