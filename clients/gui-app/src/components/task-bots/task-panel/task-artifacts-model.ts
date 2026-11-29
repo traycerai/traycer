@@ -67,7 +67,7 @@ export function taskArtifactEntries(input: {
   );
 }
 
-/** Each `skills/<name>/SKILL.md` of the task, by name. */
+/** Each `skills/<name>/SKILL.md` of the task, in the order they were added. */
 export function taskSkillEntries(
   artifacts: ArtifactsSlice,
 ): ReadonlyArray<TaskSkillEntry> {
@@ -78,7 +78,11 @@ export function taskSkillEntries(
     if (name === null) continue;
     entries.push({ artifact: artifacts.byId[id], name });
   }
-  return entries.sort((left, right) => left.name.localeCompare(right.name));
+  return entries.sort(
+    (left, right) =>
+      left.artifact.createdAt - right.artifact.createdAt ||
+      left.name.localeCompare(right.name),
+  );
 }
 
 /**
