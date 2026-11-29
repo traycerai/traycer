@@ -1,3 +1,4 @@
+import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
@@ -20,6 +21,16 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
+import {
+  probeLocalStorage,
+  type LocalStorageProbe,
+  type LocalStorageProbeFs,
+} from "../local-storage-probe";
+
+/** No Local Storage database on disk, so every scan is believed. */
+function noLocalStorage(): Promise<LocalStorageProbe> {
+  return Promise.resolve({ kind: "trusted", store: "missing" });
+}
 
 const DIRECTORY = "/virtual/desktop-state";
 const UNRELATED_KEY = "traycer-gui-app:tabs";
@@ -274,12 +285,21 @@ const SILENT_LOGGER: DesktopStateLogger = {
 };
 
 function createService(fs: MemoryFs, clock: FakeClock): DesktopStateService {
+  return createProbingService(fs, clock, noLocalStorage);
+}
+
+function createProbingService(
+  fs: MemoryFs,
+  clock: FakeClock,
+  probe: () => Promise<LocalStorageProbe>,
+): DesktopStateService {
   return new DesktopStateService({
     directory: DIRECTORY,
     routes: DESKTOP_STATE_ROUTES,
     fs,
     clock,
     logger: SILENT_LOGGER,
+    probeLocalStorage: probe,
   });
 }
 
@@ -837,6 +857,261 @@ async function rehydratedTheme(): Promise<string> {
   const settings = await import("@/stores/settings/settings-store");
   await settings.useSettingsStore.persist.rehydrate();
   return settings.useSettingsStore.getState().theme;
+}
+
+/** Chromium's Local Storage directory, the path `probeLocalStorage` lists. */
+const LOCAL_STORAGE_DIR = join("/virtual/session", "Local Storage");
+const LEVELDB_DIR = join(LOCAL_STORAGE_DIR, "leveldb");
+const ONBOARDING_KEY = deviceKey("onboarding");
+const ONBOARDING_FILE = "onboarding.json";
+/** A finished tour, distinct from the store's default `completedAt: null`. */
+const USER_COMPLETED_AT = 1_711_111_111_111;
+
+type ProbeOpenMode = "read" | "read-write";
+
+interface OpenFault {
+  readonly name: string;
+  readonly mode: ProbeOpenMode;
+  readonly error: Error;
+}
+
+/** The files Chromium's leveldb keeps, opened the way the probe opens them. */
+class FakeLocalStorage implements LocalStorageProbeFs {
+  readonly readdirCalls: string[] = [];
+  private readonly readdirFaults = new Map<string, Error>();
+  private openFault: OpenFault | null = null;
+  private writableFault: Error | null = null;
+  private readonly levelDbNames: readonly string[] = [
+    "CURRENT",
+    "000001.ldb",
+    "LOCK",
+  ];
+
+  failReaddir(path: string, error: Error): void {
+    this.readdirFaults.set(path, error);
+  }
+
+  /** Later listings succeed. Listings already made stay in `readdirCalls`. */
+  allowReads(): void {
+    this.readdirFaults.clear();
+  }
+
+  failOpen(name: string, mode: ProbeOpenMode, error: Error): void {
+    this.openFault = { name, mode, error };
+  }
+
+  failWritable(error: Error): void {
+    this.writableFault = error;
+  }
+
+  async readdir(path: string): Promise<readonly string[]> {
+    this.readdirCalls.push(path);
+    const fault = this.readdirFaults.get(path);
+    if (fault !== undefined) throw fault;
+    if (path === LOCAL_STORAGE_DIR) return ["leveldb"];
+    if (path === LEVELDB_DIR) return this.levelDbNames;
+    throw enoent(path);
+  }
+
+  async openFile(path: string, mode: ProbeOpenMode): Promise<void> {
+    const fault = this.openFault;
+    if (fault === null) return;
+    if (basename(path) !== fault.name || mode !== fault.mode) return;
+    throw fault.error;
+  }
+
+  async requireWritableFolder(path: string): Promise<void> {
+    if (path !== LEVELDB_DIR) throw enoent(path);
+    if (this.writableFault !== null) throw this.writableFault;
+  }
+}
+
+function fsError(code: string, path: string): Error {
+  return Object.assign(new Error(`${code}: ${path}`), { code });
+}
+
+function boundProbe(files: FakeLocalStorage): () => Promise<LocalStorageProbe> {
+  return () => probeLocalStorage(LOCAL_STORAGE_DIR, files);
+}
+
+function readableProbe(): () => Promise<LocalStorageProbe> {
+  return boundProbe(new FakeLocalStorage());
+}
+
+/** The onboarding page's mount calls `restart`, which persists the default. */
+async function writeOnboardingDefault(
+  service: DesktopStateService,
+): Promise<void> {
+  const store = await import("@/stores/onboarding/onboarding-store");
+  store.useOnboardingStore.getState().restart();
+  await service.flush();
+}
+
+async function finishedOnboardingRecord(): Promise<string> {
+  const store = await import("@/stores/onboarding/onboarding-store");
+  return JSON.stringify({
+    state: { completedAt: USER_COMPLETED_AT },
+    version: store.ONBOARDING_PERSIST_VERSION,
+  });
+}
+
+async function readOnboardingCompletedAt(): Promise<number | null> {
+  const store = await import("@/stores/onboarding/onboarding-store");
+  await store.useOnboardingStore.persist.rehydrate();
+  return store.useOnboardingStore.getState().completedAt;
+}
+
+async function putFinishedOnboarding(): Promise<void> {
+  window.localStorage.clear();
+  window.localStorage.setItem(ONBOARDING_KEY, await finishedOnboardingRecord());
+}
+
+/**
+ * An unreadable store reports a complete, empty scan. The default write must
+ * not retire the key, so the next launch's real value is the one that lands.
+ */
+async function expectFinishedOnboardingSurvives(
+  probe: () => Promise<LocalStorageProbe>,
+): Promise<void> {
+  const fs = new MemoryFs();
+  const first = createProbingService(fs, new FakeClock(), probe);
+  await openWindow(first, new SaveGate());
+  await writeOnboardingDefault(first);
+  expect(fs.hasFile(ONBOARDING_FILE)).toBe(false);
+
+  await putFinishedOnboarding();
+  vi.resetModules();
+  await openWindow(
+    createProbingService(fs, new FakeClock(), readableProbe()),
+    new SaveGate(),
+  );
+  expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+}
+
+/**
+ * A missing database is a real empty store. The default file is written, and
+ * a later launch serves that file even when Local Storage holds something else.
+ */
+async function expectMissingStoreServesItsFile(
+  arm: (files: FakeLocalStorage) => void,
+): Promise<void> {
+  const files = new FakeLocalStorage();
+  arm(files);
+  const probe = boundProbe(files);
+  const fs = new MemoryFs();
+  const first = createProbingService(fs, new FakeClock(), probe);
+  await openWindow(first, new SaveGate());
+  await writeOnboardingDefault(first);
+  expect(fs.hasFile(ONBOARDING_FILE)).toBe(true);
+
+  await putFinishedOnboarding();
+  vi.resetModules();
+  await openWindow(
+    createProbingService(fs, new FakeClock(), probe),
+    new SaveGate(),
+  );
+  expect(await readOnboardingCompletedAt()).toBeNull();
+}
+
+function unreadableProbe(
+  arm: (files: FakeLocalStorage) => void,
+): () => Promise<LocalStorageProbe> {
+  const files = new FakeLocalStorage();
+  arm(files);
+  return boundProbe(files);
+}
+
+const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
+  readonly [string, () => Promise<LocalStorageProbe>]
+> = [
+  [
+    "Local Storage cannot be listed",
+    unreadableProbe((files) => {
+      files.failReaddir(
+        LOCAL_STORAGE_DIR,
+        fsError("EACCES", LOCAL_STORAGE_DIR),
+      );
+    }),
+  ],
+  [
+    "leveldb cannot be listed",
+    unreadableProbe((files) => {
+      files.failReaddir(LEVELDB_DIR, fsError("EPERM", LEVELDB_DIR));
+    }),
+  ],
+  [
+    "a leveldb table cannot be opened",
+    unreadableProbe((files) => {
+      files.failOpen(
+        "000001.ldb",
+        "read",
+        fsError("EIO", join(LEVELDB_DIR, "000001.ldb")),
+      );
+    }),
+  ],
+  [
+    "the leveldb lock cannot be opened for writing",
+    unreadableProbe((files) => {
+      files.failOpen(
+        "LOCK",
+        "read-write",
+        fsError("EACCES", join(LEVELDB_DIR, "LOCK")),
+      );
+    }),
+  ],
+  [
+    "leveldb cannot be written",
+    unreadableProbe((files) => {
+      files.failWritable(fsError("EACCES", LEVELDB_DIR));
+    }),
+  ],
+  ["the probe rejects", () => Promise.reject(new Error("probe exploded"))],
+];
+
+const MISSING_LOCAL_STORAGE: ReadonlyArray<
+  readonly [string, (files: FakeLocalStorage) => void]
+> = [
+  [
+    "the Local Storage folder is missing",
+    (files) => {
+      files.failReaddir(LOCAL_STORAGE_DIR, enoent(LOCAL_STORAGE_DIR));
+    },
+  ],
+  [
+    "the leveldb folder is missing",
+    (files) => {
+      files.failReaddir(LEVELDB_DIR, enoent(LEVELDB_DIR));
+    },
+  ],
+];
+
+/**
+ * One launch, two windows. The second open must not list the folder again,
+ * and must not take the value that appeared once the folder could be read.
+ */
+async function expectProbeLatchedForTheLaunch(): Promise<void> {
+  const files = new FakeLocalStorage();
+  files.failReaddir(LOCAL_STORAGE_DIR, fsError("EACCES", LOCAL_STORAGE_DIR));
+  const fs = new MemoryFs();
+  const service = createProbingService(fs, new FakeClock(), boundProbe(files));
+  await openWindow(service, new SaveGate());
+  expect(files.readdirCalls).toEqual([LOCAL_STORAGE_DIR]);
+
+  files.allowReads();
+  await putFinishedOnboarding();
+  vi.resetModules();
+  await openWindow(service, new SaveGate());
+  expect(files.readdirCalls).toEqual([LOCAL_STORAGE_DIR]);
+  expect(fs.hasFile(ONBOARDING_FILE)).toBe(false);
+  expect(await servesLocal(ONBOARDING_KEY)).toBe(true);
+
+  vi.resetModules();
+  await putFinishedOnboarding();
+  await openWindow(
+    createProbingService(fs, new FakeClock(), readableProbe()),
+    new SaveGate(),
+  );
+  expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
 }
 
 describe("desktop preference import", () => {
@@ -1405,5 +1680,42 @@ describe("desktop preference import", () => {
     expect([...DESKTOP_STATE_ROUTES.map((route) => route.key)].sort()).toEqual(
       [...DEVICE_PREFERENCE_KEYS].sort(),
     );
+  });
+
+  it.each(UNTRUSTED_LOCAL_STORAGE)(
+    "imports the person's onboarding on the next readable launch when %s",
+    async (_label, probe) => {
+      await expectFinishedOnboardingSurvives(probe);
+    },
+  );
+
+  it.each(MISSING_LOCAL_STORAGE)(
+    "serves the written onboarding file on the next launch when %s",
+    async (_label, arm) => {
+      await expectMissingStoreServesItsFile(arm);
+    },
+  );
+
+  it("imports a readable onboarding record on the first launch and serves it after local storage is empty", async () => {
+    await putFinishedOnboarding();
+    vi.resetModules();
+    const fs = new MemoryFs();
+    await openWindow(
+      createProbingService(fs, new FakeClock(), readableProbe()),
+      new SaveGate(),
+    );
+    expect(fs.hasFile(ONBOARDING_FILE)).toBe(true);
+
+    window.localStorage.clear();
+    vi.resetModules();
+    await openWindow(
+      createProbingService(fs, new FakeClock(), readableProbe()),
+      new SaveGate(),
+    );
+    expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+  });
+
+  it("lists Local Storage once, and a second window does not import when the folder becomes readable", async () => {
+    await expectProbeLatchedForTheLaunch();
   });
 });

@@ -12,6 +12,7 @@ import {
   type DesktopStateFs,
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
+import type { LocalStorageProbe } from "../../../../../desktop/src/electron-main/desktop-state/local-storage-probe";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
 import type {
   DesktopStateChange,
@@ -92,6 +93,11 @@ import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
 import { VIEW_REPLICA_DB_NAME } from "@/lib/view-replica/view-replica-store";
+
+/** No Local Storage database on disk, so every scan is believed. */
+function noLocalStorage(): Promise<LocalStorageProbe> {
+  return Promise.resolve({ kind: "trusted", store: "missing" });
+}
 
 const SKELETON_RESUME_PRESENT_KEY = persistKey(
   "chat-skeleton-resume-present-v1",
@@ -1091,6 +1097,7 @@ async function loadedService(
     fs,
     clock,
     logger: quietLogger,
+    probeLocalStorage: noLocalStorage,
   });
   await service.load();
   return service;
