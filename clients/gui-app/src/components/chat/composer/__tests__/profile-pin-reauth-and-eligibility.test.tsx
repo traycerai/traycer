@@ -335,7 +335,17 @@ describe("reauth and eligibility pins", () => {
     expect(screen.getByText("clear")).toBeDefined();
   });
 
-  it("a null pin on a signed-out terminal record blocks even when the provider probe is signed in", async () => {
+  it("a null pin follows the Terminal sign-in instead of a signed-out saved row's badge", async () => {
+    const ambient = row({
+      profileId: "ambient-row",
+      label: "Terminal account",
+      kind: "ambient",
+      authStatus: "authenticated",
+      aliases: [],
+      personNotice: null,
+      terminalOnThisComputer: true,
+      enabled: true,
+    });
     const terminal = row({
       profileId: "work-row",
       label: "Work",
@@ -348,7 +358,7 @@ describe("reauth and eligibility pins", () => {
     });
     const host = renderLanding(
       answerOf({
-        profiles: [side, terminal],
+        profiles: [ambient, side, terminal],
         removed: [],
         authStatus: "authenticated",
       }),
@@ -356,36 +366,12 @@ describe("reauth and eligibility pins", () => {
     );
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
-      expect(screen.getByText("profile_unauthenticated")).toBeDefined();
+      expect(screen.getByText("clear")).toBeDefined();
     });
-    expect(screen.getByText("Work")).toBeDefined();
+    expect(screen.getByText("no-label")).toBeDefined();
   });
 
-  it("a null pin on a terminal record that needs a sign-in blocks even when the provider probe is signed in", async () => {
-    const terminal = row({
-      profileId: "work-row",
-      label: "Work",
-      kind: "managed",
-      authStatus: "authenticated",
-      aliases: [],
-      personNotice: "needs-sign-in",
-      terminalOnThisComputer: true,
-      enabled: true,
-    });
-    renderLanding(
-      answerOf({
-        profiles: [side, terminal],
-        removed: [],
-        authStatus: "authenticated",
-      }),
-      null,
-    );
-    await waitFor(() => {
-      expect(screen.getByText("profile_unauthenticated")).toBeDefined();
-    });
-  });
-
-  it("a usable terminal record is not blocked when the provider probe is signed out", async () => {
+  it("a null pin is blocked when the Terminal sign-in is signed out", async () => {
     const terminal = row({
       profileId: "work-row",
       label: "Work",
@@ -406,9 +392,8 @@ describe("reauth and eligibility pins", () => {
     );
     await waitFor(() => {
       expect(host.listCalls.length).toBeGreaterThan(0);
-      expect(screen.getByText("Work")).toBeDefined();
+      expect(screen.getByText("provider_unauthenticated")).toBeDefined();
     });
-    expect(screen.getByText("clear")).toBeDefined();
   });
 
   it("an ambient terminal row with a null pin reads the provider probe", async () => {
