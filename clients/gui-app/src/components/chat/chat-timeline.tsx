@@ -370,9 +370,10 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (setupLayout === null ? null : setupTranscriptRows(setupLayout)),
     [setupLayout],
   );
-  const setupWorktreeKey = setupRows?.worktreeKey ?? null;
-  if (setupWorktreeKey !== lastSetupWorktreeKey) {
-    setLastSetupWorktreeKey(setupWorktreeKey);
+  // With no setup rows at all, the row the cards last followed is kept, so
+  // cards that return while it is a placeholder stay with it.
+  if (setupRows !== null && setupRows.worktreeKey !== lastSetupWorktreeKey) {
+    setLastSetupWorktreeKey(setupRows.worktreeKey);
   }
   const listHeader = useMemo(
     () => (
