@@ -35,7 +35,7 @@ const captureRequest = {
   tabId: "t",
   registrationId: "r",
   captureGeneration: 0,
-  captureToken: "0123456789abcdef",
+  captureToken: "capture-token-fixture",
 };
 const metadata = {
   offsetTop: 0,
