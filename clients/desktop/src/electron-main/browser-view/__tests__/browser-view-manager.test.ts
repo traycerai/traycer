@@ -918,6 +918,12 @@ function createHarnessWithOptions(
     getFocusWindow: () => null,
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
+    nativeCaptureDrawSignal: {
+      current: () => "drawing",
+      subscribe: () => () => undefined,
+    },
+    presentNativeDialog: () => Promise.resolve(false),
+    displayScaleFactor: () => 1,
     onWindowShownChange: (listener) => {
       windowShownListeners.add(listener);
       return () => {

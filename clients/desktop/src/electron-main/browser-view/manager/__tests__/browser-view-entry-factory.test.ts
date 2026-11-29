@@ -100,6 +100,7 @@ describe("BrowserViewEntryFactory", () => {
       agentFocus,
       emitFocus: () => undefined,
       closeEntry: () => undefined,
+      observeDesktopInput: () => undefined,
     });
     const contents = new FakeWebContents();
     factory.createFromWebContents(
@@ -161,6 +162,7 @@ describe("BrowserViewEntryFactory", () => {
       agentFocus,
       emitFocus: () => undefined,
       closeEntry: () => undefined,
+      observeDesktopInput: () => undefined,
     });
     const contents = new FakeWebContents();
     const entry = factory.createFromWebContents(

@@ -1,0 +1,246 @@
+import { log } from "../../app/logger";
+import type {
+  NativeCaptureParams,
+  NativeCaptureStoppedReason,
+} from "@traycer/protocol/host/browser/contracts";
+import type {
+  NativeCaptureFailure,
+  NativeCaptureSource,
+} from "../../browser-view/capture/native-capture-source";
+import {
+  NativeCaptureProducer,
+  type NativeCaptureOutput,
+} from "./native-capture-producer";
+
+export interface NativeCaptureBinding {
+  readonly sessionId: string;
+  readonly tabId: string;
+  readonly registrationId: string;
+}
+
+export interface NativeCaptureStart extends NativeCaptureBinding {
+  readonly captureGeneration: number;
+  readonly captureToken: string;
+  readonly params: NativeCaptureParams;
+}
+
+export interface NativeCaptureStop extends NativeCaptureBinding {
+  readonly captureGeneration: number;
+}
+
+export interface NativeCaptureStreamHandlers {
+  readonly onAck: (sequence: number) => void;
+  readonly onConfigure: (params: NativeCaptureParams) => void;
+  /**
+   * The stream ended without this side closing it. `failed` is true when it
+   * ended in an error rather than the host's own close.
+   */
+  readonly onEnded: (failed: boolean) => void;
+}
+
+/** One generation's `nativeCapture.open` stream. */
+export interface NativeCaptureStream extends NativeCaptureOutput {
+  readonly close: () => void;
+}
+
+export interface NativeCaptureCoordinatorDeps {
+  /** Whether `binding` is a live accepted birth that declared the capability. */
+  readonly canCapture: (binding: NativeCaptureBinding) => boolean;
+  readonly createSource: (
+    binding: NativeCaptureBinding,
+  ) => NativeCaptureSource | null;
+  readonly openStream: (
+    start: NativeCaptureStart,
+    handlers: NativeCaptureStreamHandlers,
+  ) => NativeCaptureStream | null;
+  /** `nativeCaptureStopped` on the sessions stream. */
+  readonly reportStopped: (
+    stop: NativeCaptureStop,
+    reason: NativeCaptureStoppedReason,
+  ) => void;
+  readonly maxFrameBytes: number;
+  readonly now: () => number;
+}
+
+interface ActiveCapture {
+  readonly start: NativeCaptureStart;
+  readonly producer: NativeCaptureProducer;
+  stream: NativeCaptureStream | null;
+}
+
+/**
+ * Every capture producer on one `browser.sessions` stream, at most one per
+ * tab, fenced by the binding's `registrationId` and the host's capture
+ * generation.
+ *
+ * The host mints a generation from one counter and never reuses it, so a
+ * start naming a generation at or below the newest one this tab was told
+ * about is a replay, and is dropped. A start for a newer generation ends
+ * whatever ran for the tab before it, whichever binding that was. A stop
+ * names the generation it ends and touches nothing else.
+ */
+export class NativeCaptureCoordinator {
+  private readonly deps: NativeCaptureCoordinatorDeps;
+  private readonly activeByTab = new Map<string, ActiveCapture>();
+  private readonly newestGenerationByTab = new Map<string, number>();
+  private disposed = false;
+
+  constructor(deps: NativeCaptureCoordinatorDeps) {
+    this.deps = deps;
+  }
+
+  isCapturing(binding: NativeCaptureBinding): boolean {
+    const active = this.activeByTab.get(binding.tabId);
+    return (
+      active !== undefined &&
+      active.start.registrationId === binding.registrationId &&
+      active.start.sessionId === binding.sessionId
+    );
+  }
+
+  handleStart(start: NativeCaptureStart): void {
+    if (this.disposed) return;
+    if (!this.admitGeneration(start.tabId, start.captureGeneration)) return;
+    this.end(start.tabId, null, true);
+    if (!this.deps.canCapture(start)) {
+      this.deps.reportStopped(start, "guest_gone");
+      return;
+    }
+    const source = this.deps.createSource(start);
+    if (source === null) {
+      this.deps.reportStopped(start, "source_unavailable");
+      return;
+    }
+    let active: ActiveCapture | null = null;
+    const current = (): boolean =>
+      active !== null && this.activeByTab.get(start.tabId) === active;
+    const producer = new NativeCaptureProducer({
+      captureGeneration: start.captureGeneration,
+      params: start.params,
+      maxFrameBytes: this.deps.maxFrameBytes,
+      source,
+      output: {
+        sendFrame: (header, jpeg) => {
+          if (current()) active?.stream?.sendFrame(header, jpeg);
+        },
+        sendDrawState: (report) => {
+          if (current()) active?.stream?.sendDrawState(report);
+        },
+      },
+      onFailed: (reason) => {
+        if (!current()) return;
+        this.end(start.tabId, reason, true);
+      },
+      now: this.deps.now,
+    });
+    active = { start, producer, stream: null };
+    this.activeByTab.set(start.tabId, active);
+    const stream = this.deps.openStream(start, {
+      onAck: (sequence) => {
+        if (current()) producer.handleAck(sequence);
+      },
+      onConfigure: (params) => {
+        if (current()) producer.configure(params);
+      },
+      onEnded: (failed) => {
+        if (!current() || active === null) return;
+        // Already closed from the far side: nothing of ours to close.
+        active.stream = null;
+        this.end(start.tabId, failed ? "capture_failed" : null, true);
+      },
+    });
+    if (stream === null) {
+      this.end(start.tabId, "capture_failed", true);
+      return;
+    }
+    active.stream = stream;
+    log.info("[native-capture] generation started", {
+      tabId: start.tabId,
+      registrationId: start.registrationId,
+      captureGeneration: start.captureGeneration,
+    });
+    producer.start();
+  }
+
+  handleStop(stop: NativeCaptureStop): void {
+    // Admitted even with nothing running, so a start for this generation that
+    // arrives after its own stop is a replay too.
+    this.admitGeneration(stop.tabId, stop.captureGeneration);
+    const active = this.activeByTab.get(stop.tabId);
+    if (active === undefined || !sameGeneration(active.start, stop)) return;
+    this.end(stop.tabId, null, true);
+  }
+
+  /** The binding is gone from this desktop: its capture ends and says so. */
+  retireBinding(binding: NativeCaptureBinding): void {
+    const active = this.activeByTab.get(binding.tabId);
+    if (
+      active === undefined ||
+      active.start.registrationId !== binding.registrationId
+    ) {
+      return;
+    }
+    this.end(binding.tabId, "guest_gone", true);
+  }
+
+  /**
+   * The sessions stream is gone, so there is nobody to report to: every
+   * capture stops silently and the generations are forgotten with the
+   * connection, since a new connection's host starts afresh.
+   */
+  retireAll(): void {
+    for (const tabId of Array.from(this.activeByTab.keys())) {
+      this.end(tabId, null, false);
+    }
+    this.newestGenerationByTab.clear();
+  }
+
+  dispose(): void {
+    this.retireAll();
+    this.disposed = true;
+  }
+
+  private admitGeneration(tabId: string, generation: number): boolean {
+    const newest = this.newestGenerationByTab.get(tabId);
+    if (newest !== undefined && generation <= newest) return false;
+    this.newestGenerationByTab.set(tabId, generation);
+    return true;
+  }
+
+  /**
+   * Ends the tab's capture. `reason` null is an end the host asked for or
+   * already knows about; otherwise the host is told why.
+   */
+  private end(
+    tabId: string,
+    reason: NativeCaptureFailure | null,
+    report: boolean,
+  ): void {
+    const active = this.activeByTab.get(tabId);
+    if (active === undefined) return;
+    this.activeByTab.delete(tabId);
+    active.producer.stop();
+    const stream = active.stream;
+    active.stream = null;
+    stream?.close();
+    if (reason !== null && report) {
+      log.info("[native-capture] generation stopped by the desktop", {
+        tabId,
+        captureGeneration: active.start.captureGeneration,
+        reason,
+      });
+      this.deps.reportStopped(active.start, reason);
+    }
+  }
+}
+
+function sameGeneration(
+  start: NativeCaptureStart,
+  stop: NativeCaptureStop,
+): boolean {
+  return (
+    start.registrationId === stop.registrationId &&
+    start.sessionId === stop.sessionId &&
+    start.captureGeneration === stop.captureGeneration
+  );
+}

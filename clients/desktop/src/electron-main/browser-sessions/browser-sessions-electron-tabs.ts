@@ -1,8 +1,11 @@
-import type {
-  BrowserCdpResult,
-  BrowserSessionsClientFrame,
-  BrowserSessionsServerFrame,
-  BrowserViewportGeometry,
+import {
+  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+  BROWSER_DIALOG_URL_MAX_CHARS,
+  NATIVE_CAPTURE_MAX_FRAME_BYTES,
+  type BrowserCdpResult,
+  type BrowserSessionsClientFrame,
+  type BrowserSessionsServerFrame,
+  type BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserViewNativeTabKeyId,
@@ -17,6 +20,18 @@ import type {
   BrowserViewNativeTabTransfer,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
+import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
+import type {
+  BrowserViewNativeDialogEvent,
+  BrowserViewNativeTakeover,
+} from "../browser-view/manager/browser-view-native-capture";
+import {
+  NativeCaptureCoordinator,
+  type NativeCaptureBinding,
+  type NativeCaptureStart,
+  type NativeCaptureStream,
+  type NativeCaptureStreamHandlers,
+} from "./native-capture/native-capture-coordinator";
 
 type CreateElectronTabFrame = Extract<
   BrowserSessionsServerFrame,
@@ -37,6 +52,10 @@ type CdpRequestFrame = Extract<
 type ElectronViewportRequest = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "electronViewportRequest" }
+>;
+type StartNativeCaptureFrame = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "startNativeCapture" }
 >;
 
 /**
@@ -65,6 +84,46 @@ export interface BrowserSessionsTabPort {
   ): () => void;
 }
 
+/**
+ * The native guests' capture surface, which is the `BrowserViewManager` in
+ * production: pixels, relayed dialogs and the person's takeover gestures.
+ */
+export interface BrowserSessionsNativeCapturePort {
+  createNativeCaptureSource(
+    input: BrowserViewNativeTabCapability,
+  ): NativeCaptureSource | null;
+  onNativeTabDialog(
+    listener: (event: BrowserViewNativeDialogEvent) => void,
+  ): () => void;
+  onNativeTabTakeover(
+    listener: (takeover: BrowserViewNativeTakeover) => void,
+  ): () => void;
+  setNativeTabDialogOwner(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    owner: "desktop" | "remote",
+  ): void;
+  answerNativeTabDialog(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ): boolean;
+}
+
+export interface ElectronTabsNativeCapture {
+  readonly port: BrowserSessionsNativeCapturePort;
+  /**
+   * Whether this connection may capture: a `@2.3` host on this machine's own
+   * link. Read at call time, since the version settles after the attach.
+   */
+  readonly available: () => boolean;
+  readonly openStream: (
+    start: NativeCaptureStart,
+    handlers: NativeCaptureStreamHandlers,
+  ) => NativeCaptureStream | null;
+}
+
 export interface ElectronTabsOptions {
   readonly hostId: string;
   /** The window this stream belongs to; every native tab is born into it. */
@@ -85,6 +144,8 @@ export interface ElectronTabsOptions {
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
   readonly onTabReleased: (capability: BrowserViewNativeTabCapability) => void;
   readonly onDemandChanged: () => void;
+  /** `null` where this desktop offers no capture. */
+  readonly nativeCapture: ElectronTabsNativeCapture | null;
 }
 
 interface ElectronTabBirth {
@@ -96,6 +157,8 @@ interface ElectronTabBirth {
   activated: boolean;
   published: boolean;
   lastStatus: BrowserViewNativeTabStatusChange | null;
+  /** Sent `nativeCaptureBindingCapability` for its provisioning. */
+  captureDeclared: boolean;
 }
 
 export interface ElectronTabs {
@@ -166,6 +229,147 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   const releaseByIncarnation = new Map<string, Promise<void>>();
   let disposeStatusSubscription: (() => void) | null = null;
   let disposeTransferSubscription: (() => void) | null = null;
+  let disposeCaptureSubscriptions: (() => void) | null = null;
+  const nativeCapture = options.nativeCapture;
+
+  const captureKeyFor = (
+    binding: NativeCaptureBinding,
+  ): BrowserViewNativeTabCapability => ({
+    hostId: options.hostId,
+    sessionId: binding.sessionId,
+    tabId: binding.tabId,
+    registrationId: binding.registrationId,
+  });
+
+  /** The live, accepted birth holding exactly this binding. */
+  const capturableBirth = (
+    binding: NativeCaptureBinding,
+  ): ElectronTabBirth | null => {
+    const birth = findProvisionedBirthByTabId(
+      birthByRequestId.values(),
+      binding.tabId,
+    );
+    if (
+      birth === null ||
+      birth.create.sessionId !== binding.sessionId ||
+      acceptedProvisioning(birth)?.registrationId !== binding.registrationId
+    ) {
+      return null;
+    }
+    return birth;
+  };
+
+  const coordinator =
+    nativeCapture === null
+      ? null
+      : new NativeCaptureCoordinator({
+          canCapture: (binding) =>
+            !disposed &&
+            connected &&
+            nativeCapture.available() &&
+            capturableBirth(binding)?.captureDeclared === true,
+          createSource: (binding) =>
+            nativeCapture.port.createNativeCaptureSource(
+              captureKeyFor(binding),
+            ),
+          openStream: (start, handlers) =>
+            nativeCapture.openStream(start, handlers),
+          reportStopped: (stop, reason) => {
+            if (disposed || !connected) return;
+            options.sendFrame({
+              kind: "nativeCaptureStopped",
+              hasBinaryPayload: false,
+              sessionId: stop.sessionId,
+              tabId: stop.tabId,
+              registrationId: stop.registrationId,
+              captureGeneration: stop.captureGeneration,
+              reason,
+            });
+          },
+          maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+          now: Date.now,
+        });
+
+  const ensureCaptureSubscriptions = (): void => {
+    if (nativeCapture === null || disposeCaptureSubscriptions !== null) return;
+    const offDialog = nativeCapture.port.onNativeTabDialog((event) => {
+      if (event.key.hostId !== options.hostId) return;
+      if (disposed || !connected || capturableBirth(event.key) === null) return;
+      const binding = {
+        sessionId: event.key.sessionId,
+        tabId: event.key.tabId,
+        registrationId: event.key.registrationId,
+      };
+      if (event.kind === "opened") {
+        options.sendFrame({
+          kind: "electronDialogOpened",
+          hasBinaryPayload: false,
+          ...binding,
+          dialogId: event.dialog.dialogId,
+          type: event.dialog.type,
+          message: event.dialog.message.slice(
+            0,
+            BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+          ),
+          defaultPrompt: "",
+          url: event.dialog.url.slice(0, BROWSER_DIALOG_URL_MAX_CHARS),
+        });
+        return;
+      }
+      options.sendFrame({
+        kind: "electronDialogClosed",
+        hasBinaryPayload: false,
+        ...binding,
+        dialogId: event.dialogId,
+        accepted: event.accepted,
+        answeredBy: event.answeredBy,
+      });
+    });
+    const offTakeover = nativeCapture.port.onNativeTabTakeover((takeover) => {
+      if (takeover.key.hostId !== options.hostId) return;
+      if (disposed || !connected || coordinator === null) return;
+      // Only a binding a remote device is watching has anything to take back.
+      if (!coordinator.isCapturing(takeover.key)) return;
+      options.sendFrame({
+        kind: "electronTabTakeover",
+        hasBinaryPayload: false,
+        sessionId: takeover.key.sessionId,
+        tabId: takeover.key.tabId,
+        registrationId: takeover.key.registrationId,
+        trigger: takeover.trigger,
+      });
+    });
+    disposeCaptureSubscriptions = () => {
+      offDialog();
+      offTakeover();
+    };
+  };
+
+  const retireCapture = (birth: ElectronTabBirth): void => {
+    if (coordinator === null || birth.provisioned === null) return;
+    coordinator.retireBinding({
+      sessionId: birth.create.sessionId,
+      tabId: birth.create.tabId,
+      registrationId: birth.provisioned.registrationId,
+    });
+  };
+
+  const handleStartCapture = (frame: StartNativeCaptureFrame): void => {
+    if (coordinator === null) return;
+    coordinator.handleStart({
+      sessionId: frame.sessionId,
+      tabId: frame.tabId,
+      registrationId: frame.registrationId,
+      captureGeneration: frame.captureGeneration,
+      captureToken: frame.captureToken,
+      params: {
+        quality: frame.quality,
+        maxFramesPerSecond: frame.maxFramesPerSecond,
+        maxWidth: frame.maxWidth,
+        maxHeight: frame.maxHeight,
+      },
+    });
+  };
 
   const isCurrentConnection = (generation: number): boolean =>
     !disposed && connected && generation === connectionGeneration;
@@ -195,6 +399,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const incarnationKey = `${tabKey}:${registrationId}`;
     const existing = releaseByIncarnation.get(incarnationKey);
     if (existing !== undefined) return existing;
+    retireCapture(birth);
     const pending = options.tabs
       .releaseTab(capability)
       .then(() => {
@@ -227,6 +432,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     birth: ElectronTabBirth,
     notifyReleased: boolean,
   ): void => {
+    retireCapture(birth);
     birth.cancelled = true;
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
@@ -428,6 +634,18 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
             tabId: frame.tabId,
             registrationId: provisioned.registrationId,
           });
+          if (nativeCapture?.available() === true) {
+            birth.captureDeclared = true;
+            ensureCaptureSubscriptions();
+            options.sendFrame({
+              kind: "nativeCaptureBindingCapability",
+              hasBinaryPayload: false,
+              sessionId: frame.sessionId,
+              tabId: frame.tabId,
+              registrationId: provisioned.registrationId,
+              nativeCapture: NATIVE_CAPTURE_CAPABILITY,
+            });
+          }
           activateAcceptedBirth(birth);
           publishAcceptedBirth(birth);
         })
@@ -448,6 +666,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       activated: false,
       published: false,
       lastStatus: null,
+      captureDeclared: false,
     };
     birthByRequestId.set(frame.requestId, birth);
     requestIdByTabKey.set(tabKey, frame.requestId);
@@ -635,6 +854,32 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         case "electronViewportRequest":
           handleViewportFrame(frame);
           return;
+        case "startNativeCapture":
+          if (connected && !disposed) handleStartCapture(frame);
+          return;
+        case "stopNativeCapture":
+          coordinator?.handleStop(frame);
+          return;
+        case "electronDialogOwner":
+          if (connected && !disposed && capturableBirth(frame) !== null) {
+            nativeCapture?.port.setNativeTabDialogOwner(
+              captureKeyFor(frame),
+              frame.dialogId,
+              frame.owner,
+            );
+          }
+          return;
+        case "answerElectronDialog":
+          // A dialog that is no longer open drops its answer.
+          if (connected && !disposed && capturableBirth(frame) !== null) {
+            nativeCapture?.port.answerNativeTabDialog(
+              captureKeyFor(frame),
+              frame.dialogId,
+              frame.accept,
+              frame.promptText,
+            );
+          }
+          return;
         default:
           return;
       }
@@ -653,12 +898,16 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     disconnect: () => {
       connected = false;
       connectionGeneration += 1;
+      coordinator?.retireAll();
       retireEveryBirth();
     },
     dispose: () => {
       disposed = true;
       connected = false;
       connectionGeneration += 1;
+      coordinator?.dispose();
+      disposeCaptureSubscriptions?.();
+      disposeCaptureSubscriptions = null;
       retireEveryBirth();
       disposeStatusSubscription?.();
       disposeStatusSubscription = null;
@@ -667,6 +916,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     },
   };
 }
+
+/** What this desktop's producer can send: JPEG, up to the wire's ceiling. */
+const NATIVE_CAPTURE_CAPABILITY = {
+  formats: ["jpeg" as const],
+  maxFrameBytes: NATIVE_CAPTURE_MAX_FRAME_BYTES,
+};
 
 function sendTabState(
   options: ElectronTabsOptions,

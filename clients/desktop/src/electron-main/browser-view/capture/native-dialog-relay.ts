@@ -1,0 +1,308 @@
+import { randomUUID } from "node:crypto";
+import type { BrowserDialogAnsweredBy } from "@traycer/protocol/host/browser/contracts";
+import { log } from "../../app/logger";
+
+/**
+ * Electron presents a page's `alert` and `confirm` from a private listener it
+ * installs on every WebContents: `"-run-dialog"` receives
+ * `(info, callback(success, userInput))` and shows a message box, and
+ * `"-cancel-dialogs"` (emitted when Chromium cancels a page's dialogs, on
+ * navigation or destruction) aborts the boxes it opened. Verified against
+ * Electron 42.11.12 by `__tests__/native-dialog-relay-electron-shape.test.ts`;
+ * an Electron bump that changes either fails that test.
+ */
+const RUN_DIALOG_EVENT = "-run-dialog";
+const CANCEL_DIALOGS_EVENT = "-cancel-dialogs";
+
+type RunDialogListener = (...args: unknown[]) => void;
+
+/** The emitter half of a WebContents the relay drives. */
+export interface DialogEventSource {
+  listenerCount(event: string): number;
+  listeners(event: string): RunDialogListener[];
+  on(event: string, listener: RunDialogListener): unknown;
+  removeListener(event: string, listener: RunDialogListener): unknown;
+  isDestroyed(): boolean;
+}
+
+export function isDialogEventSource(value: object): value is DialogEventSource {
+  return (
+    "listenerCount" in value &&
+    typeof value.listenerCount === "function" &&
+    "listeners" in value &&
+    typeof value.listeners === "function" &&
+    "on" in value &&
+    typeof value.on === "function" &&
+    "removeListener" in value &&
+    typeof value.removeListener === "function" &&
+    "isDestroyed" in value &&
+    typeof value.isDestroyed === "function"
+  );
+}
+
+export type RelayedDialogType = "alert" | "confirm";
+
+export interface RelayedDialog {
+  readonly dialogId: string;
+  readonly type: RelayedDialogType;
+  readonly message: string;
+  readonly url: string;
+}
+
+export interface NativeDialogRelayPort {
+  /** A dialog opened; the host answers with its owner. */
+  readonly opened: (dialog: RelayedDialog) => void;
+  readonly closed: (
+    dialogId: string,
+    accepted: boolean,
+    answeredBy: BrowserDialogAnsweredBy,
+  ) => void;
+  /** Shows the desktop's own box; resolves true for OK. */
+  readonly present: (
+    dialog: RelayedDialog,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+}
+
+/**
+ * How long a dialog waits, undrawn, for the host to name its owner. Past it
+ * the desktop presents it: a slow or gone host must not strand a page.
+ */
+export const DIALOG_OWNER_VERDICT_TIMEOUT_MS = 2_000;
+
+type DialogStage = "awaiting-owner" | "remote" | "desktop";
+
+interface HeldDialog {
+  readonly dialog: RelayedDialog;
+  readonly answer: (accepted: boolean, userInput: string) => void;
+  stage: DialogStage;
+  timer: NodeJS.Timeout | null;
+  presentation: AbortController | null;
+}
+
+/**
+ * One guest's JS dialogs while a remote device may own their answer.
+ *
+ * Engaged, it stands in for Electron's own `-run-dialog` listener: a dialog is
+ * reported to the host and held undrawn until the host names its owner. A
+ * remote owner answers through the host; the desktop owner (by verdict, by
+ * timeout, or when the remote owner goes) gets the desktop's own box. A box
+ * on screen is closed when a remote answer lands first. Nothing is ever
+ * auto-dismissed. Disengaged, Electron's listener is put back once no relayed
+ * dialog is open, and an open one moves to the desktop presentation.
+ *
+ * Engaging swaps only when exactly one built-in listener is present - the
+ * shape verified for this Electron. Otherwise the relay stays off and the
+ * guest keeps Electron's own dialogs.
+ */
+export class NativeDialogRelay {
+  private readonly source: DialogEventSource;
+  private readonly port: NativeDialogRelayPort;
+  private readonly pageUrl: () => string;
+  private builtin: RunDialogListener[] | null = null;
+  private engaged = false;
+  private readonly held = new Map<string, HeldDialog>();
+  private readonly onRunDialog = (...args: unknown[]): void => {
+    this.handleRunDialog(args);
+  };
+  private readonly onCancelDialogs = (): void => {
+    this.cancelAll();
+  };
+
+  constructor(
+    source: DialogEventSource,
+    port: NativeDialogRelayPort,
+    pageUrl: () => string,
+  ) {
+    this.source = source;
+    this.port = port;
+    this.pageUrl = pageUrl;
+  }
+
+  get isEngaged(): boolean {
+    return this.engaged;
+  }
+
+  /** Answers whether the relay now owns this guest's dialogs. */
+  engage(): boolean {
+    if (this.engaged) return true;
+    if (this.source.isDestroyed()) return false;
+    if (this.builtin === null) {
+      if (this.source.listenerCount(RUN_DIALOG_EVENT) !== 1) {
+        log.warn("[native-capture] dialog relay unavailable", {
+          listeners: this.source.listenerCount(RUN_DIALOG_EVENT),
+        });
+        return false;
+      }
+      this.builtin = this.source.listeners(RUN_DIALOG_EVENT);
+      for (const listener of this.builtin) {
+        this.source.removeListener(RUN_DIALOG_EVENT, listener);
+      }
+      this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
+      this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    }
+    this.engaged = true;
+    return true;
+  }
+
+  /** No remote viewer is left: open dialogs come to the desktop. */
+  disengage(): void {
+    if (!this.engaged) return;
+    this.engaged = false;
+    for (const held of Array.from(this.held.values()))
+      this.presentOnDesktop(held);
+    this.restoreIfIdle();
+  }
+
+  /** The host named the dialog's owner. */
+  setOwner(dialogId: string, owner: "desktop" | "remote"): void {
+    const held = this.held.get(dialogId);
+    if (held === undefined) return;
+    if (owner === "desktop") {
+      this.presentOnDesktop(held);
+      return;
+    }
+    // A box already on screen stays: taking a shown dialog away from the
+    // person in front of it is not the host's call.
+    if (held.stage !== "awaiting-owner") return;
+    this.clearTimer(held);
+    held.stage = "remote";
+  }
+
+  /** The remote owner's answer; false when that dialog is no longer open. */
+  answer(
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ): boolean {
+    const held = this.held.get(dialogId);
+    if (held === undefined) return false;
+    this.settle(held, accept, promptText ?? "", "host");
+    return true;
+  }
+
+  /** The guest is gone: open dialogs end unanswered. */
+  dispose(): void {
+    this.cancelAll();
+    this.engaged = false;
+    this.builtin = null;
+  }
+
+  private handleRunDialog(args: readonly unknown[]): void {
+    const [info, callback] = args;
+    if (typeof callback !== "function") return;
+    const answer = (accepted: boolean, userInput: string): void => {
+      callback(accepted, userInput);
+    };
+    const type = readDialogType(info);
+    // Electron answers `prompt` with a refusal and draws nothing; so does this.
+    if (type === null) {
+      answer(false, "");
+      return;
+    }
+    const dialog: RelayedDialog = {
+      dialogId: randomUUID(),
+      type,
+      message: readMessage(info),
+      url: this.pageUrl(),
+    };
+    const held: HeldDialog = {
+      dialog,
+      answer,
+      stage: "awaiting-owner",
+      timer: null,
+      presentation: null,
+    };
+    this.held.set(dialog.dialogId, held);
+    if (!this.engaged) {
+      this.presentOnDesktop(held);
+      return;
+    }
+    held.timer = setTimeout(() => {
+      held.timer = null;
+      if (held.stage === "awaiting-owner") this.presentOnDesktop(held);
+    }, DIALOG_OWNER_VERDICT_TIMEOUT_MS);
+    this.port.opened(dialog);
+  }
+
+  private presentOnDesktop(held: HeldDialog): void {
+    if (held.stage === "desktop" || !this.held.has(held.dialog.dialogId)) {
+      return;
+    }
+    this.clearTimer(held);
+    held.stage = "desktop";
+    const presentation = new AbortController();
+    held.presentation = presentation;
+    void this.port
+      .present(held.dialog, presentation.signal)
+      .then((accepted) => {
+        if (presentation.signal.aborted) return;
+        this.settle(held, accepted, "", "desktop");
+      })
+      .catch((error: unknown) => {
+        if (presentation.signal.aborted) return;
+        log.warn("[native-capture] dialog presentation failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        this.settle(held, false, "", "desktop");
+      });
+  }
+
+  private settle(
+    held: HeldDialog,
+    accepted: boolean,
+    userInput: string,
+    answeredBy: BrowserDialogAnsweredBy,
+  ): void {
+    if (this.held.get(held.dialog.dialogId) !== held) return;
+    this.held.delete(held.dialog.dialogId);
+    this.clearTimer(held);
+    held.presentation?.abort();
+    held.presentation = null;
+    if (!this.source.isDestroyed()) held.answer(accepted, userInput);
+    this.port.closed(held.dialog.dialogId, accepted, answeredBy);
+    this.restoreIfIdle();
+  }
+
+  /** Chromium cancelled the page's dialogs: nobody answered them. */
+  private cancelAll(): void {
+    for (const held of Array.from(this.held.values())) {
+      this.held.delete(held.dialog.dialogId);
+      this.clearTimer(held);
+      held.presentation?.abort();
+      held.presentation = null;
+      this.port.closed(held.dialog.dialogId, false, "page");
+    }
+    this.restoreIfIdle();
+  }
+
+  private restoreIfIdle(): void {
+    if (this.engaged || this.held.size > 0 || this.builtin === null) return;
+    const builtin = this.builtin;
+    this.builtin = null;
+    if (this.source.isDestroyed()) return;
+    this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
+    this.source.removeListener(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    for (const listener of builtin) this.source.on(RUN_DIALOG_EVENT, listener);
+  }
+
+  private clearTimer(held: HeldDialog): void {
+    if (held.timer !== null) clearTimeout(held.timer);
+    held.timer = null;
+  }
+}
+
+function readDialogType(info: unknown): RelayedDialogType | null {
+  if (typeof info !== "object" || info === null || !("dialogType" in info)) {
+    return null;
+  }
+  const type = info.dialogType;
+  return type === "alert" || type === "confirm" ? type : null;
+}
+
+function readMessage(info: unknown): string {
+  if (typeof info !== "object" || info === null || !("messageText" in info)) {
+    return "";
+  }
+  return typeof info.messageText === "string" ? info.messageText : "";
+}

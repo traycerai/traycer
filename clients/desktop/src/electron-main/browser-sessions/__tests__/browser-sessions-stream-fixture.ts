@@ -481,6 +481,7 @@ export function createRegistryHarness(): RegistryHarness {
       openTransport,
       jar: jar.port,
       tabs: tabs.port,
+      nativeCapture: null,
       userId: () => harness.userId,
       localHostId: () => harness.localHostId,
       subscribeLocalHostChange: (listener) => {

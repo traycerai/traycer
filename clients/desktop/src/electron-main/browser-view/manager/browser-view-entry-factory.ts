@@ -13,6 +13,7 @@ import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
+  isFromDebugger,
   READY_TO_COMMIT_EVENT,
 } from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
@@ -26,6 +27,7 @@ import {
   type BrowserViewEntryRegistry,
 } from "./browser-view-entry-registry";
 import type { BrowserViewFind } from "./browser-view-find";
+import type { BrowserViewTakeoverTrigger } from "./browser-view-native-capture";
 import type { BrowserViewPopups } from "./browser-view-popups";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
@@ -60,6 +62,11 @@ interface BrowserViewEntryFactoryOptions {
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
+  /** The person pressed, typed or scrolled in the guest. */
+  readonly observeDesktopInput: (
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ) => void;
 }
 
 /**
@@ -93,6 +100,10 @@ export class BrowserViewEntryFactory {
   private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
+  private readonly observeDesktopInput: (
+    entry: BrowserViewEntry,
+    trigger: BrowserViewTakeoverTrigger,
+  ) => void;
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
@@ -108,6 +119,7 @@ export class BrowserViewEntryFactory {
     this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
+    this.observeDesktopInput = options.observeDesktopInput;
   }
 
   createFromWebContents(
@@ -130,10 +142,17 @@ export class BrowserViewEntryFactory {
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
           if (this.agentFocus.handleGuestMouse(entry, mouse)) {
             event.preventDefault();
+            return;
+          }
+          if (mouse.type === "mouseDown") {
+            this.observeDesktopInput(entry, "pointer");
           }
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
+          if (input.type === "gestureScrollBegin") {
+            this.observeDesktopInput(entry, "wheel");
+          }
         },
         "did-navigate": (_event: Event, url: string): void => {
           this.handleCommittedNavigation(entry, url);
@@ -418,6 +437,9 @@ export class BrowserViewEntryFactory {
       return;
     }
     if (input.type !== "keyDown") return;
+    if (!input.isAutoRepeat && !isFromDebugger(input)) {
+      this.observeDesktopInput(entry, "keyboard");
+    }
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the
     // whole focus-scoped input policy is decided here. `preventDefault` is

@@ -36,6 +36,7 @@ export type BrowserCdpInputCommand = Extract<
   {
     readonly kind:
       | "cdpDispatchMouseEvent"
+      | "cdpDispatchPointerEvent"
       | "cdpDispatchKeyEvent"
       | "cdpInsertText";
   }
@@ -46,6 +47,7 @@ export function isBrowserCdpInputCommand(
 ): command is BrowserCdpInputCommand {
   return (
     command.kind === "cdpDispatchMouseEvent" ||
+    command.kind === "cdpDispatchPointerEvent" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpInsertText"
   );
@@ -410,7 +412,9 @@ export class BrowserViewAgentFocus {
     // effect would be Chromium's focus move; and Chromium then delivers no
     // buttonless press but the guard's own.
     if (isButtonlessPress(command)) {
-      return { kind: "cdpDispatchMouseEvent", ok: true };
+      return command.kind === "cdpDispatchPointerEvent"
+        ? { kind: "cdpDispatchPointerEvent", ok: true }
+        : { kind: "cdpDispatchMouseEvent", ok: true };
     }
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
@@ -2232,7 +2236,12 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
-  if (command.kind !== "cdpDispatchMouseEvent") return "key";
+  if (
+    command.kind !== "cdpDispatchMouseEvent" &&
+    command.kind !== "cdpDispatchPointerEvent"
+  ) {
+    return "key";
+  }
   return command.type === "mousePressed" ? "press" : "pointer";
 }
 
@@ -2249,13 +2258,15 @@ function isButtonless(event: MouseInputEvent | InputEvent): boolean {
 /** CDP's default button is none. */
 function isButtonlessPress(command: BrowserCdpInputCommand): boolean {
   return (
-    command.kind === "cdpDispatchMouseEvent" &&
+    (command.kind === "cdpDispatchMouseEvent" ||
+      command.kind === "cdpDispatchPointerEvent") &&
     command.type === "mousePressed" &&
     (command.button === null || command.button === "none")
   );
 }
 
-function isFromDebugger(input: Input): boolean {
+/** A key CDP injected: Chromium marks it, and only keys, in `_modifiers`. */
+export function isFromDebugger(input: Input): boolean {
   const modifiers: unknown = Reflect.get(input, "_modifiers");
   return typeof modifiers === "number" && (modifiers & FROM_DEBUGGER) !== 0;
 }

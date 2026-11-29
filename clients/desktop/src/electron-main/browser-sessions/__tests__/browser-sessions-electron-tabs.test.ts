@@ -101,6 +101,7 @@ function setup(
     onTabBound: (capability) => bound.push(capability),
     onTabReleased: (capability) => released.push(capability),
     onDemandChanged: () => undefined,
+    nativeCapture: null,
   });
   activeElectronTabs.add(electronTabs);
   return { sent, bound, released, electronTabs };

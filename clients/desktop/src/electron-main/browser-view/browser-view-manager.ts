@@ -5,6 +5,9 @@ import type {
   BrowserStorageState,
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
+import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
+import type { NativeCaptureSource } from "./capture/native-capture-source";
+import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import type {
   BrowserViewAttachSurface,
@@ -78,6 +81,12 @@ import {
 import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
+import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
+import {
+  BrowserViewNativeCapture,
+  type BrowserViewNativeDialogEvent,
+  type BrowserViewNativeTakeover,
+} from "./manager/browser-view-native-capture";
 import { BrowserViewPopups } from "./manager/browser-view-popups";
 import {
   BrowserViewProvisioning,
@@ -115,6 +124,16 @@ interface BrowserViewManagerOptions {
    * minimized window (which this app keeps drawing), this is a reading.
    */
   readonly isScreenLocked: () => boolean;
+  /** Whether the machine can draw a captured guest at all right now. */
+  readonly nativeCaptureDrawSignal: NativeCaptureDrawSignal;
+  /** The desktop's own box for a relayed dialog, over the guest's window. */
+  readonly presentNativeDialog: (
+    windowId: string,
+    dialog: RelayedDialog,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  /** Device pixels per CSS pixel of the display the window is on. */
+  readonly displayScaleFactor: (windowId: string) => number;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -237,6 +256,8 @@ export class BrowserViewManager {
   readonly viewport: BrowserViewViewport;
   readonly drawHolds: BrowserViewDrawHolds;
   readonly agentFocus: BrowserViewAgentFocus;
+  private readonly guestThrottling = new BrowserViewGuestThrottling();
+  private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
     this.createDevToolsWindow = options.createDevToolsWindow;
@@ -252,6 +273,23 @@ export class BrowserViewManager {
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
+    this.nativeCapture = new BrowserViewNativeCapture({
+      debugSessions: this.debugSessions,
+      drawHolds: this.drawHolds,
+      throttling: this.guestThrottling,
+      drawSignal: options.nativeCaptureDrawSignal,
+      presentDialog: (entry, dialog, signal) =>
+        options.presentNativeDialog(
+          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+          dialog,
+          signal,
+        ),
+      devicePixelRatio: (entry) =>
+        options.displayScaleFactor(
+          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+        ) * entry.webContents.getZoomFactor(),
+      now: Date.now,
+    });
     this.agentFocus = new BrowserViewAgentFocus({
       entries: this.entries,
       debugSessions: this.debugSessions,
@@ -291,7 +329,7 @@ export class BrowserViewManager {
         void this.closeEntry(entry);
       },
     });
-    this.pip = new BrowserViewPipCapture(this.drawHolds);
+    this.pip = new BrowserViewPipCapture(this.drawHolds, this.guestThrottling);
     this.popups = new BrowserViewPopups({
       createPopupWindowOptions: options.createPopupWindowOptions,
       createPopupWindow: options.createPopupWindow,
@@ -345,6 +383,9 @@ export class BrowserViewManager {
       },
       closeEntry: (entry) => {
         void this.closeEntry(entry);
+      },
+      observeDesktopInput: (entry, trigger) => {
+        this.nativeCapture.observeDesktopInput(entry, trigger);
       },
     });
     this.provisioning = new BrowserViewProvisioning({
@@ -576,6 +617,51 @@ export class BrowserViewManager {
     return this.pip.start(entry, input, onFrame);
   }
 
+  /**
+   * A capture source for the exact incarnation, or `null` when it is gone.
+   * The source holds the guest drawn and unthrottled while it runs.
+   */
+  createNativeCaptureSource(
+    input: BrowserViewNativeTabCapability,
+  ): NativeCaptureSource | null {
+    const entry = this.findExactNativeEntry(input);
+    if (entry === null || entry.webContents.isDestroyed()) return null;
+    return this.nativeCapture.createSource(entry);
+  }
+
+  onNativeTabDialog(
+    listener: (event: BrowserViewNativeDialogEvent) => void,
+  ): () => void {
+    return this.nativeCapture.onDialog(listener);
+  }
+
+  onNativeTabTakeover(
+    listener: (takeover: BrowserViewNativeTakeover) => void,
+  ): () => void {
+    return this.nativeCapture.onTakeover(listener);
+  }
+
+  setNativeTabDialogOwner(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    owner: "desktop" | "remote",
+  ): void {
+    const entry = this.findExactNativeEntry(input);
+    if (entry !== null)
+      this.nativeCapture.setDialogOwner(entry, dialogId, owner);
+  }
+
+  answerNativeTabDialog(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ): boolean {
+    const entry = this.findExactNativeEntry(input);
+    if (entry === null) return false;
+    return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
+  }
+
   async capturePage(
     windowId: string,
     input: BrowserViewTileKey,
@@ -668,11 +754,16 @@ export class BrowserViewManager {
     entry.agentCdpLease ??= debugSession.acquire();
     await entry.agentCdpLease.ready().catch(() => undefined);
     if (isBrowserCdpInputCommand(input.command)) {
-      return this.agentFocus.dispatchInput(
-        entry,
-        debugSession,
-        input.target,
-        input.command,
+      const command = input.command;
+      // Chromium reports this input to the guest's listeners as if the
+      // person made it; fenced, it is not read as a desktop takeover.
+      return this.nativeCapture.withInjectedInput(entry, () =>
+        this.agentFocus.dispatchInput(
+          entry,
+          debugSession,
+          input.target,
+          command,
+        ),
       );
     }
     // A screenshot completes only on a drawn frame, and an unshown guest is
@@ -1270,6 +1361,8 @@ export class BrowserViewManager {
     entry.annotationSession = null;
     step("pip", () => this.pip.forget(entry));
     step("draw-holds", () => this.drawHolds.forget(entry));
+    step("native-capture", () => this.nativeCapture.forget(entry));
+    step("guest-throttling", () => this.guestThrottling.forget(entry));
     step("agent-focus", () => this.agentFocus.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields
     // go with it so nothing can release into the next incarnation's session.
