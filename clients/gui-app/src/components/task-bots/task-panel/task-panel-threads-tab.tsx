@@ -3,16 +3,15 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
-import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import {
-  useLeftPanelStore,
+  useTaskPanelStore,
   type TaskThreadFilter,
-} from "@/stores/epics/left-panel-store";
+} from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -25,7 +24,6 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
-import { useOpenTaskBots } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
@@ -37,15 +35,17 @@ function isThreadFilter(value: string): value is TaskThreadFilter {
   return value === "mine" || value === "all";
 }
 
-/** The Threads panel: the task's threads, grouped by the bot each branched from. */
-export function ThreadsPanelBody(props: LeftPanelSlotProps): ReactNode {
-  const bots = useOpenTaskBots(props.epicId);
-  const filter = useLeftPanelStore((state) => state.threadFilter);
-  const setThreadFilter = useLeftPanelStore((state) => state.setThreadFilter);
+/** The task's threads, grouped by the bot each branched from. */
+export function TaskPanelThreadsTab(props: {
+  readonly epicId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+}): ReactNode {
+  const filter = useTaskPanelStore((state) => state.threadFilter);
+  const setThreadFilter = useTaskPanelStore((state) => state.setThreadFilter);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
   const now = useSampledNow();
-  const groups = bots
+  const groups = props.bots
     .map((bot) => ({
       bot,
       threads: unreadFirst(
@@ -60,7 +60,7 @@ export function ThreadsPanelBody(props: LeftPanelSlotProps): ReactNode {
   return (
     <div
       ref={region}
-      className="flex flex-col px-1.5 pb-2"
+      className="flex flex-col"
       data-testid="task-panel-threads"
     >
       <Tabs

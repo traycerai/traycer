@@ -76,16 +76,6 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-rail", () => ({
   ),
 }));
 
-// The header's More menu and the threads bridge read host-served task data;
-// neither is what this file is about, and neither has a host here.
-vi.mock("@/components/task-bots/factory-menu-offer", () => ({
-  useFactoryMenuOffer: () => null,
-}));
-
-vi.mock("@/components/task-bots/task-panel/use-task-bots", () => ({
-  useOpenTaskBots: () => undefined,
-}));
-
 // The snapshot scope reads session-bound selectors; stub them so the live
 // branch renders against the fake handle without a full projector store.
 // Everything else (incl. `useRegisteredEpicTitle` /

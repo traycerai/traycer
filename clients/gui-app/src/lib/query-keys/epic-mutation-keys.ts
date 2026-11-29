@@ -35,7 +35,6 @@ export const epicMutationKeys = {
   archiveChats: () => ["epic.archiveChats"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,
-  restoreBot: () => ["epic.restoreBot"] as const,
   loadOlderArtifactVersions: () => ["epic.loadOlderArtifactVersions"] as const,
   restoreArtifactVersion: () => ["epic.restoreArtifactVersion"] as const,
   reviveDeletedArtifact: () => ["epic.reviveDeletedArtifact"] as const,

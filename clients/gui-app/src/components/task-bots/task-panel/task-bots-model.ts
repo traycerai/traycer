@@ -177,44 +177,6 @@ export function summarizeTaskBots(input: {
   return summaries;
 }
 
-/** A removed bot, and the archived threads branched from it. */
-export interface ArchivedTaskBot {
-  readonly chat: TaskChatRow;
-  readonly threadIds: ReadonlyArray<string>;
-}
-
-/** The task's archived bots, most recently archived first. */
-export function archivedTaskBots(input: {
-  readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly terminalAgentIds: ReadonlyArray<string>;
-  /** `null` for a task whose artifacts are not known. */
-  readonly artifactIds: ReadonlyArray<string> | null;
-}): ReadonlyArray<ArchivedTaskBot> {
-  const census = censusOf({
-    chatIds: input.chats.map((chat) => chat.id),
-    terminalAgentIds: input.terminalAgentIds,
-    artifactIds: input.artifactIds,
-  });
-  const threadIdsByBot = new Map<string, string[]>();
-  for (const chat of input.chats) {
-    if (chat.threadOf === null || chat.archivedAt === null) continue;
-    const list = threadIdsByBot.get(chat.threadOf);
-    if (list === undefined) threadIdsByBot.set(chat.threadOf, [chat.id]);
-    else list.push(chat.id);
-  }
-  const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
-  for (const chat of input.chats) {
-    if (chat.archivedAt === null || roleOf(chat, census) !== "bot") continue;
-    archived.push({ chat, at: chat.archivedAt });
-  }
-  return archived
-    .sort((left, right) => right.at - left.at)
-    .map(({ chat }) => ({
-      chat,
-      threadIds: threadIdsByBot.get(chat.id) ?? [],
-    }));
-}
-
 /** Threads whose bot is not among the task's bots stay out. */
 export function threadsOf(
   bots: ReadonlyArray<TaskBotSummary>,

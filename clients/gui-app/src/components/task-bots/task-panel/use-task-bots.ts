@@ -7,11 +7,9 @@ import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
-  archivedTaskBots,
   needsYouByChat,
   summarizeTaskBots,
   taskChatRowOf,
-  type ArchivedTaskBot,
   type TaskAgentLink,
   type TaskBotSummary,
   type TaskChatRow,
@@ -19,7 +17,7 @@ import {
 } from "./task-bots-model";
 
 /** The open task's chats, as rows. */
-function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
+export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   const chats = useEpicStore((state) => state.chats);
   return useMemo(() => {
     const rows: TaskChatRow[] = [];
@@ -72,23 +70,6 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   ]);
   useMeetThreads(bots);
   return bots;
-}
-
-/** The open task's archived bots, each with its archived threads. */
-export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
-  const rows = useOpenTaskChatRows();
-  const terminalAgentIds = useEpicStore((state) => state.tuiAgents.allIds);
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  return useMemo(
-    () =>
-      archivedTaskBots({
-        chats: rows,
-        terminalAgentIds,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-      }),
-    [artifacts, deletedArtifacts, rows, terminalAgentIds],
-  );
 }
 
 /** The chat whose tab is showing in the task's bots pane, if any. */

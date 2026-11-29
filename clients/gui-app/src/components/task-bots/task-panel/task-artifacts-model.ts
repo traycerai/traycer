@@ -3,14 +3,58 @@ import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
+  CommentThreadsSlice,
 } from "@/stores/epics/open-epic/types";
+import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 
 const SKILLS_PREFIX = `${TASK_SKILLS_FOLDER}/`;
 const SKILL_FILE = /^([^/]+)\/SKILL\.md$/;
 
+export interface TaskArtifactEntry {
+  readonly artifact: ArtifactProjection;
+  readonly bot: TaskChatRow | null;
+  readonly openComments: number;
+}
+
 export interface TaskSkillEntry {
   readonly artifact: ArtifactProjection;
   readonly name: string;
+}
+
+/**
+ * The task's artifacts, newest first, without its skills. A bot is named
+ * when the artifact sits under one of the task's chats.
+ */
+export function taskArtifactEntries(input: {
+  readonly artifacts: ArtifactsSlice;
+  readonly comments: CommentThreadsSlice;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+}): ReadonlyArray<TaskArtifactEntry> {
+  const chatsById = new Map(input.chats.map((chat) => [chat.id, chat]));
+  const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot.chat]));
+  const entries: TaskArtifactEntry[] = [];
+  for (const id of input.artifacts.allIds) {
+    if (!Object.hasOwn(input.artifacts.byId, id)) continue;
+    const artifact = input.artifacts.byId[id];
+    const path = artifactTreePath(input.artifacts, id);
+    if (path !== null && path.startsWith(SKILLS_PREFIX)) continue;
+    const threads = Object.hasOwn(input.comments.byArtifactId, id)
+      ? input.comments.byArtifactId[id]
+      : [];
+    const botId =
+      artifact.parentId === null
+        ? null
+        : owningBotId(artifact.parentId, chatsById, botsById);
+    entries.push({
+      artifact,
+      bot: botId === null ? null : (botsById.get(botId) ?? null),
+      openComments: threads.filter((thread) => !thread.resolved).length,
+    });
+  }
+  return entries.sort(
+    (left, right) => right.artifact.updatedAt - left.artifact.updatedAt,
+  );
 }
 
 /** Each `skills/<name>/SKILL.md` of the task, by name. */
@@ -49,6 +93,24 @@ export function skillDescriptionOf(text: string): string | null {
     if (field === null) continue;
     const value = field[1].trim().replace(/^(["'])(.*)\1$/, "$2");
     return value.length > 0 ? value : null;
+  }
+  return null;
+}
+
+/** The bot a chat answers to: itself, its thread's bot, or its parent's. */
+function owningBotId(
+  chatId: string,
+  chats: ReadonlyMap<string, TaskChatRow>,
+  bots: ReadonlyMap<string, TaskChatRow>,
+): string | null {
+  const seen = new Set<string>();
+  let current: string | null = chatId;
+  while (current !== null && !seen.has(current)) {
+    if (bots.has(current)) return current;
+    seen.add(current);
+    const row = chats.get(current);
+    if (row === undefined) return null;
+    current = row.threadOf ?? row.parentId;
   }
   return null;
 }

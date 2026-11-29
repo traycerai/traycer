@@ -18,7 +18,10 @@ import {
   SAMPLE_SIDEBAR_AGENTS,
   SAMPLE_SIDEBAR_ARTIFACTS,
 } from "@/components/sample-workspace/sample-workspace-scene";
-import { insertRailDivider } from "@/lib/layout/layout-arrangement";
+import {
+  insertRailDivider,
+  unstackRail,
+} from "@/lib/layout/layout-arrangement";
 import {
   BROWSERS_SIMULATORS_STACK_ID,
   leftPanelIdForRailRegion,
@@ -59,8 +62,8 @@ function sidebarBody(): HTMLElement {
 
 /**
  * The shipped rail also stacks Git Diff on Pull Requests, which draws those two
- * as one icon; the cases below are written against Browsers on Simulators as
- * the only stack, so each icon is one panel.
+ * as one icon; the cases below are written against Agents on Artifacts as the
+ * only stack, so each icon is one panel.
  */
 const ONE_STACK_LAYOUT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -92,6 +95,14 @@ function addDivider(index: number): void {
     .setArrangement(insertRailDivider(arrangement, index));
 }
 
+/** The rail with its one shipped stack taken apart, for a flat-rail case. */
+function unstackShippedPair(): void {
+  const { arrangement } = useLayoutStore.getState();
+  useLayoutStore
+    .getState()
+    .setArrangement(unstackRail(arrangement, "stack:railAgents+railArtifacts"));
+}
+
 function hidePanel(railRegion: "railBrowsers"): void {
   useLayoutStore.setState({
     overrides: {
@@ -102,25 +113,25 @@ function hidePanel(railRegion: "railBrowsers"): void {
 }
 
 describe("the sample sidebar's icon rail", () => {
-  it("is nine icons and nothing else by default (L-155, L-166, L-181)", () => {
+  it("is six icons and nothing else by default (L-155, L-166, L-181)", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     render(<SampleWorkspaceSidebar />);
 
     const nodes = railEntries();
-    // Nine things in the toolbar: Git Diff and Pull Requests draw as ONE group
-    // icon (G3), Browsers stands alone because the sample task holds no
-    // simulator, and File Tree is off.
-    expect(nodes).toHaveLength(9);
+    // Six things in the toolbar: each shipped stack draws as ONE group icon
+    // (G3), and File Tree is off.
+    expect(nodes).toHaveLength(6);
     const stacks = screen.getAllByTestId("epic-rail-stack");
-    expect(stacks).toHaveLength(1);
+    expect(stacks).toHaveLength(2);
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(9);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 
   it("draws a divider the user added as a gap at rest, and its panels in order", () => {
+    unstackShippedPair();
     addDivider(2);
     render(<SampleWorkspaceSidebar />);
 
@@ -278,13 +289,39 @@ describe("the sample sidebar's body", () => {
     expect(screen.getByLabelText("Comments")).not.toBeNull();
   });
 
-  it("shows the bots for the default selection", () => {
+  it("shows the Agents+Artifacts stack for the default selection, agents first", () => {
     render(<SampleWorkspaceSidebar />);
 
     const body = within(sidebarBody());
     for (const agent of SAMPLE_SIDEBAR_AGENTS) {
       expect(body.getByText(agent.title)).not.toBeNull();
     }
+  });
+
+  it("shows a resource usage chip on each agent row when agent rows readings are on", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("resourceMonitor", { agentRows: true });
+    render(<SampleWorkspaceSidebar />);
+
+    const chips = sidebarBody().querySelectorAll(
+      '[data-slot="resource-usage-chip"]',
+    );
+    expect(chips).toHaveLength(SAMPLE_SIDEBAR_AGENTS.length);
+    // The sample machine has one processor, so a sample agent's per-core
+    // figure reads as itself rather than as a dash.
+    expect(chips[0]?.querySelector('[data-metric="cpu"]')?.textContent).toBe(
+      "7.0%",
+    );
+  });
+
+  it("shows no resource usage chip when agent rows readings are off (the default)", () => {
+    render(<SampleWorkspaceSidebar />);
+
+    const chips = sidebarBody().querySelectorAll(
+      '[data-slot="resource-usage-chip"]',
+    );
+    expect(chips).toHaveLength(0);
   });
 
   it("switches the displayed body to the selected rail region, showing the sample PR rows", () => {
@@ -329,7 +366,7 @@ describe("the sample sidebar's body", () => {
     }
   });
 
-  it("shows only the artifacts when Artifacts is selected", () => {
+  it("shows the Agents+Artifacts stack when the stacked member is selected", () => {
     render(<SampleWorkspaceSidebar />);
 
     act(() => {
@@ -341,7 +378,7 @@ describe("the sample sidebar's body", () => {
       expect(body.getByText(artifact.name)).not.toBeNull();
     }
     for (const agent of SAMPLE_SIDEBAR_AGENTS) {
-      expect(body.queryByText(agent.title)).toBeNull();
+      expect(body.getByText(agent.title)).not.toBeNull();
     }
   });
 

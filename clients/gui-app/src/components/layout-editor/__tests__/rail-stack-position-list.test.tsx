@@ -116,15 +116,14 @@ afterEach(() => {
 });
 
 describe("the stack link as its own Position-list row (L-166, L-168)", () => {
-  it("sits between the Browsers row and the Simulators row, with no grip, listing both as Unstack chips (L-181)", () => {
+  it("sits between the Agents row and the Artifacts row, with no grip, listing both as Unstack chips (L-181)", () => {
     render(section("railAgents", vi.fn()));
-    const linkId = BROWSERS_SIMULATORS_STACK_ID;
+    const linkId = railStackId(["railAgents", "railArtifacts"]);
 
     const ids = rowIds();
-    const browsers = ids.indexOf("railBrowsers");
-    expect(browsers).toBeGreaterThan(-1);
-    expect(ids.indexOf(linkId)).toBe(browsers + 1);
-    expect(ids.indexOf("railSimulators")).toBe(browsers + 2);
+    expect(ids.indexOf("railAgents")).toBe(0);
+    expect(ids.indexOf(linkId)).toBe(1);
+    expect(ids.indexOf("railArtifacts")).toBe(2);
 
     const linkRow = row(linkId);
     expect(linkRow.querySelector("[data-row-grab]")?.textContent).toBe("Stack");
@@ -137,20 +136,18 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
       Array.from(linkRow.querySelectorAll("[data-stack-member]")).map((chip) =>
         chip.getAttribute("data-stack-member"),
       ),
-    ).toEqual(["railBrowsers", "railSimulators"]);
+    ).toEqual(["railAgents", "railArtifacts"]);
     expect(
-      within(linkRow).getByRole("button", { name: "Unstack Browsers" }),
+      within(linkRow).getByRole("button", { name: "Unstack Agents" }),
     ).toBeDefined();
     expect(
-      within(linkRow).getByRole("button", {
-        name: "Unstack Mobile simulators",
-      }),
+      within(linkRow).getByRole("button", { name: "Unstack Artifacts" }),
     ).toBeDefined();
   });
 
   it("removes the link on 'Remove stack', leaving both panels where they were", () => {
     render(section("railAgents", vi.fn()));
-    const linkId = BROWSERS_SIMULATORS_STACK_ID;
+    const linkId = railStackId(["railAgents", "railArtifacts"]);
     const before = rail();
 
     fireEvent.click(
@@ -172,40 +169,36 @@ describe("the stack link as its own Position-list row (L-166, L-168)", () => {
       arrangement: stackRailPanels(
         useLayoutStore.getState().arrangement,
         "terminals",
-        "browsers",
+        "artifacts",
         "stack",
       ),
     });
     render(section("railAgents", vi.fn()));
     const linkId = railStackId([
-      "railBrowsers",
-      "railSimulators",
+      "railAgents",
+      "railArtifacts",
       "railTerminals",
     ]);
     const linkRow = row(linkId);
 
     fireEvent.click(
-      within(linkRow).getByRole("button", {
-        name: "Unstack Mobile simulators",
-      }),
+      within(linkRow).getByRole("button", { name: "Unstack Artifacts" }),
     );
 
     const after = rail();
-    const remainingLinkId = railStackId(["railBrowsers", "railTerminals"]);
+    const remainingLinkId = railStackId(["railAgents", "railTerminals"]);
     expect(
       after.some(
         (entry) => entry.kind === "stack" && entry.id === remainingLinkId,
       ),
     ).toBe(true);
-    // Simulators steps out to just after the (now two-member) stack, rather
+    // Artifacts steps out to just after the (now two-member) stack, rather
     // than staying in the middle and splitting it.
     expect(panelIds(after)).toEqual([
       "railAgents",
-      "railThreads",
-      "railArtifacts",
-      "railSkills",
-      "railBrowsers",
       "railTerminals",
+      "railArtifacts",
+      "railBrowsers",
       "railSimulators",
       "railGitDiff",
       "railPullRequests",
@@ -227,18 +220,18 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
         name: "Stack terminals with the panel below",
       }),
     ).toBeDefined();
-    // Browsers is the FIRST member of a shipped pair, not the last.
+    // Agents is the FIRST member of the shipped pair, not the last.
     expect(
       screen.queryByRole("button", {
-        name: "Stack browsers with the panel below",
+        name: "Stack agents with the panel below",
       }),
     ).toBeNull();
-    // Simulators IS the last member, and Git Diff follows it: now offered,
+    // Artifacts IS the last member, and Terminals follows it: now offered,
     // since a join can grow a stack past two (L-181), unlike the old
     // two-member cap that refused every already-stacked panel.
     expect(
       screen.getByRole("button", {
-        name: "Stack mobile simulators with the panel below",
+        name: "Stack artifacts with the panel below",
       }),
     ).toBeDefined();
     // Comments is the rail's last row: nothing sits below it to join.
@@ -308,29 +301,31 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
 
   it("opens a rejoined pair with both sections showing (L-170)", () => {
     render(section("railAgents", vi.fn()));
-    // Collapse one half of a shipped pair, take the pair apart, then put it
+    // Collapse one half of the shipped pair, take the pair apart, then put it
     // back: while the two are apart neither draws a chevron, so the flag has
     // had no control that could clear it and must not come back with the join.
-    useLeftPanelStore.getState().togglePanelSectionCollapsed("simulators");
+    useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
     fireEvent.click(
-      within(row(BROWSERS_SIMULATORS_STACK_ID)).getByRole("button", {
-        name: "Remove stack",
-      }),
+      within(row(railStackId(["railAgents", "railArtifacts"]))).getByRole(
+        "button",
+        { name: "Remove stack" },
+      ),
     );
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Stack browsers with the panel below",
+        name: "Stack agents with the panel below",
       }),
     );
 
     expect(
-      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.simulators,
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.artifacts,
     ).toBe(false);
     expect(
       rail().some(
         (entry) =>
-          entry.kind === "stack" && entry.id === BROWSERS_SIMULATORS_STACK_ID,
+          entry.kind === "stack" &&
+          entry.id === railStackId(["railAgents", "railArtifacts"]),
       ),
     ).toBe(true);
   });
@@ -341,8 +336,8 @@ describe("the rail list on a phone, which has no rail", () => {
   beforeEach(() => {
     window.innerWidth = 500;
     const state = useLayoutStore.getState();
-    // A divider as well as the shipped stacks, so both of the kinds a phone
-    // cannot draw are in the rail.
+    // A divider as well as the shipped Agents + Artifacts stack, so both of
+    // the kinds a phone cannot draw are in the rail.
     state.setArrangement(insertRailDivider(state.arrangement, 3));
   });
   afterEach(() => {
@@ -391,27 +386,31 @@ describe("the rail list on a phone, which has no rail", () => {
     // The filtered check above passes even if the stack or the divider
     // physically slid to a different ARRAY index (it would still equal
     // itself); this checks the whole rail, positions included - the divider
-    // stays directly after the SAME panel it already followed (Artifacts), and
-    // each stack link after its own first member, not after whatever panel this
-    // move left sitting at their old raw index.
+    // and the stack link stay directly after the SAME panel they already
+    // followed (Artifacts, Agents), not after whatever panel this move left
+    // sitting at their old raw index.
+    const stackEntry = before.find((entry) => entry.kind === "stack");
     const dividerEntry = before.find((entry) => entry.kind === "divider");
-    if (dividerEntry === undefined) {
-      throw new Error("fixture must seed a divider");
+    if (stackEntry === undefined || dividerEntry === undefined) {
+      throw new Error("fixture must seed a stack and a divider");
     }
     expect(rail()).toEqual([
       { kind: "panel", id: panels[2] },
-      dividerEntry,
       { kind: "panel", id: panels[0] },
+      stackEntry,
       { kind: "panel", id: panels[1] },
-      // Everything past the divider keeps its place, both shipped stacks
-      // included.
-      ...before.slice(before.indexOf(dividerEntry) + 1),
+      dividerEntry,
+      // Everything past the divider keeps its place, the Git Diff stack
+      // included; the grabbed panel left it for the front.
+      ...before
+        .slice(before.indexOf(dividerEntry) + 1)
+        .filter((entry) => entry.id !== panels[2]),
     ]);
   });
 });
 
 describe("the stack row while the rail does not draw the stack (T3)", () => {
-  const linkId = BROWSERS_SIMULATORS_STACK_ID;
+  const linkId = railStackId(["railAgents", "railArtifacts"]);
 
   /** A row reads as off through its line's muted text, as a hidden panel's does. */
   function dimmed(id: string): boolean {
@@ -434,17 +433,17 @@ describe("the stack row while the rail does not draw the stack (T3)", () => {
     act(() => {
       useLayoutStore
         .getState()
-        .setRegionValues("railSimulators", { shown: "hidden" });
+        .setRegionValues("railArtifacts", { shown: "hidden" });
     });
     expect(dimmed(linkId)).toBe(true);
-    // The member's own row is the one that says Hidden; the Browsers row is
-    // not dimmed by it.
-    expect(dimmed("railBrowsers")).toBe(false);
+    // The member's own row is the one that says Hidden; the Agents row is not
+    // dimmed by it.
+    expect(dimmed("railAgents")).toBe(false);
 
     act(() => {
       useLayoutStore
         .getState()
-        .setRegionValues("railSimulators", { shown: "shown" });
+        .setRegionValues("railArtifacts", { shown: "shown" });
     });
     expect(dimmed(linkId)).toBe(false);
   });
@@ -481,7 +480,7 @@ describe("the rail list's own header revert (R3-11)", () => {
         .setArrangement(
           unstackRail(
             useLayoutStore.getState().arrangement,
-            BROWSERS_SIMULATORS_STACK_ID,
+            railStackId(["railAgents", "railArtifacts"]),
           ),
         );
     });

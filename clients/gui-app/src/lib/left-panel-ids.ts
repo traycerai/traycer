@@ -1,6 +1,5 @@
 /**
- * The sidebar's twelve panels, as ids. `chats` is the Bots panel: the id is
- * kept so saved layouts, selections and reveals that name it still land there.
+ * The sidebar's ten panels, as ids.
  *
  * Zero imports by design, for the same reason `lib/layout/region-id.ts` has
  * none: the layout model owns the rail's shape (`lib/layout/rail.ts`), the
@@ -11,12 +10,10 @@
 
 export const LEFT_PANEL_IDS = [
   "chats",
-  "threads",
   "terminals",
   "browsers",
   "simulators",
   "artifacts",
-  "skills",
   "git-diff",
   "pull-requests",
   "file-tree",
