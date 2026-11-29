@@ -25,8 +25,6 @@ export interface TaskChatRow {
   readonly title: string;
   readonly parentId: string | null;
   readonly threadOf: string | null;
-  /** Whether it branched from a bot message. */
-  readonly anchored: boolean;
   readonly creatorIsAgent: boolean | null;
   readonly creatorOrigin: ChatCreatorOrigin | null;
   readonly appearance: ChatAppearance | undefined;
@@ -79,7 +77,6 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
     title: chat.title,
     parentId: chat.parentId,
     threadOf: nonEmpty(chat.threadOf),
-    anchored: nonEmpty(chat.anchorMessageId) !== null,
     creatorIsAgent: chat.creatorIsAgent ?? null,
     creatorOrigin: chat.creatorOrigin ?? null,
     appearance: chat.appearance,
@@ -254,12 +251,11 @@ export interface ArchivedTaskBot {
 
 /**
  * Whether anyone wrote in an archived chat. A bot added to a task or a thread
- * is made untitled and its first message titles it, so one with no title that
- * did not branch from a message was never used: restoring it would bring back
- * a chat the panel hides, so it is not offered.
+ * is made untitled and its first message titles it, so one with no title was
+ * never used and is not offered for restore.
  */
 function restorable(chat: TaskChatRow): boolean {
-  return chat.title.length > 0 || chat.anchored;
+  return chat.title.length > 0;
 }
 
 /** The task's archived bots that were used, most recently archived first. */
