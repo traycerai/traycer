@@ -153,6 +153,12 @@ export class BrowserViewNativeCapture {
         entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
       dialogsUnrelayed: () => this.relays.get(entry)?.isEngaged !== true,
       monotonicMs: () => performance.now(),
+      renewals: {
+        isRenewing: () =>
+          entry.debugSession !== null && entry.debugSession.isRenewing(),
+        onRenewed: (listener) =>
+          this.options.debugSessions.ensure(entry).onRenewed(listener),
+      },
     });
     let started = false;
     let stopped = false;

@@ -117,6 +117,8 @@ function setup(options: {
   deviceHeight?: number;
 }) {
   const debuggerPort = new FakeDebugger();
+  let renewing = false;
+  const renewedListeners = new Set<() => void>();
   let drawState = options.drawState ?? "drawing";
   let drawListener: (() => void) | null = null;
   const signal: NativeCaptureDrawSignal = {
@@ -156,6 +158,15 @@ function setup(options: {
         : (options.pageZoom ?? 1),
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
     monotonicMs: () => performance.now(),
+    renewals: {
+      isRenewing: () => renewing,
+      onRenewed: (listener) => {
+        renewedListeners.add(listener);
+        return () => {
+          renewedListeners.delete(listener);
+        };
+      },
+    },
   });
   const sink: NativeCaptureSourceSink = {
     frame: (frame) => {
@@ -207,6 +218,14 @@ function setup(options: {
     frameWithData: emitFrame,
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
+    renew: () => {
+      renewing = true;
+      debuggerPort.attached = false;
+      debuggerPort.emit("detach");
+      renewing = false;
+      debuggerPort.attached = true;
+      for (const listener of Array.from(renewedListeners)) listener();
+    },
   };
 }
 
@@ -1050,6 +1069,55 @@ describe("CdpScreencastSource", () => {
     guestGone = true;
     h.debuggerPort.emit("detach");
     expect(h.failures).toEqual(["guest_gone"]);
+    h.source.stop();
+  });
+
+  it("keeps capture through a renewal and sends a fresh frame after restarting", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const firstStart = h.debuggerPort.commands.findIndex(
+      (command) => command.method === "Page.startScreencast",
+    );
+
+    h.renew();
+
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(h.failures).toEqual([]);
+    expect(
+      h.debuggerPort.commands
+        .slice(firstStart + 1)
+        .map((command) => command.method)
+        .slice(0, 2),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("does nothing when the debugger renews after capture has stopped", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.source.stop();
+    const commandCount = h.debuggerPort.commands.length;
+
+    h.renew();
+
+    expect(h.debuggerPort.commands).toHaveLength(commandCount);
+    expect(h.failures).toEqual([]);
+  });
+
+  it("re-enables Page events after renewal when dialogs are unrelayed", async () => {
+    const h = setup({ dialogsUnrelayed: () => true });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+
+    h.renew();
+
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.enable",
+      ),
+    ).toHaveLength(2);
     h.source.stop();
   });
 

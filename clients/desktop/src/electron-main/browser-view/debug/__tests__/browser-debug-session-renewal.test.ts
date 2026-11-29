@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import { createHarness } from "./browser-debug-session-test-support";
+
+describe("BrowserDebugSession attachment renewal", () => {
+  it("reattaches and holds a full lease ready until domains are enabled", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquire();
+    await lease.ready();
+    const commandCount = webContents.debugger.commands.length;
+    webContents.debugger.deferResponse("Page.enable", undefined);
+
+    session.renewAttachment();
+
+    expect(webContents.debugger.isAttached()).toBe(true);
+    const ready = lease.ready();
+    const nextCommand = ready.then(() =>
+      session.sendCommand(
+        "Input.dispatchMouseEvent",
+        { type: "mousePressed" },
+        undefined,
+      ),
+    );
+    await Promise.resolve();
+    expect(
+      webContents.debugger.commands
+        .slice(commandCount)
+        .map((command) => command.method),
+    ).toContain("Page.enable");
+    expect(
+      webContents.debugger.commands.some(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    ).toBe(false);
+
+    webContents.debugger.resolveResponse("Page.enable", undefined, {});
+    await ready;
+    await nextCommand;
+
+    const methods = webContents.debugger.commands
+      .slice(commandCount)
+      .map((command) => command.method);
+    expect(methods.indexOf("Page.enable")).toBeLessThan(
+      methods.indexOf("Input.dispatchMouseEvent"),
+    );
+    lease.release();
+  });
+
+  it("drops an abandoned wheel callback before the next viewer input", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquire();
+    await lease.ready();
+    const abandonedAttachment = webContents.debugger.attachmentGeneration;
+    const applied: string[] = [];
+    webContents.debugger.deferResponse("Input.dispatchMouseEvent", undefined);
+    const abandonedWheel = session.sendCommand(
+      "Input.dispatchMouseEvent",
+      { type: "mouseWheel", deltaX: 0, deltaY: 40 },
+      undefined,
+    );
+    void abandonedWheel.catch(() => undefined);
+
+    session.renewAttachment();
+    await lease.ready();
+    await session.sendCommand(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", button: "left" },
+      undefined,
+    );
+    applied.push("next viewer input");
+
+    webContents.debugger.resolveResponse(
+      "Input.dispatchMouseEvent",
+      undefined,
+      {},
+    );
+    if (
+      webContents.debugger.isAttached() &&
+      webContents.debugger.attachmentGeneration === abandonedAttachment
+    ) {
+      applied.push("abandoned wheel");
+    }
+
+    expect(applied).toEqual(["next viewer input"]);
+    lease.release();
+  });
+
+  it("rejects a command that was in flight when the attachment renewed", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquire();
+    await lease.ready();
+    webContents.debugger.deferResponse("Input.dispatchMouseEvent", undefined);
+    const command = session.sendCommand(
+      "Input.dispatchMouseEvent",
+      { type: "mouseWheel", deltaX: 0, deltaY: 40 },
+      undefined,
+    );
+
+    session.renewAttachment();
+
+    await expect(command).rejects.toThrow(
+      "Browser debugger detached during command",
+    );
+    webContents.debugger.resolveResponse(
+      "Input.dispatchMouseEvent",
+      undefined,
+      {},
+    );
+    lease.release();
+  });
+
+  it("does not renew a debugger attached by another owner", async () => {
+    const { session, webContents } = createHarness();
+    webContents.debugger.attach("1.3");
+    const lease = session.acquireBare();
+    await lease.ready();
+    let renewed = 0;
+    session.onRenewed(() => {
+      renewed += 1;
+    });
+    const generation = webContents.debugger.attachmentGeneration;
+
+    session.renewAttachment();
+
+    expect(webContents.debugger.isAttached()).toBe(true);
+    expect(webContents.debugger.attachmentGeneration).toBe(generation);
+    expect(renewed).toBe(0);
+    lease.release();
+  });
+
+  it("does not renew when the debugger is not attached", () => {
+    const { session, webContents } = createHarness();
+    let detachEvents = 0;
+    let renewed = 0;
+    webContents.debugger.on("detach", () => {
+      detachEvents += 1;
+    });
+    session.onRenewed(() => {
+      renewed += 1;
+    });
+
+    session.renewAttachment();
+
+    expect(webContents.debugger.isAttached()).toBe(false);
+    expect(detachEvents).toBe(0);
+    expect(renewed).toBe(0);
+  });
+
+  it("does not renew after disposal or notify cleared listeners", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquire();
+    await lease.ready();
+    let detachEvents = 0;
+    let renewed = 0;
+    webContents.debugger.on("detach", () => {
+      detachEvents += 1;
+    });
+    session.onRenewed(() => {
+      renewed += 1;
+    });
+
+    session.dispose();
+    const generation = webContents.debugger.attachmentGeneration;
+    session.renewAttachment();
+
+    expect(webContents.debugger.attachmentGeneration).toBe(generation);
+    expect(detachEvents).toBe(1);
+    expect(renewed).toBe(0);
+    lease.release();
+  });
+
+  it("marks its detach as a renewal only while the detach event fires", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquireBare();
+    await lease.ready();
+    const renewingDuringDetach: boolean[] = [];
+    webContents.debugger.on("detach", () => {
+      renewingDuringDetach.push(session.isRenewing());
+    });
+
+    session.renewAttachment();
+
+    expect(renewingDuringDetach).toEqual([true]);
+    expect(session.isRenewing()).toBe(false);
+    lease.release();
+  });
+
+  it("reports one detach reason for a renewal", async () => {
+    const { session, detachReports } = createHarness();
+    const lease = session.acquireBare();
+    await lease.ready();
+
+    session.renewAttachment();
+
+    expect(detachReports).toEqual(["Debugger renewed after an input fault"]);
+    lease.release();
+  });
+});

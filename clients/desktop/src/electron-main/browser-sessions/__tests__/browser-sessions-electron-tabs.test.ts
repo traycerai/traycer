@@ -187,6 +187,7 @@ function setupWithNativeCapture(
     },
     setNativeTabDialogOwner: () => undefined,
     answerNativeTabDialog: () => false,
+    resetNativeTabInput: () => undefined,
   };
   const electronTabs = createElectronTabs({
     hostId: "host-1",

@@ -1456,6 +1456,55 @@ describe("BrowserViewManager native tab lifecycle", () => {
     source.stop();
   });
 
+  it("renews input only for the current native tab registration", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    const failures: string[] = [];
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: (reason) => failures.push(reason),
+      },
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(1),
+    );
+
+    harness.manager.resetNativeTabInput({
+      ...capability,
+      registrationId: "stale-native-tab-registration",
+    });
+    expect(
+      view.debugger.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(1);
+
+    harness.manager.resetNativeTabInput(capability);
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(failures).toEqual([]);
+    source.stop();
+  });
+
   it("notifies the owning renderer when an attached native guest receives focus", async () => {
     const harness = createHarness();
     const { view } = await attachNativeTab(

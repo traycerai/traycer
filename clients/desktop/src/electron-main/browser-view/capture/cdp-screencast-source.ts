@@ -18,6 +18,17 @@ export interface NativeCaptureDrawSignal {
   readonly subscribe: (listener: () => void) => () => void;
 }
 
+/**
+ * The guest's debug session detaching and attaching afresh on purpose,
+ * leases kept: the capture outlives it.
+ */
+export interface NativeCaptureDebuggerRenewals {
+  /** True while the renewal's own detach event is being delivered. */
+  readonly isRenewing: () => boolean;
+  /** Once the fresh attachment is up. */
+  readonly onRenewed: (listener: () => void) => () => void;
+}
+
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
 
@@ -67,6 +78,7 @@ export interface CdpScreencastSourceDeps {
   readonly dialogsUnrelayed: () => boolean;
   /** Milliseconds on a clock that no wall-clock step moves. */
   readonly monotonicMs: () => number;
+  readonly renewals: NativeCaptureDebuggerRenewals;
 }
 
 /**
@@ -145,7 +157,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
   };
+  private unsubscribeRenewed: (() => void) | null = null;
   private readonly onDetach = (): void => {
+    if (this.deps.renewals.isRenewing()) return;
     // A destroyed guest takes its debugger with it; that is not a failure
     // worth another attempt.
     this.sink?.failed(
@@ -182,12 +196,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
         this.attached = browserDebugger;
         browserDebugger.on("message", this.onMessage);
         browserDebugger.on("detach", this.onDetach);
-        // The dialog events need the Page domain; the screencast does not.
-        if (this.deps.dialogsUnrelayed()) {
-          void browserDebugger
-            .sendCommand("Page.enable", {}, undefined)
-            .catch(() => undefined);
-        }
+        this.unsubscribeRenewed = this.deps.renewals.onRenewed(() => {
+          this.handleRenewed();
+        });
+        this.enableDialogEvents();
         this.startScreencast();
       })
       .catch((error: unknown) => {
@@ -212,6 +224,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.endPreStep();
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
+    this.unsubscribeRenewed?.();
+    this.unsubscribeRenewed = null;
     const browserDebugger = this.attached;
     this.attached = null;
     if (browserDebugger !== null) {
@@ -228,6 +242,26 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.drawn?.release();
     this.drawn = null;
     this.sink = null;
+  }
+
+  /** The dialog events need the Page domain; the screencast does not. */
+  private enableDialogEvents(): void {
+    if (!this.deps.dialogsUnrelayed()) return;
+    void this.attached
+      ?.sendCommand("Page.enable", {}, undefined)
+      .catch(() => undefined);
+  }
+
+  /**
+   * The old attachment took the screencast and the Page domain with it, and
+   * every encode it still owed: the start on the fresh one sends the
+   * current picture.
+   */
+  private handleRenewed(): void {
+    if (this.stopped || this.attached === null) return;
+    this.enableDialogEvents();
+    this.beginRecovery();
+    this.restartScreencast();
   }
 
   private currentDrawState(): NativeCaptureDrawState {

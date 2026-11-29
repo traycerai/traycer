@@ -68,6 +68,9 @@ export class BrowserDebugSession {
   private attachmentGeneration = 0;
   private attachmentEnd = new AbortController();
   private readonly sessionEnd = new AbortController();
+  /** True only inside a renewal's own detach. */
+  private renewing = false;
+  private readonly renewedListeners = new Set<() => void>();
 
   constructor(options: BrowserDebugSessionOptions) {
     this.webContents = options.webContents;
@@ -119,6 +122,57 @@ export class BrowserDebugSession {
   /** Which attachment this is; a re-attach starts a new one. */
   attachment(): number {
     return this.attachmentGeneration;
+  }
+
+  /**
+   * Whether the debugger's `detach` event now is a renewal's own, which a
+   * consumer listening on the debugger directly reads as no detach at all.
+   */
+  isRenewing(): boolean {
+    return this.renewing;
+  }
+
+  /** After each renewal, once the fresh attachment is up. */
+  onRenewed(listener: () => void): () => void {
+    this.renewedListeners.add(listener);
+    return () => {
+      this.renewedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Drops this session's attachment and takes a fresh one, keeping every
+   * lease. Input Chromium still holds for the old client - a hit test it is
+   * resolving, a wheel waiting on its visual-state callback - is bound to
+   * that client and goes with it, so none of it lands after input sent from
+   * here on. Commands in flight fail as detached; a full lease's `ready`
+   * waits for the domains to come back, which is what orders later commands
+   * after the renewal. What lives on the attachment and not on a lease goes
+   * as a detach takes it: the session reports one.
+   */
+  renewAttachment(): void {
+    if (this.disposed || !this.attachedBySession || !this.isAttached()) return;
+    const browserDebugger = this.webContents.debugger;
+    this.stopListening();
+    this.resetDetachedState();
+    this.fileChooser.reset();
+    this.renewing = true;
+    try {
+      browserDebugger.detach();
+    } catch (err) {
+      log.warn("[browser-view] debugger detach for renewal failed", {
+        error: describeLogError(err),
+      });
+    } finally {
+      this.renewing = false;
+    }
+    this.onDetached("Debugger renewed after an input fault");
+    const attached =
+      this.leases > 0 ? this.enableWhileLeased() : this.attachWhileLeased();
+    // A failure is logged where it happens; the next lease tries again.
+    attached.catch(() => undefined);
+    if (!this.isAttached()) return;
+    for (const listener of Array.from(this.renewedListeners)) listener();
   }
 
   /** Internal desktop consumers share this attachment owner. */
@@ -430,6 +484,7 @@ export class BrowserDebugSession {
       }
     }
     this.bindingCalledListeners.clear();
+    this.renewedListeners.clear();
   }
 
   private handleDebuggerMessage(args: readonly unknown[]): void {

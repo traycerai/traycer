@@ -109,6 +109,7 @@ export interface BrowserSessionsNativeCapturePort {
     accept: boolean,
     promptText: string | null,
   ): boolean;
+  resetNativeTabInput(input: BrowserViewNativeTabCapability): void;
 }
 
 export interface ElectronTabsNativeCapture {

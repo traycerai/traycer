@@ -670,6 +670,14 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
+  /**
+   * The host gave up on an input command to this tab: whatever of it
+   * Chromium still holds must never land after the next viewer's input.
+   */
+  resetNativeTabInput(input: BrowserViewNativeTabCapability): void {
+    this.findExactNativeEntry(input)?.debugSession?.renewAttachment();
+  }
+
   async capturePage(
     windowId: string,
     input: BrowserViewTileKey,
