@@ -115,7 +115,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     }),
     [createThread.isPending, draftContent, rememberContent],
   );
-  useEpicDraftGuard(epicId, attachment === null && draftContent !== null);
+  // This component retains the text when the portal unmounts. Keep its park
+  // veto in place for the lifetime of that text.
+  useEpicDraftGuard(epicId, draftContent !== null);
   // Render into the pane's portal host so this kept-mounted composer (its typed
   // draft survives focus changes) is hidden with the pane instead of covering a
   // focused split partner. `null` outside a pane falls back to `document.body`.
