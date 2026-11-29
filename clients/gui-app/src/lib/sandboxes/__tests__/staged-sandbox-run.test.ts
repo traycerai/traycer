@@ -2123,9 +2123,9 @@ describe("a setup draft's own stage once its draft is gone", () => {
     ]);
   });
 
-  it("sends one stop and removes the stage when the server answers the stop busy: a sandbox in use is held", async () => {
+  it("sends one stop, refreshes the lists and removes the stage when the server answers the stop busy: a sandbox in use is held, and a list read during the stop may hold it as stopping", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);
-    const { auth, deps, clock } = harness(
+    const { auth, refreshFleet, deps, clock } = harness(
       { lists: [SETTINGS_FAILED], verbs: [refusal(409, "sandbox_busy")] },
       true,
     );
@@ -2139,6 +2139,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
     // The release never waited a poll interval for another stop.
     expect(clock.sleeps).toBe(sleepsBefore);
+    expect(refreshFleet).toHaveBeenCalledTimes(1);
   });
 
   it("never stops a sandbox the stage handed off: when the draft's resubmit is refused and its tab closes, the stage is removed with no stop and the window stays pinned to it", async () => {
