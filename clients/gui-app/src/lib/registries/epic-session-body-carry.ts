@@ -164,11 +164,14 @@ export function reserveEpicSessionBodyCarry(
   });
   successor.reserveBodyCarry(placements);
 
-  function leasePendingPlacement(artifactId: string): void {
+  function leasePendingPlacement(
+    artifactId: string,
+    retention: "immediate" | "linger",
+  ): void {
     if (releases.has(artifactId)) return;
     const lease = successor.store
       .getState()
-      .acquireResidentArtifactBodyLease(artifactId, "immediate");
+      .acquireResidentArtifactBodyLease(artifactId, retention);
     const release = () => {
       releases.delete(artifactId);
       lease.release();
@@ -331,7 +334,9 @@ export function reserveEpicSessionBodyCarry(
       if (remaining > 0) {
         const pending = pendingByArtifact.get(artifactId) ?? 0;
         pendingByArtifact.set(artifactId, pending + remaining);
-        leasePendingPlacement(artifactId);
+        // This body was showing the outgoing copy. Keep the ordinary
+        // editor handoff lifetime if coverage arrives before it rebinds.
+        leasePendingPlacement(artifactId, "linger");
       }
       installed = registry.releaseHeldArtifactBody(body, successor);
       if (!installed) return "retry";
@@ -416,7 +421,7 @@ export function reserveEpicSessionBodyCarry(
     void placements.then((pending) => {
       if (!ownsSuccessor()) return;
       for (const { artifactId } of pending) {
-        leasePendingPlacement(artifactId);
+        leasePendingPlacement(artifactId, "immediate");
       }
       if (pending.length === 0 && allHolds.length === 0) stop();
     });

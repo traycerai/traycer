@@ -2201,7 +2201,12 @@ export function createArtifactRoomTier(
         return Promise.resolve(true);
       }
       const apply = () => {
-        if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) return;
+        if (Y.snapshotContainsUpdate(Y.snapshot(target.doc), update)) {
+          // A commit parked during a same-GUID reset may have arrived after
+          // the new attachment's first flush. Its exact retry can drain it.
+          flushPending(artifactId);
+          return;
+        }
         recordCarryPlacement(target, update);
         Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
       };
