@@ -1,5 +1,9 @@
 import { v5 as uuidv5 } from "uuid";
 import { canonicalFoldJson } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
+import {
+  readAcceptedWholeDraftHandoffs,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { z } from "zod";
 import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
@@ -159,19 +163,30 @@ export function recordWholeDraftAcceptance(input: {
   readonly actionId: string;
   readonly userId: string;
   readonly witness: string;
+  readonly localHeadDiffers?: boolean;
 }): boolean {
   const { draftId, actionId, userId, witness } = input;
   const key = `${acceptanceSourcePrefix(draftId)}${encodeURIComponent(actionId)}`;
   try {
     const saved = readAcceptance(key);
-    if (saved !== null)
-      return saved.userId === userId && saved.witness === witness;
+    if (saved !== null) {
+      if (saved.userId !== userId || saved.witness !== witness) return false;
+      if (input.localHeadDiffers === true && saved.deleteState === "pending")
+        localStorage.setItem(
+          key,
+          JSON.stringify({ ...saved, deleteState: "settled" }),
+        );
+      return true;
+    }
     const receipt: AcceptedWholeDraft = {
       draftId,
       userId,
       witness,
       deleteState:
-        acceptedWholeDraftHead(witness) === undefined ? "settled" : "pending",
+        input.localHeadDiffers === true ||
+        acceptedWholeDraftHead(witness) === undefined
+          ? "settled"
+          : "pending",
     };
     localStorage.setItem(key, JSON.stringify(receipt));
     return true;
@@ -227,12 +242,59 @@ export function wholeDraftWasDeleted(draftId: string, userId: string): boolean {
   }
 }
 
+export function isAcceptedWholeDraftWitness(
+  draftId: string | undefined,
+  userId: string | null,
+  witness: string | undefined,
+): boolean {
+  if (draftId === undefined || userId === null || witness === undefined)
+    return false;
+  const matches = (other: string): boolean => {
+    const digest = acceptedWholeDraftHead(witness);
+    const otherDigest = acceptedWholeDraftHead(other);
+    if (digest !== undefined && otherDigest !== undefined)
+      return digest === otherDigest;
+    return witness.split(":")[0] === other.split(":")[0];
+  };
+  try {
+    return (
+      readAcceptances(draftId).some(
+        (receipt) => receipt.userId === userId && matches(receipt.witness),
+      ) ||
+      readAcceptedWholeDraftHandoffs(draftId, userId).some(
+        (proof) =>
+          proof.sourceWholeDraftWitness !== undefined &&
+          matches(proof.sourceWholeDraftWitness),
+      )
+    );
+  } catch {
+    return true;
+  }
+}
+
 /** A consumed submission suppresses just its own head, including stale projections. */
 export function admitWholeDraftProjection(
   draft: LandingDraftTab,
   userId: string,
 ): boolean {
   try {
+    for (const proof of readAcceptedWholeDraftHandoffs(draft.id, userId)) {
+      const { sourceWholeDraftWitness: witness, clientActionId: actionId } =
+        proof;
+      if (witness === undefined || typeof actionId !== "string") continue;
+      if (
+        recordWholeDraftAcceptance({
+          draftId: draft.id,
+          userId,
+          witness,
+          actionId,
+        })
+      ) {
+        useInitialChatHandoffStore.getState().finishAcceptedWholeDraft(proof);
+      } else if (wholeDraftMatchesAcceptance(draft, witness)) {
+        return false;
+      }
+    }
     return !readAcceptances(draft.id).some(
       (receipt) =>
         receipt.userId === userId &&

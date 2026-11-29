@@ -110,7 +110,10 @@ import {
   wholeDraftSubmissionIsSuppressed,
   settleAcceptedWholeDraftHandoff,
 } from "@/lib/drafts/save-unsent-whole-draft";
-import { submittedWholeDraftWitness } from "@/lib/drafts/landing-draft-retirement";
+import {
+  isAcceptedWholeDraftWitness,
+  submittedWholeDraftWitness,
+} from "@/lib/drafts/landing-draft-retirement";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
@@ -740,8 +743,8 @@ export function useLandingComposerActions(
         draftRuntimeRegistry.complete(attempt);
         return;
       }
-      const runtime = draftRuntimeRegistry.getOrHydrate(args.draftId);
-      if (runtime === null || !runtime.canStartCreate(attempt)) {
+      const runtime = landingRuntimeForCreate(args, attempt);
+      if (runtime === null) {
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -2041,6 +2044,21 @@ function openEpicBeforeCreate(
     existingEpicTabIntent({ epicId, tabId, focus: undefined }),
     undefined,
   );
+}
+
+function landingRuntimeForCreate(
+  args: LandingSubmissionArgs,
+  attempt: DraftSubmissionAttempt,
+) {
+  const runtime = draftRuntimeRegistry.getOrHydrate(args.draftId);
+  if (runtime === null || !runtime.canStartCreate(attempt)) return null;
+  return isAcceptedWholeDraftWitness(
+    args.wholeDraftId,
+    currentDraftBlobOwnerId(),
+    args.wholeDraftWitness,
+  )
+    ? null
+    : runtime;
 }
 
 function ensureSubmissionDraft(

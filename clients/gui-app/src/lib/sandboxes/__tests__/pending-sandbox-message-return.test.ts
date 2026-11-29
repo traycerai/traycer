@@ -717,35 +717,96 @@ describe("a new agent's whole-draft save", () => {
     }
   });
 
-  it("saves a separate draft when the fresh first save loses to another head at the source", async () => {
+  it("rekeys a held first save after a competing Send and store rehydrate", async () => {
     const { release } = await ownWholeSend(SHARED_WHOLE_SOURCE);
+    const competingId = "competing-send";
     const recoveryId = pendingSandboxRecoveryDraftId(SEND_ID);
-    pool.mutate.mockImplementationOnce((payload) => {
+    const firstEntered = deferred<void>();
+    const finishFirst = deferred<void>();
+    const store = usePendingSandboxSendStore.getState();
+    const source = store.sends[SEND_ID];
+    const winner = deferred<
+      Extract<WholeDraftMutationResult, { outcome: "kept" }>["head"] | null
+    >();
+    pool.mutate.mockImplementation(async (payload) => {
       const op = wholeDraftMutationSchema.parse(payload);
       if (op.kind !== "save") throw new Error("expected a whole save");
-      return Promise.resolve({
-        kind: "saved",
-        draftId: op.draftId,
-        outcome: "kept",
-        head: { ...op.head, lastTouchedAt: op.head.lastTouchedAt + 1 },
-      });
+      if (op.draftId === SHARED_WHOLE_SOURCE) {
+        if (
+          JSON.stringify(op.head.portable.content) ===
+          JSON.stringify(MESSAGE_CONTENT)
+        ) {
+          firstEntered.resolve(undefined);
+          await finishFirst.promise;
+          const head = await winner.promise;
+          if (head === null)
+            throw new Error("the competing save did not commit");
+          return {
+            kind: "saved",
+            draftId: op.draftId,
+            outcome: "kept",
+            head,
+          };
+        }
+        winner.resolve(op.head);
+      }
+      return { kind: "saved", draftId: op.draftId, outcome: "written" };
     });
+    const returning = returnPendingSandboxMessage(
+      SEND_ID,
+      true,
+      false,
+      undefined,
+    );
     try {
-      expect(
-        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
-      ).toEqual({ kind: "landing-draft", draftId: recoveryId });
-      const [first, retry] = pool.mutate.mock.calls.map(([input]) =>
+      await firstEntered.promise;
+      const originalHead =
+        usePendingSandboxSendStore.getState().sends[SEND_ID].returnRequested
+          ?.save?.head;
+      store.add({ ...source, id: competingId, content: OCCUPIED_DOC });
+      const otherOwner = holdPendingSandboxSendOwnership(competingId);
+      try {
+        expect(await otherOwner.ready).toBe(true);
+        expect(
+          await returnPendingSandboxMessage(
+            competingId,
+            true,
+            false,
+            undefined,
+          ),
+        ).toEqual({
+          kind: "landing-draft",
+          draftId: SHARED_WHOLE_SOURCE,
+        });
+      } finally {
+        otherOwner.release();
+      }
+      await usePendingSandboxSendStore.persist.rehydrate();
+      const rehydrated =
+        usePendingSandboxSendStore.getState().sends[SEND_ID].returnRequested
+          ?.save?.head;
+      expect(rehydrated).toEqual(originalHead);
+      expect(rehydrated).not.toBe(originalHead);
+      finishFirst.resolve(undefined);
+      expect(await returning).toEqual({
+        kind: "landing-draft",
+        draftId: recoveryId,
+      });
+      const [first, competing, replay] = pool.mutate.mock.calls.map(([input]) =>
         wholeDraftMutationSchema.parse(input),
       );
-      expect(first).toMatchObject({
+      expect(competing).toMatchObject({
         kind: "save",
         draftId: SHARED_WHOLE_SOURCE,
+        head: { portable: { content: OCCUPIED_DOC } },
       });
-      expect(retry).toEqual({ ...first, draftId: recoveryId });
+      expect(replay).toEqual({ ...first, draftId: recoveryId });
       expect(
         useLandingDraftStore.getState().drafts.map((draft) => draft.id),
-      ).toEqual([recoveryId]);
+      ).toEqual([SHARED_WHOLE_SOURCE, recoveryId]);
     } finally {
+      finishFirst.resolve(undefined);
+      winner.resolve(null);
       release();
     }
   });
@@ -873,37 +934,52 @@ describe("where a new agent's returned message goes", () => {
     release();
   });
 
-  it("uses the released local draft when the pool does not negotiate whole saves", async () => {
-    setMobileApp(false);
-    pool.method = false;
-    const release = await ownedMessageSend({
-      kind: "chat",
-      parentId: null,
-      placement: null,
-    });
-    handoff.mockImplementationOnce(
-      (
-        await vi.importActual<
-          typeof import("@/lib/drafts/unrecorded-prompt-handoff")
-        >("@/lib/drafts/unrecorded-prompt-handoff")
-      ).buildUnrecordedPromptHandoff,
-    );
-    try {
-      const draftId = pendingSandboxRecoveryDraftId(SEND_ID);
-      expect(
-        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
-      ).toEqual({ kind: "landing-draft", draftId });
-      expect(useLandingDraftStore.getState().drafts).toMatchObject([
-        { id: draftId, content: MESSAGE_CONTENT },
-      ]);
-      expect(
-        useLandingDraftStore.getState().drafts[0].wholeDraftAnnotations,
-      ).toBeUndefined();
-      expect(pool.mutate).not.toHaveBeenCalled();
-    } finally {
-      release();
-    }
-  });
+  it.each(["web", "whole source"] as const)(
+    "keeps a %s return pending until the pool negotiates whole saves",
+    async (surface) => {
+      setMobileApp(surface !== "web");
+      pool.method = false;
+      const sourceId =
+        surface === "whole source" ? SHARED_WHOLE_SOURCE : undefined;
+      const release = await ownedMessageSend({
+        kind: "chat",
+        parentId: null,
+        placement: null,
+        sourceWholeDraftId: sourceId,
+      });
+      handoff.mockImplementationOnce(
+        (
+          await vi.importActual<
+            typeof import("@/lib/drafts/unrecorded-prompt-handoff")
+          >("@/lib/drafts/unrecorded-prompt-handoff")
+        ).buildUnrecordedPromptHandoff,
+      );
+      try {
+        const draftId = sourceId ?? pendingSandboxRecoveryDraftId(SEND_ID);
+        expect(
+          await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+        ).toEqual({ kind: "none" });
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+        ).toMatchObject({ wholeDraft: true });
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        expect(handoff).not.toHaveBeenCalled();
+        expect(pool.mutate).not.toHaveBeenCalled();
+
+        pool.method = true;
+        expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+          kind: "landing-draft",
+          draftId,
+        });
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          { id: draftId, content: MESSAGE_CONTENT, wholeDraftAnnotations: [] },
+        ]);
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      } finally {
+        release();
+      }
+    },
+  );
 
   it("keeps a native Cancel on its live sandbox when a pool is available", async () => {
     setMobileApp(true);

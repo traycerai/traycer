@@ -508,7 +508,8 @@ function mergePendingReturn(
   if (update?.kind === "rekey") {
     if (
       previous.save?.draftId !== update.sourceDraftId ||
-      requested.save?.head !== previous.save.head
+      JSON.stringify(requested.save?.head) !==
+        JSON.stringify(previous.save.head)
     )
       return null;
     save = requested.save;
