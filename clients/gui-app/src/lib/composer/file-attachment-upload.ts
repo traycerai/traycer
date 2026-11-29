@@ -384,33 +384,6 @@ export type FileInsertion = (
   attrs: ComposerFileAttachmentAttrs,
 ) => "inserted" | "over-cap" | "dropped";
 
-async function describeFileAttachment(
-  file: File,
-): Promise<ComposerFileAttachmentAttrs> {
-  return {
-    id: uuidv4(),
-    hash: await sha256Hex(new Uint8Array(await file.arrayBuffer())),
-    fileName: displayName(file),
-    mediaType:
-      file.type.length > 0 ? file.type : FILE_ATTACHMENT_FALLBACK_MEDIA_TYPE,
-    size: file.size,
-    uploadState: "pending",
-  };
-}
-
-/** Upload a file before opening a draft that must contain it. */
-export async function storeComposerFileAttachment(input: {
-  readonly file: File;
-  readonly target: FileAttachmentUploadTarget;
-  readonly put: PutFileBlob;
-  readonly signal: AbortSignal;
-}): Promise<ComposerFileAttachmentAttrs | null> {
-  if (refuseFileAttachment(input.file, input.target) !== null) return null;
-  const identity = await describeFileAttachment(input.file);
-  const outcome = await runSerially(() => putFile({ ...input, identity }));
-  return outcome === "stored" ? { ...identity, uploadState: null } : null;
-}
-
 /**
  * Attach one already-admitted file: hash it, insert its pending node, and
  * queue the upload. Resolves with the insertion's answer once the node is in
@@ -428,7 +401,16 @@ export async function attachFileAttachment(input: {
   // `crypto.subtle` digests off the JS thread; the buffer is dropped as soon
   // as the hash exists and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
-  const attrs = await describeFileAttachment(file);
+  const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
+  const attrs: ComposerFileAttachmentAttrs = {
+    id: uuidv4(),
+    hash,
+    fileName: displayName(file),
+    mediaType:
+      file.type.length > 0 ? file.type : FILE_ATTACHMENT_FALLBACK_MEDIA_TYPE,
+    size: file.size,
+    uploadState: "pending",
+  };
   const controller = new AbortController();
   setUploadEntry(attrs.id, { status: "uploading", controller });
   const placed = insert(attrs);

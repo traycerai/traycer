@@ -1,24 +1,20 @@
 import { useState } from "react";
-import type {
-  SandboxSetupBuild,
-  SandboxSetupBuildLogPage,
-} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { v4 as uuidv4 } from "uuid";
+import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
-import {
-  useDraftsPutFileBlob,
-  usePutFileBlob,
-} from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
-import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { storeComposerFileAttachment } from "@/lib/composer/file-attachment-upload";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
+import {
+  BUILD_LOG_FILE_NAME,
+  setupFixFileBytes,
+} from "@/lib/sandboxes/sandbox-setup-fix-file";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 
-const maxAttachmentBytes = 64 * 1024;
 const fixPrompt = "The build of this environment's setup failed. Fix it.";
 
 export function SandboxSetupBuildControls(props: {
@@ -57,44 +53,37 @@ function FixSandboxSetup(props: {
 }) {
   const { environmentId, build, beforeFixOpen } = props;
   const { auth } = useSandboxSetupIdentity();
-  const { submitTarget } = useComposerPlacement(null);
-  const { resolvedHostId: hostId, client } = submitTarget;
-  const putMutation = useDraftsPutFileBlob();
-  const put = usePutFileBlob(putMutation);
   const openFor = useOpenSandboxSetupDraft(environmentId, beforeFixOpen);
   const open = openFor(build.os);
   const fix = usePressCapturedMutation(
     () => {
-      if (auth === null || hostId === null || client === null)
-        throw new Error("Could not load setup.");
-      return {
-        auth,
-        cloud: auth.environmentCloud(),
-        target: { hostId, client },
-      };
+      if (auth === null) throw new Error("Could not load setup.");
+      return auth;
     },
     {
       mutationKey: sandboxSetupQueryKeys.action(environmentId, "fix"),
-      mutationFn: async (_input: void, { auth, cloud, target }) => {
-        const file = await readBuildLogEnd(build, async (before) => {
-          const result = await auth.readSandboxSetupBuildLog(
-            environmentId,
-            build.buildId,
-            before,
-          );
-          if (result.kind !== "ok") throw new Error("Could not load setup.");
-          return result.value;
-        });
+      mutationFn: async (_input: void, auth) => {
+        const cloud = auth.environmentCloud();
+        const source = {
+          environmentId,
+          buildId: build.buildId,
+          versionId: build.versionId,
+          nodeId: uuidv4(),
+        };
+        const bytes = await setupFixFileBytes(auth, source);
+        const hash = await sha256Hex(bytes);
         if (!cloud.onOriginSignIn()) throw new Error("Could not load setup.");
-        const attachment = await storeComposerFileAttachment({
-          file,
-          target,
-          put,
-          signal: new AbortController().signal,
-        });
-        if (attachment === null || !cloud.onOriginSignIn())
-          throw new Error("Could not load setup.");
-        return attachment;
+        return {
+          source,
+          attrs: {
+            id: source.nodeId,
+            hash,
+            fileName: BUILD_LOG_FILE_NAME,
+            mediaType: "text/plain",
+            size: bytes.length,
+            uploadState: null,
+          },
+        };
       },
     },
   );
@@ -118,29 +107,4 @@ function FixSandboxSetup(props: {
       {fix.isError ? <SandboxSetupError operation="load" /> : null}
     </>
   );
-}
-
-async function readBuildLogEnd(
-  build: SandboxSetupBuild,
-  read: (before: string | null) => Promise<SandboxSetupBuildLogPage>,
-): Promise<File> {
-  const header = `${JSON.stringify({ versionId: build.versionId, buildId: build.buildId })}\n\n`;
-  const encoder = new TextEncoder();
-  const capacity = maxAttachmentBytes - encoder.encode(header).length;
-  if (capacity <= 0) throw new Error("Could not load setup.");
-  let before: string | null = null;
-  let tail = "";
-  do {
-    const page = await read(before);
-    tail = page.text + tail;
-    const bytes = encoder.encode(tail);
-    if (bytes.length >= capacity) {
-      let start = bytes.length - capacity;
-      while ((bytes[start] & 0xc0) === 0x80) start += 1;
-      tail = new TextDecoder().decode(bytes.subarray(start));
-      break;
-    }
-    before = page.before;
-  } while (before !== null);
-  return new File([header, tail], "build-log.txt", { type: "text/plain" });
 }

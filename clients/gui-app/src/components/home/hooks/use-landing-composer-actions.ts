@@ -24,6 +24,7 @@ import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { useSetupFixFilePreparation } from "@/hooks/sandbox-setup/use-setup-fix-file-preparation";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
@@ -375,6 +376,7 @@ export function useLandingComposerActions(
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
+  const prepareFixFile = useSetupFixFilePreparation();
   const localHostId =
     target.client?.getActiveHost()?.kind === "local"
       ? target.resolvedHostId
@@ -703,7 +705,7 @@ export function useLandingComposerActions(
   // content (cached images, no await) or the IndexedDB-resolved content
   // (restored draft) while the sync local-state/nav block stays byte-identical
   // across both paths.
-  const finalizeSubmission = useCallback(
+  const finalizePreparedSubmission = useCallback(
     (input: FinalizeLandingSubmissionInput) => {
       const { resolvedContent, text, args, workspaceContext, attempt } = input;
       const activeHostId = input.hostId;
@@ -1116,6 +1118,52 @@ export function useLandingComposerActions(
         });
     },
     [createLandingEpic, navigate, submitClient],
+  );
+
+  const finalizeSubmission = useCallback(
+    (input: FinalizeLandingSubmissionInput): void => {
+      const { attempt, hostId } = input;
+      const source = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === attempt.draftId)?.sandboxSetupFixFile;
+      if (source === undefined) {
+        finalizePreparedSubmission(input);
+        return;
+      }
+      const stillCurrent = () =>
+        !attemptAborted(attempt) &&
+        draftRuntimeRegistry
+          .getOrHydrate(attempt.draftId)
+          ?.canStartCreate(attempt) === true;
+      const ready =
+        submitClient === null
+          ? Promise.reject(new Error("Could not load setup."))
+          : prepareFixFile(
+              source,
+              input.resolvedContent,
+              { hostId, client: submitClient },
+              stillCurrent,
+            );
+      void ready
+        .then(() => {
+          if (stillCurrent()) finalizePreparedSubmission(input);
+        })
+        .catch(() => {
+          if (!stillCurrent()) return;
+          reportableErrorToast(
+            "Could not load setup.",
+            {},
+            {
+              title: "Could not load setup.",
+              message: null,
+              code: null,
+              source: "Sandbox setup",
+            },
+          );
+          draftRuntimeRegistry.complete(attempt);
+        });
+    },
+    [finalizePreparedSubmission, prepareFixFile, submitClient],
   );
 
   /**

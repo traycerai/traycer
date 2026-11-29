@@ -10,6 +10,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { ChevronDown } from "lucide-react";
+import {
   Dialog,
   DialogContent,
   DialogHeader,
@@ -201,37 +207,53 @@ function SettingsScripts(props: {
   if (scripts.length === 0) return null;
   const singleScript = scripts.length === 1 ? scripts[0] : undefined;
   return (
-    <SettingsCard
-      title="Script"
-      action={
-        singleScript?.canEdit ? (
-          <EditScriptButton onEdit={() => setEditing(singleScript)} />
-        ) : null
-      }
-    >
-      {scripts.map((entry) => (
-        <div key={entry.target.os} className="grid gap-2">
-          {singleScript === undefined ? (
-            <div className="flex items-center justify-between gap-2">
-              <span>{platformName(entry.target.os)}</span>
-              {entry.canEdit ? (
-                <EditScriptButton onEdit={() => setEditing(entry)} />
+    <>
+      <Collapsible asChild>
+        <Card size="sm">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>
+                <CollapsibleTrigger asChild>
+                  <Button type="button" variant="ghost" size="sm">
+                    Script
+                    <ChevronDown
+                      aria-hidden
+                      className="group-aria-expanded/button:rotate-180"
+                    />
+                  </Button>
+                </CollapsibleTrigger>
+              </CardTitle>
+              {singleScript?.canEdit ? (
+                <EditScriptButton onEdit={() => setEditing(singleScript)} />
               ) : null}
             </div>
-          ) : null}
-          <details>
-            <summary className="cursor-pointer text-ui-sm">Full script</summary>
-            <SetupCode>{entry.script}</SetupCode>
-          </details>
-        </div>
-      ))}
+          </CardHeader>
+          <CollapsibleContent asChild>
+            <CardContent>
+              {scripts.map((entry) => (
+                <div key={entry.target.os} className="grid gap-2">
+                  {singleScript === undefined ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{platformName(entry.target.os)}</span>
+                      {entry.canEdit ? (
+                        <EditScriptButton onEdit={() => setEditing(entry)} />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <SetupCode>{entry.script}</SetupCode>
+                </div>
+              ))}
+            </CardContent>
+          </CollapsibleContent>
+        </Card>
+      </Collapsible>
       {editing === null ? null : (
         <SandboxSetupScriptEditor
           {...editing}
           onClose={() => setEditing(null)}
         />
       )}
-    </SettingsCard>
+    </>
   );
 }
 

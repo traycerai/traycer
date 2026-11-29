@@ -85,6 +85,10 @@ import {
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
+import {
+  sandboxSetupFixFileSchema,
+  type SandboxSetupFixFile,
+} from "@/lib/sandboxes/sandbox-setup-fix-file";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
@@ -164,6 +168,7 @@ export interface LandingDraftTab {
   readonly namedHostId: string | null;
   /** Only the session that opened the offer may link the task it starts. */
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupFixFile?: SandboxSetupFixFile;
 }
 
 export type LandingDraftAdoption =
@@ -219,6 +224,7 @@ export interface InstallLandingDraftInput {
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   readonly durability: LandingDraftDurability;
 }
 
@@ -497,6 +503,7 @@ function readProjectedDrafts(
         returnedSandbox: parseReturnedSandbox(draft.returnedSandbox),
         accountFollowsDefault: draft.accountFollowsDefault === true,
         namedHostId: parseNamedHostId(draft.namedHostId),
+        ...parseSetupFixFileField(draft.sandboxSetupFixFile),
       },
     ];
   });
@@ -590,10 +597,18 @@ function parsePersistedLandingDrafts(
           returnedSandbox: parseReturnedSandbox(raw.returnedSandbox),
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
+          ...parseSetupFixFileField(raw.sandboxSetupFixFile),
         },
       ];
     }),
   );
+}
+
+function parseSetupFixFileField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupFixFile"> {
+  const result = sandboxSetupFixFileSchema.safeParse(value);
+  return result.success ? { sandboxSetupFixFile: result.data } : {};
 }
 
 function parsePersistedActiveDraftId(
@@ -878,6 +893,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupOrigin === undefined
             ? {}
             : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+          ...(input.sandboxSetupFixFile === undefined
+            ? {}
+            : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
         };
         const before = get().drafts;
         try {
@@ -1371,6 +1389,11 @@ function areLandingDraftsEqual(
     )
       return false;
     if (left[index].namedHostId !== right[index].namedHostId) return false;
+    if (
+      left[index].sandboxSetupFixFile?.nodeId !==
+      right[index].sandboxSetupFixFile?.nodeId
+    )
+      return false;
   }
   return true;
 }
@@ -1442,6 +1465,9 @@ function projectLandingDraftForDesktop(
       : { returnedSandbox: returnedSandboxToJson(draft.returnedSandbox) }),
     ...(draft.accountFollowsDefault ? { accountFollowsDefault: true } : {}),
     ...(draft.namedHostId === null ? {} : { namedHostId: draft.namedHostId }),
+    ...(draft.sandboxSetupFixFile === undefined
+      ? {}
+      : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
   };
 }
 
@@ -2362,6 +2388,8 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
+      // Fix files are reproduced from a source descriptor local to this client.
+      draft.sandboxSetupFixFile === undefined &&
       draft.generation > draft.syncedGeneration,
   );
 }

@@ -17,10 +17,14 @@ import {
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import {
   editSandboxSetupScript,
+  SandboxSetupAccountError,
   type SandboxSetupTarget,
 } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupWorking } from "./sandbox-setup-version-card";
+import {
+  SandboxSetupVersionBadge,
+  SandboxSetupWorking,
+} from "./sandbox-setup-version-card";
 
 interface EditScriptProps {
   readonly target: SandboxSetupTarget;
@@ -71,6 +75,10 @@ function ScriptForm(
   const script = editedScript ?? props.script;
   const { auth, userId } = useSandboxSetupIdentity();
   const queryClient = useQueryClient();
+  const refresh = () =>
+    queryClient.invalidateQueries({
+      queryKey: sandboxSetupQueryKeys.environment(userId, target.environmentId),
+    });
   const edit = usePressCapturedMutation(
     () => {
       if (auth === null) throw new Error("Could not save setup.");
@@ -86,18 +94,17 @@ function ScriptForm(
           script,
           needsSecrets,
         }),
-      onSuccess: () => {
-        void queryClient.invalidateQueries({
-          queryKey: sandboxSetupQueryKeys.environment(
-            userId,
-            target.environmentId,
-          ),
-        });
+      onSuccess: refresh,
+      onError: (error) => {
+        if (isStaleEdit(error)) return refresh();
+        return undefined;
       },
     },
   );
+  const stale = isStaleEdit(edit.error);
   return (
     <>
+      {stale ? <SandboxSetupVersionBadge pill="changed" /> : null}
       <Textarea
         aria-label="Script"
         font="mono"
@@ -110,7 +117,7 @@ function ScriptForm(
       <DialogFooter>
         <Button
           type="button"
-          disabled={edit.isPending || script === props.script}
+          disabled={edit.isPending || stale || script === props.script}
           aria-busy={edit.isPending}
           onClick={() => edit.mutate(script, { onSuccess: onClose })}
         >
@@ -119,5 +126,12 @@ function ScriptForm(
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+function isStaleEdit(error: unknown): boolean {
+  return (
+    error instanceof SandboxSetupAccountError &&
+    error.code === "setup_out_of_date"
   );
 }
