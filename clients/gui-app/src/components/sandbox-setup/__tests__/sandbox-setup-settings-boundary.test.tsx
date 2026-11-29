@@ -2866,6 +2866,42 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it("starts the backoff of Settings that said on at 5 s again for a failed poll after a recovered failure streak", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    // A streak of two failed fetches, at 5 and 11 (each with its retry).
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 13),
+    ).toEqual([5, 6, 11, 12]);
+
+    // The fetch due at 22 (12 + 10) answers and ends the streak.
+    state.accountResponses.delete("settings");
+    const beforeRecovery = linuxSettingsRequests();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(linuxSettingsRequests()).toBe(beforeRecovery + 1);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    // From 23: the 5 s poll fails at 27 (retry at 28), and the new streak's
+    // next fetch comes 5 s after it, at 33, then 10 s after that, at 44. A
+    // streak counted from the first answer would wait 20 s, to 48.
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 26),
+    ).toEqual([4, 5, 10, 11, 21, 22]);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
   it("backs a failed decline read off, recovers on its own, then reads it again only on focus", async () => {
     state.fixOpenerAvailable = true;
     state.accountResponses.set("read-decline", {
