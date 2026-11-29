@@ -6430,7 +6430,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "expected the clean outgoing seed requirement",
     );
     expect(sourceRequirement.receipt).toEqual(freshReceipt);
-    expect(sourceRequirement.coveredUpdate).toBeNull();
+    const coveredSourceUpdate = sourceRequirement.coveredUpdate;
+    assertTestFixture(
+      coveredSourceUpdate,
+      "expected the acknowledged source body bytes",
+    );
+    const coveredSource = new Y.Doc();
+    docs.push(coveredSource);
+    Y.applyUpdate(coveredSource, coveredSourceUpdate);
+    const coveredSourceFragment = coveredSource.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT_ID),
+    );
+    expect(coveredSourceFragment.toJSON()).toContain("host revision");
+    expect(coveredSourceFragment.toJSON()).not.toContain("post-hold edit");
 
     setTestEffectiveHost(POOL_HOST_ID, true);
     await waitFor(() => expect(spy.sessions).toHaveLength(2));
