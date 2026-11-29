@@ -995,4 +995,49 @@ describe("BrowserPeekTile touch translation", () => {
     expect(armEpochs(stream)).toEqual([1, 2, 3]);
     expect(clickAndTextOrder(stream)).toEqual([]);
   });
+
+  it("drops text after a denial while the finger is still down, then a later tap types again", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    // The press has asked for control and the finger has not come up. The
+    // denial tears that touch down, so the release that follows finds nothing
+    // to record.
+    tapWithGap(button, 200, 300, () => {
+      emitRevoked(stream, 2, "denied");
+    });
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("sends text after a denial that interrupted a scroll", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    // Past the 8px slop the finger is scrolling, and a scroll chooses no
+    // field. The denial must not treat it as a lost tap.
+    tapWithGap(button, 200, 300, () => {
+      fireEvent.pointerMove(
+        button,
+        touchInit({ clientX: 200, clientY: 340, buttons: 1 }),
+      );
+      emitRevoked(stream, 2, "denied");
+    });
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual(["text:x"]);
+  });
 });

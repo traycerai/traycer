@@ -572,8 +572,11 @@ export function createScreencastController(options: {
   const resetTransientInput = (): void => {
     armBuffer.drop();
     // A press discarded here never reached the page, so the field it chose
-    // never took focus: the text that follows must not reach the old one.
+    // never took focus: the text that follows must not reach the old one. A
+    // finger still down and not yet scrolling is such a press too: its
+    // release, with nothing left to end, records nothing.
     if (
+      (activeTouch !== null && !activeTouch.scrolling) ||
       pendingInput.some(
         (entry) =>
           entry.kind === "tap" ||
