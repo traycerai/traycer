@@ -5,6 +5,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
 /**
  * `HostRuntimeProvider` driven through its REAL startup path.
@@ -172,5 +173,39 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
     // The directory publishes its first list on start; that is a change the
     // messenger must hear about.
     expect(messengerSpy.hostListChanged).toBeGreaterThan(0);
+  });
+
+  it("reports a host's refusal as inconclusive while the app is in the background, and as a refusal once it returns", async () => {
+    const runnerHost = buildRunnerHost();
+    renderProvider(runnerHost);
+    expect(
+      await settledWithin(
+        () => screen.queryByTestId("startup-complete") !== null,
+      ),
+    ).toBe(true);
+    const reportEvidence = vi.spyOn(
+      runnerHost.selectionAuthority,
+      "reportEvidence",
+    );
+    function refusalOutcome(attemptId: string): string | null {
+      transportEvidenceRelay.reportDialRefusal("H", attemptId, "remote-relay");
+      const report = reportEvidence.mock.lastCall?.[0];
+      return report?.kind === "dial" && report.attemptId === attemptId
+        ? report.outcome
+        : null;
+    }
+
+    // An audio interruption is not the app going to sleep.
+    runnerHost.emitSystemSuspended("interrupted");
+    expect(refusalOutcome("a1")).toBe("confirmed-refusal");
+
+    runnerHost.emitSystemSuspended("background");
+    expect(refusalOutcome("a2")).toBe("indeterminate");
+
+    runnerHost.emitSystemResumed({
+      backgroundedForMs: 200_000,
+      screenLocked: false,
+    });
+    expect(refusalOutcome("a3")).toBe("confirmed-refusal");
   });
 });

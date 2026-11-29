@@ -248,6 +248,157 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
   });
 });
 
+describe("SelectionEvidenceKernel - the window's sleep is not host evidence", () => {
+  async function startedKernel(): Promise<{
+    readonly client: FakeAuthorityClient;
+    readonly kernel: SelectionEvidenceKernel;
+    readonly clock: { now: number };
+  }> {
+    const client = new FakeAuthorityClient();
+    client.attachImpl = () => Promise.resolve(okAttach(0));
+    const clock = { now: 0 };
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => clock.now,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    return { client, kernel, clock };
+  }
+
+  function dialOutcomes(
+    client: FakeAuthorityClient,
+  ): Array<{ readonly attemptId: string; readonly outcome: string }> {
+    return client.reportEvidenceCalls.flatMap((report) =>
+      report.kind === "dial"
+        ? [{ attemptId: report.attemptId, outcome: report.outcome }]
+        : [],
+    );
+  }
+
+  it("holds a loss seen while asleep until the wake, and no failure while asleep counts", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay");
+    clock.now = 10;
+    kernel.noteSuspended();
+    client.reportEvidenceCalls.length = 0;
+
+    clock.now = 100;
+    kernel.sessionLost("H", "s1", "remote-relay");
+    kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
+    kernel.reportDialTimeout("H", "a2", "remote-relay");
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "dial",
+        hostId: "H",
+        attemptId: "s1-lost",
+        outcome: "indeterminate",
+        transportKind: "remote-relay",
+        at: 100,
+      },
+      {
+        kind: "dial",
+        hostId: "H",
+        attemptId: "a2",
+        outcome: "indeterminate",
+        transportKind: "remote-relay",
+        at: 100,
+      },
+    ]);
+
+    clock.now = 200;
+    kernel.noteResumed();
+    expect(client.reportEvidenceCalls.slice(2)).toEqual([
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s1",
+        transition: "lost",
+        transportKind: "remote-relay",
+        at: 200,
+      },
+    ]);
+  });
+
+  it("after the wake, the failure that follows losing a session from before the sleep is inert, and the next one counts", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay");
+    clock.now = 10;
+    kernel.noteSuspended();
+    clock.now = 200;
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    // The transport retracts the session before it reports the refusal.
+    kernel.sessionLost("H", "s1", "remote-relay");
+    kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
+    kernel.reportDialRefusal("H", "a2", "remote-relay");
+
+    expect(dialOutcomes(client)).toEqual([
+      { attemptId: "s1-lost", outcome: "indeterminate" },
+      { attemptId: "a2", outcome: "confirmed-refusal" },
+    ]);
+  });
+
+  it("a session opened after the wake counts when it is lost", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    clock.now = 10;
+    kernel.noteSuspended();
+    clock.now = 200;
+    kernel.noteResumed();
+    kernel.sessionEstablished("H", "s2", "remote-relay");
+    client.reportEvidenceCalls.length = 0;
+
+    kernel.sessionLost("H", "s2", "remote-relay");
+    kernel.reportDialRefusal("H", "s2-lost", "remote-relay");
+
+    expect(dialOutcomes(client)).toEqual([
+      { attemptId: "s2-lost", outcome: "confirmed-refusal" },
+    ]);
+  });
+
+  it("a session opening ends a sleep whose wake signal never came", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay");
+    clock.now = 10;
+    kernel.noteSuspended();
+    clock.now = 100;
+    kernel.sessionLost("H", "s1", "remote-relay");
+    client.reportEvidenceCalls.length = 0;
+
+    clock.now = 200;
+    kernel.sessionEstablished("H", "s2", "remote-relay");
+    kernel.reportDialTimeout("G", "a1", "remote-relay");
+
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s1",
+        transition: "lost",
+        transportKind: "remote-relay",
+        at: 200,
+      },
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s2",
+        transition: "established",
+        transportKind: "remote-relay",
+        at: 200,
+      },
+      {
+        kind: "dial",
+        hostId: "G",
+        attemptId: "a1",
+        outcome: "timeout",
+        transportKind: "remote-relay",
+        at: 200,
+      },
+    ]);
+  });
+});
+
 describe("SelectionEvidenceKernel - compat evidence", () => {
   it("reportCompatVerdict emits the compatible arm with incompatibility null and the incompatible arm with its detail", async () => {
     const client = new FakeAuthorityClient();
