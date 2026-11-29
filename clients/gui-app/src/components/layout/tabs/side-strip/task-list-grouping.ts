@@ -12,13 +12,6 @@ export const TASK_LIST_LOCAL_ID = "local";
 
 const SHARED_HEADING = "Shared with me";
 
-const TEAM_DOT_CLASSES = [
-  "bg-info",
-  "bg-success",
-  "bg-warning",
-  "bg-foreground/40",
-] as const;
-
 export type TaskListBucket = "personal" | "team" | "local";
 
 /** Colours a row may name. */
@@ -31,7 +24,6 @@ export interface TaskListEnvironmentOption {
   readonly ownerId: string | null;
   readonly bucket: TaskListBucket;
   readonly label: string;
-  readonly dotClass: string;
 }
 
 /**
@@ -65,7 +57,6 @@ export interface TaskListSection<
   readonly key: string;
   /** Hidden when the tick set names exactly one environment. */
   readonly heading: string | null;
-  readonly dotClass: string | null;
   readonly rows: readonly Row[];
 }
 
@@ -105,18 +96,15 @@ export function taskListEnvironments(
       ownerId: personal?.ownerId ?? null,
       bucket: "personal",
       label: personal?.label ?? "Personal",
-      dotClass: "bg-info",
     },
   ];
-  teams.forEach((environment, index) => {
+  teams.forEach((environment) => {
     options.push({
       id: environment.environmentId,
       directoryId: environment.environmentId,
       ownerId: environment.ownerId,
       bucket: "team",
       label: environment.label,
-      dotClass:
-        TEAM_DOT_CLASSES[index % TEAM_DOT_CLASSES.length] ?? "bg-foreground/40",
     });
   });
   options.push({
@@ -125,7 +113,6 @@ export function taskListEnvironments(
     ownerId: null,
     bucket: "local",
     label: "Local",
-    dotClass: "bg-muted-foreground",
   });
   return options;
 }
@@ -146,7 +133,7 @@ export function tickedEnvironmentIds(
 
 /**
  * What the switcher says: "All", the one environment's name, or how many,
- * since several names do not fit and its dots already say which.
+ * since several names do not fit; its menu says which.
  */
 export function environmentSwitchLabel(
   environments: readonly TaskListEnvironmentOption[],
@@ -308,7 +295,6 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
       sections.push({
         key: `${kind}:${environment.id}`,
         heading: showEnvironmentHeadings ? environment.label : null,
-        dotClass: showEnvironmentHeadings ? environment.dotClass : null,
         rows: own,
       });
     }
@@ -317,7 +303,6 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
     sections.push({
       key: `${kind}:shared`,
       heading: SHARED_HEADING,
-      dotClass: null,
       rows: shared,
     });
   }

@@ -550,13 +550,7 @@ function TaskListSectionRows(props: {
   if (props.heading === null) return rows;
   return (
     <>
-      <div className="flex h-6 shrink-0 items-center gap-1.5 px-2 text-ui-xs text-muted-foreground">
-        {section.dotClass === null ? null : (
-          <span
-            aria-hidden
-            className={cn("size-2 shrink-0 rounded-xs", section.dotClass)}
-          />
-        )}
+      <div className="flex h-6 shrink-0 items-center px-2 text-ui-xs text-muted-foreground">
         <span className="truncate">{props.heading}</span>
       </div>
       {/* Under its heading, so the guide says whose rows these are. */}

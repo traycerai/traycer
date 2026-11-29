@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode, type RefObject } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Layers } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -12,7 +12,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
-import { cn } from "@/lib/utils";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
   environmentSwitchLabel,
@@ -51,7 +50,6 @@ export function TaskListEnvironmentSwitcher(props: {
   );
   const [menuWidth, setMenuWidth] = useState<number | null>(null);
   const label = environmentSwitchLabel(environments, ticked);
-  const dots = environments.filter((environment) => ticked.has(environment.id));
   const toggle = (environment: TaskListEnvironmentOption, checked: boolean) => {
     if (!checked && ticked.size === 1) return;
     const store = useSideTabStripStore.getState();
@@ -79,16 +77,10 @@ export function TaskListEnvironmentSwitcher(props: {
           data-testid="task-list-environment-switcher"
           className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border border-border px-2 text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 [-webkit-app-region:no-drag]"
         >
-          {dots.length === 0 ? null : (
-            <span aria-hidden className="flex shrink-0 items-center gap-0.5">
-              {dots.map((environment) => (
-                <span
-                  key={environment.id}
-                  className={cn("size-2 rounded-xs", environment.dotClass)}
-                />
-              ))}
-            </span>
-          )}
+          <Layers
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
           <span className="min-w-0 truncate text-left">{label}</span>
           <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
         </button>
@@ -132,10 +124,6 @@ function EnvironmentOption(props: {
         event.preventDefault();
       }}
     >
-      <span
-        aria-hidden
-        className={cn("size-2 shrink-0 rounded-xs", environment.dotClass)}
-      />
       <TooltipWrapper
         label={isTruncated ? environment.label : null}
         side="right"
