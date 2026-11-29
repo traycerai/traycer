@@ -42,9 +42,12 @@ const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
  * The center's Popover wiring is `useNotificationCenter`'s, shared with the
  * strip's Notifications drawer; this owns the bell trigger and its badge, so
  * `NotificationsPopover` stays purely presentational.
+ *
+ * In the side strip it sits in the top controls, so its center opens toward
+ * the content from its top edge.
  */
 export function NotificationsBell() {
-  const placement = useColumnOverlayPlacement("foot");
+  const placement = useColumnOverlayPlacement("top");
   const {
     open,
     setOpen,
