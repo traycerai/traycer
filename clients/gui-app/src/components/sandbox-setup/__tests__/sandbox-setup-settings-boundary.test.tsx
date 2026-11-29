@@ -74,6 +74,9 @@ const state = vi.hoisted(() => ({
   }>,
   fixOpenerAvailable: false,
   offline: false,
+  signedIn: true,
+  /** Account operations whose reply never arrives. */
+  heldOperations: new Set<string>(),
   accountCalls: [] as Array<{
     readonly operation: string;
     readonly method: string;
@@ -145,12 +148,12 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ) =>
       selector({
         contextMetadata: { userId: state.userId },
-        status: "signed-in",
+        status: state.signedIn ? "signed-in" : "signed-out",
       }),
     {
       getState: () => ({
         contextMetadata: { userId: state.userId },
-        status: "signed-in",
+        status: state.signedIn ? "signed-in" : "signed-out",
       }),
       subscribe: () => () => undefined,
     },
@@ -263,6 +266,7 @@ function makeCloud(): EnvironmentCloud {
       });
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
+      if (state.heldOperations.has(operation)) return new Promise(() => {});
       if (["approve", "send", "discard"].includes(operation)) {
         const actionReply = state.actionReplies.shift();
         if (actionReply !== undefined) {
@@ -357,6 +361,68 @@ function queryClient() {
   });
 }
 
+const proposeTool: ToolSegment = {
+  id: "propose-tool",
+  kind: "tool",
+  toolName: "sandbox_setup_propose",
+  inputSummary: "Propose the setup script",
+  inputDetail: null,
+  taskTodoItems: null,
+  error: null,
+  agentMessageSend: null,
+  managedCommand: null,
+  agentMessageReceipt: null,
+  agentMessageDelivery: null,
+  botSendReceipt: null,
+  isStreaming: false,
+  endState: null,
+  stopped: false,
+  progress: null,
+  backgroundOutput: null,
+  backgroundTask: null,
+  startedAt: 0,
+  durationMs: null,
+  parentId: null,
+  imageResults: [],
+  artifact: null,
+  mcpApp: null,
+  feedbackDraft: null,
+};
+
+const stampedProposeTool: ToolSegment = {
+  ...proposeTool,
+  sandboxSetupProposal: sandboxSetupProposalStamp,
+};
+
+function renderAssistantTool(client: QueryClient, segment: ToolSegment) {
+  return render(
+    <QueryClientProvider client={client}>
+      <AssistantSegment
+        id={segment.id}
+        segment={segment}
+        backgroundToolBlockIds={new Set()}
+        nextStepActions={null}
+        forkAction={null}
+        interviewDeliveryRetry={null}
+        harnessId={null}
+        turnId={null}
+        settledNotice={null}
+        settledNoticeFindUnitId={null}
+        backgroundCard={null}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+/** What the stamped call's place draws: never neither, never both. */
+function stampedDrawing(): "card" | "tool row" | "neither" | "both" {
+  const card = screen.queryByText(/^Setup for /) !== null;
+  const tool = screen.queryByText("Propose the setup script") !== null;
+  if (card && tool) return "both";
+  if (card) return "card";
+  return tool ? "tool row" : "neither";
+}
+
 function renderSettings(client: QueryClient) {
   return render(
     <QueryClientProvider client={client}>
@@ -432,6 +498,7 @@ function renderStampedProposal(client: QueryClient) {
         stamp={sandboxSetupProposalStamp}
         nextStepActions={null}
         findUnitId="proposal-unit"
+        toolRow={null}
       />
     </QueryClientProvider>,
   );
@@ -443,6 +510,7 @@ function stampedProposal() {
       stamp={sandboxSetupProposalStamp}
       nextStepActions={null}
       findUnitId="racing-proposal-unit"
+      toolRow={null}
     />
   );
 }
@@ -476,6 +544,7 @@ function renderTaskStampedProposal(
           stamp={sandboxSetupProposalStamp}
           nextStepActions={nextStepActions}
           findUnitId="proposal-unit"
+          toolRow={null}
         />
       </ChatTranscriptProvider>
     </QueryClientProvider>,
@@ -604,6 +673,8 @@ beforeEach(() => {
   state.logReads.length = 0;
   state.fixOpenerAvailable = false;
   state.offline = false;
+  state.signedIn = true;
+  state.heldOperations.clear();
   state.accountCalls.length = 0;
   state.selectedBuilds.length = 0;
   state.chatSandboxKind = "none";
@@ -1048,39 +1119,199 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
+  describe("a stamped Propose call draws one thing", () => {
+    const versionKey = () =>
+      sandboxSetupQueryKeys.version(
+        state.auth,
+        "setup-user",
+        sandboxSetupProposalStamp.environmentId,
+        sandboxSetupProposalStamp.versionId,
+      );
+
+    it.each([
+      [
+        "setup is off",
+        {
+          status: 200,
+          body: {
+            ...approvedVersionRead(),
+            setup: { enabled: false, turnOnCount: 4 },
+          },
+        },
+      ],
+      [
+        "there is no such route",
+        {
+          status: 404,
+          body: {
+            statusCode: 404,
+            error: "Not Found",
+            message: "Route POST:/api/v3/sandbox-setup/version not found",
+          },
+        },
+      ],
+    ] as const)("draws the tool row when %s", async (_label, response) => {
+      state.accountResponses.set("version", response);
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      await waitFor(() =>
+        expect(client.getQueryState(versionKey())?.status).toBe("success"),
+      );
+      await refetchAndRender(client, { queryKey: versionKey(), exact: true });
+
+      expect(stampedDrawing()).toBe("tool row");
+      client.clear();
+    });
+
+    it("draws the tool row while the setup check has no answer yet", async () => {
+      state.heldOperations.add("version");
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      await waitFor(() =>
+        expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
+          "version",
+        ]),
+      );
+
+      expect(client.getQueryState(versionKey())?.fetchStatus).toBe("fetching");
+      expect(stampedDrawing()).toBe("tool row");
+      client.clear();
+    });
+
+    it("draws the tool row signed out, reading nothing", () => {
+      state.signedIn = false;
+      renderAssistantTool(queryClient(), stampedProposeTool);
+
+      expect(state.accountCalls).toEqual([]);
+      expect(stampedDrawing()).toBe("tool row");
+    });
+
+    it("keeps the card, with one error line, through failed checks once setup has answered on", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: approvedSettings,
+      });
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      expect(await screen.findByText("Building")).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+
+      state.accountResponses.set("version", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      state.buildsReply = "unavailable";
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          sandboxSetupProposalStamp.environmentId,
+        ),
+      });
+
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.getByText("Building")).toBeTruthy();
+      expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+      client.clear();
+    });
+
+    it("draws the card's head while the settings check has no answer yet", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.heldOperations.add("settings");
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+
+      expect(await screen.findByText(/^Setup for /)).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByRole("alert")).toBeNull();
+      client.clear();
+    });
+
+    it("draws the card's head and the error when the settings check fails first", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.accountResponses.set("settings", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+
+      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+      client.clear();
+    });
+
+    it("draws an approved card without a build pill when the builds route is missing", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: approvedSettings,
+      });
+      state.buildsReply = "route-missing";
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      await waitFor(() => expect(state.buildListCalls).toHaveLength(1));
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.builds(
+          state.auth,
+          "setup-user",
+          sandboxSetupProposalStamp.environmentId,
+        ),
+        exact: true,
+      });
+
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByText("Building")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      client.clear();
+    });
+
+    it("draws the card's head for a ready version whose script the viewer may not read", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: {
+          setup: { enabled: true, turnOnCount: 4 },
+          version: {
+            versionId,
+            os: "linux",
+            state: "ready",
+            current: true,
+            replaced: false,
+            sender: null,
+            approver: null,
+            discarder: null,
+          },
+        },
+      });
+      state.accountResponses.set("settings", { status: 200, body: settings });
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+
+      expect(await screen.findByText(/^Setup for /)).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByRole("button")).toBeNull();
+      client.clear();
+    });
+  });
+
   it("does not request setup data for an old-host tool frame without a proposal stamp", () => {
-    const oldHostTool: ToolSegment = {
-      id: "old-host-tool",
-      kind: "tool",
-      toolName: "sandbox_setup_propose",
-      inputSummary: null,
-      inputDetail: null,
-      taskTodoItems: null,
-      error: null,
-      agentMessageSend: null,
-      managedCommand: null,
-      agentMessageReceipt: null,
-      agentMessageDelivery: null,
-      botSendReceipt: null,
-      isStreaming: false,
-      endState: null,
-      stopped: false,
-      progress: null,
-      backgroundOutput: null,
-      backgroundTask: null,
-      startedAt: 0,
-      durationMs: null,
-      parentId: null,
-      imageResults: [],
-      artifact: null,
-      mcpApp: null,
-      feedbackDraft: null,
-    };
     render(
       <QueryClientProvider client={queryClient()}>
         <AssistantSegment
-          id={oldHostTool.id}
-          segment={oldHostTool}
+          id={proposeTool.id}
+          segment={proposeTool}
           backgroundToolBlockIds={new Set()}
           nextStepActions={null}
           forkAction={null}
@@ -1144,13 +1375,13 @@ describe("sandbox setup Settings boundary", () => {
     },
   );
 
-  it("shows nothing for a stamped proposal whose first version read fails, and the error once it has answered on", async () => {
+  it("draws the tool row for a stamped call whose first version read fails, and the card with the error once it has answered on", async () => {
     state.accountResponses.set("version", {
       status: 500,
       body: { statusCode: 500 },
     });
     const client = queryClient();
-    renderStampedProposal(client);
+    renderAssistantTool(client, stampedProposeTool);
     const versionKey = sandboxSetupQueryKeys.version(
       state.auth,
       "setup-user",
@@ -1162,6 +1393,7 @@ describe("sandbox setup Settings boundary", () => {
     );
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
 
+    expect(stampedDrawing()).toBe("tool row");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
       "version",
@@ -1184,6 +1416,7 @@ describe("sandbox setup Settings boundary", () => {
       body: { statusCode: 500 },
     });
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(stampedDrawing()).toBe("card");
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
     client.clear();
   });
@@ -2369,13 +2602,13 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("shows a stamped proposal on the next poll once its failed first version read recovers, with no focus and no refetch", async () => {
+  it("turns a stamped call's tool row into its card on the next poll once its failed first version read recovers, with no focus and no refetch", async () => {
     state.accountResponses.set("version", {
       status: 500,
       body: { statusCode: 500 },
     });
     const client = appClientOnFakeTime();
-    renderStampedProposal(client);
+    renderAssistantTool(client, stampedProposeTool);
     const versionKey = sandboxSetupQueryKeys.version(
       state.auth,
       "setup-user",
@@ -2384,7 +2617,7 @@ describe("sandbox setup Settings through failed checks", () => {
     );
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(client.getQueryState(versionKey)?.status).toBe("error");
-    expect(screen.queryByText("Building")).toBeNull();
+    expect(stampedDrawing()).toBe("tool row");
     expect(screen.queryByText("Could not load setup.")).toBeNull();
 
     state.accountResponses.set("settings", {
@@ -2397,6 +2630,7 @@ describe("sandbox setup Settings through failed checks", () => {
     });
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await settle();
+    expect(stampedDrawing()).toBe("card");
     expect(screen.getByText("Building")).toBeTruthy();
     client.clear();
   });
@@ -2476,7 +2710,7 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
-  it("stops polling a stamped proposal's ready version once a later read has a state this app does not know", async () => {
+  it("keeps a stamped call's card, with the error, and stops polling its ready version once a later read has a state this app does not know", async () => {
     state.accountResponses.set("settings", {
       status: 200,
       body: approvedSettings,
@@ -2484,7 +2718,7 @@ describe("sandbox setup Settings through failed checks", () => {
     const ready = contentProposal("ready");
     state.accountResponses.set("version", { status: 200, body: ready });
     const client = appClientOnFakeTime();
-    renderStampedProposal(client);
+    renderAssistantTool(client, stampedProposeTool);
     await settle();
     const versionReads = () =>
       state.accountCalls.filter((call) => call.operation === "version").length;
@@ -2500,6 +2734,8 @@ describe("sandbox setup Settings through failed checks", () => {
 
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(versionReads()).toBe(3);
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
     client.clear();
   });
 

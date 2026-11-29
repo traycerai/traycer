@@ -1557,7 +1557,12 @@ describe("ChatTimeline setup transcript rows", () => {
   });
 
   it("paints the tools-updated row before a hydrated row", async () => {
-    render(timeline([hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)], transcript));
+    render(
+      timeline(
+        [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)],
+        transcript,
+      ),
+    );
     await settleLegendList();
 
     expect(screen.getAllByText("Tools updated")).toHaveLength(1);
@@ -1565,7 +1570,10 @@ describe("ChatTimeline setup transcript rows", () => {
 
   it("paints no tools-updated row on a placeholder", async () => {
     render(
-      timeline([hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)], transcript),
+      timeline(
+        [hydrated(worktreeMessage, 0), placeholder(laterMessage, 1)],
+        transcript,
+      ),
     );
     await settleLegendList();
 
@@ -1574,14 +1582,20 @@ describe("ChatTimeline setup transcript rows", () => {
 
   it("keeps the setup cards out of the header while their worktree row is a placeholder", async () => {
     const { rerender } = render(
-      timeline([hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)], transcript),
+      timeline(
+        [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)],
+        transcript,
+      ),
     );
     await settleLegendList();
     expect(screen.getAllByTestId(SETUP_CARDS_TEST_ID)).toHaveLength(1);
 
     act(() => {
       rerender(
-        timeline([placeholder(worktreeMessage, 0), hydrated(laterMessage, 1)], transcript),
+        timeline(
+          [placeholder(worktreeMessage, 0), hydrated(laterMessage, 1)],
+          transcript,
+        ),
       );
     });
     await settleLegendList();
