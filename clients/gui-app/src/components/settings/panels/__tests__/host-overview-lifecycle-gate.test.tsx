@@ -377,7 +377,7 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     expect(retryEntryStatus).toHaveBeenCalledOnce();
   });
 
-  it("holds the status retry while the read it started is in flight", async () => {
+  it("keeps the status retry pressable, with its spinner, while the read it started is in flight", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-x",
       isLocalMachine: false,
@@ -389,23 +389,24 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
     const read = Promise.withResolvers<never>();
+    const retryEntryStatus = vi.fn(() => {
+      void queryClient
+        .fetchQuery(
+          queryOptions({
+            queryKey: queryKeys.hostMethod<
+              HostRpcRegistry,
+              "environment.status"
+            >("host-x", "environment.status", {}),
+            queryFn: () => read.promise,
+          }),
+        )
+        .catch(() => undefined);
+    });
     scopeOverrides.current = {
       ...scopeFrom("host-x", fixture),
       status: "unreachable",
       client: null,
-      retryEntryStatus: () => {
-        void queryClient
-          .fetchQuery(
-            queryOptions({
-              queryKey: queryKeys.hostMethod<
-                HostRpcRegistry,
-                "environment.status"
-              >("host-x", "environment.status", {}),
-              queryFn: () => read.promise,
-            }),
-          )
-          .catch(() => undefined);
-      },
+      retryEntryStatus,
       host: hostScopeOptionFixture({
         hostId: "host-x",
         name: "Host X",
@@ -422,29 +423,23 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     );
 
     const retry = await screen.findByTestId("host-overview-offline-retry");
-    expect(retry.hasAttribute("disabled")).toBe(false);
+    expect(
+      screen.queryByTestId("host-overview-offline-retry-pending"),
+    ).toBeNull();
     fireEvent.click(retry);
-    await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("host-overview-offline-retry")
-          .hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    expect(
-      screen.getByTestId("host-overview-offline-retry-pending"),
-    ).toBeTruthy();
-    expect(
-      screen.getByTestId("host-overview-offline-retry").textContent,
-    ).toContain("Try again");
+    await screen.findByTestId("host-overview-offline-retry-pending");
+
+    const pending = screen.getByTestId("host-overview-offline-retry");
+    expect(pending.hasAttribute("disabled")).toBe(false);
+    expect(pending.textContent).toContain("Try again");
+    fireEvent.click(pending);
+    expect(retryEntryStatus).toHaveBeenCalledTimes(2);
 
     act(() => read.reject(new Error("status read refused")));
     await waitFor(() =>
       expect(
-        screen
-          .getByTestId("host-overview-offline-retry")
-          .hasAttribute("disabled"),
-      ).toBe(false),
+        screen.queryByTestId("host-overview-offline-retry-pending"),
+      ).toBeNull(),
     );
   });
 

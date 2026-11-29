@@ -2,6 +2,7 @@ import {
   acquireCredentialsLock,
   type CredentialsLockHandle,
 } from "@traycer/protocol/config/credentials-lock";
+import { errorCode } from "@traycer/protocol/config/credentials-fs";
 import { createHash, randomBytes } from "node:crypto";
 import {
   chmod,
@@ -61,26 +62,77 @@ async function stageTeamInstallToken(
   );
   const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   try {
+    try {
+      await writeFile(
+        temporary,
+        `${JSON.stringify({ token, environmentId })}\n`,
+        { mode: 0o600, flag: "wx" },
+      );
+      // The creation mode is filtered by the umask; this is not.
+      await chmod(temporary, 0o600);
+      await rename(temporary, path);
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+    // Published: the new stage stands, and only now is the old attempt's
+    // evidence retired. A retry of the same attempt keeps the host's record
+    // that it may already have reached the account service. Tidying is not
+    // part of staging, so a fault here leaves the new stage to be installed.
+    const tokenHash = createHash("sha256").update(token).digest("hex");
     await rm(join(dirname(path), "team-install-completed.json"), {
       force: true,
-    });
-    await rm(join(dirname(path), "team-install-recovery-attempted.json"), {
-      force: true,
-    });
-    await writeFile(
-      temporary,
-      `${JSON.stringify({ token, environmentId })}\n`,
-      { mode: 0o600, flag: "wx" },
-    );
-    // The creation mode is filtered by the umask; this is not.
-    await chmod(temporary, 0o600);
-    await rename(temporary, path);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
+    }).catch(() => undefined);
+    if (
+      (await readAttemptRecord(path)) !== attemptKey(tokenHash, environmentId)
+    )
+      await rm(attemptRecordPath(path), { force: true }).catch(() => undefined);
   } finally {
     await lock.release();
   }
+}
+
+/** The host's record of a redeem it sent for a stage, beside that stage. */
+function attemptRecordPath(stagePath: string): string {
+  return join(dirname(stagePath), "team-install-recovery-attempted.json");
+}
+
+function attemptKey(tokenHash: string, environmentId: string): string {
+  return `${tokenHash}:${environmentId}`;
+}
+
+/**
+ * Which attempt the host's record names: `null` when there is none or it is a
+ * refusal an older host kept, `"unknown"` when it cannot be read. Every other
+ * form (bare, or a saved delivery) says the host may already have sent that
+ * attempt to the account service.
+ */
+async function readAttemptRecord(
+  stagePath: string,
+): Promise<string | "unknown" | null> {
+  let raw: string;
+  try {
+    raw = await readFile(attemptRecordPath(stagePath), "utf8");
+  } catch (error) {
+    return errorCode(error) === "ENOENT" ? null : "unknown";
+  }
+  let record: unknown;
+  try {
+    record = JSON.parse(raw);
+  } catch {
+    return "unknown";
+  }
+  if (
+    record === null ||
+    typeof record !== "object" ||
+    !("tokenHash" in record) ||
+    !("environmentId" in record) ||
+    typeof record.tokenHash !== "string" ||
+    typeof record.environmentId !== "string"
+  )
+    return "unknown";
+  if ("refused" in record) return null;
+  return attemptKey(record.tokenHash, record.environmentId);
 }
 
 export interface PreparedTeamTokenInstall {
@@ -109,8 +161,19 @@ async function clearMatchingTeamInstallToken(
       typeof staged === "object" &&
       "token" in staged &&
       typeof staged.token === "string" &&
+      "environmentId" in staged &&
+      typeof staged.environmentId === "string" &&
       createHash("sha256").update(staged.token).digest("hex") === tokenHash
     ) {
+      // Once the host has sent this attempt, or its record cannot be read,
+      // only the account service knows whether it committed: the stage stays
+      // for the host to finish or end.
+      const record = await readAttemptRecord(path);
+      if (
+        record === "unknown" ||
+        record === attemptKey(tokenHash, staged.environmentId)
+      )
+        return;
       await rm(path, { force: true });
     }
   } finally {

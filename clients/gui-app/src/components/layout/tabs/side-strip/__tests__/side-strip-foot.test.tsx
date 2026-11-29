@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -49,6 +50,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  clearHostDoorState,
+  noteHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -242,6 +247,7 @@ function resetSharedState(): void {
   __resetAppLocalNotificationsStoreForTests();
   __resetAgentActivityStoreForTests();
   effectiveHostRef.value = null;
+  clearHostDoorState("host-a");
   leaseRef.value = null;
   directoryRef.value = null;
   window.localStorage.clear();
@@ -327,6 +333,69 @@ describe("SideStripFoot", () => {
     const trigger = screen.getByTestId("user-menu-trigger");
     expect(trigger.textContent).not.toMatch(/running/i);
   });
+
+  /** The dot as a person reads it: its name, its fill and its health. */
+  function healthDot(): {
+    readonly label: string | null;
+    readonly health: string | null;
+    readonly destructive: boolean;
+  } {
+    const dot = screen.getByTestId("side-strip-host-health");
+    return {
+      label: dot.getAttribute("aria-label"),
+      health: dot.getAttribute("data-health"),
+      destructive: dot.classList.contains("bg-destructive"),
+    };
+  }
+
+  const CONNECTING_DOT = {
+    label: "Host connecting",
+    health: "pending",
+    destructive: false,
+  } as const;
+
+  it("reads Host unavailable over a connecting lease while nobody is signed in on the host, and Host connecting once that clears", async () => {
+    seedHost("host-a", "Ada's Mac", "connecting");
+    renderStrip();
+    await screen.findByTestId("side-tab-strip");
+    expect(healthDot()).toEqual(CONNECTING_DOT);
+
+    act(() => {
+      noteHostDoorState({
+        hostId: "host-a",
+        kind: "nobody-signed-in",
+        detail: null,
+      });
+    });
+
+    expect(healthDot()).toEqual({
+      label: "Host unavailable",
+      health: "down",
+      destructive: true,
+    });
+
+    act(() => {
+      clearHostDoorState("host-a");
+    });
+
+    expect(healthDot()).toEqual(CONNECTING_DOT);
+  });
+
+  // `keys-unavailable` offers a retry; `host-claimed` refuses for good.
+  it.each(["keys-unavailable", "host-claimed"] as const)(
+    "keeps reading Host connecting over a connecting lease while the host's door state is %s",
+    async (kind) => {
+      seedHost("host-a", "Ada's Mac", "connecting");
+      renderStrip();
+      await screen.findByTestId("side-tab-strip");
+
+      act(() => {
+        noteHostDoorState({ hostId: "host-a", kind, detail: null });
+      });
+
+      expect(healthDot()).toEqual(CONNECTING_DOT);
+    },
+  );
 
   it.each([
     ["ready", "ready"],

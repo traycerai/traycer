@@ -36,7 +36,10 @@ vi.mock("sonner", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
 
-import { useProviderReauthGate } from "../use-provider-reauth-gate";
+import {
+  continueOnTerminalOffered,
+  useProviderReauthGate,
+} from "../use-provider-reauth-gate";
 
 const AUTHED: ProviderAuth = {
   status: "authenticated",
@@ -147,6 +150,29 @@ describe("useProviderReauthGate", () => {
     );
     expect(result.current.signedOut).toBe(true);
     expect(result.current.providerId).toBe("claude-code");
+  });
+
+  it("keeps a stored Terminal selection on its signed-in login despite a signed-out saved row's Terminal badge", () => {
+    const terminalBadgedSavedRow = {
+      ...profile("work-uuid", "managed", "Work", "unauthenticated"),
+      terminalOnThisComputer: true,
+    };
+    mocks.providers = [
+      claudeStateWithProfiles([
+        profile("ambient", "ambient", "Terminal account", "authenticated"),
+        terminalBadgedSavedRow,
+      ]),
+    ];
+
+    const { result } = renderHook(() =>
+      useProviderReauthGate("claude", null, true, "authoritative"),
+    );
+
+    expect(result.current.signedOut).toBe(false);
+    expect(result.current.reason).toBeNull();
+    expect(result.current.profileId).toBeNull();
+    expect(result.current.profileLabel).toBeNull();
+    expect(continueOnTerminalOffered(result.current)).toBe(false);
   });
 
   it("maps OpenRouter to its API-key provider state", () => {
