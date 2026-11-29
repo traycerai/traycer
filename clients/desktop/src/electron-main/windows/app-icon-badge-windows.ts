@@ -19,12 +19,13 @@ interface AppIconBadgeEntry {
  * icon follows: the most recently focused window that is visible and has
  * published a count. No such window shows nothing.
  *
- * "Visible" starts at the window's first `show` or `focus` and ends only when
- * the app hides it itself ({@link hidden}: a close to the tray, or the close
- * of a window holding a live voice session). Not on Electron's `hide` event:
- * on macOS that also fires whenever the window is fully covered, minimized,
- * on another Space or the app is hidden, and the badge must stay then. A
- * window's next `show` or `focus` makes it count again.
+ * "Visible" starts when the app shows the window itself ({@link shown}: its
+ * first show, and every show after a hide) or when it takes focus, and ends
+ * only when the app hides it itself ({@link hidden}: a close to the tray, or
+ * the close of a window holding a live voice session). Not on Electron's
+ * `show` or `hide` events: on macOS those follow occlusion, so a window shown
+ * while covered, or while the screen is locked, gets no `show`, and a covered,
+ * minimized or app-hidden one gets a `hide` while the badge must stay.
  *
  * Every change is emitted, including a focus that changes nothing here: the
  * Windows overlay is drawn per taskbar button and a button created again by a
@@ -58,6 +59,7 @@ export class AppIconBadgeWindows {
     this.emit();
   }
 
+  /** The app showed the window: it counts again. */
   shown(windowId: string): void {
     const entry = this.entries.get(windowId);
     if (entry === undefined) return;
@@ -124,7 +126,7 @@ export interface AppIconBadgeTrackingTarget {
     on(event: "did-fail-load", listener: DidFailLoadListener): unknown;
     on(event: "render-process-gone", listener: () => void): unknown;
   };
-  on(event: "focus" | "show" | "closed", listener: () => void): unknown;
+  on(event: "focus" | "closed", listener: () => void): unknown;
 }
 
 /**
@@ -149,6 +151,5 @@ export function installAppIconBadgeTracking(
   );
   window.webContents.on("render-process-gone", replaced);
   window.on("focus", () => windows.focused(windowId));
-  window.on("show", () => windows.shown(windowId));
   window.on("closed", () => windows.forget(windowId));
 }

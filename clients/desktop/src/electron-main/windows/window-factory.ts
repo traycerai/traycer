@@ -196,6 +196,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       window.maximize();
     }
     window.show();
+    appIconBadgeWindows.shown(options.windowId);
   });
 
   window.webContents.on(
