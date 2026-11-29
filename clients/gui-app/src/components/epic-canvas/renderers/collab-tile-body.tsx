@@ -758,9 +758,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
+  const isBodyWriterSealed = bodyHandle.isBodyWriterSealed;
   const isWriteSealed = useCallback(
-    () => bodyHandle.isBodyWriterSealed?.(node.id) === true,
-    [bodyHandle, node.id],
+    () => isBodyWriterSealed?.(node.id) === true,
+    [isBodyWriterSealed, node.id],
   );
   const editor = useCollabTileEditor({
     doc,
