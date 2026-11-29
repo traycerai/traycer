@@ -511,13 +511,12 @@ function SettingsWaitingRow(props: {
   );
   const refusal = action.data?.kind === "refused" ? action.data.code : null;
   const locked = action.isPending || action.data !== undefined;
+  const authorName = entry.author?.displayName ?? null;
   return (
     <li className="flex flex-wrap items-center gap-2 py-2">
       <span className="me-auto">
         Add {repositoryNames(entry.repositories)}
-        {entry.author.displayName === null
-          ? null
-          : ` · proposed by ${entry.author.displayName}`}
+        {authorName === null ? null : ` · proposed by ${authorName}`}
       </span>
       {refusal === null ? null : (
         <SandboxSetupVersionBadge

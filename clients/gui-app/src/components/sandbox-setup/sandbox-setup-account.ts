@@ -112,7 +112,7 @@ const approvedSummary = z.object({
   versionId: z.uuid(),
   approvalNumber: z.int().positive(),
   approvedAt: z.iso.datetime(),
-  approver: authorSchema,
+  approver: authorSchema.nullable(),
   repositories: z.array(repositorySchema),
 });
 const settingsSchema = z.object({
@@ -121,7 +121,7 @@ const settingsSchema = z.object({
   waiting: z.array(
     z.object({
       versionId: z.uuid(),
-      author: authorSchema,
+      author: authorSchema.nullable(),
       repositories: z.array(repositorySchema),
       sentAt: z.iso.datetime(),
     }),
