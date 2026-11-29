@@ -24,6 +24,25 @@ export function registerMenuIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.menuExecuteItem,
     (event, revision: unknown, itemId: unknown) => {
+      if (
+        typeof revision === "object" &&
+        revision !== null &&
+        "kind" in revision &&
+        revision.kind === "reloadWindow"
+      ) {
+        if (
+          !("ignoreCache" in revision) ||
+          typeof revision.ignoreCache !== "boolean"
+        ) {
+          throw new Error("menu reload requires a cache mode");
+        }
+        // RunnerIpcBridge admits only a registered window's top frame. Reload
+        // that sender, even if focus moved during the renderer confirmation.
+        if (event.sender.isDestroyed()) return;
+        if (revision.ignoreCache) event.sender.reloadIgnoringCache();
+        else event.sender.reload();
+        return;
+      }
       if (process.platform !== "win32" && process.platform !== "linux") return;
       if (
         typeof revision !== "number" ||

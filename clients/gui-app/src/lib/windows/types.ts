@@ -195,6 +195,8 @@ export type DesktopMenuCommandId =
   | "epic.closeTab"
   | "window.closeWindow"
   | "view.findInPage"
+  | "view.reload"
+  | "view.forceReload"
   | "view.findNext"
   | "view.findPrevious";
 
@@ -507,6 +509,7 @@ export interface DesktopPrivateDiagnostics {
 }
 
 export interface DesktopMenuBridge {
+  reloadWindow?(ignoreCache: boolean): Promise<void>;
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };

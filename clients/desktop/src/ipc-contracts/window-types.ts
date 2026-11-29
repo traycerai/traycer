@@ -237,6 +237,8 @@ export type MenuCommandId =
   | "window.zoomWindow"
   | "window.closeWindow"
   | "view.findInPage"
+  | "view.reload"
+  | "view.forceReload"
   | "view.findNext"
   | "view.findPrevious";
 

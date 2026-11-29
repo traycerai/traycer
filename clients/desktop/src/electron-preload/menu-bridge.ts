@@ -16,6 +16,7 @@ export interface MenuBridgeSurface {
     getSnapshot(): Promise<DesktopMenuSnapshot>;
     onChange(handler: () => void): Disposable;
     executeItem(revision: number, itemId: string): Promise<void>;
+    reloadWindow(ignoreCache: boolean): Promise<void>;
 
     readonly platform: DesktopRuntimePlatform;
     onCommand(handler: Listener<MenuCommandPayload>): Disposable;
@@ -41,6 +42,12 @@ export function buildMenuBridge(): MenuBridgeSurface {
           revision,
           itemId,
         ) as Promise<void>,
+      reloadWindow: async (ignoreCache) => {
+        await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+          kind: "reloadWindow",
+          ignoreCache,
+        });
+      },
       onChange: (handler) =>
         subscribe<void>(RunnerHostEvent.menuChanged, handler),
       onCommand: (handler) =>

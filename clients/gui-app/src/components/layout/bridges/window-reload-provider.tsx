@@ -1,0 +1,35 @@
+import { WindowReloadContext } from "./window-reload-context";
+import { type ReactNode, useEffect } from "react";
+import { toast } from "sonner";
+import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
+import { resolveDesktopMenuBridge } from "@/lib/windows/desktop-capabilities";
+import { useRunnerHost } from "@/providers/use-runner-host";
+
+export function WindowReloadProvider({
+  children,
+}: {
+  readonly children: ReactNode;
+}) {
+  const runnerHost = useRunnerHost();
+  const { requestReload, reloadDialog } = useUnsyncedWindowReload();
+  useEffect(() => {
+    const menu = resolveDesktopMenuBridge(runnerHost);
+    if (menu === null || typeof menu.reloadWindow !== "function") return;
+    const subscription = menu.onCommand(({ command }) => {
+      if (command !== "view.reload" && command !== "view.forceReload") return;
+      requestReload(() => {
+        void menu.reloadWindow?.(command === "view.forceReload").catch(() => {
+          toast.error("Couldn't reload this window.");
+        });
+      });
+    });
+    return () => subscription.dispose();
+  }, [requestReload, runnerHost]);
+
+  return (
+    <WindowReloadContext.Provider value={requestReload}>
+      {children}
+      {reloadDialog}
+    </WindowReloadContext.Provider>
+  );
+}

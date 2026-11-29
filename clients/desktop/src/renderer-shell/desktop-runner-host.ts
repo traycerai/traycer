@@ -860,6 +860,7 @@ export interface DesktopServiceBridge {
 }
 
 export interface DesktopMenuBridge {
+  reloadWindow?(ignoreCache: boolean): Promise<void>;
   getSnapshot(): Promise<DesktopMenuSnapshot>;
   onChange(handler: () => void): {
     dispose: () => void;
