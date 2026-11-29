@@ -127,7 +127,6 @@ function isOwnDocumentEdit(transaction: Transaction): boolean {
 }
 
 export interface StaleCommentRead {
-  readonly threads: readonly CommentThreadWire[];
   readonly updatedAt: number;
   readonly refetch: (options: { cancelRefetch: false }) => Promise<{
     readonly data:
@@ -243,10 +242,9 @@ export function useRepairCommentHighlights({
     )
       return;
     attempt.editor = editor;
-    const candidates = threads ?? staleRead?.threads;
-    if (candidates === undefined) return;
-    const pending = pendingQuotes(candidates, attempt.keys);
-    if (pending.length === 0) return;
+    const pending =
+      threads === null ? [] : pendingQuotes(threads, attempt.keys);
+    if (pending.length === 0 && !staleRead) return;
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
       if (editor.isDestroyed || !editor.isEditable) return;
       if (!isOwnDocumentEdit(transaction)) return;
@@ -255,8 +253,7 @@ export function useRepairCommentHighlights({
           staleRead !== null &&
           staleRead !== undefined &&
           !attempt.refreshing &&
-          attempt.lastRefreshed !== staleRead.updatedAt &&
-          pending.some(({ key }) => !attempt.keys.has(key))
+          attempt.lastRefreshed !== staleRead.updatedAt
         ) {
           void repairAfterCurrentRead(
             editor,

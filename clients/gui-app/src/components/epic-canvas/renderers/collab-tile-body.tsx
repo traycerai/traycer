@@ -522,7 +522,6 @@ function currentThreadsForHighlightRepair(
     ? {
         ...waiting,
         staleRead: {
-          threads: resolved.threads,
           updatedAt: poll.dataUpdatedAt,
           refetch: poll.refetch,
         },
