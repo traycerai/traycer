@@ -441,10 +441,14 @@ export function startEpicRuntimeWorkerHost(
       value: { covered: (await core?.acceptBodyCarry?.(request)) ?? false },
       transfer: NO_TRANSFER,
     }),
-    "body/read-carry": async () => ({
-      value: core?.readBodyCarryManifest?.() ?? { bodies: [], complete: false },
-      transfer: NO_TRANSFER,
-    }),
+    "body/read-carry": () =>
+      Promise.resolve({
+        value: core?.readBodyCarryManifest?.() ?? {
+          bodies: [],
+          complete: false,
+        },
+        transfer: NO_TRANSFER,
+      }),
     "body/update": async (request) => {
       if (core === null) {
         // No core: the body lane this update was destined for does not exist
