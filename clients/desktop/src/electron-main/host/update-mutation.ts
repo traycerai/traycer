@@ -266,18 +266,24 @@ export async function unregisterHostLoginItemWithAttempt(
       : await readNativeTeardownTarget(pidMetadataFile);
   const finalCapture = await remember(after);
   const proof = await checkNativeTeardownHosts(addressed, before, after);
-  let stopped = finalCapture && proof.stopped;
-  if (stopped && pidMetadataFile !== null) {
+  let publicationSettled = true;
+  if (pidMetadataFile !== null) {
     // A foreground or successor host can publish while the kernel probes
     // above are in flight, even while both teardown locks are held.
     const latest = await readNativeTeardownTarget(pidMetadataFile);
-    stopped =
+    publicationSettled =
       latest.kind === "absent" ||
       (latest.kind === "published" &&
         after.kind === "published" &&
         latest.pid === after.pid &&
         latest.startIdentity === after.startIdentity);
+    if (!publicationSettled && latest.kind === "published") {
+      // The successor can unlink its publication before the next teardown.
+      // Keep its exact identity alongside the other unresolved exit evidence.
+      await remember(latest);
+    }
   }
+  let stopped = finalCapture && proof.stopped && publicationSettled;
   // A Linked supervisor can delegate its fence before the login-item removal
   // settles. Retain exit evidence until the park has durably advanced.
   let parkFenced = false;
@@ -294,6 +300,7 @@ export async function unregisterHostLoginItemWithAttempt(
   }
   if (
     (park === null || parkFenced) &&
+    publicationSettled &&
     receiptAvailable &&
     proof.remaining.length < addressed.length
   ) {

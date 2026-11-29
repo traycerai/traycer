@@ -7650,10 +7650,22 @@ describe("parked update teardown fences", () => {
         releaseExit.resolve("dead");
         await expect(disabling).resolves.toMatchObject({ kind: outcome });
         expect(await parkedSequence()).toBe(sequence);
+        const successorEvidence =
+          race === "a replacement publication"
+            ? [{ pid: replacementPid, startIdentity: "linux:boot-a 4243" }]
+            : [];
         expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([
           { pid: addressedPid, startIdentity: "linux:boot-a 4242" },
+          ...successorEvidence,
         ]);
 
+        if (race === "a replacement publication") {
+          removePidMetadata("production");
+          await expect(controller.deregisterService()).resolves.toMatchObject({
+            kind: "deferred",
+          });
+          expect(await parkedSequence()).toBe(sequence);
+        }
         replacementExited = true;
         await expect(controller.deregisterService()).resolves.toEqual({
           kind: "ok",
