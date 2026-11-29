@@ -34,6 +34,7 @@ import type {
   HostAvailableSnapshot,
   HostAvailableVersionsInput,
   HostControllerStatus,
+  HostActivationDeferTarget,
   HostDoctorReport,
   HostInstalledRecord,
   HostLifecycleSetRequest,
@@ -596,6 +597,11 @@ export interface DesktopHostManagementBridge {
   activateInstalled(
     force: boolean,
     retryWhenIdle: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  deferIdleActivation?(target: HostActivationDeferTarget): Promise<boolean>;
+  activateIdleHandoff?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
     pin: string,
@@ -1832,6 +1838,18 @@ function buildDesktopHostManagement(
       managementBridge.applyStaged(trigger, force),
     activateInstalled: (force, retryWhenIdle) =>
       managementBridge.activateInstalled(force, retryWhenIdle),
+    ...(managementBridge.deferIdleActivation === undefined
+      ? {}
+      : {
+          deferIdleActivation:
+            managementBridge.deferIdleActivation.bind(managementBridge),
+        }),
+    ...(managementBridge.activateIdleHandoff === undefined
+      ? {}
+      : {
+          activateIdleHandoff:
+            managementBridge.activateIdleHandoff.bind(managementBridge),
+        }),
     installVersion: (pin, force) => managementBridge.installVersion(pin, force),
     uninstallHost: (input) => managementBridge.uninstallHost(input),
     uninstallTraycer: () => managementBridge.uninstallTraycer(),

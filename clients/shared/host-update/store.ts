@@ -51,6 +51,7 @@ import {
   advanceAttempt,
   decideAttemptClaim,
   decideAttemptRecovery,
+  retireParkedAttempt,
   type AttemptAdvance,
   type AttemptClaimRefresh,
   type AttemptClaimRequest,
@@ -307,6 +308,8 @@ async function removeRecordFile(recordPath: string): Promise<boolean> {
 export type AttemptMutationIntent =
   | { readonly kind: "create"; readonly request: AttemptClaimRequest }
   | { readonly kind: "resume"; readonly request: AttemptClaimRequest }
+  | ParkStagedApplyMutationIntent
+  | RetireParkMutationIntent
   | {
       readonly kind: "supersede";
       readonly request: AttemptClaimRequest;
@@ -333,6 +336,17 @@ type AdvanceMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "advance" }
 >;
+type RetireParkMutationIntent = {
+  readonly kind: "retire-park";
+  readonly expected: HostUpdateAttemptIdentity;
+  readonly continuation: Exclude<HostUpdateAttemptContinuation, null>;
+  readonly installGeneration: string;
+  readonly nowIso: string;
+};
+type ParkStagedApplyMutationIntent = {
+  readonly kind: "park-staged-apply";
+  readonly request: AttemptClaimRequest;
+};
 type SupersedeMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "supersede" }
@@ -354,6 +368,8 @@ export type PublicAttemptMutationIntent =
 
 export type ExecutorOnlyAttemptMutationIntent =
   | Extract<AttemptMutationIntent, { readonly kind: "recover" }>
+  | ParkStagedApplyMutationIntent
+  | RetireParkMutationIntent
   | (Omit<AdvanceMutationIntent, "advance"> & {
       readonly advance: Omit<AttemptAdvance, "phase"> & {
         readonly phase: "complete";
@@ -429,6 +445,8 @@ function isExecutorOnlyMutationIntent(
 ): intent is ExecutorOnlyAttemptMutationIntent {
   return (
     intent.kind === "recover" ||
+    intent.kind === "park-staged-apply" ||
+    intent.kind === "retire-park" ||
     (intent.kind === "advance" && intent.advance.phase === "complete") ||
     (intent.kind === "supersede" && intent.recovery !== undefined)
   );
@@ -831,6 +849,20 @@ function normalizeMutationIntentUnchecked(
 ): AttemptMutationIntent | null {
   if (!isSerializableInputObject(value)) return null;
   const kind = dataProperty(value, "kind");
+  if (kind === "retire-park") {
+    const expected = normalizeIdentity(dataProperty(value, "expected"));
+    const continuation = dataProperty(value, "continuation");
+    const installGeneration = nonEmptyString(
+      dataProperty(value, "installGeneration"),
+    );
+    const nowIso = nonEmptyString(dataProperty(value, "nowIso"));
+    return expected === null ||
+      installGeneration === null ||
+      nowIso === null ||
+      (continuation !== "resume-apply" && continuation !== "activate")
+      ? null
+      : { kind, expected, continuation, installGeneration, nowIso };
+  }
   if (kind === "advance") {
     const held = normalizeIdentity(dataProperty(value, "held"));
     const advance = normalizeAdvance(dataProperty(value, "advance"));
@@ -840,7 +872,7 @@ function normalizeMutationIntentUnchecked(
     const recovery = normalizeRecoveryRequest(dataProperty(value, "recovery"));
     return recovery === null ? null : { kind, recovery };
   }
-  if (kind === "create" || kind === "resume") {
+  if (kind === "create" || kind === "resume" || kind === "park-staged-apply") {
     const request = normalizeClaimRequest(dataProperty(value, "request"));
     return request === null ? null : { kind, request };
   }
@@ -1025,9 +1057,8 @@ function encodeValidatedRecord(
 export async function commitAttemptMutation(
   options: CommitAttemptMutationOptions,
 ): Promise<AttemptCommitOutcome> {
-  // Types disappear at the JavaScript boundary. Reject a structural recovery
-  // object here too, so public-barrel callers cannot bypass the recovery
-  // evidence owner with `as` casts, plugins, or plain JavaScript.
+  // Types disappear at the JavaScript boundary. Keep evidence-bound writes
+  // behind the executor even for structural JavaScript input.
   const normalized = normalizeMutationIntent(options.intent);
   if (normalized === null) return rejectedWithoutRead("intent-invalid");
   if (isExecutorOnlyMutationIntent(normalized)) {
@@ -1320,6 +1351,16 @@ function recomputeIntent(
   canonical: HostUpdateAttemptRead,
   intent: AttemptMutationIntent,
 ): HostUpdateAttemptRecord | null {
+  if (intent.kind === "retire-park") {
+    if (canonical.kind !== "valid") return null;
+    return retireParkedAttempt(
+      canonical.value,
+      intent.expected,
+      intent.continuation,
+      intent.installGeneration,
+      intent.nowIso,
+    );
+  }
   if (intent.kind === "advance") {
     if (canonical.kind !== "valid") return null;
     const result = advanceAttempt(canonical.value, intent.held, intent.advance);
@@ -1363,6 +1404,35 @@ function recomputeIntent(
     request: intent.request,
     holder: { kind: "held-by-self" },
   });
+  if (intent.kind === "park-staged-apply") {
+    if (
+      decision.kind !== "create" ||
+      intent.request.action !== "start" ||
+      intent.request.trigger !== "manual" ||
+      intent.request.expected !== null ||
+      intent.request.initialPhase !== "preparing" ||
+      intent.request.initialContinuation !== null ||
+      intent.request.claim === null ||
+      intent.request.claim.stageFingerprint === null
+    )
+      return null;
+    const parked = advanceAttempt(
+      decision.record,
+      attemptIdentityOf(decision.record),
+      {
+        phase: "waiting-for-work",
+        continuation: "resume-apply",
+        progress: null,
+        error: null,
+        claimRefresh: null,
+        verification: null,
+        nowIso: intent.request.nowIso,
+      },
+    );
+    // Publish just the resulting park. An interrupted write cannot expose a
+    // preparing attempt with no actuator to recover.
+    return parked.kind === "advanced" ? parked.record : null;
+  }
   if (decision.kind !== intent.kind) return null;
   return decision.record;
 }

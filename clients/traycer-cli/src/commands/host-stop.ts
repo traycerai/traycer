@@ -13,7 +13,7 @@ import {
 } from "../host/foreground-host-run";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { clearStopIntent } from "../host/stop-intent";
-import { withCliUpdateContender } from "../host/update-contender";
+import { withCliLifecycleTeardownSegment } from "../host/update-contender";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import { stopHostServiceWithAttempt } from "../host/update-mutation";
 
@@ -116,10 +116,10 @@ export function buildHostStopCommand(args: HostStopArgs): CommandFn {
       reason: "host-stop",
       waitMs: 30_000,
       pollIntervalMs: 100,
-      admission: "service-maintenance",
+      admission: "lifecycle-teardown-maintenance",
     };
     const controller = createServiceController();
-    const jobId = await withCliUpdateContender(
+    const jobId = await withCliLifecycleTeardownSegment(
       contenderOptions,
       async (capability) => {
         if (!args.force || args.lifecycleOrigin === "desktop") {

@@ -588,6 +588,8 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
     supersede: "supersede",
     advance: "advance",
     recover: "recover",
+    "park-staged-apply": "park-staged-apply",
+    "retire-park": "retire-park",
   };
 
   it.each(Object.values(mutationIntentKinds))(
@@ -602,6 +604,43 @@ describe("commitAttemptMutation - byte authority and round trips", () => {
           await commitAttemptMutation({
             handle,
             intent: { kind, request: baseCreateRequest({}) },
+          }),
+        );
+        return;
+      }
+
+      if (kind === "park-staged-apply" || kind === "retire-park") {
+        const claim: HostUpdateAttemptClaimBaseline = {
+          installedVersion: "1.0.0",
+          installGeneration: "install-1.0.0",
+          stageFingerprint: "stage-1.2.3",
+          allowDowngrade: false,
+          acceptStoreFormatLoss: false,
+        };
+        const parked = await commitExecutorOnlyAttemptMutation({
+          handle,
+          intent: {
+            kind: "park-staged-apply",
+            request: baseCreateRequest({ initialPhase: "preparing", claim }),
+          },
+        });
+        if (kind === "park-staged-apply") {
+          await expectExactRoundTrip(dir, parked);
+          return;
+        }
+        if (parked.kind !== "committed")
+          throw new Error("park creation failed");
+        await expectExactRoundTrip(
+          dir,
+          await commitExecutorOnlyAttemptMutation({
+            handle,
+            intent: {
+              kind,
+              expected: parked.identity,
+              continuation: "resume-apply",
+              installGeneration: claim.installGeneration,
+              nowIso: "2026-01-01T00:02:00.000Z",
+            },
           }),
         );
         return;
@@ -3343,6 +3382,10 @@ function mutationIntentDescription(
       return "advance";
     case "recover":
       return "recover";
+    case "park-staged-apply":
+      return "park-staged-apply";
+    case "retire-park":
+      return "retire-park";
     default:
       return assertNever(kind);
   }
@@ -3361,12 +3404,16 @@ describe("AttemptMutationIntent - exhaustive shape", () => {
       supersede: "supersede",
       advance: "advance",
       recover: "recover",
+      "park-staged-apply": "park-staged-apply",
+      "retire-park": "retire-park",
     };
     expect(Object.values(kinds).map(mutationIntentDescription).sort()).toEqual([
       "advance",
       "create",
+      "park-staged-apply",
       "recover",
       "resume",
+      "retire-park",
       "supersede",
     ]);
   });

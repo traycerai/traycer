@@ -1,6 +1,6 @@
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { createServiceController, serviceLabelFor } from "../service";
-import { withCliUpdateContender } from "../host/update-contender";
+import { withCliLifecycleTeardownSegment } from "../host/update-contender";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import { uninstallHostServiceWithAttempt } from "../host/update-mutation";
 import { findForegroundHostRun } from "../host/foreground-host-run";
@@ -21,14 +21,14 @@ export const serviceUninstallCommand: CommandFn = async (
   });
   // ONE options value for acquisition and revalidation: two literals that
   // must stay identical are how admission policies drift.
-  const contenderOptions: WithCliUpdateContenderOptions = {
+  const options: WithCliUpdateContenderOptions = {
     environment: ctx.runtime.environment,
     reason: "service-uninstall",
     waitMs: 30_000,
     pollIntervalMs: 100,
-    admission: "service-maintenance",
+    admission: "lifecycle-teardown-maintenance",
   };
-  return withCliUpdateContender(contenderOptions, async (capability) => {
+  return withCliLifecycleTeardownSegment(options, async (capability) => {
     const label = serviceLabelFor(ctx.runtime.environment);
     // This command asks for the service registration and nothing else, so
     // when that registration is another user's there is nothing of this
@@ -62,7 +62,7 @@ export const serviceUninstallCommand: CommandFn = async (
     });
     await uninstallHostServiceWithAttempt(
       capability,
-      contenderOptions,
+      options,
       createServiceController(),
       { label, leaveForegroundRun: foregroundRun },
     );

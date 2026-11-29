@@ -1,0 +1,269 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostInstallRecord } from "../../manifest/host-install";
+import type { HostStagedRecord } from "../../manifest/host-staged";
+
+const fixture = vi.hoisted(() => ({
+  home: "",
+  busyError: null as Error | null,
+}));
+
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    homedir: () => fixture.home || actual.tmpdir(),
+  };
+});
+
+vi.mock("../../host/busy-check", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../host/busy-check")>();
+  return {
+    ...actual,
+    assertHostNotBusy: async () => {
+      const busyError = fixture.busyError;
+      if (busyError === null) throw new Error("the busy fixture was not set");
+      throw busyError;
+    },
+  };
+});
+
+vi.mock("../../host/update-service-unstartable", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../host/update-service-unstartable")
+    >();
+  return {
+    ...actual,
+    refuseUpdateOverUnstartableService: async () => null,
+  };
+});
+
+vi.mock("../../host/store-format-floor", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/store-format-floor")>();
+  return {
+    ...actual,
+    assertHostStoreFormatFloor: async () => undefined,
+  };
+});
+
+import { readUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
+import { __setBeforeRecordRenameHookForTest } from "@traycer-clients/shared/host-update/store";
+import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
+import { hostHomeDir, hostInstallDir, hostStagedDir } from "../../store/paths";
+import {
+  HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
+  writeHostStagedRecordAt,
+} from "../../manifest/host-staged";
+import {
+  currentInstallArch,
+  currentInstallPlatform,
+} from "../../installer/install";
+import { writeHostInstallRecord } from "../../manifest/host-install";
+import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import type { CommandContext } from "../../runner/runner";
+import { buildHostApplyCommand } from "../host-apply";
+
+const ENVIRONMENT = "production";
+const INSTALLED_VERSION = "1.7.0";
+const TARGET_VERSION = "1.8.0";
+const STAGE_FINGERPRINT = "selected-stage-1.8.0";
+
+function installRecord(): HostInstallRecord {
+  return {
+    installId: "install-1.7.0",
+    version: INSTALLED_VERSION,
+    runtimeVersion: null,
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+    installedAt: "2026-01-01T00:00:00.000Z",
+    source: { kind: "registry", value: INSTALLED_VERSION },
+    archiveSha256: "a".repeat(64),
+    signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+    signatureKeyId: "test-key",
+    sizeBytes: 1,
+    executablePath: join(hostInstallDir(ENVIRONMENT), "traycer-host"),
+    executableSha256: null,
+  };
+}
+
+function stagedRecord(): HostStagedRecord {
+  return {
+    schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+    stageId: STAGE_FINGERPRINT,
+    version: TARGET_VERSION,
+    runtimeVersion: null,
+    archiveSha256: "b".repeat(64),
+    sizeBytes: 1,
+    source: { kind: "registry", value: TARGET_VERSION },
+    signatureKeyId: "test-key",
+    signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+    executablePath: "traycer-host",
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+    executableSha256: null,
+  };
+}
+
+function context(): CommandContext {
+  return {
+    runtime: {
+      json: false,
+      quiet: false,
+      noProgress: false,
+      noBootstrap: false,
+      nonInteractive: true,
+      environment: ENVIRONMENT,
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: () => undefined,
+        error: () => undefined,
+      },
+    },
+    output: {
+      progress: () => undefined,
+      human: () => undefined,
+      humanRequired: () => undefined,
+      emitResult: () => undefined,
+      emitError: () => undefined,
+    },
+    progress: () => undefined,
+  };
+}
+
+async function seedSelectedStage(): Promise<void> {
+  const installed = installRecord();
+  const stage = stagedRecord();
+  await mkdir(hostInstallDir(ENVIRONMENT), { recursive: true });
+  await writeFile(installed.executablePath, "installed host");
+  await writeHostInstallRecord(ENVIRONMENT, installed);
+  await mkdir(hostStagedDir(ENVIRONMENT), { recursive: true });
+  await writeFile(
+    join(hostStagedDir(ENVIRONMENT), "traycer-host"),
+    "staged host",
+  );
+  await writeHostStagedRecordAt(hostStagedDir(ENVIRONMENT), stage);
+}
+
+function command(desktopStagedTarget: string | undefined) {
+  return buildHostApplyCommand({
+    force: false,
+    noService: false,
+    expectedStageFingerprint: STAGE_FINGERPRINT,
+    ...(desktopStagedTarget === undefined ? {} : { desktopStagedTarget }),
+    acceptStoreFormatLoss: false,
+    respectHold: false,
+    attemptAdoption: null,
+    lifecycleOrigin: desktopStagedTarget === undefined ? "terminal" : "desktop",
+  });
+}
+
+beforeEach(async () => {
+  fixture.home = await mkdtemp(join(tmpdir(), "traycer-host-apply-desktop-"));
+  fixture.busyError = cliError({
+    code: CLI_ERROR_CODES.HOST_BUSY,
+    message: "the final host activity check found work",
+    details: null,
+    exitCode: 1,
+  });
+  await seedSelectedStage();
+});
+
+afterEach(async () => {
+  __setBeforeRecordRenameHookForTest(null);
+  const home = fixture.home;
+  fixture.home = "";
+  fixture.busyError = null;
+  await rm(home, { recursive: true, force: true });
+});
+
+describe("Desktop's selected staged apply", () => {
+  it("leaves a manual claimed resume-apply park when the final busy gate refuses", async () => {
+    const installed = installRecord();
+    await expect(command(TARGET_VERSION)(context())).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: {
+        trigger: "manual",
+        targetVersion: TARGET_VERSION,
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+        claim: {
+          installedVersion: INSTALLED_VERSION,
+          installGeneration: encodeInstallGeneration(installed),
+          stageFingerprint: STAGE_FINGERPRINT,
+          allowDowngrade: false,
+          acceptStoreFormatLoss: false,
+        },
+      },
+    });
+  });
+
+  it("keeps the public manual apply path free of a durable attempt", async () => {
+    await expect(command(undefined)(context())).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+
+    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toEqual({
+      kind: "absent",
+    });
+  });
+
+  it("leaves no attempt when park publication fails and can park the same stage later", async () => {
+    let publicationCount = 0;
+    __setBeforeRecordRenameHookForTest(async () => {
+      publicationCount += 1;
+      throw new Error("injected record publication failure");
+    });
+
+    try {
+      await expect(command(TARGET_VERSION)(context())).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      });
+    } finally {
+      __setBeforeRecordRenameHookForTest(null);
+    }
+
+    expect(publicationCount).toBe(1);
+    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toEqual({
+      kind: "absent",
+    });
+    expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
+    expect(
+      await readFile(join(hostStagedDir(ENVIRONMENT), "traycer-host"), "utf8"),
+    ).toBe("staged host");
+
+    const installed = installRecord();
+    await expect(command(TARGET_VERSION)(context())).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: {
+        trigger: "manual",
+        targetVersion: TARGET_VERSION,
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+        claim: {
+          installedVersion: INSTALLED_VERSION,
+          installGeneration: encodeInstallGeneration(installed),
+          stageFingerprint: STAGE_FINGERPRINT,
+        },
+      },
+    });
+  });
+});

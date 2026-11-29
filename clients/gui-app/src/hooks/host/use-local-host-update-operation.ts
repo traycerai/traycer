@@ -5,7 +5,12 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useActiveUpdatePollAccelerator } from "@/hooks/host/use-active-update-poll-accelerator";
 import { useLocalAttemptRecordObservation } from "@/hooks/host/use-local-attempt-record-observation";
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
-import { observationFromCanonicalRead } from "@/lib/host/fleet-update/canonical-status-observation";
+import {
+  automaticActivationParkOf,
+  canonicalReadIsLive,
+  observationFromCanonicalRead,
+  type AutomaticActivationPark,
+} from "@/lib/host/fleet-update/canonical-status-observation";
 import { projectLocalUpdate } from "@/lib/host/fleet-update/local-update-projection";
 import {
   UNKNOWN_FLEET_UPDATE_VIEW,
@@ -26,6 +31,8 @@ export interface LocalHostUpdateOperation {
   /** `null` before this client knows which host is local. */
   readonly hostId: string | null;
   readonly view: FleetUpdateView;
+  readonly automaticActivation?: AutomaticActivationPark | null;
+  readonly refreshStatus?: () => Promise<unknown>;
 }
 
 /**
@@ -177,5 +184,17 @@ export function useLocalHostUpdateOperation(): LocalHostUpdateOperation {
 
   useActiveUpdatePollAccelerator({ hostId, view });
 
-  return { hostId, view };
+  return {
+    hostId,
+    view,
+    refreshStatus: statusQuery.refetch,
+    automaticActivation: canonicalReadIsLive({
+      isError: statusQuery.isError,
+      fetchStatus: statusQuery.fetchStatus,
+      isStale: statusQuery.isStale,
+      hasLiveSource: readiness.isReady,
+    })
+      ? automaticActivationParkOf(statusQuery.data)
+      : null,
+  };
 }

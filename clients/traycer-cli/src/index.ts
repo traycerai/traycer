@@ -152,6 +152,10 @@ import {
   resolveForegroundStartMode,
 } from "./host/foreground-console";
 import { hostStatusCommand } from "./commands/host-status";
+import {
+  buildHostActivationDeferCommand,
+  buildHostActivationHandoffCommand,
+} from "./commands/host-activation-handoff";
 import { buildHostStopCommand } from "./commands/host-stop";
 import { buildHostUninstallCommand } from "./commands/host-uninstall";
 import { buildHostUpdateVerifyCommand } from "./commands/host-update-verify";
@@ -1606,6 +1610,7 @@ function registerHostCommands(program: Command): void {
         ).hideHelp(),
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
+      .addOption(new Option("--desktop-replace-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption())
       .addHelpText(
@@ -1670,6 +1675,7 @@ function registerHostCommands(program: Command): void {
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
+          desktopReplacePark: opts.desktopReplacePark === true,
         })(ctx);
       };
     },
@@ -1803,6 +1809,12 @@ function registerHostCommands(program: Command): void {
           "Internal: expected staged archive handoff identity",
         ).hideHelp(),
       )
+      .addOption(
+        new Option(
+          "--desktop-staged-target <version>",
+          "Internal: apply this exact Desktop-selected stage and leave an update attempt if busy",
+        ).hideHelp(),
+      )
       // Hidden: the desktop-owned packaged-macOS path, which drives its own
       // locked SMAppService activation cycle after this non-disruptive
       // bytes-only apply - see commands/host-apply.ts.
@@ -1851,6 +1863,9 @@ function registerHostCommands(program: Command): void {
           typeof opts.expectedStageFingerprint === "string"
             ? opts.expectedStageFingerprint
             : null,
+        ...(typeof opts.desktopStagedTarget === "string"
+          ? { desktopStagedTarget: opts.desktopStagedTarget }
+          : {}),
         respectHold: opts.respectHold === true,
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
@@ -1914,6 +1929,43 @@ function registerHostCommands(program: Command): void {
             ? opts.expectedStageFingerprint
             : null,
       }),
+  );
+
+  withRunner(
+    host
+      .command("activation-handoff", { hidden: true })
+      .requiredOption("--target-version <version>")
+      .requiredOption("--expected-install-generation <identity>"),
+    (opts) =>
+      buildHostActivationHandoffCommand(
+        String(opts.targetVersion),
+        String(opts.expectedInstallGeneration),
+      ),
+  );
+
+  withRunner(
+    host
+      .command("activation-defer", { hidden: true })
+      .requiredOption("--attempt <id>")
+      .requiredOption("--generation <generation>")
+      .requiredOption("--sequence <sequence>")
+      .requiredOption("--expected-install-generation <identity>"),
+    (opts) => (ctx) => {
+      const generation = parsePositiveIntegerArg(String(opts.generation));
+      const sequence = parsePositiveIntegerArg(String(opts.sequence));
+      if (generation === null || sequence === null || opts.attempt === "") {
+        throw cliError({
+          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+          message: "host activation-defer: invalid attempt identity",
+          details: null,
+          exitCode: 1,
+        });
+      }
+      return buildHostActivationDeferCommand(
+        { attemptId: String(opts.attempt), generation, sequence },
+        String(opts.expectedInstallGeneration),
+      )(ctx);
+    },
   );
 
   withRunner(
@@ -2494,6 +2546,7 @@ function registerServiceCommands(host: Command): void {
         "--run-as-administrator",
         "Run the host with administrator rights. Needs --start-at-boot.",
       )
+      .addOption(new Option("--desktop-register-over-park").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
@@ -2507,6 +2560,7 @@ function registerServiceCommands(host: Command): void {
         takeover: opts.takeover === true,
         startAtBoot: opts.startAtBoot === true,
         runAsAdministrator: opts.runAsAdministrator === true,
+        desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
         expectedHost: expectedRestartHostArg("host service install", opts),
       })(ctx),
   );

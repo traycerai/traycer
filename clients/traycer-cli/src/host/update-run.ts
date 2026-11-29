@@ -34,6 +34,7 @@ import {
 import { baseDispatchAckReason } from "@traycer/protocol/config/host-update-ack-reason";
 import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-update-attempt";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
+import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
 import type { ApplyHostOutcome } from "../installer/apply";
 import {
   downloadAndStageHostInSegment,
@@ -82,7 +83,12 @@ import {
   type HostUpdateProgress,
 } from "./update-progress-marker";
 import {
+  retireLocalActivationPark,
+  runDesktopInstallReplacingPark,
+  runDesktopStagedApply,
   runLocalAttemptExecutorSegment,
+  type DesktopStagedApply,
+  type RunHostInstallInAttempt,
   type AdvanceExecutorSegment,
   NO_UPDATE_EXECUTOR_FAULTS,
   type ExecutorClaimOutcome,
@@ -93,6 +99,8 @@ import {
   describeUpdateLockHolder,
   updateLockBusyMessage,
   withCliAttemptMutation,
+  withCliUpdateContender,
+  withCliUpdateExecutionSegment,
   type WithCliAttemptExecutorOptions,
   type WithCliUpdateContenderOptions,
 } from "./update-contender";
@@ -108,6 +116,63 @@ import {
 } from "./update-recovery-evidence";
 import { VERIFY_BUDGET_MS } from "./update-budget";
 import { currentInstallPlatform } from "../installer/install";
+
+export function runStagedHostApplyWithAttempt(
+  options: WithCliUpdateContenderOptions,
+  desktopStaged: DesktopStagedApply | null,
+  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+): Promise<ApplyHostOutcome> {
+  return desktopStaged === null
+    ? withCliUpdateContender(options, apply)
+    : runDesktopStagedApply(options, desktopStaged, apply);
+}
+
+export async function deferDesktopActivation(
+  environment: Environment,
+  expected: HostUpdateAttemptIdentity,
+  installGeneration: string,
+): Promise<"cancelled" | "moved"> {
+  const outcome = await retireLocalActivationPark(
+    environment,
+    expected,
+    installGeneration,
+  );
+  return outcome?.kind === "committed" ? "cancelled" : "moved";
+}
+
+export async function runHostInstallWithAttempt<T>(
+  options: WithCliUpdateContenderOptions,
+  replaceDesktopPark: boolean,
+  run: RunHostInstallInAttempt<T>,
+): Promise<T> {
+  if (replaceDesktopPark) {
+    const observed = await readUpdateAttemptRecord(
+      options.hostHomeDir ?? hostHomeDir(options.environment),
+    );
+    if (observed.kind === "valid") {
+      const record = observed.value;
+      const installGeneration = record.claim?.installGeneration;
+      const continuation = record.continuation;
+      if (
+        record.execution === "parked" &&
+        installGeneration !== undefined &&
+        ((record.phase === "waiting-for-work" &&
+          continuation === "resume-apply") ||
+          (record.phase === "waiting-to-activate" &&
+            continuation === "activate"))
+      ) {
+        return runDesktopInstallReplacingPark(
+          options,
+          { record, continuation, installGeneration },
+          run,
+        );
+      }
+    }
+  }
+  return withCliUpdateExecutionSegment(options, (capability) =>
+    run(capability, options, null),
+  );
+}
 
 // `traycer host update`, on the schema-v2 attempt executor (Plan D1).
 //
@@ -190,6 +255,10 @@ export interface HostUpdateRunArgs {
   readonly lockWaitMs: number | null;
   /** `null` stages the latest registry version; an explicit value is a pin. */
   readonly versionRequest: string | null;
+  readonly desktopActivation?: {
+    readonly installGeneration: string;
+    readonly hostCurrent: () => Promise<boolean>;
+  };
   readonly allowDowngrade: boolean;
   readonly force: boolean;
   /**
@@ -975,7 +1044,7 @@ async function resolvePlan(
   selection: SelectionFacts,
 ): Promise<RunPlan> {
   const { environment } = args;
-  if (intent === "activate") {
+  if (intent === "activate" || args.desktopActivation !== undefined) {
     // Local evidence only: no version to resolve, therefore no registry,
     // therefore no way for an unreachable registry to fail an activation.
     const plan = await resolveUpdatePlan({
@@ -1219,6 +1288,12 @@ async function selectClaim(
   input: SelectClaimInput,
 ): Promise<ExecutorClaimSelection> {
   const { args, intent, current } = input;
+  if (
+    args.desktopActivation !== undefined &&
+    !(await args.desktopActivation.hostCurrent())
+  ) {
+    throw new DesktopActivationHostChangedError();
+  }
   if (current.kind !== "valid" && current.kind !== "absent") {
     // The executor's own decision surface refuses this too; saying so here
     // keeps the release reason inside the ACK's grammar.
@@ -1238,6 +1313,31 @@ async function selectClaim(
     return selectBoundResume(input, record, "activate");
   if (intent === "continue")
     return selectBoundResume(input, record, "continue");
+
+  if (args.desktopActivation !== undefined && record !== null) {
+    if (
+      record.phase === "waiting-to-activate" &&
+      record.targetVersion === args.versionRequest &&
+      record.claim?.installGeneration ===
+        args.desktopActivation.installGeneration
+    ) {
+      const installed = await readHostInstallRecord(args.environment);
+      if (installed === null) throw hostNotInstalled(args.environment);
+      assertDesktopActivationGeneration(args, installed);
+      return {
+        kind: "release",
+        boundAttemptId: record.attemptId,
+        boundIdentity: attemptIdentityOf(record),
+        reason: "activation-already-parked",
+      };
+    }
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      message: "a host update attempt is in progress",
+      details: { environment: args.environment },
+      exitCode: 75,
+    });
+  }
 
   // ---- `install` -----------------------------------------------------------
   if (record !== null) {
@@ -1345,6 +1445,14 @@ async function selectDebtStart(
     installed.version,
   );
   if (mismatch !== null) throw mismatch;
+  assertDesktopActivationGeneration(args, installed);
+  if (args.desktopActivation !== undefined) {
+    await refuseDesktopDisruptionOfForegroundRun(
+      "host restart",
+      args.environment,
+      "desktop",
+    );
+  }
   selection.installedUnderLock = installed;
   const reading = await readActivationState(args.environment);
   if (reading.kind !== "debt" && reading.kind !== "no-live-host") {
@@ -1716,6 +1824,29 @@ function strictlyNewer(candidate: string, floor: string): boolean {
  */
 function requestedVersion(args: HostUpdateRunArgs): string | null {
   return args.versionRequest;
+}
+
+export class DesktopActivationHostChangedError extends Error {
+  constructor() {
+    super("The running host changed during the activation handoff");
+  }
+}
+
+function assertDesktopActivationGeneration(
+  args: HostUpdateRunArgs,
+  installed: HostInstallRecord,
+): void {
+  if (
+    args.desktopActivation !== undefined &&
+    args.desktopActivation.installGeneration !== installGenerationOf(installed)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message: "host update: the installed host changed before activation",
+      details: { environment: args.environment },
+      exitCode: 1,
+    });
+  }
 }
 
 /**
@@ -3421,6 +3552,14 @@ async function activationArm(
       underLock.version,
     );
     if (mismatch !== null) throw mismatch;
+    assertDesktopActivationGeneration(args, underLock);
+    if (args.desktopActivation !== undefined) {
+      await refuseDesktopDisruptionOfForegroundRun(
+        "host restart",
+        args.environment,
+        "desktop",
+      );
+    }
     installed = underLock;
     selection.installedUnderLock = underLock;
     // ...and the RUNNING half of the same reading, under the same lock (cold
@@ -3530,6 +3669,13 @@ async function activationArm(
         readingUnderLock.kind === "no-live-host";
     } catch (err) {
       if (err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_BUSY) {
+        if (
+          args.desktopActivation !== undefined &&
+          !(await args.desktopActivation.hostCurrent())
+        ) {
+          await writer.supersede();
+          throw new DesktopActivationHostChangedError();
+        }
         throw await parkForActivation(input, writer, err);
       }
       throw err;

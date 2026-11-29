@@ -70,9 +70,14 @@ export function describeUpdateOperation(input: {
    * count sentence is at least honest there, and Settings is one click away.
    */
   readonly cliFloorBlocked: boolean;
+  readonly automaticActivation?: boolean;
 }): UpdateOperationCopy {
   const { view, hostName } = input;
-  const primary = primarySentence(view, input.cliFloorBlocked);
+  const sessionCount = view.blockingSessionCount;
+  const primary =
+    input.automaticActivation && view.kind === "waiting-to-activate"
+      ? waitingForWorkSentence(sessionCount === 0 ? null : sessionCount, false)
+      : primarySentence(view, input.cliFloorBlocked);
   return {
     primary,
     accessibleLabel: `${hostName}: ${primary}`,

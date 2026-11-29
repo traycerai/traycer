@@ -74,8 +74,34 @@ import {
   serviceRestartResultFromOutcome,
 } from "./host-ipc";
 import { classifyLocalHostIdentity } from "../host/local-host-identity";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 
 export const LONG_OP_TIMEOUT_MS = 10 * 60_000;
+
+function readHostActivationTarget(
+  raw: unknown,
+): Extract<HostActivationDeferTarget, { readonly kind: "host" }> | null {
+  if (
+    !isPlainObject(raw) ||
+    raw.kind !== "host" ||
+    typeof raw.attemptId !== "string" ||
+    typeof raw.installGeneration !== "string" ||
+    typeof raw.generation !== "number" ||
+    !Number.isSafeInteger(raw.generation) ||
+    raw.generation <= 0 ||
+    typeof raw.sequence !== "number" ||
+    !Number.isSafeInteger(raw.sequence) ||
+    raw.sequence <= 0
+  )
+    return null;
+  return {
+    kind: "host",
+    attemptId: raw.attemptId,
+    installGeneration: raw.installGeneration,
+    generation: raw.generation,
+    sequence: raw.sequence,
+  };
+}
 const REGISTRY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -1154,14 +1180,23 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     probeHostBusy: () => probeHostBusyVerdict(activeLayout()),
     intervalMs: undefined,
   });
+  bridge.readActivationPollGeneration = () =>
+    process.platform === "darwin"
+      ? activationIdleMonitor.armedGeneration()
+      : null;
   bridge.disposeFns.push(() => {
     activationIdleMonitor.dispose();
+    bridge.readActivationPollGeneration = null;
   });
 
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostControllerStatusGet,
     async () => {
-      return bridge.options.hostController.getStatus();
+      const status = await bridge.options.hostController.getStatus();
+      const generation = bridge.readActivationPollGeneration?.() ?? null;
+      return generation === null
+        ? status
+        : { ...status, activationPollGeneration: generation };
     },
   );
 
@@ -1231,14 +1266,50 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // attempt now and keeps making it while the host stays busy. `force`
       // wins when both are set, since a Force restart supersedes the wait.
       if (!force && optionalBoolean(raw, "retryWhenIdle")) {
-        return activationIdleMonitor.arm();
+        const handoff =
+          await bridge.options.hostController.armIdleActivation?.();
+        if (handoff === null || handoff === undefined)
+          return activationIdleMonitor.arm();
+        activationIdleMonitor.disarm();
+        return handoff;
       }
       if (force) activationIdleMonitor.disarm();
+      if (isPlainObject(raw) && raw.handoff !== undefined) {
+        const target = readHostActivationTarget(raw.handoff);
+        if (target === null) return { kind: "ok", value: { activated: false } };
+        return (
+          (await bridge.options.hostController.activateIdleHandoff?.(
+            target,
+            force,
+          )) ?? { kind: "ok", value: { activated: false } }
+        );
+      }
       // Explicit user activate/Update: keep the "ready update supersedes
       // activation debt" promotion (`promoteReadyStage: true`). Only the
       // implicit launch reconcile suppresses promotion, and it does so for
       // every launch activation.
       return bridge.options.hostController.activateInstalled(force, true);
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.traycerHostDeferIdleActivation,
+    async (_event, raw: unknown) => {
+      if (
+        !isPlainObject(raw) ||
+        typeof raw.generation !== "number" ||
+        !Number.isSafeInteger(raw.generation) ||
+        raw.generation <= 0
+      )
+        return false;
+      if (raw.kind === "desktop")
+        return activationIdleMonitor.defer(raw.generation);
+      const target = readHostActivationTarget(raw);
+      return (
+        target !== null &&
+        ((await bridge.options.hostController.deferIdleActivation?.(target)) ??
+          false)
+      );
     },
   );
 
@@ -1603,11 +1674,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // and submits in the next can be overtaken by the banner, the tray or
       // the background reconciler, and its install lands right after theirs.
       //
-      // Main is single-threaded and `installVersion` registers on the tail
+      // Main is single-threaded and the install registers on the tail
       // synchronously, so testing the lane and calling it with NO await in
       // between admits no interleaving. Do not insert one: an `await
       // clearHostRemovalIfSet()` here (as the sibling handler does) would
-      // reopen exactly the window this exists to close — `installVersion`
+      // reopen exactly the window this exists to close — the version pin
       // clears the removed-by-user sentinel inside the mutation body anyway.
       const installBlock =
         bridge.options.hostController.lifecycleAdmissionBlock;
@@ -1621,10 +1692,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           message: admissionBlockRestartMessage(installBlock),
         };
       }
-      const outcome = await bridge.options.hostController.installVersion(
-        version,
-        force,
-      );
+      const outcome =
+        await bridge.options.hostController.installVersionFromSettingsFallback(
+          version,
+          force,
+        );
       if (outcome.kind === "ok") {
         // Same forced re-probe as `traycerHostInstallVersion` above, for the
         // same stale-cache reason: the install record on disk now names the

@@ -97,6 +97,10 @@ import {
 } from "@traycer/protocol/framework/index";
 import type { TimerHandle } from "./timer-handle";
 import { recordNegotiatedHostManifest } from "./negotiated-manifest-registry";
+import {
+  HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+  noteHostUpdateIdleCapability,
+} from "@traycer/protocol/framework/host-update-idle-capability";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
   localUnarySessionKey,
@@ -503,6 +507,9 @@ export class WsRpcClient<
   private readonly sessionOwners = new WeakMap<
     LocalUnarySession<Registry>,
     HostInstance
+  >();
+  private readonly idleActivationSessions = new WeakSet<
+    LocalUnarySession<Registry>
   >();
   private readonly reprobeErrors = new WeakSet<HostRpcError>();
   private readonly localRevisionByHost = new Map<string, number>();
@@ -1081,7 +1088,14 @@ export class WsRpcClient<
     },
   ): Promise<ResponseOfMethod<Registry, Method>> {
     try {
-      return await session.call(input);
+      const response = await session.call(input);
+      noteHostUpdateIdleCapability(
+        input.method,
+        response,
+        this.idleActivationSessions.has(session) &&
+          this.releasedHosts.isCurrent(owner),
+      );
+      return response;
     } catch (cause) {
       if (cause instanceof SignInWithdrawnError) {
         this.sessions.fail(sessionKey, session);
@@ -1668,6 +1682,13 @@ export class WsRpcClient<
             : hostFatalError(fatal, requestId, method, "beforeRequest");
         }
         this.sessionOwners.set(local, instance);
+        if (
+          ackFrame.capabilities?.includes(
+            HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+          )
+        ) {
+          this.idleActivationSessions.add(local);
+        }
         publish.ready(local);
         published = true;
         adopted = true;
@@ -1804,7 +1825,7 @@ export class WsRpcClient<
         );
       }
 
-      return await executeAvailableMethodRequest<
+      const response = await executeAvailableMethodRequest<
         RequestOfMethod<Registry, Method>,
         ResponseOfMethod<Registry, Method>
       >(
@@ -1819,6 +1840,14 @@ export class WsRpcClient<
         selected.hostId,
         wireIdempotencyKey,
       );
+      noteHostUpdateIdleCapability(
+        method,
+        response,
+        ackFrame.capabilities?.includes(
+          HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+        ) === true,
+      );
+      return response;
     } catch (cause) {
       // The asynchronous membership/grant work precedes socket construction.
       // Preserve the unary API's typed, proven-pre-dispatch cancellation.

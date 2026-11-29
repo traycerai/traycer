@@ -2807,6 +2807,16 @@ export type HostActivationState =
  */
 export type LocalAttemptLiveness = "live" | "interrupted" | "unknown";
 
+export type HostActivationDeferTarget =
+  | {
+      readonly kind: "host";
+      readonly attemptId: string;
+      readonly generation: number;
+      readonly sequence: number;
+      readonly installGeneration: string;
+    }
+  | { readonly kind: "desktop"; readonly generation: number };
+
 /**
  * The durable attempt record's facts, read from disk by desktop main.
  *
@@ -2833,6 +2843,7 @@ export interface LocalAttemptFacts {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly activationInstallGeneration?: string;
   readonly targetVersion: string;
   readonly phase: HostUpdateAttemptPhase;
   // `HostUpdateAttemptContinuation` already includes `null`.
@@ -2879,6 +2890,7 @@ export interface LocalAttemptFacts {
 }
 
 export interface HostControllerStatus {
+  readonly activationPollGeneration?: number;
   /**
    * The durable attempt on THIS machine, or `null` when there is none or the
    * record could not be read.
@@ -3299,6 +3311,13 @@ export interface IHostManagement {
   readonly activateInstalled: (
     force: boolean,
     retryWhenIdle: boolean,
+  ) => Promise<MutationOutcome<ActivateInstalledOk>>;
+  readonly deferIdleActivation?: (
+    target: HostActivationDeferTarget,
+  ) => Promise<boolean>;
+  readonly activateIdleHandoff?: (
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
   ) => Promise<MutationOutcome<ActivateInstalledOk>>;
   // Pins an explicit version (incl. downgrades), bypassing the staged
   // update. `force` is the Force continuation after a busy outcome that

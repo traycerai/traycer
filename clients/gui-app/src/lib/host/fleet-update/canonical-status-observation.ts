@@ -1,7 +1,9 @@
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { hostStatusSupportsIdleActivation } from "@traycer/protocol/framework/host-update-idle-capability";
 import { observationFromStatus } from "@/lib/host/fleet-update/borrowed-status-read";
 import type {
+  FleetUpdateView,
   FleetUpdateWireObservation,
   FleetUpdateSource,
 } from "@/lib/host/fleet-update/fleet-update-view";
@@ -140,4 +142,42 @@ export function observationFromCanonicalRead(input: {
   });
   if (canonicalReadIsLive(input.health)) return observation;
   return { ...observation, freshUntilMs: EXPIRED_FRESH_UNTIL_MS };
+}
+export type AutomaticActivationPark = Extract<
+  NonNullable<
+    ResponseOfMethod<HostRpcRegistry, "host.status">["updateOperation"]
+  >,
+  { readonly kind: "attempt" }
+>;
+
+export function automaticActivationParkOf(
+  status: ResponseOfMethod<HostRpcRegistry, "host.status"> | undefined,
+): AutomaticActivationPark | null {
+  if (
+    status === undefined ||
+    status.updatesExternallyManaged === true ||
+    !hostStatusSupportsIdleActivation(status)
+  )
+    return null;
+  const operation = status.updateOperation;
+  return operation?.kind === "attempt" &&
+    operation.phase === "waiting-to-activate" &&
+    operation.execution === "parked" &&
+    operation.continuation === "activate"
+    ? operation
+    : null;
+}
+
+export function matchesActivationPark(
+  park: AutomaticActivationPark | null,
+  view: FleetUpdateView,
+): boolean {
+  const position = view.attemptPosition;
+  return (
+    park !== null &&
+    position !== null &&
+    park.attemptId === view.attemptId &&
+    park.generation === position.generation &&
+    park.sequence === position.sequence
+  );
 }

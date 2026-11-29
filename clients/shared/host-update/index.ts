@@ -157,6 +157,7 @@ export {
   supervisorRelaunchInstalledIdentityOf,
   readSupervisorRelaunchInstalledIdentityAt,
   parkedActivationMatchesInstall,
+  hostActionOverParkDisposition,
   commitAttemptMutationWithCapability,
   discardAttemptRecordWithCapability,
   withUpdateContenderAdoption,

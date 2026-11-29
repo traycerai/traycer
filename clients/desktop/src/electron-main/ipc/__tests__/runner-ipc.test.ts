@@ -1098,6 +1098,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerHostConvergeReady,
           RunnerHostInvoke.traycerHostApplyStaged,
           RunnerHostInvoke.traycerHostActivateInstalled,
+          RunnerHostInvoke.traycerHostDeferIdleActivation,
           RunnerHostInvoke.traycerHostInstallVersion,
           RunnerHostInvoke.traycerHostUninstall,
           RunnerHostInvoke.traycerAppUninstall,

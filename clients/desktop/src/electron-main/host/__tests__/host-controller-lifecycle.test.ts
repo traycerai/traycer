@@ -1,4 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -133,6 +139,7 @@ import {
   AUTOMATIC_INTENTS_HELD_MESSAGE,
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   type LocalHostMutationIntent,
+  type MutationOutcome,
   type StopHostMode,
   type StopHostOutcome,
   type StopHostRequest,
@@ -140,7 +147,10 @@ import {
 } from "../host-controller-types";
 import { getHostFsLayout } from "../host-paths";
 import { DEV_DESKTOP_SLOT_ENV } from "../dev-desktop-slot";
-import { __resetHostRemovalStateForTest } from "../host-removal-state";
+import {
+  __resetHostRemovalStateForTest,
+  isHostRemovedByUser,
+} from "../host-removal-state";
 import { withDesktopLifecycleOrigin } from "../lifecycle-origin-args";
 import {
   formatDarwinProcessStartIdentity,
@@ -148,10 +158,18 @@ import {
 } from "@traycer/protocol/host/lifecycle/process-start-identity";
 import { HostLifecyclePolicyStore } from "../host-lifecycle-policy";
 import { HostLifecycleService } from "../host-lifecycle-transitions";
+import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
+import {
+  updateAttemptRecordPath,
+  type HostUpdateAttemptRecord,
+} from "@traycer-clients/shared/host-update";
+import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installation";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
+const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
+const TEARDOWN_INSTALL_VERSION = "1.7.0";
 let workHome: string;
 
 beforeEach(() => {
@@ -190,6 +208,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (ORIGINAL_PLATFORM !== undefined) {
+    Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
+  }
   if (ORIGINAL_HOME === undefined) {
     delete process.env.HOME;
   } else {
@@ -208,6 +229,69 @@ afterEach(() => {
   rmSync(workHome, { recursive: true, force: true });
   vi.clearAllMocks();
 });
+
+function usePackagedMacHost(): void {
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+  vi.mocked(waitForHostReady).mockResolvedValue({
+    ready: true,
+    version: TEARDOWN_INSTALL_VERSION,
+    pid: 1,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    reason: "ready",
+  });
+}
+
+async function seedTeardownAttempt(
+  kind:
+    | "active-applying"
+    | "matching-activation-park"
+    | "mismatched-activation-park",
+): Promise<string> {
+  writeInstallRecord(TEARDOWN_INSTALL_VERSION);
+  const layout = getHostFsLayout("production");
+  const install = await readHostInstallRecordAtPath(layout.installRecordFile);
+  if (install === null) throw new Error("fixture install record is missing");
+  const generation = encodeInstallGeneration(install);
+  const parked = kind !== "active-applying";
+  const matchingPark = kind === "matching-activation-park";
+  const attempt: HostUpdateAttemptRecord = {
+    schemaVersion: 2,
+    attemptId: "desktop-teardown-attempt",
+    generation: 3,
+    sequence: 7,
+    trigger: "manual",
+    targetVersion: parked ? install.version : "1.8.0",
+    phase: parked ? "waiting-to-activate" : "applying",
+    execution: parked ? "parked" : "active",
+    continuation: parked ? "activate" : "resume-apply",
+    progress: null,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: null,
+    error: null,
+    claim: {
+      installedVersion: install.version,
+      installGeneration: matchingPark
+        ? generation
+        : parked
+          ? "different-install-generation"
+          : generation,
+      stageFingerprint: parked ? null : "stage-1.8.0",
+      allowDowngrade: false,
+      acceptStoreFormatLoss: false,
+    },
+  };
+  const bytes = `${JSON.stringify(attempt)}\n`;
+  mkdirSync(layout.rootDir, { recursive: true });
+  writeFileSync(updateAttemptRecordPath(layout.rootDir), bytes);
+  return bytes;
+}
+
+function teardownAttemptBytes(): string {
+  const rootDir = getHostFsLayout("production").rootDir;
+  return readFileSync(updateAttemptRecordPath(rootDir), "utf8");
+}
 
 // ---- harness ---------------------------------------------------------------
 
@@ -1231,6 +1315,176 @@ describe("withDesktopLifecycleOrigin", () => {
   it("does not add a second origin to args that already carry one", () => {
     const args = ["host", "stop", "--lifecycle-origin", "desktop"];
     expect(withDesktopLifecycleOrigin(args)).toBe(args);
+  });
+});
+
+type PackagedMacTeardownRoute = readonly [
+  string,
+  (controller: HostController) => Promise<MutationOutcome<unknown>>,
+  boolean,
+];
+
+const PACKAGED_MAC_TEARDOWN_ROUTES: readonly PackagedMacTeardownRoute[] = [
+  [
+    "deregisterService",
+    (controller: HostController) => controller.deregisterService(),
+    false,
+  ],
+  [
+    "uninstallHost(true)",
+    (controller: HostController) => controller.uninstallHost(true),
+    true,
+  ],
+  [
+    "removeTraycer",
+    (controller: HostController) => controller.removeTraycer(),
+    true,
+  ],
+] as const;
+
+describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
+  "packaged macOS %s with a durable update attempt",
+  (routeName, runRoute, submitsFullUninstall) => {
+    it("refuses an active apply before unregister or CLI uninstall and preserves its record", async () => {
+      usePackagedMacHost();
+      const expectedBytes = await seedTeardownAttempt("active-applying");
+      const events: string[] = [];
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
+        events.push("unregister");
+        return true;
+      });
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          events.push(opts.args.join(" "));
+          return {
+            data: { removedInstallDir: true, serviceUninstalled: true },
+          };
+        },
+      );
+
+      const outcome = await runRoute(newReachableController());
+
+      expect(outcome.kind).toBe("deferred");
+      expect(events).toEqual([]);
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+      expect(teardownAttemptBytes()).toBe(expectedBytes);
+      if (routeName === "removeTraycer") {
+        expect(await isHostRemovedByUser()).toBe(false);
+      }
+    });
+
+    it("admits a matching activation park, preserves its bytes, and orders full uninstall after unregister", async () => {
+      usePackagedMacHost();
+      const expectedBytes = await seedTeardownAttempt(
+        "matching-activation-park",
+      );
+      const events: string[] = [];
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
+        events.push("unregister");
+        return true;
+      });
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          expect(teardownAttemptBytes()).toBe(expectedBytes);
+          events.push(opts.args.join(" "));
+          return {
+            data: { removedInstallDir: true, serviceUninstalled: true },
+          };
+        },
+      );
+
+      const outcome = await runRoute(newReachableController());
+
+      expect(outcome.kind).toBe("ok");
+      expect(events).toEqual(
+        submitsFullUninstall
+          ? ["unregister", "host uninstall --all --lifecycle-origin desktop"]
+          : ["unregister"],
+      );
+      expect(unregisterHostLoginItemGuarded).toHaveBeenCalledTimes(1);
+      expect(streamBundledTraycerCliJson).toHaveBeenCalledTimes(
+        submitsFullUninstall ? 1 : 0,
+      );
+      if (!submitsFullUninstall) {
+        expect(teardownAttemptBytes()).toBe(expectedBytes);
+      }
+      if (routeName === "removeTraycer") {
+        expect(await isHostRemovedByUser()).toBe(true);
+      }
+    });
+  },
+);
+
+describe("packaged macOS registration over a durable update attempt", () => {
+  it("completes the Disable → explicit Register pair over a matching activation park", async () => {
+    usePackagedMacHost();
+    const expectedBytes = await seedTeardownAttempt("matching-activation-park");
+    const events: string[] = [];
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
+      events.push("unregister");
+      return true;
+    });
+    vi.mocked(registerHostLoginItem).mockImplementation(async () => {
+      events.push("register");
+      return "enabled";
+    });
+
+    const controller = newReachableController();
+    const disabled = await controller.deregisterService();
+    const enabled = await controller.registerService(BACKGROUND);
+
+    expect(disabled.kind).toBe("ok");
+    expect(enabled, JSON.stringify(enabled)).toMatchObject({ kind: "ok" });
+    expect(events).toEqual(["unregister", "register"]);
+    expect(waitForHostReady).toHaveBeenCalled();
+    expect(teardownAttemptBytes()).toBe(expectedBytes);
+  });
+
+  it.each(["active-applying", "mismatched-activation-park"] as const)(
+    "refuses Register over a %s record before any actuator",
+    async (attemptKind) => {
+      usePackagedMacHost();
+      const expectedBytes = await seedTeardownAttempt(attemptKind);
+      const controller = newReachableController();
+
+      const outcome = await controller.registerService(BACKGROUND);
+
+      expect(outcome.kind).toBe("deferred");
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+      expect(waitForHostReady).not.toHaveBeenCalled();
+      expect(teardownAttemptBytes()).toBe(expectedBytes);
+    },
+  );
+
+  it("uses the private register-over-park flag only on the explicit CLI takeover fallback", async () => {
+    usePackagedMacHost();
+    const expectedBytes = await seedTeardownAttempt("matching-activation-park");
+    vi.mocked(registerHostLoginItem).mockResolvedValue("not-found");
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async () => {
+      expect(teardownAttemptBytes()).toBe(expectedBytes);
+      return { data: {} };
+    });
+
+    const outcome = await newReachableController().registerService(BACKGROUND);
+
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ kind: "ok" });
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledTimes(1);
+    expect(streamCalls()).toEqual([
+      [
+        "host",
+        "service",
+        "install",
+        "--takeover",
+        "--desktop-register-over-park",
+        "--lifecycle-origin",
+        "desktop",
+      ],
+    ]);
+    expect(waitForHostReady).toHaveBeenCalled();
+    expect(teardownAttemptBytes()).toBe(expectedBytes);
   });
 });
 

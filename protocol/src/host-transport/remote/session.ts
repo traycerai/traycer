@@ -49,6 +49,10 @@ import type {
 } from "../stream-session";
 import { isRetryableSessionLifecycleFatal } from "../stream-session";
 import { isCredentialRefusal } from "../door-refusal";
+import {
+  HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+  noteHostUpdateIdleCapability,
+} from "../../framework/host-update-idle-capability";
 import type { TimerHandle } from "../timers";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -981,6 +985,7 @@ interface ActiveConnection {
    * reads the raw floor.
    */
   hostRpcMerged: ConnectionManifest | null;
+  hostUpdateIdleActivationSupported: boolean;
   credentialUpdateSupported: boolean;
   /**
    * The bearer each `open` and credential-update frame of this connection
@@ -1931,7 +1936,7 @@ export class RemoteSession<
       );
     }
 
-    return this.dispatchNegotiatedUnary(
+    const response = await this.dispatchNegotiatedUnary(
       connection,
       method,
       methodRegistry,
@@ -1944,6 +1949,13 @@ export class RemoteSession<
       idempotencyKey,
       replayMustBeKeyed,
     );
+    noteHostUpdateIdleCapability(
+      method,
+      response,
+      this.connection === connection &&
+        connection.hostUpdateIdleActivationSupported,
+    );
+    return response;
   }
 
   /**
@@ -3023,6 +3035,7 @@ export class RemoteSession<
       inboundCredits: new InboundCreditTracker(),
       hostManifest: null,
       hostRpcMerged: null,
+      hostUpdateIdleActivationSupported: false,
       credentialUpdateSupported: false,
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
@@ -3843,6 +3856,10 @@ export class RemoteSession<
     }
     connection.hostManifest = parsed.data.manifest;
     connection.hostRpcMerged = hostRpcMerged;
+    connection.hostUpdateIdleActivationSupported =
+      parsed.data.capabilities.includes(
+        HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
+      );
     // This is the first moment a remote session can answer a stream
     // capability pre-check. Publish before re-opening streams: callers such as
     // notification-feed selection deliberately need the prediction that lets

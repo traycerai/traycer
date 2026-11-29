@@ -143,6 +143,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type {
   ActivateInstalledOk,
   ApplyStagedOk,
+  HostActivationDeferTarget,
   HostControllerStatus,
   IHostManagement,
   IRunnerHost,
@@ -157,6 +158,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { noteHostUpdateIdleCapability } from "@traycer/protocol/framework/host-update-idle-capability";
 import { HOST_UPDATE_SERVICE_DISABLED_MESSAGE } from "@traycer-clients/shared/platform/host-service-notices";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
@@ -321,7 +323,7 @@ function attemptStatus(
 
 function baseAttempt(
   overrides: Partial<Extract<HostStatusUpdateOperationV2, { kind: "attempt" }>>,
-): HostStatusUpdateOperationV2 {
+): Extract<HostStatusUpdateOperationV2, { kind: "attempt" }> {
   return {
     kind: "attempt",
     attemptId: "attempt-1",
@@ -499,6 +501,185 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
       expect(text).not.toMatch(/^Updating this host/i);
     },
   );
+
+  it.each([
+    ["wins", true],
+    ["loses to a claimed activation", false],
+  ] as const)(
+    "shows the idle activation line and exact Defer target when Defer %s",
+    async (_caseName, deferAccepted) => {
+      const attempt = baseAttempt({
+        attemptId: "automatic-activation-attempt",
+        generation: 4,
+        sequence: 7,
+        targetVersion: "2.1.0",
+        trigger: "automatic",
+        phase: "waiting-to-activate",
+        execution: "parked",
+        continuation: "activate",
+      });
+      let wireStatus = attemptStatus(attempt);
+      noteHostUpdateIdleCapability("host.status", wireStatus, true);
+      bindLocalHost({ "host.status": () => wireStatus });
+
+      const installGeneration = "install-generation-2.1.0";
+      const controllerStatus: HostControllerStatus = {
+        ...UP_TO_DATE_STATUS,
+        installedVersion: "2.1.0",
+        latestVersion: "2.1.0",
+        activation: "pendingActivation",
+        localAttempt: {
+          attemptId: attempt.attemptId,
+          generation: attempt.generation,
+          sequence: attempt.sequence,
+          activationInstallGeneration: installGeneration,
+          targetVersion: attempt.targetVersion,
+          phase: "waiting-to-activate",
+          continuation: "activate",
+          updatedAt: "2026-05-15T00:00:00Z",
+          error: null,
+          liveness: "live",
+          livenessObservedAtMs: Date.now(),
+        },
+      };
+      const deferIdleActivation = vi.fn(
+        (_target: HostActivationDeferTarget) => {
+          if (!deferAccepted) {
+            wireStatus = attemptStatus(
+              baseAttempt({
+                attemptId: attempt.attemptId,
+                generation: attempt.generation + 1,
+                sequence: 1,
+                targetVersion: attempt.targetVersion,
+                phase: "preparing",
+                execution: "active",
+                continuation: "activate",
+              }),
+            );
+          }
+          return Promise.resolve(deferAccepted);
+        },
+      );
+      const activateInstalled = vi.fn(
+        (_force: boolean, _retryWhenIdle: boolean) =>
+          Promise.resolve({
+            kind: "busy" as const,
+            continuation: "activate" as const,
+            message: "The host has work in progress.",
+          }),
+      );
+      renderBanner(
+        createFakeRunnerHost({
+          hostManagement: {
+            ...makeManagement(),
+            getHostControllerStatus: vi.fn(() =>
+              Promise.resolve(controllerStatus),
+            ),
+            deferIdleActivation,
+            activateInstalled,
+          },
+        }),
+      );
+
+      const banner = await screen.findByTestId("host-update-banner");
+      expect(banner.textContent).toContain(
+        "Update installed. The host restarts when nothing is running.",
+      );
+      expect(screen.getByRole("button", { name: "Restart now" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Defer" }));
+
+      await waitFor(() => {
+        expect(deferIdleActivation).toHaveBeenCalledWith({
+          kind: "host",
+          attemptId: "automatic-activation-attempt",
+          generation: 4,
+          sequence: 7,
+          installGeneration,
+        });
+      });
+
+      if (!deferAccepted) {
+        await waitFor(() => {
+          const phaseText = screen.getByTestId(
+            "host-update-banner-phase",
+          ).textContent;
+          expect(phaseText).toMatch(/Preparing update to v2\.1\.0/);
+        });
+        expect(
+          screen.queryByRole("button", { name: "Restart now" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Restart host" }),
+        ).toBeNull();
+        expect(screen.queryByRole("button", { name: "Defer" })).toBeNull();
+        return;
+      }
+
+      const legacyBanner = await screen.findByTestId("host-update-banner");
+      await waitFor(() => {
+        expect(legacyBanner.textContent).toContain(
+          "Update installed — restart host to finish.",
+        );
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Restart host" }));
+      await screen.findByTestId("host-busy-force-defer-dialog");
+      await waitFor(() => {
+        expect(activateInstalled).toHaveBeenNthCalledWith(1, false, false);
+      });
+
+      fireEvent.click(screen.getByTestId("host-busy-when-idle"));
+      await waitFor(() => {
+        expect(activateInstalled).toHaveBeenNthCalledWith(2, false, true);
+      });
+    },
+  );
+
+  it("keeps the legacy restart action for a host without the idle-activation capability", async () => {
+    bindLocalHost({
+      "host.status": () => attemptStatus({ kind: "none" }),
+    });
+    const activateInstalled = vi.fn(
+      (_force: boolean, _retryWhenIdle: boolean) =>
+        Promise.resolve({
+          kind: "busy" as const,
+          continuation: "activate" as const,
+          message: "The host has work in progress.",
+        }),
+    );
+    renderBanner(
+      createFakeRunnerHost({
+        hostManagement: {
+          ...makeManagement(),
+          getHostControllerStatus: vi.fn(() =>
+            Promise.resolve<HostControllerStatus>({
+              ...UP_TO_DATE_STATUS,
+              installedVersion: "2.1.0",
+              latestVersion: "2.1.0",
+              activation: "pendingActivation",
+            }),
+          ),
+          activateInstalled,
+        },
+      }),
+    );
+
+    const banner = await screen.findByTestId("host-update-banner");
+    expect(banner.textContent).toContain(
+      "Update installed — restart host to finish.",
+    );
+    expect(screen.getByRole("button", { name: "Restart host" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Defer" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart host" }));
+    await screen.findByTestId("host-busy-force-defer-dialog");
+    await waitFor(() => {
+      expect(activateInstalled).toHaveBeenNthCalledWith(1, false, false);
+    });
+    fireEvent.click(screen.getByTestId("host-busy-when-idle"));
+    await waitFor(() => {
+      expect(activateInstalled).toHaveBeenNthCalledWith(2, false, true);
+    });
+  });
 
   // The coarse `updateProgress` marker beside `updateOperation:
   // {kind:"none"}` - the shipped legacy `traycer host update` path's whole

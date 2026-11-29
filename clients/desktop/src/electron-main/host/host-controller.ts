@@ -34,6 +34,7 @@ import {
 import { withDesktopLifecycleOrigin } from "./lifecycle-origin-args";
 import {
   withDesktopUpdateContender,
+  withDesktopLifecycleTeardownContender,
   withDesktopAttemptMutation,
   withDesktopSupervisorRelaunchContender,
   DesktopCliLockBusyError,
@@ -61,6 +62,8 @@ import {
   type UpdateMutationCapability,
   type HostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import { IDLE_ACTIVATION_ARMED } from "./pending-activation-idle-monitor";
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
@@ -329,6 +332,7 @@ function localAttemptFacts(
   record: HostUpdateAttemptRecord,
   liveness: LocalAttemptLiveness,
   livenessObservedAtMs: number | null,
+  installedGeneration: string | null,
 ): LocalAttemptFacts {
   return {
     attemptId: record.attemptId,
@@ -341,6 +345,12 @@ function localAttemptFacts(
     error: record.error,
     liveness,
     livenessObservedAtMs,
+    ...(process.platform === "darwin" &&
+    record.phase === "waiting-to-activate" &&
+    installedGeneration !== null &&
+    record.claim?.installGeneration === installedGeneration
+      ? { activationInstallGeneration: installedGeneration }
+      : {}),
   };
 }
 
@@ -551,7 +561,8 @@ function parseApplyResult(raw: unknown): ApplyResultShape {
   if (
     !isPlainObject(raw) ||
     raw.outcome === "no-op" ||
-    raw.outcome === "stage-fingerprint-mismatch"
+    raw.outcome === "stage-fingerprint-mismatch" ||
+    raw.outcome === "stage-version-mismatch"
   ) {
     const installedVersion =
       isPlainObject(raw) && typeof raw.installedVersion === "string"
@@ -559,7 +570,9 @@ function parseApplyResult(raw: unknown): ApplyResultShape {
         : null;
     return {
       outcome:
-        isPlainObject(raw) && raw.outcome === "stage-fingerprint-mismatch"
+        isPlainObject(raw) &&
+        (raw.outcome === "stage-fingerprint-mismatch" ||
+          raw.outcome === "stage-version-mismatch")
           ? "stage-fingerprint-mismatch"
           : "no-op",
       installedVersion,
@@ -1419,7 +1432,9 @@ export class HostController {
    * says `null` means "cannot say" rather than "nothing running" — the caller
    * must not turn a failed read into a claim of idleness.
    */
-  private async readLocalAttemptFacts(): Promise<LocalAttemptFacts | null> {
+  private async readLocalAttemptFacts(
+    installedGeneration: string | null,
+  ): Promise<LocalAttemptFacts | null> {
     // ONE clock for the whole read: the retention bound, the probe and the
     // published `livenessObservedAtMs` must describe the same instant, or the
     // renderer ages a proof against a deadline computed from a different one.
@@ -1444,7 +1459,7 @@ export class HostController {
     // `live` under any evidence. Skipping it keeps the steady state (no
     // attempt, or a terminal one) at zero probes per poll.
     if (record.execution !== "active") {
-      return localAttemptFacts(record, "unknown", null);
+      return localAttemptFacts(record, "unknown", null, installedGeneration);
     }
 
     const holder = await probeAttemptHolder({
@@ -1481,7 +1496,7 @@ export class HostController {
       // than pairing mismatched evidence or looping. The next poll is
       // milliseconds away, and `unknown` can never hold the lifecycle gate.
       if (isTerminalRetentionExpired(fresh, nowMs)) return null;
-      return localAttemptFacts(fresh, "unknown", nowMs);
+      return localAttemptFacts(fresh, "unknown", nowMs, installedGeneration);
     }
 
     const derived = deriveAttemptLiveness({
@@ -1502,7 +1517,7 @@ export class HostController {
         : derived.kind === "interrupted"
           ? "interrupted"
           : "unknown";
-    return localAttemptFacts(record, liveness, nowMs);
+    return localAttemptFacts(record, liveness, nowMs, installedGeneration);
   }
 
   async getStatus(): Promise<HostControllerStatus> {
@@ -1521,7 +1536,11 @@ export class HostController {
     // A reachable host answers whatever the last ensure failed on.
     if (runningRuntimeVersion !== null) this.lastEnsureFailure = null;
     return {
-      localAttempt: await this.readLocalAttemptFacts(),
+      localAttempt: await this.readLocalAttemptFacts(
+        installed === null
+          ? null
+          : attestedInstallGenerationFromDisk(installed),
+      ),
       download: this.downloadStatus,
       mutation: this.mutationStatus,
       installedVersion,
@@ -1925,6 +1944,26 @@ export class HostController {
     return runBundledTraycerCliJson<T>(withDesktopLifecycleOrigin(args));
   }
 
+  private async streamBundledWithPrivateOption(
+    args: readonly string[],
+    option: readonly [flag: string, ...values: string[]] | null,
+  ): Promise<unknown> {
+    if (option === null) return this.streamBundled<unknown>(args);
+    try {
+      return await this.streamBundled<unknown>([...args, ...option]);
+    } catch (err) {
+      if (
+        err instanceof TraycerCliError &&
+        isPlainObject(err.details) &&
+        err.details.commanderCode === "commander.unknownOption" &&
+        err.message.includes(option[0])
+      ) {
+        return this.streamBundled<unknown>(args);
+      }
+      throw err;
+    }
+  }
+
   // ---- Lock-contention terminal contract ----------------------------------
   //
   // Both `withCliLock` (CLI-side, thrown as `E_CLI_LOCK_BUSY` after its own
@@ -2183,6 +2222,7 @@ export class HostController {
     readonly failedStatus: HostLoginItemStatus;
     readonly prePid: number | null;
     readonly expectedRuntimeVersion: string | null;
+    readonly allowParkedRegistration?: true;
     /**
      * Adoption proof for this child, or empty.
      *
@@ -2228,15 +2268,20 @@ export class HostController {
       // exceed any flat bound - and a SIGKILL there reports a registration
       // that already succeeded as failed. The idle timeout is re-armed by the
       // command's own progress NDJSON (`register`, `host-credential`).
-      raw = await this.streamBundled<unknown>([
-        "host",
-        "service",
-        "install",
-        "--takeover",
-        ...args.adoptionArgs,
-        ...restartTargetArgs(args.target),
-        ...this.devServiceInstallExtras(),
-      ]);
+      raw = await this.streamBundledWithPrivateOption(
+        [
+          "host",
+          "service",
+          "install",
+          "--takeover",
+          ...args.adoptionArgs,
+          ...restartTargetArgs(args.target),
+          ...this.devServiceInstallExtras(),
+        ],
+        args.allowParkedRegistration === true
+          ? ["--desktop-register-over-park"]
+          : null,
+      );
     } catch (err) {
       const outcome = this.classifyMutationSubprocessError<never>(
         err,
@@ -2717,6 +2762,7 @@ export class HostController {
           step.prePid,
           step.expectedRuntimeVersion,
           target,
+          false,
         );
         if (takeover.kind === "attempted") return takeover.outcome;
         log.warn(
@@ -2840,6 +2886,7 @@ export class HostController {
     prePid: number | null,
     expectedRuntimeVersion: string | null,
     target: RestartTargetHost | null,
+    explicitRegistration: boolean,
   ): Promise<ParkedTakeoverAttempt> {
     const takeover = await this.parkedTakeoverVerdict(prePid);
     if (takeover.kind !== "takeover") {
@@ -2858,6 +2905,7 @@ export class HostController {
       prePid: null,
       expectedRuntimeVersion,
       target,
+      ...(explicitRegistration ? { allowParkedRegistration: true } : {}),
     });
     if (recovery.recovered) {
       return {
@@ -5042,14 +5090,19 @@ export class HostController {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     let raw: unknown;
     try {
-      raw = await this.streamBundled<unknown>([
-        "host",
-        "apply",
-        "--expected-stage-fingerprint",
-        expectedStageFingerprint,
-        ...(force ? ["--force"] : []),
-        ...(respectHold ? ["--respect-hold"] : []),
-      ]);
+      raw = await this.streamBundledWithPrivateOption(
+        [
+          "host",
+          "apply",
+          "--expected-stage-fingerprint",
+          expectedStageFingerprint,
+          ...(force ? ["--force"] : []),
+          ...(respectHold ? ["--respect-hold"] : []),
+        ],
+        process.platform === "linux" || process.platform === "win32"
+          ? ["--desktop-staged-target", stage.version]
+          : null,
+      );
     } catch (err) {
       // The apply's refusal over a service this account cannot start again
       // - the launch apply's park (`host apply --respect-hold`,
@@ -5150,14 +5203,17 @@ export class HostController {
     const expectedStageFingerprint = stage.fingerprint;
     let raw: unknown;
     try {
-      raw = await this.streamBundled<unknown>([
-        "host",
-        "apply",
-        "--no-service",
-        "--expected-stage-fingerprint",
-        expectedStageFingerprint,
-        ...(respectHold ? ["--respect-hold"] : []),
-      ]);
+      raw = await this.streamBundledWithPrivateOption(
+        [
+          "host",
+          "apply",
+          "--no-service",
+          "--expected-stage-fingerprint",
+          expectedStageFingerprint,
+          ...(respectHold ? ["--respect-hold"] : []),
+        ],
+        respectHold ? ["--desktop-staged-target", stage.version] : null,
+      );
     } catch (err) {
       // `--no-service` never busy-checks CLI-side, so any error here is a
       // genuine apply failure, not a pre-commit busy signal.
@@ -5174,6 +5230,20 @@ export class HostController {
     if (result.outcome === "no-op") {
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
+    if (isPlainObject(raw)) {
+      if (raw.desktopActivationHandoff === "armed")
+        return IDLE_ACTIVATION_ARMED;
+      if (raw.desktopActivationHandoff === "activated") {
+        return {
+          kind: "ok",
+          value: {
+            appliedVersion: result.version ?? "",
+            applied: true,
+            runningActivated: true,
+          },
+        };
+      }
+    }
     // Bytes are committed unconditionally at this point - any busy/failure
     // from here on is POST-COMMIT (continuation: "activate").
     const activation = await this.runLockedMacActivationCycle(
@@ -5183,6 +5253,30 @@ export class HostController {
       false,
       null,
     );
+    if (
+      respectHold &&
+      activation.kind === "busy" &&
+      isPlainObject(raw) &&
+      raw.desktopActivationHandoff === "nothing-to-do" &&
+      result.version !== null &&
+      result.installGeneration !== null
+    ) {
+      const handoff = await this.submitIdleActivation(
+        result.version,
+        result.installGeneration,
+      );
+      if (handoff !== null) {
+        if (handoff.kind !== "ok") return handoff;
+        return {
+          kind: "ok",
+          value: {
+            appliedVersion: result.version,
+            applied: true,
+            runningActivated: handoff.value.activated,
+          },
+        };
+      }
+    }
     if (activation.kind !== "ok") {
       return activation as MutationOutcome<ApplyStagedOk>;
     }
@@ -5237,6 +5331,159 @@ export class HostController {
   }
 
   // ---- activateInstalled -------------------------------------------------
+
+  armIdleActivation(): Promise<MutationOutcome<ActivateInstalledOk> | null> {
+    const unsupported: MutationOutcome<ActivateInstalledOk> = {
+      kind: "ok",
+      value: { activated: false },
+    };
+    return this.enqueueHostStart<MutationOutcome<ActivateInstalledOk>>(
+      "activate",
+      "activate:when-idle",
+      "defer",
+      async () => {
+        if (!(await this.isPackagedMacOwned())) return unsupported;
+        const installed = await readDesktopHostInstallRecord(this.layout);
+        if (installed === null) return unsupported;
+        return (
+          (await this.submitIdleActivation(
+            installed.version,
+            attestedInstallGenerationFromDisk(installed),
+          )) ?? unsupported
+        );
+      },
+    ).then((result) => (result === unsupported ? null : result));
+  }
+
+  private async submitIdleActivation(
+    version: string,
+    installGeneration: string,
+  ): Promise<MutationOutcome<ActivateInstalledOk> | null> {
+    try {
+      const result = await this.streamBundled<unknown>([
+        "host",
+        "activation-handoff",
+        "--target-version",
+        version,
+        "--expected-install-generation",
+        installGeneration,
+      ]);
+      if (!isPlainObject(result)) return null;
+      switch (result.outcome) {
+        case "unsupported":
+          return null;
+        case "armed":
+          return IDLE_ACTIVATION_ARMED;
+        case "activated":
+        case "nothing-to-do":
+          return {
+            kind: "ok",
+            value: { activated: result.outcome === "activated" },
+          };
+      }
+      return null;
+    } catch (err) {
+      if (
+        err instanceof TraycerCliError &&
+        isPlainObject(err.details) &&
+        err.details.commanderCode === "commander.unknownCommand"
+      ) {
+        return null;
+      }
+      return this.classifyApplyLikeError(err, "activate");
+    }
+  }
+
+  async deferIdleActivation(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+  ): Promise<boolean> {
+    try {
+      const result = await this.runBundled<unknown>([
+        "host",
+        "activation-defer",
+        "--attempt",
+        target.attemptId,
+        "--generation",
+        String(target.generation),
+        "--sequence",
+        String(target.sequence),
+        "--expected-install-generation",
+        target.installGeneration,
+      ]);
+      return isPlainObject(result) && result.outcome === "cancelled";
+    } catch (err) {
+      if (
+        err instanceof TraycerCliError &&
+        (err.code === "E_CLI_LOCK_BUSY" ||
+          err.code === "E_HOST_UPDATE_ATTEMPT_ACTIVE")
+      ) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  activateIdleHandoff(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>> {
+    return this.enqueueHostStart<MutationOutcome<ActivateInstalledOk>>(
+      "activate",
+      `activate:${target.attemptId}:${target.generation}:${target.sequence}:${force}`,
+      "defer",
+      async () => {
+        const read = await readUpdateAttemptRecord(this.layout.rootDir);
+        if (
+          read.kind !== "valid" ||
+          read.value.claim?.installGeneration !== target.installGeneration ||
+          read.value.attemptId !== target.attemptId ||
+          read.value.phase !== "waiting-to-activate"
+        )
+          return { kind: "ok", value: { activated: false } };
+        const samePosition =
+          read.value.generation === target.generation &&
+          read.value.sequence === target.sequence;
+        // A non-force attempt can re-park while opening its busy dialog.
+        // Force is still for this attempt and install, fenced to the new
+        // position when invoking the bound activation.
+        if (
+          !samePosition &&
+          (!force || read.value.generation <= target.generation)
+        )
+          return { kind: "ok", value: { activated: false } };
+        try {
+          const result = await this.streamBundled<unknown>([
+            "host",
+            "update",
+            "--intent",
+            "activate",
+            "--expect-attempt",
+            target.attemptId,
+            "--expect-generation",
+            String(read.value.generation),
+            "--expect-sequence",
+            String(read.value.sequence),
+            "--release",
+            read.value.targetVersion,
+            ...(force ? ["--force"] : []),
+          ]);
+          const lifecycle = isPlainObject(result)
+            ? result.serviceLifecycle
+            : null;
+          return {
+            kind: "ok",
+            value: {
+              activated:
+                isPlainObject(lifecycle) &&
+                lifecycle.postSwapAction === "restart",
+            },
+          };
+        } catch (err) {
+          return this.classifyApplyLikeError(err, "activate");
+        }
+      },
+    );
+  }
 
   activateInstalled(
     force: boolean,
@@ -5398,13 +5645,28 @@ export class HostController {
 
   // ---- installVersion (pins) ---------------------------------------------
 
-  async installVersion(
+  installVersion(
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
+    return this.enqueueVersionInstall(pin, force, false);
+  }
+
+  installVersionFromSettingsFallback(
+    pin: string,
+    force: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>> {
+    return this.enqueueVersionInstall(pin, force, true);
+  }
+
+  private enqueueVersionInstall(
+    pin: string,
+    force: boolean,
+    replacePark: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>> {
     return this.enqueueHostStart<MutationOutcome<InstallVersionOk>>(
       "install",
-      `install:${pin}:${force}`,
+      `install:${pin}:${force}:${replacePark}`,
       "defer",
       async () => {
         // Explicit reinstall clears the removed-by-user sentinel (host-
@@ -5413,9 +5675,9 @@ export class HostController {
           await clearHostRemovedByUser();
         }
         if (await this.isPackagedMacOwned()) {
-          return this.installVersionPackagedMac(pin, force);
+          return this.installVersionPackagedMac(pin, force, replacePark);
         }
-        return this.installVersionCliOwned(pin, force);
+        return this.installVersionCliOwned(pin, force, replacePark);
       },
     );
   }
@@ -5423,14 +5685,16 @@ export class HostController {
   private async installVersionCliOwned(
     pin: string,
     force: boolean,
+    replacePark: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     let raw: unknown;
     try {
-      raw = await this.streamBundled<unknown>(
+      raw = await this.streamBundledWithPrivateOption(
         force
           ? ["host", "install", "--release", pin]
           : ["host", "install", "--release", pin, "--if-idle"],
+        replacePark ? ["--desktop-replace-park"] : null,
       );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
@@ -5469,16 +5733,14 @@ export class HostController {
   private async installVersionPackagedMac(
     pin: string,
     force: boolean,
+    replacePark: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
     let raw: unknown;
     try {
-      raw = await this.streamBundled<unknown>([
-        "host",
-        "install",
-        "--release",
-        pin,
-        "--no-service-register",
-      ]);
+      raw = await this.streamBundledWithPrivateOption(
+        ["host", "install", "--release", pin, "--no-service-register"],
+        replacePark ? ["--desktop-replace-park"] : null,
+      );
     } catch (err) {
       // Bytes-only install never busy-checks CLI-side either.
       return this.classifyMutationSubprocessError(err, "retry-with-force");
@@ -5542,14 +5804,14 @@ export class HostController {
     const abandoned = await this.admitReprovision(intent);
     if (abandoned !== null) return abandoned;
     if (await this.isPackagedMacOwned()) {
-      const outcome = await withDesktopUpdateContender(
+      const outcome = await withDesktopLifecycleTeardownContender(
         {
           hostHomeDir: this.layout.rootDir,
           lockPath: this.lockPath,
+          installRecordPath: this.layout.installRecordFile,
           reason: "host-controller-register",
           waitMs: this.desktopLockWaitMs,
           pollIntervalMs: this.desktopLockPollIntervalMs,
-          admission: "desktop-activation-maintenance",
         },
         async (capability) => {
           // Fixup B12 (lock rule 3): re-read install state after
@@ -5618,6 +5880,7 @@ export class HostController {
             registration.prePid,
             registration.expectedRuntimeVersion,
             null,
+            true,
           );
           if (takeover.kind === "attempted") {
             return takeover.outcome.kind === "ok"
@@ -5671,6 +5934,7 @@ export class HostController {
           prePid: registration.prePid,
           expectedRuntimeVersion: registration.expectedRuntimeVersion,
           target: null,
+          allowParkedRegistration: true,
         });
         if (!recovery.recovered) {
           return recovery.outcome;
@@ -5726,14 +5990,14 @@ export class HostController {
       "deregister",
       async () => {
         if (await this.isPackagedMacOwned()) {
-          const outcome = await withDesktopUpdateContender(
+          const outcome = await withDesktopLifecycleTeardownContender(
             {
               hostHomeDir: this.layout.rootDir,
               lockPath: this.lockPath,
+              installRecordPath: this.layout.installRecordFile,
               reason: "host-controller-deregister",
               waitMs: this.desktopLockWaitMs,
               pollIntervalMs: this.desktopLockPollIntervalMs,
-              admission: "desktop-activation-maintenance",
             },
             async (capability) =>
               unregisterHostLoginItemWithAttempt(
@@ -6771,14 +7035,14 @@ export class HostController {
   private async unregisterLoginItemUnlessTerminalRun(
     reason: "host-controller-uninstall" | "host-controller-remove",
   ): Promise<DesktopUpdateContenderOutcome<"unregistered" | "terminal-run">> {
-    return withDesktopUpdateContender(
+    return withDesktopLifecycleTeardownContender(
       {
         hostHomeDir: this.layout.rootDir,
         lockPath: this.lockPath,
+        installRecordPath: this.layout.installRecordFile,
         reason,
         waitMs: this.desktopLockWaitMs,
         pollIntervalMs: this.desktopLockPollIntervalMs,
-        admission: "uninstall-maintenance",
       },
       async (capability): Promise<"unregistered" | "terminal-run"> => {
         if (await this.isTerminalHostRun()) return "terminal-run";

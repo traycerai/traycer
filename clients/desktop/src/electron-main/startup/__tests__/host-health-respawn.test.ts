@@ -41,6 +41,11 @@ function fakeControllerWithRecoverOutcome(
     installVersion: () => {
       throw new Error("fakeController.installVersion: not used by these tests");
     },
+    installVersionFromSettingsFallback: () => {
+      throw new Error(
+        "fakeController.installVersionFromSettingsFallback: not used by these tests",
+      );
+    },
     registerService: () => {
       throw new Error(
         "fakeController.registerService: not used by these tests",

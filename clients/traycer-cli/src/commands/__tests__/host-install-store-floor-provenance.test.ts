@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import type { PathLike } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,12 +30,38 @@ import type { CommandContext } from "../../runner/runner";
 
 const sandbox = vi.hoisted(() => ({ root: "" }));
 const windowsInstall = vi.hoisted(() => ({ enabled: false }));
+const macInstall = vi.hoisted(() => ({ enabled: false }));
+const busyProbe = vi.hoisted(() => ({ calls: 0 }));
+const serviceCalls = vi.hoisted(() => ({
+  status: vi.fn(),
+  stop: vi.fn(),
+  install: vi.fn(),
+  start: vi.fn(),
+  relaunch: vi.fn(),
+  statusState: "stopped" as "stopped" | "running" | "externally-managed",
+}));
+const attemptRead = vi.hoisted(() => ({
+  afterNextSnapshot: null as ((snapshot: unknown) => Promise<void>) | null,
+}));
+const swapInRenameFault = vi.hoisted(() => ({
+  destination: null as string | null,
+  failOnCall: null as number | null,
+  calls: 0,
+  beforeFailure: null as (() => Promise<void>) | null,
+}));
+const updateActuators = vi.hoisted(() => ({
+  applyHostWithAttempt: vi.fn(),
+}));
 vi.mock("../../installer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../installer")>();
   return {
     ...actual,
     currentInstallPlatform: () =>
-      windowsInstall.enabled ? "win32" : actual.currentInstallPlatform(),
+      windowsInstall.enabled
+        ? "win32"
+        : macInstall.enabled
+          ? "darwin"
+          : actual.currentInstallPlatform(),
   };
 });
 
@@ -46,6 +73,26 @@ const registry = vi.hoisted(() => ({
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => sandbox.root || actual.tmpdir() };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (from: PathLike, to: PathLike) => {
+      const destination = String(to);
+      if (destination === swapInRenameFault.destination) {
+        swapInRenameFault.calls += 1;
+        if (swapInRenameFault.calls === swapInRenameFault.failOnCall) {
+          await swapInRenameFault.beforeFailure?.();
+          throw Object.assign(new Error("simulated swap-in rename failure"), {
+            code: "EIO",
+          });
+        }
+      }
+      return actual.rename(from, to);
+    },
+  };
 });
 
 function hostHome(): string {
@@ -76,6 +123,7 @@ vi.mock("../../store/paths", async () => {
     ensureHostStagingRoot: async () => {
       mkdir(joinPath(home(), "install-staging"), { recursive: true });
     },
+    hostPidMetadataPath: () => joinPath(home(), "pid.json"),
   };
 });
 
@@ -102,23 +150,120 @@ vi.mock("../../service", async (importOriginal) => {
     ...actual,
     serviceManagerMayRespawn: async () => false,
     createServiceController: () => ({
-      status: async () => ({
-        state: "stopped",
-        version: null,
-        listenUrl: null,
-        pid: null,
-      }),
+      status: async () => {
+        serviceCalls.status();
+        return {
+          state: serviceCalls.statusState,
+          version: null,
+          listenUrl: null,
+          pid: null,
+        };
+      },
+      stop: async (...args: unknown[]) => serviceCalls.stop(...args),
+      install: async (...args: unknown[]) => serviceCalls.install(...args),
+      start: async (...args: unknown[]) => serviceCalls.start(...args),
+      relaunchAfterRestart: async (...args: unknown[]) =>
+        serviceCalls.relaunch(...args),
+      hostStartAdoptionLabel: async () => "test-host-start",
+      retireCompetingRegistration: async () => ({ kind: "not-applicable" }),
     }),
   };
 });
 
+vi.mock("../../host/busy-check", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../host/busy-check")>();
+  return {
+    ...actual,
+    assertHostNotBusy: async (
+      ...args: Parameters<typeof actual.assertHostNotBusy>
+    ) => {
+      busyProbe.calls += 1;
+      return actual.assertHostNotBusy(...args);
+    },
+  };
+});
+
+vi.mock("../../host/pid-metadata", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/pid-metadata")>();
+  const readFixture = () =>
+    actual.readHostPidMetadataEvidenceAt(
+      join(hostHome(), "pid.json"),
+      "production",
+    );
+  return {
+    ...actual,
+    readHostPidMetadataEvidence: readFixture,
+    readHostPidMetadata: async () => {
+      const evidence = await readFixture();
+      return evidence.kind === "read" ? evidence.metadata : null;
+    },
+  };
+});
+
+vi.mock("../../host/update-mutation", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/update-mutation")>();
+  return {
+    ...actual,
+    applyHostWithAttempt: (
+      ...args: Parameters<typeof actual.applyHostWithAttempt>
+    ) => updateActuators.applyHostWithAttempt(...args),
+  };
+});
+
+vi.mock("../../host/host-start-adoption", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/host-start-adoption")>();
+  return {
+    ...actual,
+    publishHostStartAdoption: async () => ({
+      waitForSpawn: async () => undefined,
+      cancel: async () => undefined,
+    }),
+  };
+});
+
+vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@traycer-clients/shared/host-update")
+    >();
+  return {
+    ...actual,
+    readUpdateAttemptRecord: async (
+      ...args: Parameters<typeof actual.readUpdateAttemptRecord>
+    ) => {
+      const snapshot = await actual.readUpdateAttemptRecord(...args);
+      const afterSnapshot = attemptRead.afterNextSnapshot;
+      attemptRead.afterNextSnapshot = null;
+      if (afterSnapshot !== null) await afterSnapshot(snapshot);
+      return snapshot;
+    },
+  };
+});
+
+import {
+  acquireUpdateAttemptLock,
+  commitAttemptMutation,
+  updateAttemptRecordPath,
+  type HostUpdateAttemptClaimBaseline,
+  type HostUpdateAttemptIdentity,
+} from "@traycer-clients/shared/host-update";
+import {
+  __setBeforeRecordRenameHookForTest,
+  readUpdateAttemptRecord as readAttemptDirect,
+} from "@traycer-clients/shared/host-update/store";
+import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import { EPIC_STATE_DIRNAME } from "../../host/chat-store-survey";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,
 } from "../../manifest/host-install";
+import { readHostStagedRecord } from "../../manifest/host-staged";
+import { readHostPidMetadata } from "../../host/pid-metadata";
 import { currentHostPlatformKey } from "../../registry";
-import { CliError } from "../../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import {
   setWindowsDefinitionDepsForTests,
   setWindowsTaskHiddenProbeForTests,
@@ -128,6 +273,7 @@ import {
 } from "../../service/platforms/windows";
 import { cliInstallHomeDir } from "../../store/paths";
 import { serviceLabelFor } from "../../service/label";
+import { buildHostUpdateCommand } from "../host-update";
 import { buildHostInstallCommand } from "../host-install";
 
 const ENV = "production";
@@ -349,22 +495,28 @@ async function install(
   version: string,
   fromPath: string | null,
 ): Promise<void> {
-  await installCommand(version, fromPath)(context());
+  await installCommand(version, fromPath, "terminal")(context());
 }
 
-function installCommand(version: string, fromPath: string | null) {
+function installCommand(
+  version: string,
+  fromPath: string | null,
+  profile: "terminal" | "desktop-mac" | "desktop-service",
+) {
+  const desktopReplacePark = profile !== "terminal";
   return buildHostInstallCommand({
     team: null,
     versionRequest: version,
     fromPath,
     enableLinger: false,
     allowSelfInvocation: false,
-    noServiceRegister: true,
-    ifIdle: false,
+    noServiceRegister: profile !== "desktop-service",
+    ifIdle: profile === "desktop-service",
     force: false,
     acceptStoreFormatLoss: false,
     attemptAdoption: null,
-    lifecycleOrigin: "terminal",
+    lifecycleOrigin: desktopReplacePark ? "desktop" : "terminal",
+    ...(desktopReplacePark ? { desktopReplacePark: true } : {}),
   });
 }
 
@@ -380,6 +532,19 @@ async function refusalOf(version: string): Promise<CliError> {
   return refusal;
 }
 
+async function captureCliFailure(
+  run: () => Promise<unknown>,
+): Promise<CliError> {
+  const failure: unknown = await run().then(
+    () => null,
+    (error: unknown) => error,
+  );
+  if (!(failure instanceof CliError)) {
+    throw new Error(`expected a CLI failure, got ${String(failure)}`);
+  }
+  return failure;
+}
+
 async function expectInstalledFromRegistry(version: string): Promise<void> {
   await expect(readHostInstallRecord(ENV)).resolves.toMatchObject({
     version,
@@ -390,9 +555,697 @@ async function expectInstalledFromRegistry(version: string): Promise<void> {
 const RC2 = "1.5.2-rc.2";
 const STAMP_OFF_LADDER = "staging.1783550586518.bb8c937d9";
 const RC2_SIDECAR = { version: RC2, storeFormats: { chatDb: 22 } };
+const SETTINGS_PIN = "2.0.0";
+const SETTINGS_PIN_SIDECAR = {
+  version: SETTINGS_PIN,
+  storeFormats: { chatDb: 22 },
+};
+const INSTALLED_FOR_PIN = "2.1.0";
+const WAITING_STAGE_VERSION = "2.2.0";
+const WAITING_STAGE_FINGERPRINT = "parked-stage-2.2.0";
+
+interface SeededPark {
+  readonly identity: HostUpdateAttemptIdentity;
+  readonly targetVersion: string;
+  readonly continuation: "resume-apply" | "activate";
+  readonly claim: HostUpdateAttemptClaimBaseline;
+}
+
+function settingsPinTarget(): TargetFixture {
+  return {
+    version: SETTINGS_PIN,
+    storeFormats: { chatDb: 22 },
+    archiveSha256: TARGET_SHA,
+    sidecar: SETTINGS_PIN_SIDECAR,
+  };
+}
+
+function freshUpdateTarget(): TargetFixture {
+  const version = "2.3.0";
+  return {
+    version,
+    storeFormats: { chatDb: 22 },
+    archiveSha256: "3".repeat(64),
+    sidecar: { version, storeFormats: { chatDb: 22 } },
+  };
+}
+
+async function seedPark(
+  phase: "waiting-for-work" | "waiting-to-activate",
+): Promise<SeededPark> {
+  const installed = await readHostInstallRecord(ENV);
+  if (installed === null) throw new Error("pin fixture install is missing");
+  const continuation =
+    phase === "waiting-for-work" ? "resume-apply" : "activate";
+  const targetVersion =
+    phase === "waiting-for-work" ? WAITING_STAGE_VERSION : installed.version;
+  const claim: HostUpdateAttemptClaimBaseline = {
+    installedVersion: installed.version,
+    installGeneration: encodeInstallGeneration(installed),
+    stageFingerprint:
+      phase === "waiting-for-work" ? WAITING_STAGE_FINGERPRINT : null,
+    allowDowngrade: false,
+    acceptStoreFormatLoss: false,
+  };
+  const acquired = await acquireUpdateAttemptLock({
+    hostHomeDir: hostHome(),
+    reason: "seed-settings-pin-park",
+    waitMs: 0,
+    pollIntervalMs: 10,
+  });
+  if (acquired.kind !== "acquired") {
+    throw new Error(`could not seed settings pin park: ${acquired.kind}`);
+  }
+  try {
+    const created = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "create",
+        request: {
+          targetVersion,
+          trigger: "manual",
+          action: "start",
+          expected: null,
+          newAttemptId: randomUUID(),
+          initialPhase: phase === "waiting-for-work" ? "preparing" : "applying",
+          initialContinuation: null,
+          claim,
+          nowIso: "2026-11-01T08:00:00.000Z",
+        },
+      },
+    });
+    if (created.kind !== "committed") {
+      throw new Error(`could not create settings pin attempt: ${created.kind}`);
+    }
+    const parked = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "advance",
+        held: created.identity,
+        advance: {
+          phase,
+          continuation,
+          progress: null,
+          error: null,
+          claimRefresh: null,
+          verification: null,
+          nowIso: "2026-11-01T08:00:01.000Z",
+        },
+      },
+    });
+    if (parked.kind !== "committed") {
+      throw new Error(`could not park settings pin attempt: ${parked.kind}`);
+    }
+    return { identity: parked.identity, targetVersion, continuation, claim };
+  } finally {
+    await acquired.handle.release();
+  }
+}
+
+async function seedActiveAttempt(): Promise<void> {
+  const installed = await readHostInstallRecord(ENV);
+  if (installed === null) throw new Error("pin fixture install is missing");
+  const claim: HostUpdateAttemptClaimBaseline = {
+    installedVersion: installed.version,
+    installGeneration: encodeInstallGeneration(installed),
+    stageFingerprint: WAITING_STAGE_FINGERPRINT,
+    allowDowngrade: false,
+    acceptStoreFormatLoss: false,
+  };
+  const acquired = await acquireUpdateAttemptLock({
+    hostHomeDir: hostHome(),
+    reason: "seed-active-settings-pin-attempt",
+    waitMs: 0,
+    pollIntervalMs: 10,
+  });
+  if (acquired.kind !== "acquired") {
+    throw new Error(`could not seed active attempt: ${acquired.kind}`);
+  }
+  try {
+    const created = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "create",
+        request: {
+          targetVersion: WAITING_STAGE_VERSION,
+          trigger: "manual",
+          action: "start",
+          expected: null,
+          newAttemptId: randomUUID(),
+          initialPhase: "applying",
+          initialContinuation: null,
+          claim,
+          nowIso: "2026-11-01T08:00:00.000Z",
+        },
+      },
+    });
+    if (created.kind !== "committed") {
+      throw new Error(`could not create active attempt: ${created.kind}`);
+    }
+  } finally {
+    await acquired.handle.release();
+  }
+}
+
+async function reparkAfterResume(
+  park: SeededPark,
+): Promise<HostUpdateAttemptIdentity> {
+  const acquired = await acquireUpdateAttemptLock({
+    hostHomeDir: hostHome(),
+    reason: "move-settings-pin-park",
+    waitMs: 0,
+    pollIntervalMs: 10,
+  });
+  if (acquired.kind !== "acquired") {
+    throw new Error(`could not move settings pin park: ${acquired.kind}`);
+  }
+  try {
+    const resumed = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "resume",
+        request: {
+          targetVersion: park.targetVersion,
+          trigger: "manual",
+          action: park.continuation,
+          expected: park.identity,
+          newAttemptId: randomUUID(),
+          ...(park.continuation === "activate"
+            ? {
+                initialPhase: "preparing" as const,
+                initialContinuation: "activate" as const,
+              }
+            : { initialPhase: "applying" as const, initialContinuation: null }),
+          claim: park.claim,
+          nowIso: "2026-11-01T08:00:02.000Z",
+        },
+      },
+    });
+    if (resumed.kind !== "committed") {
+      throw new Error(`could not resume settings pin park: ${resumed.kind}`);
+    }
+    const reparked = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "advance",
+        held: resumed.identity,
+        advance: {
+          phase: "waiting-for-work",
+          continuation: "resume-apply",
+          progress: null,
+          error: null,
+          claimRefresh: null,
+          verification: null,
+          nowIso: "2026-11-01T08:00:03.000Z",
+        },
+      },
+    });
+    if (reparked.kind !== "committed") {
+      throw new Error(
+        `could not re-park settings pin attempt: ${reparked.kind}`,
+      );
+    }
+    return reparked.identity;
+  } finally {
+    await acquired.handle.release();
+  }
+}
+
+async function expectOldBoundResumeRejected(park: SeededPark): Promise<void> {
+  const acquired = await acquireUpdateAttemptLock({
+    hostHomeDir: hostHome(),
+    reason: "check-settings-pin-terminal-resume",
+    waitMs: 0,
+    pollIntervalMs: 10,
+  });
+  if (acquired.kind !== "acquired") {
+    throw new Error(`could not check terminal park: ${acquired.kind}`);
+  }
+  try {
+    const resumed = await commitAttemptMutation({
+      handle: acquired.handle,
+      intent: {
+        kind: "resume",
+        request: {
+          targetVersion: park.targetVersion,
+          trigger: "manual",
+          action: park.continuation,
+          expected: park.identity,
+          newAttemptId: randomUUID(),
+          ...(park.continuation === "activate"
+            ? {
+                initialPhase: "preparing" as const,
+                initialContinuation: "activate" as const,
+              }
+            : { initialPhase: "applying" as const, initialContinuation: null }),
+          claim: park.claim,
+          nowIso: "2026-11-01T08:00:03.000Z",
+        },
+      },
+    });
+    expect(resumed.kind).toBe("rejected");
+  } finally {
+    await acquired.handle.release();
+  }
+}
+
+describe("Desktop Settings compatibility pin over a parked host update", () => {
+  for (const phase of ["waiting-for-work", "waiting-to-activate"] as const) {
+    it.skipIf(phase === "waiting-to-activate" && process.platform === "win32")(
+      `installs the exact released target over a matching ${phase} park and terminalizes its old bound resume`,
+      async () => {
+        await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+        publish(settingsPinTarget());
+        const park = await seedPark(phase);
+        const serviceOwned = phase === "waiting-for-work";
+        if (serviceOwned) {
+          serviceCalls.statusState = "externally-managed";
+        } else {
+          macInstall.enabled = true;
+        }
+
+        const result = await installCommand(
+          SETTINGS_PIN,
+          null,
+          serviceOwned ? "desktop-service" : "desktop-mac",
+        )(context());
+
+        expect(busyProbe.calls).toBe(serviceOwned ? 1 : 0);
+        expect(serviceCalls.status).toHaveBeenCalledTimes(serviceOwned ? 1 : 0);
+        expect(result.data).toMatchObject({
+          version: SETTINGS_PIN,
+          runtimeVersion: SETTINGS_PIN,
+          source: { kind: "registry", value: SETTINGS_PIN },
+          previousVersion: INSTALLED_FOR_PIN,
+        });
+        const installed = await readHostInstallRecord(ENV);
+        expect(installed).toMatchObject({
+          version: SETTINGS_PIN,
+          runtimeVersion: SETTINGS_PIN,
+          source: { kind: "registry", value: SETTINGS_PIN },
+        });
+        expect(readFileSync(installed?.executablePath ?? "", "utf8")).toBe(
+          "target bytes",
+        );
+        expect(await readAttemptDirect(hostHome())).toMatchObject({
+          kind: "valid",
+          value: {
+            attemptId: park.identity.attemptId,
+            phase: "superseded",
+            execution: "terminal",
+            continuation: null,
+          },
+        });
+        await expectOldBoundResumeRejected(park);
+      },
+    );
+  }
+
+  it("refuses an active attempt and preserves the installed bytes and record", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish(settingsPinTarget());
+    await seedActiveAttempt();
+    const installed = await readHostInstallRecord(ENV);
+    if (installed === null) throw new Error("pin fixture install is missing");
+    const installRecordPath = join(hostHome(), "install", "install.json");
+    const attemptPath = updateAttemptRecordPath(hostHome());
+    const installedBytes = readFileSync(installed.executablePath);
+    const installRecordBytes = readFileSync(installRecordPath, "utf8");
+    const attemptBytes = readFileSync(attemptPath, "utf8");
+
+    await expect(
+      installCommand(SETTINGS_PIN, null, "desktop-mac")(context()),
+    ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+
+    expect(downloadStarts).not.toHaveBeenCalled();
+    expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+    expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+    expect(readFileSync(attemptPath, "utf8")).toBe(attemptBytes);
+  });
+
+  it("keeps the matching park and installed bytes when the later service stop refuses as busy", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish(settingsPinTarget());
+    const park = await seedPark("waiting-for-work");
+    const installed = await readHostInstallRecord(ENV);
+    if (installed === null) throw new Error("pin fixture install is missing");
+    const installRecordPath = join(hostHome(), "install", "install.json");
+    const attemptPath = updateAttemptRecordPath(hostHome());
+    const installedBytes = readFileSync(installed.executablePath);
+    const installRecordBytes = readFileSync(installRecordPath, "utf8");
+    const attemptBytes = readFileSync(attemptPath, "utf8");
+    const busy = cliError({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "The running host has work in progress",
+      details: null,
+      exitCode: 1,
+    });
+    serviceCalls.statusState = "running";
+    serviceCalls.stop.mockRejectedValueOnce(busy);
+
+    await expect(
+      installCommand(SETTINGS_PIN, null, "desktop-service")(context()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: busy.message,
+    });
+
+    expect(busyProbe.calls).toBe(1);
+    expect(serviceCalls.status).toHaveBeenCalledTimes(1);
+    expect(serviceCalls.stop).toHaveBeenCalledTimes(1);
+    expect(serviceCalls.install).not.toHaveBeenCalled();
+    expect(serviceCalls.start).not.toHaveBeenCalled();
+    expect(serviceCalls.relaunch).not.toHaveBeenCalled();
+    expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+    expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+    expect(readFileSync(attemptPath, "utf8")).toBe(attemptBytes);
+    expect(await readAttemptDirect(hostHome())).toMatchObject({
+      kind: "valid",
+      value: {
+        attemptId: park.identity.attemptId,
+        generation: park.identity.generation,
+        sequence: park.identity.sequence,
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+      },
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the activation park and install intact when park retirement cannot publish",
+    async () => {
+      await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+      publish(settingsPinTarget());
+      const park = await seedPark("waiting-to-activate");
+      macInstall.enabled = true;
+      const installed = await readHostInstallRecord(ENV);
+      if (installed === null) throw new Error("pin fixture install is missing");
+      const installRecordPath = join(hostHome(), "install", "install.json");
+      const attemptPath = updateAttemptRecordPath(hostHome());
+      const installedBytes = readFileSync(installed.executablePath);
+      const installRecordBytes = readFileSync(installRecordPath, "utf8");
+      const attemptBytes = readFileSync(attemptPath, "utf8");
+      serviceCalls.stop.mockClear();
+      serviceCalls.start.mockClear();
+      __setBeforeRecordRenameHookForTest(async () => {
+        throw new Error("injected park retirement publication failure");
+      });
+
+      try {
+        await expect(
+          installCommand(SETTINGS_PIN, null, "desktop-mac")(context()),
+        ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+      } finally {
+        __setBeforeRecordRenameHookForTest(null);
+      }
+
+      expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+      expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+      expect(readFileSync(attemptPath, "utf8")).toBe(attemptBytes);
+      expect(await readAttemptDirect(hostHome())).toMatchObject({
+        kind: "valid",
+        value: {
+          attemptId: park.identity.attemptId,
+          phase: "waiting-to-activate",
+          execution: "parked",
+          continuation: "activate",
+        },
+      });
+      expect(serviceCalls.stop).not.toHaveBeenCalled();
+      expect(serviceCalls.install).not.toHaveBeenCalled();
+      expect(serviceCalls.start).not.toHaveBeenCalled();
+      expect(serviceCalls.relaunch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "restores the original install after swap-in failure and admits a fresh ordinary update",
+    async () => {
+      await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+      publish(settingsPinTarget());
+      const park = await seedPark("waiting-to-activate");
+      macInstall.enabled = true;
+      const runningHostPath = join(hostHome(), "pid.json");
+      const runningHostRecord = {
+        pid: 4242,
+        hostId: "test-running-host",
+        version: INSTALLED_FOR_PIN,
+        websocketUrl: "ws://127.0.0.1:1",
+        startedAt: "2026-11-01T07:00:00.000Z",
+        processStartIdentity: null,
+        processStartIdentityRead: "absent",
+        layer0: null,
+        layer0Slot: null,
+      };
+      writeFileSync(runningHostPath, JSON.stringify(runningHostRecord));
+      const runningHostBefore = await readHostPidMetadata(ENV);
+      if (runningHostBefore === null) {
+        throw new Error("running host fixture metadata is missing");
+      }
+      const runningHostBytes = readFileSync(runningHostPath, "utf8");
+      const installed = await readHostInstallRecord(ENV);
+      if (installed === null) throw new Error("pin fixture install is missing");
+      const installRecordPath = join(hostHome(), "install", "install.json");
+      const attemptPath = updateAttemptRecordPath(hostHome());
+      const installedBytes = readFileSync(installed.executablePath);
+      const installRecordBytes = readFileSync(installRecordPath, "utf8");
+      swapInRenameFault.destination = join(hostHome(), "install");
+      swapInRenameFault.failOnCall = 1;
+      swapInRenameFault.calls = 0;
+      swapInRenameFault.beforeFailure = async () => {
+        expect(await readAttemptDirect(hostHome())).toMatchObject({
+          kind: "valid",
+          value: {
+            attemptId: park.identity.attemptId,
+            phase: "superseded",
+            execution: "terminal",
+            continuation: null,
+          },
+        });
+      };
+
+      const pinFailure = await captureCliFailure(() =>
+        installCommand(SETTINGS_PIN, null, "desktop-mac")(context()),
+      );
+
+      expect(pinFailure.code).toBe(CLI_ERROR_CODES.HOST_INSTALL_FAILED);
+      expect(pinFailure.message).toContain(
+        "host install: failed to swap staging dir into place: simulated swap-in rename failure",
+      );
+      expect(swapInRenameFault.calls).toBe(2);
+      expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+      expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+      expect(await readAttemptDirect(hostHome())).toMatchObject({
+        kind: "valid",
+        value: {
+          attemptId: park.identity.attemptId,
+          phase: "superseded",
+          execution: "terminal",
+          continuation: null,
+        },
+      });
+      const retiredAttemptBytes = readFileSync(attemptPath, "utf8");
+      expect(serviceCalls.stop).not.toHaveBeenCalled();
+      expect(serviceCalls.install).not.toHaveBeenCalled();
+      expect(serviceCalls.start).not.toHaveBeenCalled();
+      expect(serviceCalls.relaunch).not.toHaveBeenCalled();
+      await expect(readHostPidMetadata(ENV)).resolves.toEqual(
+        runningHostBefore,
+      );
+      expect(readFileSync(runningHostPath, "utf8")).toBe(runningHostBytes);
+      await expectOldBoundResumeRejected(park);
+
+      swapInRenameFault.beforeFailure = null;
+      swapInRenameFault.calls = 0;
+      const ordinaryFailure = await captureCliFailure(() =>
+        installRelease(SETTINGS_PIN),
+      );
+
+      expect(ordinaryFailure.code).toBe(pinFailure.code);
+      expect(ordinaryFailure.message).toBe(pinFailure.message);
+      expect(swapInRenameFault.calls).toBe(2);
+      expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+      expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+      expect(readFileSync(attemptPath, "utf8")).toBe(retiredAttemptBytes);
+      await expect(readHostPidMetadata(ENV)).resolves.toEqual(
+        runningHostBefore,
+      );
+      expect(readFileSync(runningHostPath, "utf8")).toBe(runningHostBytes);
+
+      swapInRenameFault.destination = null;
+      swapInRenameFault.failOnCall = null;
+      const freshTarget = freshUpdateTarget();
+      const freshTargetVersion = freshTarget.version;
+      publish(freshTarget);
+      updateActuators.applyHostWithAttempt.mockRejectedValueOnce(
+        cliError({
+          code: CLI_ERROR_CODES.HOST_BUSY,
+          message: "The running host has work in progress",
+          details: null,
+          exitCode: 1,
+        }),
+      );
+
+      await expect(
+        buildHostUpdateCommand({
+          allowDowngrade: false,
+          force: false,
+          acceptStoreFormatLoss: false,
+          versionRequest: freshTargetVersion,
+          ackNonce: null,
+          intent: null,
+          expectAttempt: null,
+          expectGeneration: null,
+          expectSequence: null,
+        })(context()),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+      const freshAttempt = await readAttemptDirect(hostHome());
+      expect(updateActuators.applyHostWithAttempt).toHaveBeenCalledTimes(1);
+      expect(freshAttempt.kind).toBe("valid");
+      if (freshAttempt.kind !== "valid") {
+        throw new Error("fresh update attempt is missing");
+      }
+      expect(freshAttempt.value.attemptId).not.toBe(park.identity.attemptId);
+      expect(freshAttempt.value).toMatchObject({
+        targetVersion: freshTargetVersion,
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+      });
+      const staged = await readHostStagedRecord(ENV);
+      expect(staged).toMatchObject({
+        version: freshTargetVersion,
+        archiveSha256: freshTarget.archiveSha256,
+      });
+      if (staged === null) throw new Error("fresh update stage is missing");
+      expect(freshAttempt.value.claim).toMatchObject({
+        stageFingerprint: staged.stageId,
+      });
+      await expect(readHostPidMetadata(ENV)).resolves.toEqual(
+        runningHostBefore,
+      );
+      expect(readFileSync(runningHostPath, "utf8")).toBe(runningHostBytes);
+      expect(serviceCalls.stop).not.toHaveBeenCalled();
+      expect(serviceCalls.start).not.toHaveBeenCalled();
+      expect(serviceCalls.relaunch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("restores the old service when park retirement fails after its stop", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish(settingsPinTarget());
+    const park = await seedPark("waiting-for-work");
+    const installed = await readHostInstallRecord(ENV);
+    if (installed === null) throw new Error("pin fixture install is missing");
+    const installRecordPath = join(hostHome(), "install", "install.json");
+    const attemptPath = updateAttemptRecordPath(hostHome());
+    const installedBytes = readFileSync(installed.executablePath);
+    const installRecordBytes = readFileSync(installRecordPath, "utf8");
+    const attemptBytes = readFileSync(attemptPath, "utf8");
+    serviceCalls.statusState = "running";
+    __setBeforeRecordRenameHookForTest(async () => {
+      throw new Error("injected park retirement publication failure");
+    });
+
+    try {
+      await expect(
+        installCommand(SETTINGS_PIN, null, "desktop-service")(context()),
+      ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+    } finally {
+      __setBeforeRecordRenameHookForTest(null);
+    }
+
+    expect(busyProbe.calls).toBe(1);
+    expect(serviceCalls.stop).toHaveBeenCalledTimes(1);
+    expect(serviceCalls.install).not.toHaveBeenCalled();
+    expect(serviceCalls.start).not.toHaveBeenCalled();
+    expect(serviceCalls.relaunch).toHaveBeenCalledTimes(1);
+    expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+    expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+    expect(readFileSync(attemptPath, "utf8")).toBe(attemptBytes);
+    expect(await readAttemptDirect(hostHome())).toMatchObject({
+      kind: "valid",
+      value: {
+        attemptId: park.identity.attemptId,
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+      },
+    });
+  });
+
+  it("refuses an eligible-looking park re-parked under a newer generation after the snapshot", async () => {
+    await writeRegistryInstall(INSTALLED_FOR_PIN, { chatDb: 22 });
+    publish(settingsPinTarget());
+    const park = await seedPark("waiting-for-work");
+    const installed = await readHostInstallRecord(ENV);
+    if (installed === null) throw new Error("pin fixture install is missing");
+    const installRecordPath = join(hostHome(), "install", "install.json");
+    const attemptPath = updateAttemptRecordPath(hostHome());
+    const installedBytes = readFileSync(installed.executablePath);
+    const installRecordBytes = readFileSync(installRecordPath, "utf8");
+    let movedAttemptBytes = "";
+    attemptRead.afterNextSnapshot = async (snapshot) => {
+      expect(snapshot).toMatchObject({
+        kind: "valid",
+        value: {
+          attemptId: park.identity.attemptId,
+          phase: "waiting-for-work",
+          execution: "parked",
+        },
+      });
+      const movedPark = await reparkAfterResume(park);
+      expect(movedPark).toMatchObject({
+        attemptId: park.identity.attemptId,
+        generation: park.identity.generation + 1,
+      });
+      expect(movedPark.sequence).toBeGreaterThan(park.identity.sequence);
+      movedAttemptBytes = readFileSync(attemptPath, "utf8");
+    };
+
+    await expect(
+      installCommand(SETTINGS_PIN, null, "desktop-mac")(context()),
+    ).rejects.toMatchObject({ code: "E_HOST_UPDATE_ATTEMPT_ACTIVE" });
+
+    expect(downloadStarts).not.toHaveBeenCalled();
+    expect(readFileSync(installed.executablePath)).toEqual(installedBytes);
+    expect(readFileSync(installRecordPath, "utf8")).toBe(installRecordBytes);
+    expect(readFileSync(attemptPath, "utf8")).toBe(movedAttemptBytes);
+    expect(await readAttemptDirect(hostHome())).toMatchObject({
+      kind: "valid",
+      value: {
+        attemptId: park.identity.attemptId,
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+        trigger: "manual",
+        targetVersion: park.targetVersion,
+        claim: park.claim,
+        generation: park.identity.generation + 1,
+        sequence: park.identity.sequence + 2,
+      },
+    });
+  });
+});
 
 beforeEach(() => {
   sandbox.root = mkdtempSync(join(tmpdir(), "store-floor-provenance-"));
+  attemptRead.afterNextSnapshot = null;
+  swapInRenameFault.destination = null;
+  swapInRenameFault.failOnCall = null;
+  swapInRenameFault.calls = 0;
+  swapInRenameFault.beforeFailure = null;
+  updateActuators.applyHostWithAttempt.mockReset();
+  macInstall.enabled = false;
+  busyProbe.calls = 0;
+  serviceCalls.statusState = "stopped";
+  serviceCalls.status.mockReset();
+  serviceCalls.stop.mockReset();
+  serviceCalls.install.mockReset();
+  serviceCalls.start.mockReset();
+  serviceCalls.relaunch.mockReset();
   registry.client = null;
   registry.fetchText.mockReset();
   downloadStarts.mockReset();
@@ -400,6 +1253,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __setBeforeRecordRenameHookForTest(null);
+  attemptRead.afterNextSnapshot = null;
+  swapInRenameFault.destination = null;
+  swapInRenameFault.failOnCall = null;
+  swapInRenameFault.calls = 0;
+  swapInRenameFault.beforeFailure = null;
   rmSync(sandbox.root, { recursive: true, force: true });
 });
 
@@ -481,7 +1340,11 @@ describe("Windows bytes-only fresh install", () => {
       }
     };
     await expect(
-      installCommand("latest", archive())({ ...context(), progress }),
+      installCommand(
+        "latest",
+        archive(),
+        "terminal",
+      )({ ...context(), progress }),
     ).rejects.toMatchObject({
       code: "E_INVALID_ARGUMENT",
       details: { evidence: "scheduled-task" },

@@ -255,6 +255,11 @@ function fakeHostController(
         "fakeHostController.installVersion: not used by these tests",
       );
     },
+    installVersionFromSettingsFallback: () => {
+      throw new Error(
+        "fakeHostController.installVersionFromSettingsFallback: not used by these tests",
+      );
+    },
     registerService: () => {
       throw new Error(
         "fakeHostController.registerService: not used by these tests",
@@ -338,6 +343,25 @@ describe("runLaunchHostConvergeReconcile (fixup B1 + B2)", () => {
     // `applied: true` (bytes actually moved) never falls through to the
     // activation/recovery arms - unlike the parked (`applied: false`) cases
     // below, which re-sample status and run them.
+    expect(controller.convergeReadyCalls).toEqual([]);
+  });
+
+  it("does not start a second activation cycle when the launch apply already armed the idle handoff", async () => {
+    const controller = fakeHostController(
+      fakeStatus(true, "unavailable", false),
+      {
+        kind: "busy",
+        continuation: "activate",
+        message:
+          "The update was installed, but the host has work in progress; it will restart when that work finishes.",
+      },
+      { kind: "ok", value: { activated: true } },
+    );
+
+    await runLaunchHostConvergeReconcile(controller, fakeMenu());
+
+    expect(controller.applyStagedCalls).toEqual([["launch", false]]);
+    expect(controller.activateInstalledCalls).toEqual([]);
     expect(controller.convergeReadyCalls).toEqual([]);
   });
 

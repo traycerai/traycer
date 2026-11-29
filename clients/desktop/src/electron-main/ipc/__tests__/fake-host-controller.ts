@@ -99,6 +99,15 @@ export class FakeHostController implements IpcHostController {
       value: { installedVersion: pin, runningActivated: true },
     };
   }
+  async installVersionFromSettingsFallback(
+    pin: string,
+    _force: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>> {
+    return {
+      kind: "ok",
+      value: { installedVersion: pin, runningActivated: true },
+    };
+  }
   async registerService(): Promise<MutationOutcome<ServiceRegistrationOk>> {
     return { kind: "ok", value: { registered: true } };
   }

@@ -34,12 +34,12 @@ const NOTHING_PENDING: MutationOutcome<ActivateInstalledOk> = {
   value: { activated: false },
 };
 
-const STILL_BUSY: MutationOutcome<ActivateInstalledOk> = {
+export const IDLE_ACTIVATION_ARMED = {
   kind: "busy",
   continuation: "activate",
   message:
     "The update was installed, but the host has work in progress; it will restart when that work finishes.",
-};
+} satisfies MutationOutcome<ActivateInstalledOk>;
 
 /**
  * Narrow structural surface this monitor depends on - not the full
@@ -77,6 +77,8 @@ export interface PendingActivationIdleMonitor {
    * Every other outcome leaves it disarmed.
    */
   arm(): Promise<MutationOutcome<ActivateInstalledOk>>;
+  armedGeneration(): number | null;
+  defer(expectedGeneration: number): boolean;
   /** Stops retrying. A Force restart calls this: it supersedes the wait. */
   disarm(): void;
   dispose(): void;
@@ -123,7 +125,7 @@ export function createPendingActivationIdleMonitor(
     if (!activationPending(status)) return NOTHING_PENDING;
     const verdict = await deps.probeHostBusy();
     if (armed !== generation) return null;
-    if (verdict === "busy") return STILL_BUSY;
+    if (verdict === "busy") return IDLE_ACTIVATION_ARMED;
     return deps.hostController.activateInstalled(false, false);
   };
 
@@ -172,7 +174,7 @@ export function createPendingActivationIdleMonitor(
       const outcome = await attempt(armed);
       // Superseded before it could act: whatever replaced it (a newer arm, a
       // Force restart) owns the restart now, so this one reports the wait.
-      if (outcome === null) return STILL_BUSY;
+      if (outcome === null) return IDLE_ACTIVATION_ARMED;
       if (outcome.kind !== "busy" || disposed || armed !== generation) {
         return outcome;
       }
@@ -185,6 +187,13 @@ export function createPendingActivationIdleMonitor(
         "[pending-activation-idle-monitor] host busy - will restart it when idle",
       );
       return outcome;
+    },
+    armedGeneration: () => (timer === null ? null : generation),
+    defer: (expectedGeneration) => {
+      if (timer === null || ticking || expectedGeneration !== generation)
+        return false;
+      stop();
+      return true;
     },
     disarm: stop,
     dispose: () => {

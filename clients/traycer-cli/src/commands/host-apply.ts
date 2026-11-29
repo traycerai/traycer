@@ -10,7 +10,11 @@ import {
   type HostUpdateAttemptOutcome,
 } from "@traycer-clients/shared/host-update";
 import { errorFacts, outcomeOfThrow } from "../host/update-last-attempt";
-import { withCliUpdateContender } from "../host/update-contender";
+import { runStagedHostApplyWithAttempt } from "../host/update-run";
+import {
+  submitDesktopActivationHandoff,
+  type DesktopActivationHandoffOutcome,
+} from "../host/desktop-activation-handoff";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import { resolveAttemptAdoptionFromNonce } from "../host/update-adoption";
 import { refuseUpdateOverUnstartableService } from "../host/update-service-unstartable";
@@ -20,6 +24,8 @@ import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import { readHostInstallRecord } from "../manifest/host-install";
 import { createRegistryYankLookup } from "../registry/client";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import type {
   CommandContext,
   CommandFn,
@@ -70,6 +76,7 @@ export interface HostApplyArgs {
   readonly force: boolean;
   readonly noService: boolean;
   readonly expectedStageFingerprint: string | null;
+  readonly desktopStagedTarget?: string;
   /**
    * Install the staged bytes even when a chat store on this machine is
    * stamped in a format they cannot read, losing access to those chats.
@@ -133,6 +140,28 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
         ctx.runtime.logger,
       );
       const activation = activationOf(reported);
+      let handoff: DesktopActivationHandoffOutcome | null = null;
+      if (
+        reported.outcome === "applied" &&
+        args.noService &&
+        args.desktopStagedTarget !== undefined
+      ) {
+        try {
+          handoff = await submitDesktopActivationHandoff(
+            ctx,
+            reported.record.version,
+            reported.installGeneration,
+            true,
+          );
+        } catch (err) {
+          ctx.runtime.logger.warn(
+            "Desktop host activation handoff did not settle after the apply",
+            {
+              ...errorFacts(err),
+            },
+          );
+        }
+      }
       ctx.runtime.logger.info("Host apply command completed", {
         environment: ctx.runtime.environment,
         outcome: reported.outcome,
@@ -153,6 +182,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
         data: {
           ...reported,
           activation,
+          ...(handoff === null ? {} : { desktopActivationHandoff: handoff }),
           credentialProvision:
             credentialProvisionForResult(credentialProvision),
         },
@@ -213,6 +243,30 @@ async function runHostApply(
   args: HostApplyArgs,
   progress: { disturbed: boolean },
 ): Promise<ApplyHostOutcome> {
+  const desktopTarget = args.desktopStagedTarget;
+  const fingerprint = args.expectedStageFingerprint;
+  const macLaunch =
+    process.platform === "darwin" &&
+    args.noService &&
+    args.respectHold &&
+    !args.force;
+  if (
+    desktopTarget !== undefined &&
+    (desktopTarget === "" ||
+      fingerprint === null ||
+      fingerprint === "" ||
+      args.attemptAdoption !== null ||
+      args.lifecycleOrigin !== "desktop" ||
+      (process.platform === "darwin" ? !macLaunch : args.noService))
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "host apply: --desktop-staged-target requires a Desktop apply with an exact staged fingerprint",
+      details: null,
+      exitCode: 1,
+    });
+  }
   ctx.runtime.logger.info("Host apply command started", {
     environment: ctx.runtime.environment,
     force: args.force,
@@ -248,86 +302,99 @@ async function runHostApply(
     reason: "host-apply",
     waitMs: 30_000,
     pollIntervalMs: 100,
-    admission: "legacy-update-shadow",
+    admission:
+      desktopTarget === undefined || macLaunch
+        ? "legacy-update-shadow"
+        : "attempt-executor",
     adoption,
   };
-  const outcome = await withCliUpdateContender(
-    contenderOptions,
-    async (capability) => {
-      // Finding 3: the authoritative hold check for an IMPLICIT apply, made
-      // HERE under the CLI mutation lock rather than trusting the desktop's
-      // earlier preflight. A terminal downgrade that set the hold while the
-      // launch apply was still staging is serialized behind this same lock,
-      // so by the time we read the install record it reflects that downgrade
-      // - and we no-op instead of reverting it. An explicit apply
-      // (`respectHold: false`) skips this and always applies.
-      if (args.respectHold) {
-        const held = await readHostHeldVersion(ctx.runtime.environment);
-        if (held !== null) {
-          const installed = await readHostInstallRecord(
+  const apply = async (
+    capability: UpdateMutationCapability,
+  ): Promise<ApplyHostOutcome> => {
+    // Finding 3: the authoritative hold check for an IMPLICIT apply, made
+    // HERE under the CLI mutation lock rather than trusting the desktop's
+    // earlier preflight. A terminal downgrade that set the hold while the
+    // launch apply was still staging is serialized behind this same lock,
+    // so by the time we read the install record it reflects that downgrade
+    // - and we no-op instead of reverting it. An explicit apply
+    // (`respectHold: false`) skips this and always applies.
+    if (args.respectHold) {
+      const held = await readHostHeldVersion(ctx.runtime.environment);
+      if (held !== null) {
+        const installed = await readHostInstallRecord(ctx.runtime.environment);
+        // Match on the install INSTANCE (`installId`), not the version, so
+        // a later reinstall of the same version is never mistaken for the
+        // held one.
+        if (installed !== null && installed.installId === held.installId) {
+          // A hold protects a deliberate choice from client PREFERENCE,
+          // never from curation: a held host the registry has since YANKED
+          // is not viable, so the hold is void and the apply proceeds. The
+          // lookup fails open (offline / malformed / timed out reads as
+          // not yanked), the same bias as `viability`'s yank check - a
+          // network blip keeps the hold rather than reverting it.
+          const yanked = await createRegistryYankLookup(
             ctx.runtime.environment,
-          );
-          // Match on the install INSTANCE (`installId`), not the version, so
-          // a later reinstall of the same version is never mistaken for the
-          // held one.
-          if (installed !== null && installed.installId === held.installId) {
-            // A hold protects a deliberate choice from client PREFERENCE,
-            // never from curation: a held host the registry has since YANKED
-            // is not viable, so the hold is void and the apply proceeds. The
-            // lookup fails open (offline / malformed / timed out reads as
-            // not yanked), the same bias as `viability`'s yank check - a
-            // network blip keeps the hold rather than reverting it.
-            const yanked = await createRegistryYankLookup(
-              ctx.runtime.environment,
-            ).isVersionYanked(installed.version);
-            if (!yanked) {
-              ctx.runtime.logger.info(
-                "Host apply skipped: installed host is the held one",
-                {
-                  environment: ctx.runtime.environment,
-                  version: held.version,
-                },
-              );
-              return {
-                outcome: "no-op" as const,
-                installedVersion: installed.version,
-              };
-            }
-            ctx.runtime.logger.warn(
-              "Host apply overriding the version hold: the held host is yanked",
-              { environment: ctx.runtime.environment, version: held.version },
+          ).isVersionYanked(installed.version);
+          if (!yanked) {
+            ctx.runtime.logger.info(
+              "Host apply skipped: installed host is the held one",
+              {
+                environment: ctx.runtime.environment,
+                version: held.version,
+              },
             );
+            return {
+              outcome: "no-op" as const,
+              installedVersion: installed.version,
+            };
           }
+          ctx.runtime.logger.warn(
+            "Host apply overriding the version hold: the held host is yanked",
+            { environment: ctx.runtime.environment, version: held.version },
+          );
         }
       }
-      // No version-hold WRITE follows a committed apply: an apply is always
-      // a FORWARD move (the stage is only ever newer than the install),
-      // which the hold model treats as inert via the consulting gate
-      // (`held !== installed`) rather than by deleting the record - so there
-      // is nothing to clear and no clear/ABA race. The `respectHold` guard
-      // above is this command's only hold interaction.
-      return applyHostWithAttempt(
-        capability,
-        contenderOptions,
-        args.lifecycleOrigin,
-        {
-          environment: ctx.runtime.environment,
-          force: args.force,
-          noService: args.noService,
-          expectedStageFingerprint: args.expectedStageFingerprint,
-          expectedStagedVersion: null,
-          acceptStoreFormatLoss: args.acceptStoreFormatLoss,
-          onProgress: (info) => ctx.progress(info),
-          onWillCommitStaged: null,
-          onWillDisruptHost: () => {
-            progress.disturbed = true;
-          },
-          // `host apply` advances no attempt record of its own: Desktop
-          // drives its own lane around this call and reads the outcome.
-          hooks: NO_INSTALL_PHASE_HOOKS,
+    }
+    // No version-hold WRITE follows a committed apply: an apply is always
+    // a FORWARD move (the stage is only ever newer than the install),
+    // which the hold model treats as inert via the consulting gate
+    // (`held !== installed`) rather than by deleting the record - so there
+    // is nothing to clear and no clear/ABA race. The `respectHold` guard
+    // above is this command's only hold interaction.
+    return applyHostWithAttempt(
+      capability,
+      contenderOptions,
+      args.lifecycleOrigin,
+      {
+        environment: ctx.runtime.environment,
+        force: args.force,
+        noService: args.noService,
+        expectedStageFingerprint: args.expectedStageFingerprint,
+        expectedStagedVersion: desktopTarget ?? null,
+        acceptStoreFormatLoss: args.acceptStoreFormatLoss,
+        onProgress: (info) => ctx.progress(info),
+        onWillCommitStaged: null,
+        onWillDisruptHost: () => {
+          progress.disturbed = true;
         },
-      );
-    },
+        // The executor owns the park if the busy gate leaves the bytes staged.
+        hooks: NO_INSTALL_PHASE_HOOKS,
+      },
+    );
+  };
+  const desktopStaged =
+    desktopTarget === undefined || fingerprint === null || macLaunch
+      ? null
+      : {
+          targetVersion: desktopTarget,
+          stageFingerprint: fingerprint,
+          respectHold: args.respectHold,
+          acceptStoreFormatLoss: args.acceptStoreFormatLoss,
+        };
+  const outcome = await runStagedHostApplyWithAttempt(
+    contenderOptions,
+    desktopStaged,
+    apply,
   );
   // The swap ran over another account's task with no host of this
   // account's behind it: the lifecycle had no registration of its own to

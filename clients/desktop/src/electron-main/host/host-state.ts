@@ -344,13 +344,11 @@ export function deriveActivationState(
 }
 
 /**
- * The attested install-generation fingerprint for a record captured from
- * disk (the `activateInstalled` / pre-existing-record path, per the Tech
- * Plan's "stamp-runtime CAS": "when activating a pre-existing record...
- * the controller captures it from disk before the cycle"). A
- * controller-driven create-and-cycle command (apply/install/ensure) must
- * instead use the fingerprint carried on THAT command's own result, never
- * this disk-derived one - see `host-controller.ts`.
+ * The install-generation fingerprint for a pre-existing record read from
+ * disk. Desktop uses it to match a parked activation, request an idle
+ * restart, or bind runtime stamping to the install it observed. When an
+ * apply, install, or ensure creates the install being activated, use the
+ * generation returned by that command to bind the activation to its swap.
  */
 export function attestedInstallGenerationFromDisk(
   record: DesktopHostInstallRecord,

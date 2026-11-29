@@ -157,14 +157,16 @@ export type InstallSourceArg =
 export interface InstallHostLifecycle {
   readonly bytesOnly?: true;
   readonly beforeSwap: () => Promise<void>;
+  /** May veto placement after the stop and final floor check. */
+  readonly confirmSwap?: () => Promise<void>;
   readonly beforeSwapCommit: () => Promise<void>;
   readonly afterSwap: () => Promise<void>;
   /**
    * Undo `beforeSwap`'s stop when the swap is abandoned after it.
    *
-   * The one caller is the store-format floor's post-stop refusal: the host is
-   * down, nothing has been replaced, and an install that declines to install
-   * owes the machine the host it had. Deliberately NOT `afterSwap`, which is
+   * After a final swap refusal the host is down and nothing has been
+   * replaced. An install that declines owes the machine the host it had.
+   * Deliberately NOT `afterSwap`, which is
    * the post-swap relaunch and does things that are wrong when no swap
    * happened - it announces the caller's swap barrier, retires a competing
    * registration, and records a `postSwapAction`.
@@ -899,8 +901,8 @@ interface CommitFloorOperands {
 }
 
 /**
- * The post-stop floor check, and the restart it owes the machine if it
- * refuses.
+ * Final swap admission and restoration on refusal. The store-format check
+ * runs before the caller can retire an earlier update.
  *
  * The restart is the whole reason this is a function rather than a call. By
  * the time this runs the lifecycle has stopped the host, so a bare `throw`
@@ -913,7 +915,7 @@ interface CommitFloorOperands {
  * the user is here, and "could not restart" is a second, lesser fact that
  * belongs in the log beside it.
  */
-async function assertFloorAfterStopOrRestore(
+async function confirmSwapAfterStopOrRestore(
   opts: CommitInstallFromSourceOptions,
   operands: CommitFloorOperands,
   logger: ILogger,
@@ -957,13 +959,17 @@ async function assertFloorAfterStopOrRestore(
       site: opts.storeFormatFloor.site,
       logger,
     });
+    const confirmSwap = opts.lifecycle?.confirmSwap;
+    if (confirmSwap !== undefined) await confirmSwap();
   } catch (refusal) {
     if (opts.lifecycle !== null) {
       try {
         await opts.lifecycle.restartAfterAbortedSwap();
       } catch (err) {
         logger.warn(
-          "Host install could not restart the host after the store-format floor refused the swap",
+          opts.lifecycle.confirmSwap === undefined
+            ? "Host install could not restart the host after the store-format floor refused the swap"
+            : "Host install could not restart the host after the swap was refused",
           {
             environment: opts.environment,
             version: opts.version,
@@ -1131,7 +1137,7 @@ export async function commitInstallFromSource(
   // a chat opened in that window migrates a store past what these bytes can
   // read. A refusal here has still moved nothing, so the recovery is a
   // restart rather than a rollback.
-  await assertFloorAfterStopOrRestore(opts, floorOperands, logger);
+  await confirmSwapAfterStopOrRestore(opts, floorOperands, logger);
 
   if (opts.lifecycle !== null) {
     // The stop RESOLVED - a busy host's denial threw above and never

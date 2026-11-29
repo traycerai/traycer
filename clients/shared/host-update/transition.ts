@@ -835,6 +835,24 @@ function createdRecord(request: AttemptClaimRequest): HostUpdateAttemptRecord {
   };
 }
 
+export function retireParkedAttempt(
+  record: HostUpdateAttemptRecord,
+  expected: HostUpdateAttemptIdentity,
+  continuation: Exclude<HostUpdateAttemptContinuation, null>,
+  installGeneration: string,
+  nowIso: string,
+): HostUpdateAttemptRecord | null {
+  if (
+    record.execution !== "parked" ||
+    record.continuation !== continuation ||
+    record.claim?.installGeneration !== installGeneration ||
+    !sameAttemptIdentity(attemptIdentityOf(record), expected)
+  ) {
+    return null;
+  }
+  return supersededRecord(record, nowIso, undefined);
+}
+
 // `null` when either counter can no longer be incremented in a way that
 // provably advances - see `nextAttemptCounter`. Refusing the transition is
 // the only safe answer: a "bump" that returns the same number would leave

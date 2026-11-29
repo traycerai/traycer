@@ -56,6 +56,7 @@ type StatusListener = (status: HostControllerStatus) => void;
 export interface HostControllerStatusBroadcastBridge {
   readonly options: { readonly hostController: IpcHostController };
   readonly disposeFns: Array<() => void>;
+  readonly readActivationPollGeneration?: (() => number | null) | null;
   fanOut(channel: string, payload: unknown): void;
 }
 
@@ -170,7 +171,12 @@ export function registerHostControllerStatusBroadcast(
   };
 
   const publish = async (): Promise<void> => {
-    const status = await hostController.getStatus();
+    const source = await hostController.getStatus();
+    const generation = bridge.readActivationPollGeneration?.() ?? null;
+    const status =
+      generation === null
+        ? source
+        : { ...source, activationPollGeneration: generation };
     if (disposed) return;
     try {
       bridge.fanOut(RunnerHostEvent.hostControllerStatusChange, status);

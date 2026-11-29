@@ -1,4 +1,5 @@
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -551,7 +552,19 @@ export interface IpcHostController {
     // "ready update supersedes activation debt" behaviour.
     promoteReadyStage: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
+  armIdleActivation?(): Promise<MutationOutcome<ActivateInstalledOk> | null>;
+  deferIdleActivation?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+  ): Promise<boolean>;
+  activateIdleHandoff?(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+    force: boolean,
+  ): Promise<MutationOutcome<ActivateInstalledOk>>;
   installVersion(
+    pin: string,
+    force: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>>;
+  installVersionFromSettingsFallback(
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
@@ -643,6 +656,7 @@ interface FreshSnapshotWaiter {
  * the interface, it only passes serializable payloads.
  */
 export class RunnerIpcBridge {
+  readActivationPollGeneration: (() => number | null) | null = null;
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;

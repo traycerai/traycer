@@ -156,16 +156,9 @@ export type UpdateMaintenanceExemption =
    */
   | "supervisor-relaunch-maintenance"
   /**
-   * The `host start` supervisor STOPPING its own host because the desktop
-   * that owned the run is gone under a `stop` verdict (Linked mode's "the
-   * host ends with the app"). The CLI's lifecycle teardown actuator is its
-   * only taker (`traycer-cli`'s `host/lifecycle-teardown.ts`).
-   *
-   * Deliberately its own name rather than a use of `service-maintenance`,
-   * which refuses over every nonterminal record. That refusal made a PARKED
-   * update - the routine outcome of updating exactly the busy host Linked
-   * mode stops - defer the teardown for the whole park, leaving a host
-   * running for hours after its desktop died.
+   * Stop or unregister the installed host, or explicitly register the
+   * same install again. A parked update has no live mutation to block
+   * these actions. They do not replace installed bytes or the park.
    *
    * **With a durable nonterminal attempt it REFUSES**, with two parked
    * exceptions, and the exceptions are an upgrade applied by
@@ -176,22 +169,19 @@ export type UpdateMaintenanceExemption =
    *    brings the host back (`withLifecycleTeardownContender` requires the
    *    same install reader). A park has no holder mid-segment: resuming one
    *    is a claim that takes this same attempt lock, so while this contender
-   *    holds it and reads a park, nobody is inside a swap. The teardown only
-   *    STOPS the host - the one edge `recoveryActionFor` already calls safe
-   *    for both shapes - and it never writes the record, so the park stands
-   *    untouched for the next supervisor start to resume through
-   *    `supervisor-relaunch-maintenance`. A park that start would refuse -
-   *    no claim, no readable install, or an install that no longer matches
-   *    it - is refused here too: stopping it would leave a host no start
+   *    holds it and reads a park, nobody is inside a swap. The existing
+   *    install can still start through `supervisor-relaunch-maintenance`,
+   *    with the park untouched for the host to resume. A park with no claim,
+   *    no readable install, or an install that no longer matches is refused
+   *    here too: stopping it would leave a host no start
    *    could ever bring back, while leaving it up is recoverable.
    *  - Every ACTIVE phase refuses, including the placed-byte ones a
-   *    supervisor relaunch admits: a teardown must never run inside a swap,
+   *    supervisor relaunch admits: these actions must never run inside a swap,
    *    and an active record may have a live holder momentarily outside the
    *    lock (see `supervisorRelaunchOverActive`).
    *
    * The criterion is the one `supervisor-relaunch-maintenance`'s parked arm
-   * uses: the stop is not a parallel update step, because a park's next act
-   * happens only after a claim this lock serializes against.
+   * uses. A park's next act needs a claim that takes this same lock.
    */
   | "lifecycle-teardown-maintenance"
   /**
@@ -669,6 +659,9 @@ export async function commitExecutorAttemptMutation(
       intent: { kind: "supersede", request: intent.request },
     });
   }
+  if (intent.kind === "park-staged-apply" || intent.kind === "retire-park") {
+    return commitExecutorOnlyAttemptMutation({ handle: state.handle, intent });
+  }
   return commitAttemptMutation({ handle: state.handle, intent });
 }
 
@@ -978,11 +971,11 @@ export async function supervisorRelaunchAdmitsStandingRecord(
 }
 
 /**
- * The supervisor's lifecycle teardown admission - stopping its own host over
- * a standing park (`lifecycleTeardownDisposition`).
+ * The safe-park admission for lifecycle teardown and explicit registration
+ * of installed bytes (`lifecycleTeardownDisposition`).
  *
  * Its own entry point for the reason {@link withSupervisorRelaunchContender}
- * is one: over `waiting-to-activate` the teardown is admitted only where that
+ * is one: over `waiting-to-activate` the action is admitted only where that
  * relaunch would be, which is decided against the live install record, so
  * the reader is required HERE. Through `withUpdateContender` the reader is
  * `null`, and a `null` reader only ever refuses.
@@ -1466,30 +1459,27 @@ async function dispositionForAttempt(
 ): Promise<ActiveAttemptDisposition> {
   const base = dispositionFor(admission);
   if (admission === "lifecycle-teardown-maintenance") {
-    return lifecycleTeardownDisposition(activeAttempt, readInstalledIdentity);
+    return hostActionOverParkDisposition(activeAttempt, readInstalledIdentity);
   }
   if (admission !== "supervisor-relaunch-maintenance") return base;
   return supervisorRelaunchDisposition(activeAttempt, readInstalledIdentity);
 }
 
 /**
- * Whether the supervisor's lifecycle teardown may stop the host with this
- * record standing: only over a park, named phase by phase.
+ * Whether a host action may proceed with a park standing. An action that
+ * replaces the install also has to bind the exact record and generation.
  *
  * The two phases are spelled out rather than read through `isParkedPhase`,
  * so a future parked phase does not silently join this exemption - it has to
  * make its own case here.
  *
  * `waiting-to-activate` is judged by the relaunch's own arm, with the same
- * install reader. The teardown itself only stops the host and leaves the
- * park's bytes, claim and baseline exactly as they were - but a host it stops
- * comes back only through a start, and every start over this park is that
- * arm's to admit. A park it refuses (no claim, no readable install, an
- * install that moved since the park) would stay down with nothing able to
- * start it, and the reconciler that could resolve the park runs inside that
- * host. `waiting-for-work` needs no read: the relaunch admits it outright.
+ * install reader. Teardown and registration leave the park's bytes, claim
+ * and baseline untouched. A teardown must leave an install that can start
+ * again because the reconciler runs inside the host. `waiting-for-work`
+ * needs no read: the relaunch admits it outright.
  */
-async function lifecycleTeardownDisposition(
+export async function hostActionOverParkDisposition(
   record: HostUpdateAttemptRecord,
   readInstalledIdentity: SupervisorRelaunchIdentityReader | null,
 ): Promise<ActiveAttemptDisposition> {
@@ -1518,8 +1508,8 @@ async function lifecycleTeardownDisposition(
  *    the phase that places bytes, so no record that can exist reached this
  *    park through one. Starting the installed host is therefore what the
  *    machine did before the attempt began, and the park survives to be
- *    resumed at the idle edge. (The single production writer, `parkForWork`
- *    in `host/update-run.ts`, is the pre-apply busy park and agrees.)
+ *    resumed at the idle edge. The executor also publishes a complete work
+ *    park on the Desktop path only after the apply refuses as busy.
  *
  *    CROSS-PACKAGE, so no test in this module can watch it: add
  *    `applying -> waiting-for-work` to that map and this arm becomes unsafe

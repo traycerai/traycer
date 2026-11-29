@@ -1599,6 +1599,10 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "host adoption-nonce",
         "host maintenance-lease",
         "host update-verify",
+        // Desktop hands an exact installed generation to the idle updater
+        // or withdraws the same parked activation from Home.
+        "host activation-handoff",
+        "host activation-defer",
         // Diagnostic dump for support/debugging, not a user workflow step -
         // see commands/host-store-formats.ts.
         "host store-formats",
@@ -1662,11 +1666,14 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host update --expect-sequence",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
+        "traycer host install --desktop-replace-park",
+        "traycer host service install --desktop-register-over-park",
         // Host lifecycle modes: the desktop's automatic quit-time stop in
         // Linked and Stop-if-idle modes. A person stops a host with plain
         // `host stop`.
         "traycer host stop --if-idle",
         "traycer host apply --expected-stage-fingerprint",
+        "traycer host apply --desktop-staged-target",
         "traycer host apply --no-service",
         // Implicit-apply hold check (version-hold design): the desktop's
         // launch-time apply passes this so a terminal downgrade that lands

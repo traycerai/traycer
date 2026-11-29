@@ -1033,7 +1033,13 @@ describe("mutation lane: wait-never-reject", () => {
     expect(order).toEqual([
       "host restart --force --defer-if-parked --lifecycle-origin desktop",
       "host download --automatic",
-      "host apply --expected-stage-fingerprint stage-1.8.0 --lifecycle-origin desktop",
+      [
+        "host apply --expected-stage-fingerprint stage-1.8.0",
+        ...(process.platform === "linux" || process.platform === "win32"
+          ? ["--desktop-staged-target 1.8.0"]
+          : []),
+        "--lifecycle-origin desktop",
+      ].join(" "),
     ]);
   });
 
@@ -2950,47 +2956,68 @@ describe("readLocalAttemptFacts: probed liveness (D13, Ticket 05)", () => {
 // `updateReady`, so a yanked stage is never applied post-refresh.
 // ---------------------------------------------------------------------------
 describe("yank/apply ordering", () => {
-  it("passes the download-lane stage fingerprint to the real apply command", async () => {
-    const controller = newController("production");
-    writeInstallRecord("production", {
-      version: "1.7.0",
-      runtimeVersion: "1.7.0",
-    });
-    writeStagedRecord("production", "1.8.0", "1.8.0");
-    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
-      availableSnapshotFixture("1.8.0", ["1.8.0"]),
-    );
-    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
-      if (opts.args.includes("download")) return { data: {} };
-      return {
-        data: {
-          outcome: "applied",
-          record: { version: "1.8.0", runtimeVersion: "1.8.0" },
-          runningActivated: true,
-          installGeneration: null,
-        },
-      };
-    });
-    vi.mocked(waitForHostReady).mockResolvedValue({
-      ready: true,
-      version: "1.8.0",
-      pid: 1,
-      startedAt: "2026-01-01T00:00:00.000Z",
-      reason: "ready",
-    });
+  it.each(["linux", "win32"] as const)(
+    "passes the selected stage version and fingerprint to the CLI apply command on %s",
+    async (platform) => {
+      const originalPlatform = Object.getOwnPropertyDescriptor(
+        process,
+        "platform",
+      );
+      Object.defineProperty(process, "platform", {
+        configurable: true,
+        value: platform,
+      });
+      try {
+        const controller = newController("production");
+        writeInstallRecord("production", {
+          version: "1.7.0",
+          runtimeVersion: "1.7.0",
+        });
+        writeStagedRecord("production", "1.8.0", "1.8.0");
+        vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+          availableSnapshotFixture("1.8.0", ["1.8.0"]),
+        );
+        vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+          async (opts) => {
+            if (opts.args.includes("download")) return { data: {} };
+            return {
+              data: {
+                outcome: "applied",
+                record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+                runningActivated: true,
+                installGeneration: null,
+              },
+            };
+          },
+        );
+        vi.mocked(waitForHostReady).mockResolvedValue({
+          ready: true,
+          version: "1.8.0",
+          pid: 1,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          reason: "ready",
+        });
 
-    expect((await controller.applyStaged("manual", false)).kind).toBe("ok");
-    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: expect.arrayContaining([
-          "host",
-          "apply",
-          "--expected-stage-fingerprint",
-          "stage-1.8.0",
-        ]),
-      }),
-    );
-  });
+        expect((await controller.applyStaged("manual", false)).kind).toBe("ok");
+        expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+          expect.objectContaining({
+            args: expect.arrayContaining([
+              "host",
+              "apply",
+              "--expected-stage-fingerprint",
+              "stage-1.8.0",
+              "--desktop-staged-target",
+              "1.8.0",
+            ]),
+          }),
+        );
+      } finally {
+        if (originalPlatform !== undefined) {
+          Object.defineProperty(process, "platform", originalPlatform);
+        }
+      }
+    },
+  );
 
   it("migrates a legacy unpinned stage through automatic redownload, then applies its fresh fingerprint", async () => {
     const controller = newController("production");
@@ -3835,6 +3862,72 @@ describe("yank/apply ordering", () => {
   });
 });
 
+describe("idle activation Defer handoff", () => {
+  it("falls back to the app monitor when the bundled CLI does not know the handoff command", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const controller = newController("production");
+    const installed = {
+      installId: "install-1",
+      version: "1.7.0",
+      runtimeVersion: null,
+      installedAt: "2026-01-01T00:00:00.000Z",
+      archiveSha256: "a".repeat(64),
+    };
+    writeInstallRecord("production", { version: installed.version });
+    const unknownCommand = Object.assign(
+      new TraycerCliError("unused", "unknown command"),
+      { details: { commanderCode: "commander.unknownCommand" } },
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      unknownCommand,
+    );
+
+    await expect(controller.armIdleActivation()).resolves.toBeNull();
+
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [
+          "host",
+          "activation-handoff",
+          "--target-version",
+          "1.7.0",
+          "--expected-install-generation",
+          encodeInstallGeneration(installed),
+        ],
+      }),
+    );
+  });
+
+  it("binds the CLI cancellation to the exact host park snapshot and reports a moved claim as not cancelled", async () => {
+    const controller = newController("production");
+    const target = {
+      kind: "host",
+      attemptId: "activation-attempt-7",
+      generation: 4,
+      sequence: 9,
+      installGeneration: "install-generation-7",
+    } as const;
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValueOnce({
+      outcome: "moved",
+    });
+
+    await expect(controller.deferIdleActivation(target)).resolves.toBe(false);
+
+    expect(runBundledTraycerCliJson).toHaveBeenCalledWith([
+      "host",
+      "activation-defer",
+      "--attempt",
+      "activation-attempt-7",
+      "--generation",
+      "4",
+      "--sequence",
+      "9",
+      "--expected-install-generation",
+      "install-generation-7",
+    ]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Platform matrix: packaged-macOS (SMAppService/login-item) vs CLI-owned.
 // ---------------------------------------------------------------------------
@@ -3872,6 +3965,59 @@ describe("platform matrix", () => {
           "install",
           "--release",
           "1.8.0",
+          "--lifecycle-origin",
+          "desktop",
+        ],
+      }),
+    );
+  });
+
+  it("Settings fallback opts into replacing the exact park and retries the original argv only for an old CLI option parse", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    const unknownOption = Object.assign(
+      new TraycerCliError(
+        "E_INVALID_ARGUMENT",
+        "unknown option '--desktop-replace-park'",
+      ),
+      { details: { commanderCode: "commander.unknownOption" } },
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(unknownOption);
+    vi.mocked(streamBundledTraycerCliJson).mockResolvedValueOnce({
+      data: { version: "1.8.0", runtimeVersion: "1.8.0" },
+    });
+
+    await expect(
+      controller.installVersionFromSettingsFallback("1.8.0", false),
+    ).resolves.toMatchObject({ kind: "ok" });
+
+    expect(streamBundledTraycerCliJson).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        args: [
+          "host",
+          "install",
+          "--release",
+          "1.8.0",
+          "--if-idle",
+          "--desktop-replace-park",
+          "--lifecycle-origin",
+          "desktop",
+        ],
+      }),
+    );
+    expect(streamBundledTraycerCliJson).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        args: [
+          "host",
+          "install",
+          "--release",
+          "1.8.0",
+          "--if-idle",
           "--lifecycle-origin",
           "desktop",
         ],
@@ -3928,6 +4074,56 @@ describe("platform matrix", () => {
       outcome: "complete",
       targetVersion: "1.8.0",
     });
+  });
+
+  it("does not start a second packaged-macOS cycle when launch apply reports the host armed its idle activation", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (!opts.args.includes("apply")) return { data: {} };
+      expect(opts.args).toEqual(
+        expect.arrayContaining([
+          "--no-service",
+          "--respect-hold",
+          "--expected-stage-fingerprint",
+          "stage-1.8.0",
+          "--desktop-staged-target",
+          "1.8.0",
+        ]),
+      );
+      return {
+        data: {
+          outcome: "applied",
+          record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+          runningActivated: false,
+          installGeneration: "installed-generation-1.8.0",
+          desktopActivationHandoff: "armed",
+        },
+      };
+    });
+
+    const outcome = await controller.applyStaged("launch", false);
+
+    expect(outcome).toMatchObject({
+      kind: "busy",
+      continuation: "activate",
+    });
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+    expect(waitForHostReady).not.toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(streamBundledTraycerCliJson)
+        .mock.calls.map(([request]) => request.args[1]),
+    ).toEqual(["download", "apply"]);
   });
 
   describe("the record an apply leaves", () => {
@@ -4569,6 +4765,48 @@ describe("platform matrix", () => {
           "--release",
           "1.8.0",
           "--no-service-register",
+          "--lifecycle-origin",
+          "desktop",
+        ],
+      }),
+    );
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    expect(outcome.kind).toBe("ok");
+  });
+
+  it("Settings fallback on packaged macOS sends the park option on its bytes-only install", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+      data: { version: "1.8.0", installGeneration: null },
+    });
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: "1.7.0",
+      pid: process.pid,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      reason: "ready",
+    });
+
+    const outcome = await controller.installVersionFromSettingsFallback(
+      "1.8.0",
+      false,
+    );
+
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [
+          "host",
+          "install",
+          "--release",
+          "1.8.0",
+          "--no-service-register",
+          "--desktop-replace-park",
           "--lifecycle-origin",
           "desktop",
         ],
@@ -5348,6 +5586,7 @@ describe("platform matrix", () => {
         "service",
         "install",
         "--takeover",
+        "--desktop-register-over-park",
         "--lifecycle-origin",
         "desktop",
       ]);

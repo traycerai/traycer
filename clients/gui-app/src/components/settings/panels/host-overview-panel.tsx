@@ -135,7 +135,9 @@ import {
 } from "@/lib/host/fleet-update/fleet-update-view";
 import { projectLocalUpdate } from "@/lib/host/fleet-update/local-update-projection";
 import {
+  automaticActivationParkOf,
   canonicalReadIsLive,
+  matchesActivationPark,
   observationFromCanonicalRead,
 } from "@/lib/host/fleet-update/canonical-status-observation";
 import { deriveLegacyUpdateFacts } from "@/lib/host/fleet-update/legacy-update-facts";
@@ -1072,6 +1074,10 @@ export function HostOverviewPanel(props: {
   // each track their own `isPending`, so one control would stay live while the
   // other's write was still going.
   const desktopUpdates = useDesktopAppUpdates();
+  const automaticActivation =
+    statusLive && host?.kind !== "sandbox"
+      ? automaticActivationParkOf(statusQuery.data)
+      : null;
   const updates = useHostOverviewUpdates({
     client,
     hostName: displayName,
@@ -1814,6 +1820,10 @@ export function HostOverviewPanel(props: {
               // Resolved above, where the three conditions behind it are
               // stated.
               cliFloorBlocked,
+              automaticActivation: matchesActivationPark(
+                automaticActivation,
+                operationView,
+              ),
               // Panel-level: see `completion`.
               completion,
               // Restart cannot activate a stage. A floor gate must not turn a

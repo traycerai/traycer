@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type {
   ActivateInstalledOk,
+  HostActivationDeferTarget,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -18,6 +19,10 @@ export interface ActivateInstalledVariables {
   // `true` = the busy dialog's "Restart when idle": a `busy` outcome then
   // means the restart is scheduled for when the host goes idle, not refused.
   readonly retryWhenIdle: boolean;
+  readonly handoff?: Extract<
+    HostActivationDeferTarget,
+    { readonly kind: "host" }
+  >;
 }
 
 /**
@@ -40,9 +45,15 @@ export function useRunnerActivateInstalled(): UseMutationResult<
     ActivateInstalledVariables
   >({
     mutationKey: runnerMutationKeys.hostActivateInstalled(),
-    mutationFn: ({ force, retryWhenIdle }) => {
+    mutationFn: ({ force, retryWhenIdle, handoff }) => {
       if (management === null) {
         return Promise.reject(new Error("Host management unavailable"));
+      }
+      if (handoff !== undefined) {
+        return (
+          management.activateIdleHandoff?.(handoff, force) ??
+          Promise.resolve({ kind: "ok", value: { activated: false } })
+        );
       }
       return management.activateInstalled(force, retryWhenIdle);
     },

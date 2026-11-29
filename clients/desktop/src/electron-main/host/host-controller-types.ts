@@ -117,6 +117,7 @@ export interface LocalAttemptFacts {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly activationInstallGeneration?: string;
   readonly targetVersion: string;
   readonly phase: HostUpdateAttemptPhase;
   // `HostUpdateAttemptContinuation` already includes `null`.
@@ -132,6 +133,7 @@ export interface LocalAttemptFacts {
 
 // Two independent lanes, per the Tech Plan's canonical status shape.
 export interface HostControllerStatus {
+  readonly activationPollGeneration?: number;
   /** Durable attempt facts for the host-down window (Ticket 07 §5.2.7). */
   readonly localAttempt: LocalAttemptFacts | null;
   readonly download: DownloadLaneStatus | null;

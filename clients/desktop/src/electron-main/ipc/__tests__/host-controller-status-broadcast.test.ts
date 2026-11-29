@@ -103,6 +103,7 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
     applyStaged: notUsedByBroadcaster,
     activateInstalled: notUsedByBroadcaster,
     installVersion: notUsedByBroadcaster,
+    installVersionFromSettingsFallback: notUsedByBroadcaster,
     registerService: notUsedByBroadcaster,
     deregisterService: notUsedByBroadcaster,
     refreshServiceDefinition: notUsedByBroadcaster,

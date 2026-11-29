@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import {
   afterEach,
   beforeEach,
@@ -208,6 +209,8 @@ class FakeHostController implements IpcHostController {
     kind: "ok",
     value: { activated: true },
   };
+  armIdleActivationResult: MutationOutcome<ActivateInstalledOk> | null = null;
+  deferIdleActivationResult = false;
   uninstallHostResult: MutationOutcome<UninstallOk> = {
     kind: "ok",
     value: {
@@ -339,11 +342,31 @@ class FakeHostController implements IpcHostController {
     this.calls.push({ method: "activateInstalled", args: [force] });
     return this.activateInstalledResult;
   }
+  async armIdleActivation(): Promise<MutationOutcome<ActivateInstalledOk> | null> {
+    this.calls.push({ method: "armIdleActivation", args: [] });
+    return this.armIdleActivationResult;
+  }
+  async deferIdleActivation(
+    target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
+  ): Promise<boolean> {
+    this.calls.push({ method: "deferIdleActivation", args: [target] });
+    return this.deferIdleActivationResult;
+  }
   async installVersion(
     pin: string,
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>> {
     this.calls.push({ method: "installVersion", args: [pin, force] });
+    return this.installVersionResult;
+  }
+  async installVersionFromSettingsFallback(
+    pin: string,
+    force: boolean,
+  ): Promise<MutationOutcome<InstallVersionOk>> {
+    this.calls.push({
+      method: "installVersionFromSettingsFallback",
+      args: [pin, force],
+    });
     return this.installVersionResult;
   }
   async registerService(): Promise<MutationOutcome<ServiceRegistrationOk>> {
@@ -820,6 +843,7 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
     const { RunnerHostInvoke } =
       await import("../../../ipc-contracts/ipc-channels");
     const bridge = makeBridge();
+    bridge.options.hostController.armIdleActivationResult = null;
     // The fake's status carries no activation debt, so the monitor answers
     // "nothing pending" itself; the plain path would call the controller.
     const activate = vi.spyOn(
@@ -835,6 +859,68 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       ),
     ).resolves.toEqual({ kind: "ok", value: { activated: false } });
     expect(activate).not.toHaveBeenCalled();
+    expect(bridge.options.hostController.calls).toContainEqual({
+      method: "armIdleActivation",
+      args: [],
+    });
+  });
+
+  it("returns an accepted host idle activation handoff without arming the app monitor", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    const accepted: MutationOutcome<ActivateInstalledOk> = {
+      kind: "busy",
+      continuation: "activate",
+      message: "the host will restart when nothing is running",
+    };
+    bridge.options.hostController.armIdleActivationResult = accepted;
+    mgmt.registerHostManagementIpc(bridge as never);
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerHostActivateInstalled)!(
+        null,
+        { force: false, retryWhenIdle: true },
+      ),
+    ).resolves.toEqual(accepted);
+    expect(bridge.options.hostController.calls).toContainEqual({
+      method: "armIdleActivation",
+      args: [],
+    });
+    expect(bridge.options.hostController.calls).not.toContainEqual({
+      method: "activateInstalled",
+      args: [false],
+    });
+  });
+
+  it("passes the exact host activation snapshot to the controller's Defer path", async () => {
+    installFakeCli({ runResult: {}, streamResult: {} });
+    const mgmt = await import("../host-management-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    const bridge = makeBridge();
+    bridge.options.hostController.deferIdleActivationResult = false;
+    mgmt.registerHostManagementIpc(bridge as never);
+    const target = {
+      kind: "host",
+      attemptId: "activation-attempt-7",
+      generation: 4,
+      sequence: 9,
+      installGeneration: "install-generation-7",
+    };
+
+    await expect(
+      bridge.handlers.get(RunnerHostInvoke.traycerHostDeferIdleActivation)!(
+        null,
+        target,
+      ),
+    ).resolves.toBe(false);
+    expect(bridge.options.hostController.calls).toContainEqual({
+      method: "deferIdleActivation",
+      args: [target],
+    });
   });
 
   it("passes installVersion's installed-not-converged outcome through unchanged", async () => {
