@@ -14,6 +14,8 @@ import { useNewConversationTargets } from "@/components/task-bots/intro-draft-li
 import { NewConversationActionsHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   censusOf,
   classifiableChat,
@@ -208,7 +210,8 @@ export function TaskList(props: {
     tickedIds,
   });
   const needsYouItems = useNeedsYouItems();
-  const selectedAncestry = useTaskAncestry(useActiveEpicId());
+  const activeEpicId = useActiveEpicId();
+  const selectedAncestry = useTaskAncestry(activeEpicId);
   const needsYouByEpic = useMemo(
     () => needsYouConversationsByEpic(needsYouItems, selectedAncestry),
     [needsYouItems, selectedAncestry],
@@ -245,10 +248,15 @@ export function TaskList(props: {
   }, [keys]);
   const activeTabId = useActiveTabId();
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
+  // A task's panel opens on its bots, whichever view it showed last.
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
+    if (panelCollapsed && activeEpicId !== null) {
+      showTaskPanel(activeEpicId, "bots", null);
+      return;
+    }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
-  }, [activeTabId]);
+  }, [activeEpicId, activeTabId, panelCollapsed]);
   const handlers = useSideStripHandlers(controller);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
@@ -412,20 +420,27 @@ function TaskListCategoryRows(props: {
             <TaskListFoldMark needsYou={needsYou} working={working} />
           </span>
         ) : null}
-        <button
-          type="button"
-          className={cn(
-            "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-            !props.folded && "ms-auto",
-          )}
-          aria-label={newLabel}
-          onClick={() => {
-            if (props.folded) props.onToggleFold();
-            startNew();
-          }}
+        <TooltipWrapper
+          label={newLabel}
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <Plus className="size-3.5" aria-hidden />
-        </button>
+          <button
+            type="button"
+            className={cn(
+              "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+              !props.folded && "ms-auto",
+            )}
+            aria-label={newLabel}
+            onClick={() => {
+              if (props.folded) props.onToggleFold();
+              startNew();
+            }}
+          >
+            <Plus className="size-3.5" aria-hidden />
+          </button>
+        </TooltipWrapper>
       </div>
       {props.folded || category.count > 0 ? null : (
         <TaskListEmptyCard
