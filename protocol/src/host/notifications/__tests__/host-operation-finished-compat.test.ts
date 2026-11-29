@@ -69,6 +69,7 @@ import {
   type HostNotificationEntryV21,
 } from "@traycer/protocol/host/notifications/contracts";
 import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { FEEDBACK_DRAFTED_ENTRY } from "./notification-kind-test-fixtures";
 
 /**
  * The one-time compatibility cutover for `host.operation.finished`.
@@ -334,7 +335,7 @@ describe("registry wiring", () => {
     const copyDelta = {
       kind: "copyDelta",
       hasBinaryPayload: false,
-      rows: [AGENT_STOPPED_ENTRY],
+      rows: [FEEDBACK_DRAFTED_ENTRY],
       patches: [{ entryId: "copy-entry-1", readAt: null, resolvedAt: null }],
       hiddenIds: ["copy-entry-hidden"],
       copyVersion: 0,

@@ -11,6 +11,7 @@ import {
   type HostNotificationsSurface,
 } from "@traycer/protocol/host/notifications/contracts";
 import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { FEEDBACK_DRAFTED_ENTRY } from "./notification-kind-test-fixtures";
 
 /**
  * Cross-surface conformance: for EVERY registered serving path and EVERY
@@ -330,19 +331,7 @@ const REPRESENTATIVE_ENTRIES: Readonly<
     },
   },
   "feedback.drafted": {
-    ...ENTRY_BASE,
-    kind: "feedback.drafted",
-    severity: "needs_action",
-    outcome: null,
-    resolvedAt: null,
-    payload: {
-      kind: "feedback_draft",
-      epicId: "epic-1",
-      chatId: "chat-1",
-      chatTitle: "Chat",
-      taskTitle: "Task",
-      blockId: "block-1",
-    },
+    ...FEEDBACK_DRAFTED_ENTRY,
   },
   "host.operation.finished": {
     ...ENTRY_BASE,

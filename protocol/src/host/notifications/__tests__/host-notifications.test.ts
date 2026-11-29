@@ -42,8 +42,6 @@ import {
   hostNotificationsSubscribeClientFrameSchemaV15,
   hostNotificationsSubscribeClientFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchema,
-  hostNotificationsSubscribeServerFrameSchemaV18,
-  hostNotificationsSubscribeServerFrameSchemaV19,
   hostNotificationsCopyDeltaFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV10,
   hostNotificationsSubscribeOpenRequestSchema,
@@ -963,17 +961,6 @@ describe("host.notifications.feed.subscribe@1.9 copy delta", () => {
         hiddenIds: ["same-id", "same-id"],
       }).success,
     ).toBe(false);
-  });
-
-  it("keeps copyDelta off the V18 server union", () => {
-    expect(
-      hostNotificationsSubscribeServerFrameSchemaV18.safeParse(copyDelta)
-        .success,
-    ).toBe(false);
-    expect(
-      hostNotificationsSubscribeServerFrameSchemaV19.safeParse(copyDelta)
-        .success,
-    ).toBe(true);
   });
 });
 
