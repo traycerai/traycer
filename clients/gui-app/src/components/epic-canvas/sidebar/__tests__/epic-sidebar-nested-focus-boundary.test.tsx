@@ -41,6 +41,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { Mock } from "vitest";
+import type {
+  DeleteArtifactResponse,
+  DeleteChatResponse,
+  DeleteTuiAgentResponse,
+} from "@traycer/protocol/host";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { closeTab } from "@/stores/epics/canvas/actions";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
@@ -783,9 +788,18 @@ const EPIC_ID = "epic-1";
 
 describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   beforeEach(() => {
-    testState.deleteArtifactMutateAsync.mockResolvedValue({});
-    testState.deleteChatMutateAsync.mockResolvedValue({});
-    testState.deleteTuiAgentMutateAsync.mockResolvedValue({});
+    testState.deleteArtifactMutateAsync.mockResolvedValue({
+      deleted: true,
+    } satisfies DeleteArtifactResponse);
+    testState.deleteChatMutateAsync.mockResolvedValue({
+      deleted: true,
+      publicationChatId: null,
+      outcome: "applied",
+    } satisfies DeleteChatResponse);
+    testState.deleteTuiAgentMutateAsync.mockResolvedValue({
+      deleted: true,
+      outcome: "applied",
+    } satisfies DeleteTuiAgentResponse);
     testState.prepareCloseCanvasTabFocusTarget.mockReset();
     testState.prepareCloseCanvasTabFocusTarget.mockReturnValue({
       paneId: "fallback-pane",

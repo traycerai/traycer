@@ -1,0 +1,2140 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderWithoutQueryClient,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import type { ComponentProps, ReactNode } from "react";
+import type { CloudChatRead } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
+import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
+import { InMemoryChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cache";
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
+import type { RequestContext } from "@traycer/protocol/auth/request-context";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  DEFAULT_PUBLISH,
+  FIRST_COHORT,
+  IDENTITY,
+  publishCloudChat,
+  recordingPort,
+  servingBehaviour,
+  type PublishedCloudChat,
+} from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
+import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
+import type {
+  CloudChatIdentity,
+  CloudChatSummary,
+  ReadCloudChatPartRequest,
+  ResolveCloudChatHeadResponse,
+} from "@traycer/protocol/host/epic/cloud-chat";
+import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  EnvironmentHostRecordV12,
+  EnvironmentListResponse,
+} from "@traycer/protocol/host/environment/contracts";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import {
+  chatSubscribeV17,
+  chatSubscribeV18,
+} from "@traycer/protocol/host/agent/gui/contracts";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type {
+  HostDirectoryEntry,
+  PoolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  isPoolHostDirectoryEntry,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+  type TestAuthority,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { CONFIRMED_DEATH_REFUSAL_STREAK } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  poolEntry,
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { recordingRefusedHost } from "@/lib/host/refused-host";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type {
+  HostUnavailability,
+  RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import {
+  mountTeamPageOnPoolBuild,
+  personalPoolSource,
+  requireTeamHostBinding,
+  resetTeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { type HostReachabilityHostKind } from "@/hooks/agent/use-host-reachability";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  __resetAppLocalNotificationsStoreForTests,
+  chatStreamErrorNotification,
+  useAppLocalNotificationsStore,
+} from "@/stores/notifications/app-local-notifications-store";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  advanceLegendListTime,
+  installLegendListTestClock,
+  installLegendListViewportMetrics,
+  restoreLegendListTestClock,
+  setLegendListScrollContainerScrollHeightOverride,
+} from "@/components/chat/__tests__/legend-list-test-environment";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { unsupportedHostMethodError } from "@traycer/protocol/host-transport/remote/unavailable-method-degrade";
+import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import {
+  mountPoolSessionFixture,
+  mountReadyRemoteSession,
+  type ReadyPoolSessionFixture,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/ready-session-fixture";
+import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { RpcErrorCode } from "@traycer/protocol/framework/index";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
+import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
+import {
+  composeCloudChatTranscriptState,
+  type CloudChatTranscriptState,
+} from "@/lib/chats/cloud-chat-transcript-state";
+import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
+import type {
+  ChatSessionStoreHandle,
+  ChatStreamClientHandle,
+} from "@/stores/chats/chat-session-store";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { publishTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  __setChatStreamClientFactoryForTests,
+  __getChatSessionRegistryForTests,
+} from "@/lib/registries/chat-session-registry";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { PoolCanvasBody } from "./published-chat-tile-canvas-body";
+import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
+import { TaskHostsViewContext } from "@/hooks/sandboxes/use-chat-sandbox-row-line";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { __resetAgentActivityStoreForTests } from "@/stores/agent-activity-store";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+
+// A narrow stand-in for `UseQueryResult`, not the real thing: the tile only
+// ever reads `.data` and `.isPending` off this query, and hand-building a
+// whole `UseQueryResult` (twenty-odd required fields, most meaningless for a
+// synchronous mock) would buy nothing but cast noise. Same convention as
+// `use-epic-collaborators-query.test.tsx`'s `MockQueryResult` - mock at the
+// hook boundary with only the fields the component under test actually uses.
+interface MockReplicaQueryResult {
+  readonly data: ChatReplicaReadResponse | undefined;
+  readonly isPending: boolean;
+  /** Absent on the happy paths, like the real result's `false`. */
+  readonly isError?: boolean;
+  readonly error?: HostRpcError;
+}
+
+export interface MockHostReachability {
+  readonly status: "reachable" | "unreachable";
+  readonly hostLabel: string;
+  /** Only the offline-owner recovery cases read these two. */
+  readonly unavailability?: HostUnavailability | null;
+  readonly hostKind?: HostReachabilityHostKind;
+}
+
+/**
+ * The props the tile handed `ChatDeadTileBannerContainer`, per mount. The
+ * container's own hook wiring (clone offer, owner lookup) is `chat-tile`'s
+ * unit; what THIS suite owns is which props the copy's tile threads into it -
+ * in particular that the ref's `ownerUserId` rides along instead of being
+ * re-resolved from the cloud list.
+ */
+interface DeadTileBannerContainerProps {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly hostLabel: string | null;
+  readonly reason: ChatDeadTileBannerReason;
+  readonly showsPublishedCopy: boolean;
+  readonly testId: string;
+  readonly sourceOwnerUserId?: string;
+}
+
+export const deadTileBannerContainerProps: DeadTileBannerContainerProps[] = [];
+
+/**
+ * Every `ChatTileSessionView` render, recording the `handle` prop it
+ * received - the head-keyed refresh suite's whole assertion is that a LATER
+ * ready state hands the same `handle` object back rather than a fresh one.
+ */
+interface ChatTileSessionViewProps {
+  readonly cloudChat: CloudChatSummary | undefined;
+  readonly readOnlyNotice: string | null;
+  readonly restingSandbox?: ChatSandboxState;
+  readonly handle: ChatSessionStoreHandle;
+}
+
+export const chatTileSessionViewCalls: ChatTileSessionViewProps[] = [];
+
+// Chat subscriptions use the recording factory below; this host-stream hook is
+// ancillary and would acquire a second pool session with a different identity.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/index",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote/index")
+      >();
+    return {
+      ...actual,
+      createPoolHostTransport: () => null,
+    };
+  },
+);
+
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >();
+  return {
+    ...actual,
+  };
+});
+
+export const mockUseCloudChatTranscript =
+  vi.fn<() => CloudChatTranscriptState>();
+
+const transcriptQueryTestState = vi.hoisted<{
+  identities: CloudChatIdentity[];
+  useRealCloudTranscript: boolean;
+  useRealChatSessionView: boolean;
+  defaultTabHostId: string;
+}>(() => ({
+  identities: [],
+  useRealCloudTranscript: false,
+  useRealChatSessionView: false,
+  defaultTabHostId: "host-1",
+}));
+
+interface DeferredCloudChatHead {
+  readonly promise: Promise<ResolveCloudChatHeadResponse>;
+  readonly resolve: (response: ResolveCloudChatHeadResponse) => void;
+}
+
+export const cloudResolverRequests: CloudChatIdentity[] = [];
+
+export const cloudPartRequests: ReadCloudChatPartRequest[] = [];
+
+export const fixtureState: {
+  cloudResolverFixture: PublishedCloudChat | null;
+  cloudResolverOwnerUserId: string | null;
+  cloudResolverDeferred: DeferredCloudChatHead | null;
+  cloudReadUnsupportedMethod:
+    | "epic.resolveCloudChatHead"
+    | "epic.readCloudChatPart"
+    | null;
+  queryClient: QueryClient;
+  accountBinding: HostRuntimeBinding<HostRpcRegistry> | null;
+} = {
+  cloudResolverFixture: null,
+  cloudResolverOwnerUserId: null,
+  cloudResolverDeferred: null,
+  cloudReadUnsupportedMethod: null,
+  queryClient: new QueryClient(),
+  accountBinding: null,
+};
+
+export const mockUseChatReplicaRead =
+  vi.fn<(args: { readonly enabled: boolean }) => MockReplicaQueryResult>();
+
+export const mockUseHostReachability =
+  vi.fn<(hostId: string) => MockHostReachability>();
+
+function createDeferredCloudChatHead(): DeferredCloudChatHead {
+  let resolvePromise: (response: ResolveCloudChatHeadResponse) => void = () => {
+    throw new Error("cloud chat head promise has not been initialized");
+  };
+  const promise = new Promise<ResolveCloudChatHeadResponse>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return {
+    promise,
+    resolve: resolvePromise,
+  };
+}
+
+// The two facts a chat's owner is told apart by: whether the build has a server
+// pool (the team environment list exists at all) and what that list answers.
+// The list query is stubbed at its own seam so the REAL ownership hook, the
+// REAL directory-row read and the REAL lock sentences are what the footer
+// cases exercise.
+const environments = vi.hoisted(
+  (): { pool: boolean; list: EnvironmentListResponse | undefined } => ({
+    pool: false,
+    list: undefined,
+  }),
+);
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        environments.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
+
+vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    data: environments.list,
+    error: null,
+    isError: false,
+    refetch: () => Promise.resolve({ data: environments.list, error: null }),
+  }),
+}));
+
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => {
+    const host = runnerHostState.current;
+    if (host === null) throw new Error("test runner host not configured");
+    return host;
+  },
+  useRunnerHostOrNull: () => runnerHostState.current,
+}));
+
+vi.mock(
+  "@/components/epic-canvas/renderers/browser-sessions-provider",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/renderers/browser-sessions-provider")
+      >();
+    return {
+      ...actual,
+      BrowserSessionsHostBoundary: (props: { readonly children: ReactNode }) =>
+        props.children,
+      BrowserSessionsHostProvider: (props: { readonly children: ReactNode }) =>
+        props.children,
+      BrowserOpenSessionsProvider: (props: { readonly children: ReactNode }) =>
+        props.children,
+    };
+  },
+);
+
+// The REAL host client over a recording messenger, so the owner recovery read
+// travels through the real `useHostQuery`, readiness gate and named requester.
+const runtime = vi.hoisted(
+  (): {
+    client: HostClient<HostRpcRegistry> | null;
+    messenger: MockHostMessenger<HostRpcRegistry> | null;
+  } => ({ client: null, messenger: null }),
+);
+
+const runnerHostState = vi.hoisted((): { current: IRunnerHost | null } => ({
+  current: null,
+}));
+
+export function runtimeClient(): HostClient<HostRpcRegistry> {
+  if (runtime.client === null) {
+    throw new Error("test host client not configured");
+  }
+  return runtime.client;
+}
+
+const collaboratorList = vi.hoisted((): { entries: CollaboratorEntry[] } => ({
+  entries: [],
+}));
+
+const appHost = vi.hoisted(
+  (): { hostsByEnvironmentId: Map<string, EnvironmentHostRecordV12[]> } => ({
+    hostsByEnvironmentId: new Map(),
+  }),
+);
+
+// Narrow seam: the named requester over the real `HostClient`, so the REAL
+// `useHostQuery`, readiness gate and transport path run for the owner read.
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  const { useMemo } = await import("react");
+  // Memoized on [binding, hostId] like production, so one runtime client
+  // yields one requester across renders.
+  function useHostClientForHostId(hostId: string): HostClient<HostRpcRegistry> {
+    const binding = runtimeClient();
+    return useMemo(
+      () => binding.createRequesterForHostId(hostId),
+      [binding, hostId],
+    );
+  }
+  return { ...actual, useHostClientForHostId };
+});
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () =>
+    runtimeClient().createRequesterForHostId(useTabHostId()),
+}));
+
+vi.mock(
+  "@/components/epic-canvas/hooks/use-tab-host-id",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/hooks/use-tab-host-id")
+      >();
+    const { useContext } = await import("react");
+    return {
+      ...actual,
+      useTabHostId: () =>
+        useContext(actual.TabHostContext) ??
+        transcriptQueryTestState.defaultTabHostId,
+    };
+  },
+);
+
+// A case that hands in a directory runs the REAL reachability hook over it;
+// every other case answers from `mockUseHostReachability`.
+const realDirectory = vi.hoisted(
+  (): { entries: HostDirectoryEntry[] | null } => ({ entries: null }),
+);
+
+vi.mock(
+  "@/hooks/host/use-host-directory-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/host/use-host-directory-list-query")
+      >();
+    const useHostDirectoryList = () => {
+      const real = actual.useHostDirectoryList();
+      return realDirectory.entries === null
+        ? real
+        : {
+            ...real,
+            data: realDirectory.entries,
+            fetchStatus: "idle" as const,
+          };
+    };
+    // The reachability hook reads the directory through
+    // `useHostDirectoryReading`, which calls `useHostDirectoryListQuery`, so
+    // the handed-in directory must answer both exports.
+    return {
+      ...actual,
+      useHostDirectoryList,
+      useHostDirectoryListQuery: useHostDirectoryList,
+    };
+  },
+);
+
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/agent/use-host-reachability")
+    >();
+  return {
+    ...actual,
+    useHostReachability: (hostId: string) => {
+      const real = actual.useHostReachability(hostId);
+      return realDirectory.entries === null
+        ? mockUseHostReachability(hostId)
+        : real;
+    },
+  };
+});
+
+// The chat's sandbox state and the viewer's epic role, stubbed at their own
+// seams: both hooks have their own suites, and this one is about the tile's
+// wiring of what they answer. With `sources` set, the REAL state hook runs
+// instead, over these stand-ins for the task's hosts, the viewer's sandbox
+// list and the directory row: the cases where what the tile shows depends on
+// how the hook reads a sandbox it cannot place yet.
+const sandboxSurface = vi.hoisted(
+  (): {
+    state: ChatSandboxState;
+    sources: {
+      taskHosts: TaskHostsView;
+      /** `null`: the list read failed, or is disabled, with nothing cached. */
+      sandboxes: SandboxSummary[] | null;
+      entry: HostDirectoryEntry | null;
+    } | null;
+  } => ({ state: { kind: "none" }, sources: null }),
+);
+
+vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-chat-sandbox-state")
+    >();
+  return {
+    useChatSandboxState: (
+      epicId: string,
+      hostId: string | null,
+      reachable: boolean,
+    ) =>
+      sandboxSurface.sources === null
+        ? sandboxSurface.state
+        : actual.useChatSandboxState(epicId, hostId, reachable),
+  };
+});
+
+vi.mock("@/hooks/epic/use-task-hosts-view", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/epic/use-task-hosts-view")>();
+  return {
+    ...actual,
+    useTaskHostsView: (epicId: string) =>
+      sandboxSurface.sources === null
+        ? actual.useTaskHostsView(epicId)
+        : sandboxSurface.sources.taskHosts,
+  };
+});
+
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  return {
+    ...actual,
+    useSandboxList: () => {
+      const sources = sandboxSurface.sources;
+      if (sources === null) return actual.useSandboxList();
+      return {
+        data:
+          sources.sandboxes === null
+            ? undefined
+            : { sandboxes: sources.sandboxes },
+        isLoading: false,
+      };
+    },
+  };
+});
+
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+      >();
+    return {
+      ...actual,
+      useSandboxConfigurations: () =>
+        sandboxSurface.sources === null
+          ? actual.useSandboxConfigurations()
+          : {
+              configurations: [{ kind: "personal" }],
+              teamEnvironmentIds: new Set<string>(),
+              complete: true,
+            },
+    };
+  },
+);
+
+vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-directory-entry")
+    >();
+  return {
+    ...actual,
+    useHostDirectoryEntry: (hostId: string | null) => {
+      const sources = sandboxSurface.sources;
+      if (sources === null) return actual.useHostDirectoryEntry(hostId);
+      return sources.entry?.hostId === hostId ? sources.entry : null;
+    },
+  };
+});
+
+// The footer's Stop is a mutation behind a runner host this suite does not
+// mount; its boundary is stubbed and the footer's own text stays real.
+vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
+  useSandboxVerb: () => ({ mutate: () => undefined, isPending: false }),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/chats/use-cloud-chat-transcript")
+    >();
+  return {
+    ...actual,
+    useCloudChatTranscript: (
+      args: Parameters<typeof actual.useCloudChatTranscript>[0],
+    ) => {
+      if (args.identity !== null)
+        transcriptQueryTestState.identities.push(args.identity);
+      return transcriptQueryTestState.useRealCloudTranscript
+        ? actual.useCloudChatTranscript(args)
+        : mockUseCloudChatTranscript();
+    },
+  };
+});
+
+vi.mock("@/hooks/chats/use-chat-replica-read", () => ({
+  useChatReplicaRead: (args: { readonly enabled: boolean }) =>
+    mockUseChatReplicaRead(args),
+}));
+
+// The real banner's Report action reaches for app context this suite does
+// not mount; the banner around it (message, Clone button) stays real.
+vi.mock("@/components/report-issue/report-issue-action", () => ({
+  ReportIssueAction: () => null,
+}));
+
+vi.mock("@/components/chat/chat-fork-dialog", () => ({
+  ChatForkDialog: () => null,
+}));
+
+vi.mock(
+  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
+  () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: false }),
+);
+
+vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/components/epic-canvas/renderers/chat-tile")
+  >("@/components/epic-canvas/renderers/chat-tile");
+  const { ChatDeadTileBanner } = await vi.importActual<
+    typeof import("@/components/epic-canvas/renderers/dead-tile-banner")
+  >("@/components/epic-canvas/renderers/dead-tile-banner");
+  const { useContext } = await import("react");
+  const { useChatOwnerCopyFacts } = await vi.importActual<
+    typeof import("@/hooks/environment/use-team-environment-ownership")
+  >("@/hooks/environment/use-team-environment-ownership");
+  const { useCollaboratorDisplayName } = await vi.importActual<
+    typeof import("@/hooks/epics/use-collaborator-display-name")
+  >("@/hooks/epics/use-collaborator-display-name");
+  const { useChatCloneTargetLabel } = await vi.importActual<
+    typeof import("@/components/epic-canvas/renderers/use-chat-clone-on-host-switch")
+  >("@/components/epic-canvas/renderers/use-chat-clone-on-host-switch");
+  const { ChatStateLineContext } = await vi.importActual<
+    typeof import("@/components/epic-canvas/renderers/chat-state-line")
+  >("@/components/epic-canvas/renderers/chat-state-line");
+  return {
+    // The composer slot as the real one fills it: a sandbox state line with
+    // its actions when the tile hands one, else the read-only notice.
+    ChatTileSessionView: (
+      props: ComponentProps<typeof actual.ChatTileSessionView>,
+    ) => {
+      const stateLine = useContext(ChatStateLineContext);
+      chatTileSessionViewCalls.push({
+        cloudChat: props.cloudChat,
+        readOnlyNotice: props.readOnlyNotice,
+        restingSandbox: props.restingSandbox,
+        handle: props.handle,
+      });
+      if (transcriptQueryTestState.useRealChatSessionView) {
+        return <actual.ChatTileSessionView {...props} />;
+      }
+      return (
+        <div data-testid="chat-tile-session-view">
+          {stateLine === null ? (
+            props.readOnlyNotice
+          ) : (
+            <>
+              {stateLine.line}
+              {stateLine.actions}
+            </>
+          )}
+        </div>
+      );
+    },
+    // The real actions run the clone offer, like the container below; their
+    // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
+    SandboxEndActions: (props: { readonly sourceHostId: string }) => (
+      <span
+        data-testid="sandbox-end-actions"
+        data-source-host={props.sourceHostId}
+      />
+    ),
+    // Stubbed at the container boundary - the real container runs the clone
+    // offer's host-runtime subscription and the owner lookup's cloud query,
+    // neither of which this suite mounts providers for. It records the props
+    // and renders the REAL `ChatDeadTileBanner`, so the Clone affordance the
+    // tests assert on is the genuine article. Ownership, the collaborator's
+    // name and the clone target come from the container's own hooks.
+    ChatDeadTileBannerContainer: (props: DeadTileBannerContainerProps) => {
+      deadTileBannerContainerProps.push(props);
+      const ownerUserId = props.sourceOwnerUserId ?? null;
+      // The container's own owner facts, collaborator name and clone target,
+      // through the same hooks it reads; the role gate and the clone offer
+      // stay stubbed below.
+      const ownership = useChatOwnerCopyFacts(
+        ownerUserId,
+        props.sourceHostId,
+        props.chatId,
+      );
+      const ownerName = useCollaboratorDisplayName(props.epicId, ownerUserId);
+      const cloneTargetLabel = useChatCloneTargetLabel();
+      return (
+        <ChatDeadTileBanner
+          hostLabel={props.hostLabel}
+          reason={props.reason}
+          ownedByViewer={ownership.ownedByViewer}
+          ownerName={ownerName}
+          cloneTargetLabel={cloneTargetLabel}
+          environmentOwned={ownership.environmentOwned}
+          showsPublishedCopy={props.showsPublishedCopy}
+          onClone={() => undefined}
+          continueTargetLabel={null}
+          cloning={false}
+          className={undefined}
+          testId={props.testId}
+        />
+      );
+    },
+    ChatTile: actual.ChatTile,
+  };
+});
+
+vi.mock(
+  "@/components/epic-canvas/renderers/published-chat-notice",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/renderers/published-chat-notice")
+      >();
+    return {
+      ...actual,
+      PublishedChatNotice: (
+        props: Parameters<typeof actual.PublishedChatNotice>[0],
+      ) => (
+        <div
+          data-testid="published-chat-notice-state"
+          data-state-kind={props.state.kind}
+        >
+          <actual.PublishedChatNotice {...props} />
+        </div>
+      ),
+    };
+  },
+);
+
+vi.mock("@/lib/chats/published-chat-source-provider", () => ({
+  PublishedChatSourceProvider: (props: { readonly children: ReactNode }) => (
+    <>{props.children}</>
+  ),
+}));
+
+export const NODE: PublishedChatTileRef = {
+  id: "published:task-1:user-1:chat-1",
+  instanceId: "instance-1",
+  type: TILE_KIND_PUBLISHED_CHAT,
+  name: "Some agent",
+  hostId: "host-1",
+  taskId: "task-1",
+  chatId: "chat-1",
+  ownerUserId: "user-1",
+  ownerHostId: "owner-host-1",
+};
+
+/**
+ * The SAME ref shape the canvas builds when this device's own connected host
+ * answers `CHAT_NOT_VISIBLE` for one of its chats: the
+ * serving host and the owning host are one machine, which is exactly what
+ * `hostId === ownerHostId` says. Nothing about it is probed - the copy's
+ * footer has to read that off the ref.
+ */
+export const SAME_HOST_NODE: PublishedChatTileRef = {
+  ...NODE,
+  ownerHostId: NODE.hostId,
+};
+
+type PoolWindowSnapshot = Parameters<
+  ChatStreamCallbacks["onWindowedSnapshot"]
+>[0];
+
+export function poolWindowSnapshot(
+  ownerUserId: string,
+  messageText: string,
+  ownerHostId: string,
+): PoolWindowSnapshot {
+  const message: OpenMessage = {
+    role: "user",
+    messageId: "pool-window-row",
+    sender: { type: "user", userId: ownerUserId },
+    message: {
+      kind: "user",
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: messageText }],
+          },
+        ],
+      },
+      browserAnnotations: [],
+    },
+    timestamp: 1,
+    sessionAnchor: null,
+  };
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: "task-1",
+    chatId: "chat-1",
+    snapshot: {
+      chat: {
+        id: "chat-1",
+        parentId: null,
+        userId: ownerUserId,
+        hostId: ownerHostId,
+        title: "Pool served chat",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: null,
+        archivedAt: null,
+        lastDeliveredRolesDigest: null,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        pinnedUserProviderHandle: null,
+      },
+      access: { role: "owner", ownerUserId, canAct: false },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChangeCount: 0,
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+      transcriptEpoch: 1,
+      rowCount: 1,
+      indexRevision: 1,
+      tail: { fromOrdinal: 0, messages: [message], events: [] },
+      derived: {
+        latestAssistantUsage: null,
+        pinnedTodo: null,
+        pinnedTaskTodoItems: [],
+        latestForkableAssistantMessageId: null,
+        restorableSetupInterruption: null,
+        interviewAnswerability: [],
+        latestAssistantAuthFailureTurnKey: null,
+        setupCardWindows: [],
+      },
+    },
+  };
+}
+
+export function poolWindowSkeleton(
+  snapshot: PoolWindowSnapshot,
+): Parameters<ChatStreamCallbacks["onSkeletonChunk"]>[0] {
+  return {
+    kind: "skeletonChunk",
+    hasBinaryPayload: false,
+    epicId: "task-1",
+    chatId: "chat-1",
+    chunk: {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: [
+        ...buildRowSkeleton(
+          {
+            messages: snapshot.snapshot.tail.messages,
+            events: snapshot.snapshot.tail.events,
+            activeTurnId: null,
+            chatId: "chat-1",
+          },
+          transcriptPreviewProjection,
+          null,
+        ),
+      ],
+      isFinal: true,
+    },
+  };
+}
+
+export function refusedUnpublished(): CloudChatTranscriptState {
+  const read: CloudChatRead = { chat: null, outcome: { kind: "unpublished" } };
+  return { kind: "refused", read };
+}
+
+export async function readyStateWithCreator(
+  creatorUserId: string | null,
+): Promise<CloudChatTranscriptState> {
+  const state = await readyState([FIRST_COHORT]);
+  if (state.kind !== "ready" || state.read.chat === null) {
+    throw new Error("expected the published chat fixture to include its row");
+  }
+  const chat: CloudChatSummary = {
+    ...state.read.chat,
+    creatorUserId,
+    isOwnedByViewer: false,
+  };
+  return { ...state, read: { ...state.read, chat } };
+}
+
+export function refusedCorrupt(): CloudChatTranscriptState {
+  const read: CloudChatRead = {
+    chat: null,
+    outcome: {
+      kind: "corrupt",
+      reason: "head-digest-mismatch",
+      message: "This chat could not be verified.",
+      diagnostic: "digest mismatch",
+    },
+  };
+  return { kind: "refused", read };
+}
+
+export function replicaOk(): MockReplicaQueryResult {
+  return {
+    isPending: false,
+    data: {
+      outcome: {
+        status: "ok",
+        chat: {
+          chatId: "chat-1",
+          title: "Replica title",
+          userId: "user-1",
+          hostId: "owner-host-1",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        messages: [],
+        events: [],
+      },
+    },
+  };
+}
+
+/**
+ * A replica read whose one message carries a block this build cannot parse -
+ * exercises `convertReplicaChat`'s real placeholder-swap path (not mocked
+ * here), so `unreadableCount` on the resulting conversion is genuinely `1`,
+ * the same way it would be in production.
+ */
+export function replicaOkWithUnreadableBlock(): MockReplicaQueryResult {
+  return {
+    isPending: false,
+    data: {
+      outcome: {
+        status: "ok",
+        chat: {
+          chatId: "chat-1",
+          title: "Replica title",
+          userId: "user-1",
+          hostId: "owner-host-1",
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        messages: [
+          {
+            role: "assistant",
+            messageId: "m1",
+            timestamp: 1,
+            turnId: null,
+            usage: null,
+            sender: {
+              type: "agent",
+              harnessId: "claude",
+              agentId: "a1",
+              displayName: null,
+              reply: { expectsReply: false },
+              inReplyTo: null,
+            },
+            blocks: [
+              {
+                blockId: "b1",
+                status: "completed",
+                timestamp: 1,
+                parentBlockId: null,
+                // A type outside this build's vocabulary.
+                type: "holodeck",
+                payload: { deck: 7 },
+              },
+            ],
+          },
+        ],
+        events: [],
+      },
+    },
+  };
+}
+
+export function replicaAbsent(): MockReplicaQueryResult {
+  return { isPending: false, data: { outcome: { status: "absent" } } };
+}
+
+export function replicaFailed(code: RpcErrorCode): MockReplicaQueryResult {
+  return {
+    isPending: false,
+    data: undefined,
+    isError: true,
+    error: new HostRpcError({
+      code,
+      message: "boom",
+      requestId: "r",
+      method: "epic.chatReplicaRead",
+      fatalDetails: null,
+    }),
+  };
+}
+
+export function replicaNotFetched(): MockReplicaQueryResult {
+  return { isPending: true, data: undefined };
+}
+
+export function render(ui: ReactNode): RenderResult {
+  return renderWithoutQueryClient(ui, {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={fixtureState.queryClient}>
+        {fixtureState.accountBinding === null ? (
+          props.children
+        ) : (
+          <HostRuntimeContext.Provider value={fixtureState.accountBinding}>
+            {props.children}
+          </HostRuntimeContext.Provider>
+        )}
+      </QueryClientProvider>
+    ),
+  });
+}
+
+/** Rows the recovery cases dial: the serving host and the copy's owner. */
+const OWNER_BASE_ROW = remoteEntry("owner-host-1", null);
+
+const OWNER_HOST_ID = "host-origin";
+
+export const LEGACY_TEAM_SANDBOX_HOST_ID = "team-sandbox-legacy";
+
+const LEGACY_TEAM_SANDBOX_ROW = remoteEntry(
+  LEGACY_TEAM_SANDBOX_HOST_ID,
+  sandboxFacts("team-1"),
+);
+
+export const OFFLINE_OWNER_ROW: RemoteHostDirectoryEntry = {
+  ...OWNER_BASE_ROW,
+  transportDialability: "not-dialable",
+  remoteStatus: { ...OWNER_BASE_ROW.remoteStatus, connectivity: "offline" },
+};
+
+const HOST_ROWS: readonly HostDirectoryEntry[] = [
+  remoteEntry("host-1", null),
+  OFFLINE_OWNER_ROW,
+  remoteEntry(OWNER_HOST_ID, null),
+  LEGACY_TEAM_SANDBOX_ROW,
+  mockRemoteHostEntry,
+];
+
+/** A `ready` transcript built through the real publish → read → compose pipeline. */
+export async function readyState(
+  cohorts: readonly (readonly JsonObject[])[],
+): Promise<CloudChatTranscriptState> {
+  const published = await publishCloudChat({
+    ...DEFAULT_PUBLISH,
+    cohorts,
+  });
+  const read = await cloudChatReader.readCloudChat({
+    identity: IDENTITY,
+    port: recordingPort(servingBehaviour(published)),
+    cache: new InMemoryChatPartCache(),
+    sha256Hex: webCryptoSha256Hex,
+  });
+  return composeCloudChatTranscriptState({
+    read,
+    readError: null,
+    payloadsOutcome: undefined,
+    payloadsSettled: true,
+  });
+}
+
+export function installPublishedChatTileHooks(): void {
+  beforeEach(() => {
+    fixtureState.queryClient = new QueryClient();
+    runnerHostState.current = new MockRunnerHost({
+      signInUrl: "https://example.test",
+      authnBaseUrl: "https://example.test",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: [],
+      hasLocalHost: false,
+      traycerCli: null,
+      hostManagement: null,
+    });
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-1",
+      handlers: {
+        "host.status": () => ({
+          ready: true,
+          hostVersion: "1.2.3",
+          protocolVersion: { major: 1, minor: 0 },
+          busy: false,
+          busySessionCount: 0,
+          updateProgress: null,
+          busyBreakdown: null,
+          updateOperation: null,
+          updateTransaction: null,
+          storeFormats: null,
+          install: null,
+          processMemory: null,
+          crossHostMessaging: null,
+          sessions: null,
+          updatesExternallyManaged: null,
+          previousExit: null,
+        }),
+        "epic.listCollaborators": () => ({
+          collaborators: collaboratorList.entries,
+          collaboratorsAvailable: true,
+        }),
+        "epic.listCloudChats": () => ({ chats: [] }),
+        "epic.listCloudChatPayloads": () => ({
+          outcome: { status: "ok", refs: [] },
+        }),
+        "epic.resolveCloudChatHead": (identity) => {
+          const fixture = fixtureState.cloudResolverFixture;
+          if (fixture === null) {
+            throw new Error("expected the pool copy resolver fixture");
+          }
+          cloudResolverRequests.push(identity);
+          if (
+            fixtureState.cloudReadUnsupportedMethod ===
+            "epic.resolveCloudChatHead"
+          ) {
+            throw unsupportedHostMethodError(
+              "epic.resolveCloudChatHead",
+              "host-request",
+            );
+          }
+          const response = servingBehaviour(fixture).resolve();
+          if (fixtureState.cloudResolverDeferred !== null) {
+            return fixtureState.cloudResolverDeferred.promise;
+          }
+          if (
+            fixtureState.cloudResolverOwnerUserId === null ||
+            response.chat === null
+          ) {
+            return response;
+          }
+          return {
+            ...response,
+            outcome: {
+              status: "ambiguous-identity",
+              resolvedOwnerUserId: fixtureState.cloudResolverOwnerUserId,
+            },
+            chat: {
+              ...response.chat,
+              ownerHostId: "owner-host-1",
+              identity: {
+                ...response.chat.identity,
+                ownerUserId: fixtureState.cloudResolverOwnerUserId,
+              },
+            },
+          };
+        },
+        "epic.readCloudChatPart": (request) => {
+          const fixture = fixtureState.cloudResolverFixture;
+          if (fixture === null) {
+            throw new Error("expected the pool copy resolver fixture");
+          }
+          cloudPartRequests.push(request);
+          if (
+            fixtureState.cloudReadUnsupportedMethod === "epic.readCloudChatPart"
+          ) {
+            throw unsupportedHostMethodError(
+              "epic.readCloudChatPart",
+              "host-request",
+            );
+          }
+          return servingBehaviour(fixture).part(request.sha256);
+        },
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
+      invalidator: createHostQueryInvalidator(fixtureState.queryClient),
+      findHostById: (hostId) =>
+        hostId === POOL_ID
+          ? poolEntry
+          : (HOST_ROWS.find((row) => row.hostId === hostId) ?? null),
+      messenger: recordingRefusedHost(messenger),
+    });
+    client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    runtime.client = client;
+    runtime.messenger = messenger;
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Ada's Mac",
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    __getChatSessionRegistryForTests().disposeAll();
+    fixtureState.queryClient.clear();
+    runtime.client?.dispose();
+    runtime.client = null;
+    runtime.messenger = null;
+    resetTeamPageHarness();
+    fixtureState.accountBinding = null;
+    appHost.hostsByEnvironmentId.clear();
+    collaboratorList.entries = [];
+    useSelectionAuthorityStore.getState().reset();
+    realDirectory.entries = null;
+    resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
+    vi.clearAllMocks();
+    transcriptQueryTestState.identities.length = 0;
+    transcriptQueryTestState.useRealCloudTranscript = false;
+    transcriptQueryTestState.useRealChatSessionView = false;
+    transcriptQueryTestState.defaultTabHostId = "host-1";
+    fixtureState.cloudResolverFixture = null;
+    fixtureState.cloudResolverOwnerUserId = null;
+    fixtureState.cloudResolverDeferred = null;
+    cloudResolverRequests.length = 0;
+    cloudPartRequests.length = 0;
+    fixtureState.cloudReadUnsupportedMethod = null;
+    deadTileBannerContainerProps.length = 0;
+    chatTileSessionViewCalls.length = 0;
+    environments.pool = false;
+    environments.list = undefined;
+    sandboxSurface.state = { kind: "none" };
+    sandboxSurface.sources = null;
+    resetHostConnectionRegistryForTest();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+}
+
+export function mountPublishedChatCanvas() {
+  const TAB_ID = "pool-switch-tab";
+
+  const TASK_ID = "task-1";
+
+  const OWNER_NODE: EpicCanvasTileRef = {
+    id: "chat-1",
+    instanceId: "pool-switch-owner-instance",
+    type: "chat",
+    name: "Pool served chat",
+    hostId: OWNER_HOST_ID,
+    ownerUserId: "u-1",
+  };
+
+  const FATAL_INDEX_UNAVAILABLE: Parameters<
+    ChatStreamCallbacks["onConnectionStatus"]
+  >[1] = {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: "CHAT_INDEX_UNAVAILABLE",
+      reason: "The chat index is not available.",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+
+  const FATAL_OWNER_STORE_REFUSAL: Parameters<
+    ChatStreamCallbacks["onConnectionStatus"]
+  >[1] = {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: "HOST_OLDER_THAN_DATA",
+      reason: "The owner cannot open this epic's store.",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+
+  const PRODUCER_CHAT_INVALID_FATAL: Parameters<
+    ChatStreamCallbacks["onConnectionStatus"]
+  >[1] = {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: "CHAT_INVALID",
+      reason: `CHAT_INVALID: Chat '${OWNER_NODE.id}' could not be read from persisted state.`,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  };
+
+  const REMOTE_POOL_INCOMPATIBLE_DETAILS: FatalErrorDetails = {
+    code: "INCOMPATIBLE",
+    reason: "Incompatible methods: chat.subscribe",
+    incompatibleMethods: [
+      {
+        method: "chat.subscribe",
+        clientCanonical: chatSubscribeV18.schemaVersion,
+        hostCanonical: chatSubscribeV17.schemaVersion,
+        blocking: "host-missing-method",
+      },
+    ],
+    upgradeGuidance: {
+      clientShouldUpgrade: false,
+      hostShouldUpgrade: true,
+    },
+  };
+
+  const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
+    applyUpdate: () => undefined,
+    awareness: () => undefined,
+    applyArtifactRoomUpdate: () => undefined,
+    artifactRoomAwareness: () => undefined,
+    retryMigration: () => undefined,
+    close: () => undefined,
+  });
+
+  interface CanvasAuthorityFixture {
+    readonly authority: TestAuthority;
+    readonly reporterId: string;
+    readonly incarnationId: string;
+    ownerSessionId: string;
+  }
+
+  interface PendingPoolCopyRead {
+    readonly pool: ReadyPoolSessionFixture;
+    readonly poolHandle: ChatSessionStoreHandle;
+    readonly authority: CanvasAuthorityFixture;
+    readonly notificationIdsBefore: readonly string[];
+    readonly notificationIdsAtFatalClose: readonly string[] | null;
+    readonly deferred: DeferredCloudChatHead;
+  }
+
+  let session: OpenedStoreForTest;
+
+  let canvasStreamCallbacks: ChatStreamCallbacks[] = [];
+
+  let poolSessionFixtures: ReadyPoolSessionFixture[] = [];
+
+  let setPoolDirectoryEntryForTest:
+    | ((entry: PoolHostDirectoryEntry | null) => void)
+    | null = null;
+
+  let canvasServingWitness: RetainingChatServingWitness | null = null;
+
+  const poolAtRestWitness: RetainingChatServingWitness = {
+    verdictFor: () => "at-rest",
+    subscribe: () => () => undefined,
+    retain: () => () => undefined,
+    reopen: () => undefined,
+    servingFor: () => null,
+  };
+
+  type PoolDirectoryListener = Parameters<
+    HostRuntimeBinding<HostRpcRegistry>["directory"]["onChange"]
+  >[0];
+
+  function installMutablePoolDirectoryAdapter(): void {
+    if (fixtureState.accountBinding === null) {
+      throw new Error("expected the host directory binding");
+    }
+    const source = fixtureState.accountBinding.directory;
+    const initial = source.findById(POOL_ID);
+    if (initial === null || !isPoolHostDirectoryEntry(initial)) {
+      throw new Error("expected the build's pool directory entry");
+    }
+    let poolEntry: PoolHostDirectoryEntry | null = initial;
+    const listeners = new Set<PoolDirectoryListener>();
+    const directory = new Proxy(source, {
+      get(target, property) {
+        if (property === "findById") {
+          return (hostId: string): HostDirectoryEntry | null =>
+            hostId === POOL_ID ? poolEntry : target.findById(hostId);
+        }
+        if (property === "onChange") {
+          return (listener: PoolDirectoryListener) => {
+            const sourceSubscription = target.onChange(listener);
+            listeners.add(listener);
+            return {
+              dispose: () => {
+                listeners.delete(listener);
+                sourceSubscription.dispose();
+              },
+            };
+          };
+        }
+        const value: unknown = Reflect.get(target, property, target);
+        if (typeof value !== "function") return value;
+        const boundValue: unknown = value.bind(target);
+        return boundValue;
+      },
+    });
+    fixtureState.accountBinding = { ...fixtureState.accountBinding, directory };
+    setPoolDirectoryEntryForTest = (entry) => {
+      poolEntry = entry;
+      const entries = source.snapshot();
+      const localEntry = entries.find((row) => row.kind === "local") ?? null;
+      for (const listener of [...listeners]) listener(entries, localEntry);
+    };
+  }
+
+  function currentPoolDirectoryEntry(): PoolHostDirectoryEntry {
+    const entry = fixtureState.accountBinding?.directory.findById(POOL_ID);
+    if (
+      entry === null ||
+      entry === undefined ||
+      !isPoolHostDirectoryEntry(entry)
+    ) {
+      throw new Error("expected the current pool directory entry");
+    }
+    return entry;
+  }
+
+  function currentPoolCredentials(): {
+    readonly userId: string;
+    readonly bearer: RequestContext["credentials"];
+  } {
+    const client = fixtureState.accountBinding?.hostClient;
+    const context = client?.getRequestContext();
+    const userId = client?.getRequestContextUserId() ?? null;
+    if (
+      client === undefined ||
+      context === null ||
+      context === undefined ||
+      userId === null
+    ) {
+      throw new Error("expected the signed-in pool transport context");
+    }
+    return { userId, bearer: context.credentials };
+  }
+
+  async function mountReadyPoolSession(
+    chatSubscribeVersion: SchemaVersion | null,
+  ): Promise<ReadyPoolSessionFixture> {
+    const { userId, bearer } = currentPoolCredentials();
+    const fixture = await mountReadyRemoteSession({
+      entry: currentPoolDirectoryEntry(),
+      userId,
+      bearer,
+      chatSubscribeVersion,
+    });
+    poolSessionFixtures.push(fixture);
+    return fixture;
+  }
+
+  function mountPoolSession(
+    entry: PoolHostDirectoryEntry,
+    chatSubscribeVersion: SchemaVersion | null,
+    authPolicy: "durable" | "one-shot",
+    autoAcknowledge: boolean,
+  ): ReadyPoolSessionFixture {
+    const { userId, bearer } = currentPoolCredentials();
+    const fixture = mountPoolSessionFixture({
+      entry,
+      userId,
+      bearer,
+      chatSubscribeVersion,
+      authPolicy,
+      autoAcknowledge,
+    });
+    poolSessionFixtures.push(fixture);
+    return fixture;
+  }
+
+  async function waitForPoolReady(
+    fixture: ReadyPoolSessionFixture,
+  ): Promise<void> {
+    await waitFor(() => expect(fixture.transport.session.isReady()).toBe(true));
+  }
+
+  function retirePoolSessionFixtures(): void {
+    for (const fixture of poolSessionFixtures) fixture.close();
+    poolSessionFixtures = [];
+    retireAllRemoteSessions();
+  }
+
+  async function renegotiateCurrentPoolSession(
+    version: SchemaVersion | null,
+  ): Promise<ReadyPoolSessionFixture> {
+    const entry = currentPoolDirectoryEntry();
+    const fixture = poolSessionFixtures.find(
+      (candidate) =>
+        candidate.entry.websocketUrl === entry.websocketUrl &&
+        candidate.authPolicy === "durable",
+    );
+    if (fixture === undefined) {
+      throw new Error("expected the current durable pool session");
+    }
+    const prior = fixture.currentHandshake();
+    fixture.setChatSubscribeVersion(version);
+    fixture.dropLive();
+    await waitFor(() => {
+      expect(fixture.transport.session.isReady()).toBe(true);
+      expect(fixture.currentHandshake()).not.toBe(prior);
+    });
+    return fixture;
+  }
+
+  function renderCanvas(): RenderResult {
+    return renderCanvasWithCloudChatRow(false);
+  }
+
+  function renderCanvasWithCloudChatRow(
+    includeCloudChatRow: boolean,
+  ): RenderResult {
+    return render(canvasTree(includeCloudChatRow));
+  }
+
+  function canvasTree(includeCloudChatRow: boolean): ReactNode {
+    if (fixtureState.accountBinding === null) {
+      throw new Error("expected the canvas host binding");
+    }
+    return (
+      <TestRouterProvider>
+        <HostRuntimeContext.Provider value={fixtureState.accountBinding}>
+          <EpicSessionContext value={session}>
+            <EpicSessionHostClientContext value={runtimeClient()}>
+              <ChatServingWitnessContext value={canvasServingWitness}>
+                <PaneVisibilityContext value>
+                  <TabBodySelectedContext value>
+                    <TooltipProvider>
+                      {includeCloudChatRow &&
+                      fixtureState.cloudResolverFixture !== null ? (
+                        <TaskHostsViewContext value={{ kind: "none" }}>
+                          <EpicSidebarCloudChatRow
+                            chat={fixtureState.cloudResolverFixture.summary}
+                            hasChildren={false}
+                            expanded={false}
+                            expansionId="cloud-chat-test-leaf"
+                            onToggleExpanded={() => undefined}
+                            tabId={TAB_ID}
+                            depth={0}
+                            selectionMode={false}
+                          />
+                        </TaskHostsViewContext>
+                      ) : null}
+                      <PoolCanvasBody epicId={TASK_ID} tabId={TAB_ID} />
+                    </TooltipProvider>
+                  </TabBodySelectedContext>
+                </PaneVisibilityContext>
+              </ChatServingWitnessContext>
+            </EpicSessionHostClientContext>
+          </EpicSessionContext>
+        </HostRuntimeContext.Provider>
+      </TestRouterProvider>
+    );
+  }
+
+  function installRecordingChatTransport(): void {
+    canvasStreamCallbacks = [];
+    routeNewChatStreamsToRecordingTransport();
+  }
+
+  function routeNewChatStreamsToRecordingTransport(): void {
+    __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+      canvasStreamCallbacks.push(callbacks);
+      return recordingChatStreamHandle();
+    });
+  }
+
+  function recordingChatStreamHandle(): ChatStreamClientHandle {
+    return {
+      sendAction: () => undefined,
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => false,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      close: () => undefined,
+    };
+  }
+
+  function createRealPoolChatStreamClient(
+    epicId: string,
+    chatId: string,
+    callbacks: ChatStreamCallbacks,
+  ): ChatStreamClient {
+    const entry = currentPoolDirectoryEntry();
+    const fixture = poolSessionFixtures.find(
+      (candidate) =>
+        candidate.entry.websocketUrl === entry.websocketUrl &&
+        candidate.authPolicy === "durable",
+    );
+    if (fixture === undefined) {
+      throw new Error("no durable peer fixture matches the pool directory");
+    }
+    const transport = fixture.acquire();
+    transport.session.start();
+    return new ChatStreamClient({
+      wsStreamClient: transport.streamClient,
+      epicId,
+      chatId,
+      callbacks,
+    });
+  }
+
+  function installRealPoolChatTransport(): void {
+    canvasStreamCallbacks = [];
+    routeNewChatStreamsToRealPoolTransport();
+  }
+
+  function routeNewChatStreamsToRealPoolTransport(): void {
+    __setChatStreamClientFactoryForTests((epicId, chatId, callbacks) => {
+      canvasStreamCallbacks.push(callbacks);
+      return createRealPoolChatStreamClient(epicId, chatId, callbacks);
+    });
+  }
+
+  function installRealPoolTransportForFirstStream(): void {
+    canvasStreamCallbacks = [];
+    let realStreamUsed = false;
+    __setChatStreamClientFactoryForTests((epicId, chatId, callbacks) => {
+      canvasStreamCallbacks.push(callbacks);
+      if (!realStreamUsed) {
+        realStreamUsed = true;
+        return createRealPoolChatStreamClient(epicId, chatId, callbacks);
+      }
+      return recordingChatStreamHandle();
+    });
+  }
+
+  function createCanvasAuthority(
+    ownerStatus: "ready" | "dead",
+  ): CanvasAuthorityFixture {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost(OWNER_NODE.hostId, "remote")],
+      },
+      initialIdentityKey: "account-canvas-chat-switch",
+      clock,
+      poolConfigured: true,
+    });
+    const reporterId = "canvas-chat-switch-window";
+    const ownerSessionId = "canvas-owner-session";
+    const attach = authority.engine.attach(reporterId, {
+      attachSeq: authority.engine.allocateAttachSeq(reporterId),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [
+        {
+          hostId: OWNER_NODE.hostId,
+          sessionId: ownerSessionId,
+          transportKind: "remote-relay",
+        },
+        {
+          hostId: POOL_ID,
+          sessionId: "canvas-pool-session",
+          transportKind: "pool-direct",
+        },
+      ],
+    });
+    if (!attach.ok) throw new Error("selection authority attach failed");
+    const fixture: CanvasAuthorityFixture = {
+      authority,
+      reporterId,
+      incarnationId: attach.incarnationId,
+      ownerSessionId,
+    };
+    handleHostIds.set(
+      session,
+      ownerStatus === "dead" ? POOL_ID : OWNER_NODE.hostId,
+    );
+    if (ownerStatus === "dead") markCanvasOwnerDead(fixture);
+    const snapshot = authority.engine.snapshot();
+    expect(
+      snapshot.leases.find((lease) => lease.hostId === OWNER_NODE.hostId)
+        ?.status,
+    ).toBe(ownerStatus);
+    if (ownerStatus === "dead") {
+      expect(snapshot.servingPeer).toEqual({ kind: "pool" });
+    }
+    publishTestSelectionAuthority(authority.engine);
+    onTestFinished(() => authority.dispose());
+    return fixture;
+  }
+
+  function markCanvasOwnerDead(fixture: CanvasAuthorityFixture): void {
+    const { authority, reporterId, incarnationId, ownerSessionId } = fixture;
+    const at = authority.clock.now();
+    authority.engine.ingestEvidence(reporterId, incarnationId, {
+      kind: "session",
+      hostId: OWNER_NODE.hostId,
+      sessionId: ownerSessionId,
+      transition: "lost",
+      transportKind: "remote-relay",
+      at,
+    });
+    for (
+      let attempt = 0;
+      attempt < CONFIRMED_DEATH_REFUSAL_STREAK;
+      attempt += 1
+    ) {
+      authority.engine.ingestEvidence(reporterId, incarnationId, {
+        kind: "dial",
+        hostId: OWNER_NODE.hostId,
+        attemptId: `canvas-owner-refusal-${attempt}`,
+        outcome: "confirmed-refusal",
+        transportKind: "remote-relay",
+        at,
+      });
+    }
+  }
+
+  function restoreCanvasOwner(fixture: CanvasAuthorityFixture): void {
+    const { authority, reporterId, incarnationId } = fixture;
+    fixture.ownerSessionId = "canvas-owner-returned-session";
+    authority.engine.ingestEvidence(reporterId, incarnationId, {
+      kind: "session",
+      hostId: OWNER_NODE.hostId,
+      sessionId: fixture.ownerSessionId,
+      transition: "established",
+      transportKind: "remote-relay",
+      at: authority.clock.now(),
+    });
+    const snapshot = authority.engine.snapshot();
+    expect(
+      snapshot.leases.find((lease) => lease.hostId === OWNER_NODE.hostId)
+        ?.status,
+    ).toBe("ready");
+    publishTestSelectionAuthority(authority.engine);
+  }
+
+  function canvasHandle(
+    node: EpicCanvasTileRef,
+    servingPeer: "owner" | "pool",
+  ): ChatSessionStoreHandle | null {
+    return __getChatSessionRegistryForTests().peek(
+      TASK_ID,
+      servingPeer === "pool"
+        ? { chatId: node.id, tileInstanceId: node.instanceId }
+        : node.id,
+      node.hostId,
+    );
+  }
+
+  async function waitForCanvasHandle(
+    node: EpicCanvasTileRef,
+    servingPeer: "owner" | "pool",
+  ): Promise<ChatSessionStoreHandle> {
+    await waitFor(() => {
+      expect(canvasHandle(node, servingPeer)).not.toBeNull();
+    });
+    const handle = canvasHandle(node, servingPeer);
+    if (handle === null) throw new Error("expected the canvas chat handle");
+    return handle;
+  }
+
+  function openCanvasChat(node: EpicCanvasTileRef): string {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(TAB_ID, TASK_ID, "Pool task");
+    store.openTileInTab(TAB_ID, node);
+    const root = useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root;
+    if (root === null || root === undefined) {
+      throw new Error("expected the pool chat canvas root");
+    }
+    const [pane] = collectPanes(root);
+    return pane.id;
+  }
+
+  function publishedCanvasChat(hostId: string): PublishedChatTileRef {
+    return makePublishedChatTileRef({
+      taskId: TASK_ID,
+      chatId: OWNER_NODE.id,
+      ownerUserId: "u-1",
+      ownerHostId: OWNER_NODE.hostId,
+      name: "Published pool chat",
+      hostId,
+    });
+  }
+
+  function canvasChatNode(chatId: string): EpicCanvasTileRef | null {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    return (
+      Object.values(canvas?.tilesByInstanceId ?? {}).find(
+        (node) => node?.type === "chat" && node.id === chatId,
+      ) ?? null
+    );
+  }
+
+  function seedOwnerRecord(ownerUserId: string, hostId: string): void {
+    const chat: ChatProjection = {
+      id: OWNER_NODE.id,
+      title: OWNER_NODE.name,
+      parentId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      userId: ownerUserId,
+      ownedByViewer: true,
+      hostId,
+      isTitleEditedByUser: false,
+      docResident: null,
+      settings: null,
+      archivedAt: null,
+    };
+    session.store.setState({
+      chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+    });
+  }
+
+  function deliverWindow(
+    callbacks: ChatStreamCallbacks,
+    messageText: string,
+  ): void {
+    const snapshot = poolWindowSnapshot("u-1", messageText, OWNER_NODE.hostId);
+    act(() => {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(snapshot);
+      callbacks.onSkeletonChunk(poolWindowSkeleton(snapshot));
+    });
+  }
+
+  async function startDeferredPoolCopyRead(
+    instanceId: string,
+  ): Promise<PendingPoolCopyRead> {
+    retirePoolSessionFixtures();
+    const entry = poolHostDirectoryEntry(
+      `wss://pool-deferred-copy-${instanceId}.test/v1/session`,
+    );
+    if (entry === null) throw new Error("pool test entry must build");
+    act(() => setPoolDirectoryEntryForTest?.(entry));
+    const pool = mountPoolSession(
+      entry,
+      chatSubscribeV17.schemaVersion,
+      "durable",
+      false,
+    );
+    installRealPoolChatTransport();
+    const authority = createCanvasAuthority("dead");
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    const notificationIdsBefore = [
+      ...useAppLocalNotificationsStore.getState().orderedIds,
+    ];
+    const deferred = createDeferredCloudChatHead();
+    fixtureState.cloudResolverDeferred = deferred;
+    await clearChatPartCache(undefined);
+
+    const node = { ...OWNER_NODE, instanceId };
+    openCanvasChat(node);
+    renderCanvasWithCloudChatRow(true);
+    await advanceLegendListTime(0);
+    fireEvent.click(
+      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
+    );
+    const clickedNode = await waitFor(() => {
+      const candidate = canvasChatNode(OWNER_NODE.id);
+      expect(candidate).not.toBeNull();
+      return candidate;
+    });
+    if (clickedNode === null) throw new Error("expected the clicked chat tile");
+    const poolHandle = await waitForCanvasHandle(clickedNode, "pool");
+    await waitFor(() => expect(pool.peer.opens).toHaveLength(1));
+    let notificationIdsAtFatalClose: readonly string[] | null = null;
+    const stopFatalCloseObservation = poolHandle.store.subscribe(() => {
+      if (
+        notificationIdsAtFatalClose === null &&
+        poolHandle.store.getState().fatalClose?.code === "INCOMPATIBLE"
+      ) {
+        notificationIdsAtFatalClose = [
+          ...useAppLocalNotificationsStore.getState().orderedIds,
+        ];
+      }
+    });
+    onTestFinished(stopFatalCloseObservation);
+    act(() => pool.acknowledgeOpen());
+    await waitFor(() => {
+      expect(poolHandle.store.getState().fatalClose?.code).toBe("INCOMPATIBLE");
+      expect(poolHandle.store.getState().poolCopyRefusal).not.toBeNull();
+    });
+    await waitFor(() => {
+      expect(cloudResolverRequests).toContainEqual({
+        taskId: TASK_ID,
+        chatId: OWNER_NODE.id,
+        ownerUserId: "u-1",
+      });
+    });
+    return {
+      pool,
+      poolHandle,
+      authority,
+      notificationIdsBefore,
+      notificationIdsAtFatalClose,
+      deferred,
+    };
+  }
+
+  function expectOnePoolFailureNotification(
+    notificationIdsBefore: readonly string[],
+    reason: string | undefined,
+  ): void {
+    const notifications = useAppLocalNotificationsStore.getState();
+    const addedIds = notifications.orderedIds.filter(
+      (id) => !notificationIdsBefore.includes(id),
+    );
+    expect(addedIds).toHaveLength(1);
+    const notificationId = addedIds.at(0);
+    if (notificationId === undefined) {
+      throw new Error("expected the single pool-close notification");
+    }
+    expect(notifications.byId[notificationId]).toMatchObject({
+      kind: "stream.transport.error",
+      sourceRef: OWNER_NODE.id,
+      message: "Agent stream closed unexpectedly.",
+      detail: reason,
+    });
+  }
+
+  function poolFailureNotificationId(
+    notificationIdsBefore: readonly string[],
+  ): string {
+    const addedId = useAppLocalNotificationsStore
+      .getState()
+      .orderedIds.filter((id) => !notificationIdsBefore.includes(id))
+      .at(0);
+    if (addedId === undefined) {
+      throw new Error("expected the pool close notification id");
+    }
+    return addedId;
+  }
+
+  function ensureInitialPoolFailureNotification(
+    notificationIdsBefore: readonly string[],
+  ): string {
+    const existingId = useAppLocalNotificationsStore
+      .getState()
+      .orderedIds.filter((id) => !notificationIdsBefore.includes(id))
+      .at(0);
+    if (existingId !== undefined) return existingId;
+
+    // Isolate the second attempt's notification policy by starting it with an existing row.
+    useAppLocalNotificationsStore.getState().upsertRecurringFailure(
+      chatStreamErrorNotification({
+        hostId: OWNER_NODE.hostId,
+        epicId: TASK_ID,
+        chatId: OWNER_NODE.id,
+        details: REMOTE_POOL_INCOMPATIBLE_DETAILS,
+      }),
+    );
+    return poolFailureNotificationId(notificationIdsBefore);
+  }
+
+  beforeEach(async () => {
+    poolSessionFixtures = [];
+    setPoolDirectoryEntryForTest = null;
+    __resetEpicParkingForTests();
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+    setLegendListScrollContainerScrollHeightOverride(700);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    mountTeamPageOnPoolBuild(personalPoolSource(), {});
+    fixtureState.accountBinding = requireTeamHostBinding();
+    fixtureState.accountBinding.hostClient.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-1",
+        identity: {
+          userId: "u-1",
+          username: "Test reader",
+          providerHandle: null,
+        },
+      }),
+    );
+    const directoryFindById =
+      fixtureState.accountBinding.directory.findById.bind(
+        fixtureState.accountBinding.directory,
+      );
+    vi.spyOn(
+      fixtureState.accountBinding.directory,
+      "findById",
+    ).mockImplementation((hostId) => {
+      if (hostId === OWNER_HOST_ID) return remoteEntry(OWNER_HOST_ID, null);
+      if (hostId === LEGACY_TEAM_SANDBOX_HOST_ID) {
+        return LEGACY_TEAM_SANDBOX_ROW;
+      }
+      return directoryFindById(hostId);
+    });
+    await fixtureState.accountBinding.directory.start();
+    installMutablePoolDirectoryAdapter();
+    environments.pool = true;
+    recordNegotiatedHostMethods(POOL_ID, [
+      "epic.resolveCloudChatHead",
+      "epic.readCloudChatPart",
+    ]);
+    recordNegotiatedStreamMethodVersions(
+      OWNER_NODE.hostId,
+      new Map([["chat.subscribe", chatSubscribeV18.schemaVersion]]),
+    );
+    mockUseHostReachability.mockReturnValue({
+      status: "reachable",
+      hostLabel: "Owner's computer",
+    });
+    transcriptQueryTestState.useRealCloudTranscript = true;
+    transcriptQueryTestState.useRealChatSessionView = true;
+    installRecordingChatTransport();
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    fixtureState.queryClient.clear();
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "u-1",
+        userName: "Test reader",
+        email: "u1@example.test",
+      },
+      contextMetadata: { userId: "u-1", username: "Test reader" },
+    });
+    await mountReadyPoolSession(chatSubscribeV18.schemaVersion);
+    fixtureState.cloudResolverFixture = await publishCloudChat({
+      ...DEFAULT_PUBLISH,
+      cohorts: [FIRST_COHORT],
+    });
+    session = openStoreForTest({
+      epicId: TASK_ID,
+      userId: "u-1",
+      factories: {
+        streamClientFactory: noopEpicStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    seedOwnerRecord("u-1", OWNER_NODE.hostId);
+  });
+
+  afterEach(() => {
+    restoreLegendListTestClock();
+    setEpicSurfaceVisibility(TASK_ID, TAB_ID, true);
+    __resetEpicParkingForTests();
+    __resetAgentActivityStoreForTests();
+    session.dispose();
+    __setChatStreamClientFactoryForTests(null);
+    __getChatSessionRegistryForTests().disposeForEpic(TASK_ID);
+    for (const fixture of poolSessionFixtures) fixture.close();
+    poolSessionFixtures = [];
+    retireAllRemoteSessions();
+    setPoolDirectoryEntryForTest = null;
+    canvasStreamCallbacks = [];
+    fixtureState.accountBinding = null;
+    canvasServingWitness = null;
+    __resetAppLocalNotificationsStoreForTests();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+  return {
+    TAB_ID,
+    TASK_ID,
+    OWNER_NODE,
+    FATAL_INDEX_UNAVAILABLE,
+    FATAL_OWNER_STORE_REFUSAL,
+    PRODUCER_CHAT_INVALID_FATAL,
+    REMOTE_POOL_INCOMPATIBLE_DETAILS,
+    poolAtRestWitness,
+    currentPoolDirectoryEntry,
+    currentPoolCredentials,
+    mountPoolSession,
+    waitForPoolReady,
+    retirePoolSessionFixtures,
+    renegotiateCurrentPoolSession,
+    renderCanvas,
+    renderCanvasWithCloudChatRow,
+    installRecordingChatTransport,
+    routeNewChatStreamsToRecordingTransport,
+    installRealPoolChatTransport,
+    routeNewChatStreamsToRealPoolTransport,
+    installRealPoolTransportForFirstStream,
+    createCanvasAuthority,
+    markCanvasOwnerDead,
+    restoreCanvasOwner,
+    canvasHandle,
+    waitForCanvasHandle,
+    openCanvasChat,
+    publishedCanvasChat,
+    canvasChatNode,
+    seedOwnerRecord,
+    deliverWindow,
+    startDeferredPoolCopyRead,
+    expectOnePoolFailureNotification,
+    poolFailureNotificationId,
+    ensureInitialPoolFailureNotification,
+    get canvasStreamCallbacks() {
+      return canvasStreamCallbacks;
+    },
+    get poolSessionFixtures() {
+      return poolSessionFixtures;
+    },
+    get setPoolDirectoryEntryForTest() {
+      return setPoolDirectoryEntryForTest;
+    },
+    get canvasServingWitness() {
+      return canvasServingWitness;
+    },
+    set canvasServingWitness(witness: RetainingChatServingWitness | null) {
+      canvasServingWitness = witness;
+    },
+  };
+}
+
+export {
+  appHost,
+  collaboratorList,
+  environments,
+  realDirectory,
+  runtime,
+  sandboxSurface,
+  transcriptQueryTestState,
+};

@@ -58,7 +58,10 @@ import {
   LeaderHeldContext,
   type LeaderState,
 } from "@/providers/keybinding-context";
-import { NotificationIndicatorsContext } from "@/components/notifications/notification-indicator-context";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
 import {
   EMPTY_NOTIFICATION_INDICATOR_STATE,
   type SurfaceNotificationIndicators,
@@ -161,6 +164,7 @@ async function renderStrip(
   queryClient: QueryClient,
   binding: HostRuntimeBinding<HostRpcRegistry>,
 ): Promise<void> {
+  const indicatorStore = createNotificationIndicatorsStore(indicators);
   const rootRoute = createRootRoute({
     component: () =>
       createElement(
@@ -177,7 +181,7 @@ async function renderStrip(
               { value: IDLE_LEADER },
               createElement(
                 NotificationIndicatorsContext.Provider,
-                { value: indicators },
+                { value: indicatorStore },
                 createElement(
                   DragHarness,
                   null,
