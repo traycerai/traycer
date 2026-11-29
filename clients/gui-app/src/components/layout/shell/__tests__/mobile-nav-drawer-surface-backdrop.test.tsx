@@ -24,7 +24,11 @@ afterEach(() => {
 function Harness(props: { readonly open: boolean }) {
   return (
     <LazyMotion features={domMax}>
-      <MobileNavDrawerSurface open={props.open} onOpenChange={() => undefined}>
+      <MobileNavDrawerSurface
+        open={props.open}
+        onOpenChange={() => undefined}
+        widthClassName="w-3/4"
+      >
         <div>Menu</div>
       </MobileNavDrawerSurface>
     </LazyMotion>

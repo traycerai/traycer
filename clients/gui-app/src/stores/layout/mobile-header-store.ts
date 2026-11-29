@@ -29,6 +29,25 @@ interface MobileHeaderState {
   readonly rightActionEntries: ReadonlyMap<string, ReactNode>;
   readonly registerRightActions: (key: string, node: ReactNode) => void;
   readonly unregisterRightActions: (key: string) => void;
+  /**
+   * The epic tabs whose one-tile view names its front tab in the header, in
+   * place of the task's name and the tab's right actions, and draws the task's
+   * menu there. Registered while the view can serve it, the same split as the
+   * right actions: whether a tab's entry shows is the header's resolution from
+   * the presented surface.
+   */
+  readonly frontTabTabIds: ReadonlySet<string>;
+  readonly registerFrontTab: (tabId: string) => void;
+  readonly unregisterFrontTab: (tabId: string) => void;
+  /**
+   * Where the presented view draws its front tab and the task's menu. The view
+   * renders them from inside its own task, so they read that task's state; the
+   * header only places them.
+   */
+  readonly frontTabSlot: HTMLElement | null;
+  readonly taskActionsSlot: HTMLElement | null;
+  readonly setFrontTabSlot: (node: HTMLElement | null) => void;
+  readonly setTaskActionsSlot: (node: HTMLElement | null) => void;
 }
 
 /**
@@ -64,5 +83,28 @@ export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
       next.delete(key);
       return { rightActionEntries: next };
     });
+  },
+  frontTabTabIds: new Set<string>(),
+  registerFrontTab: (tabId) => {
+    set((state) => {
+      if (state.frontTabTabIds.has(tabId)) return state;
+      return { frontTabTabIds: new Set(state.frontTabTabIds).add(tabId) };
+    });
+  },
+  unregisterFrontTab: (tabId) => {
+    set((state) => {
+      if (!state.frontTabTabIds.has(tabId)) return state;
+      const next = new Set(state.frontTabTabIds);
+      next.delete(tabId);
+      return { frontTabTabIds: next };
+    });
+  },
+  frontTabSlot: null,
+  taskActionsSlot: null,
+  setFrontTabSlot: (node) => {
+    set({ frontTabSlot: node });
+  },
+  setTaskActionsSlot: (node) => {
+    set({ taskActionsSlot: node });
   },
 }));

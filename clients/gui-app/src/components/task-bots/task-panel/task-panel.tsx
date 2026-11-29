@@ -57,6 +57,7 @@ import { useListedTask } from "@/components/task-bots/listed-task";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
+import { cn } from "@/lib/utils";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -73,6 +74,7 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { PanelFooter } from "./task-panel-parts";
 import {
   TaskChangesFooter,
@@ -177,54 +179,56 @@ export function TaskPanel(props: {
           }}
           className="min-h-0 flex-1 gap-0"
         >
-          <TabsList
-            ref={tabList}
-            variant="line"
-            size="icon"
-            aria-label="In this task"
-          >
-            {TASK_PANEL_TABS.map((tab) => {
-              const Icon = TAB_ICONS[tab];
-              return (
-                <TooltipWrapper
-                  key={tab}
-                  label={TAB_LABELS[tab]}
-                  side="bottom"
-                  sideOffset={undefined}
-                  align={undefined}
-                >
-                  <TabsTrigger
-                    value={tab}
-                    variant="icon"
-                    aria-label={TAB_LABELS[tab]}
-                    data-testid={`task-panel-tab-${tab}`}
-                    // Radix focuses a trigger from script on mouse down, and
-                    // Chromium shows script focus as keyboard focus: every
-                    // click drew the focus ring over the underline. A click
-                    // still lands focus on the tab, so the arrow keys carry
-                    // on from it, but without the ring: the ring is the
-                    // keyboard's alone and the underline the one active mark.
-                    onMouseDown={(event) => {
-                      if (event.button !== 0 || event.ctrlKey) return;
-                      event.preventDefault();
-                      event.currentTarget.focus({ focusVisible: false });
-                      showView(tabId, tab);
-                    }}
+          <DrawerTabRow view={view}>
+            <TabsList
+              ref={tabList}
+              variant="line"
+              size="icon"
+              aria-label="In this task"
+            >
+              {TASK_PANEL_TABS.map((tab) => {
+                const Icon = TAB_ICONS[tab];
+                return (
+                  <TooltipWrapper
+                    key={tab}
+                    label={TAB_LABELS[tab]}
+                    side="bottom"
+                    sideOffset={undefined}
+                    align={undefined}
                   >
-                    <Icon />
-                    {view === tab ? (
-                      <DropLine
-                        orientation="horizontal"
-                        glow={false}
-                        className={LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS}
-                        testId={undefined}
-                      />
-                    ) : null}
-                  </TabsTrigger>
-                </TooltipWrapper>
-              );
-            })}
-          </TabsList>
+                    <TabsTrigger
+                      value={tab}
+                      variant="icon"
+                      aria-label={TAB_LABELS[tab]}
+                      data-testid={`task-panel-tab-${tab}`}
+                      // Radix focuses a trigger from script on mouse down, and
+                      // Chromium shows script focus as keyboard focus: every
+                      // click drew the focus ring over the underline. A click
+                      // still lands focus on the tab, so the arrow keys carry
+                      // on from it, but without the ring: the ring is the
+                      // keyboard's alone and the underline the one active mark.
+                      onMouseDown={(event) => {
+                        if (event.button !== 0 || event.ctrlKey) return;
+                        event.preventDefault();
+                        event.currentTarget.focus({ focusVisible: false });
+                        showView(tabId, tab);
+                      }}
+                    >
+                      <Icon />
+                      {view === tab ? (
+                        <DropLine
+                          orientation="horizontal"
+                          glow={false}
+                          className={LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS}
+                          testId={undefined}
+                        />
+                      ) : null}
+                    </TabsTrigger>
+                  </TooltipWrapper>
+                );
+              })}
+            </TabsList>
+          </DrawerTabRow>
           <ScrollContent value="bots">
             <TaskPanelBotsTab
               epicId={epicId}
@@ -334,8 +338,15 @@ function TaskPanelHeader(props: {
   readonly menu: ReactNode;
 }): ReactNode {
   const { tabId } = props;
+  const drawerClose = useTaskPanelDrawerClose();
   return (
-    <div className="flex min-h-11 shrink-0 items-center gap-1 ps-3.5 pe-2">
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-1 ps-3.5",
+        // The phone's drawer heads at its header's height.
+        drawerClose === null ? "min-h-11 pe-2" : "min-h-12 py-1 pe-1.5",
+      )}
+    >
       <h2 className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
         In this task
       </h2>
@@ -352,13 +363,47 @@ function TaskPanelHeader(props: {
           size="icon-sm"
           aria-label="Close panel"
           data-testid="task-panel-close"
+          className={
+            drawerClose === null ? undefined : DRAWER_HEAD_BUTTON_CLASS
+          }
           onClick={() => {
+            if (drawerClose !== null) {
+              drawerClose();
+              return;
+            }
             useLeftPanelStore.getState().setMainCollapsed(tabId, true);
           }}
         >
           <Minimize2 />
         </Button>
       </TooltipWrapper>
+    </div>
+  );
+}
+
+/** The drawer head's buttons, the size the phone's header gives its own. */
+const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
+
+/**
+ * The row of tabs; in the phone's drawer, with the shown view's name at its
+ * end, since there no tooltip names an icon.
+ */
+function DrawerTabRow(props: {
+  readonly view: TaskPanelView;
+  readonly children: ReactNode;
+}): ReactNode {
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  if (!inDrawer) return props.children;
+  const { view } = props;
+  return (
+    <div className="flex min-w-0 items-center pe-3.5">
+      {props.children}
+      <span
+        data-testid="task-panel-view-name"
+        className="ms-auto truncate ps-2 text-ui-xs font-semibold text-foreground"
+      >
+        {isTaskPanelTab(view) ? TAB_LABELS[view] : MORE_VIEWS[view].label}
+      </span>
     </div>
   );
 }
@@ -411,6 +456,7 @@ function TaskPanelMoreMenuBody(props: {
   readonly status: EpicConnectionStatus;
 }): ReactNode {
   const { epicId, tabId, snapshotLoaded, status } = props;
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
   const chose = useRef(false);
@@ -440,7 +486,7 @@ function TaskPanelMoreMenuBody(props: {
               size="icon-sm"
               aria-label="More"
               data-testid="task-panel-more"
-              className="relative"
+              className={cn("relative", inDrawer && DRAWER_HEAD_BUTTON_CLASS)}
             >
               <MoreHorizontal />
               {alerting ? (

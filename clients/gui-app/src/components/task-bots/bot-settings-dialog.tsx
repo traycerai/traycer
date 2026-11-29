@@ -40,6 +40,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
@@ -59,6 +60,7 @@ import {
   useHostDirectoryEntryForHostId,
 } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
@@ -121,44 +123,86 @@ function BotSettingsDialog(props: {
 }): ReactNode {
   const { viewTabId } = props;
   const sessionHostId = useEpicSessionHostId();
+  const sheet = useIsMobileViewport();
   const chat = useEpicStore((state) =>
     chatRow(state.chats.byId, props.botChatId),
   );
   if (chat === null) return null;
   const hostId = chat.hostId ?? sessionHostId;
   if (hostId === null) return null;
+  const onOpenChange = (open: boolean) => {
+    if (!open) closeBotSettings();
+  };
+  // Every read and write here goes to the host that owns the chat.
+  const form = (
+    <TabHostContext.Provider value={hostId}>
+      <BotSettingsForm
+        key={chat.id}
+        epicId={props.epicId}
+        viewTabId={viewTabId}
+        chat={chat}
+        hostId={hostId}
+        boxes={sheet ? SHEET_FORM_BOXES : DIALOG_FORM_BOXES}
+      />
+    </TabHostContext.Provider>
+  );
+  if (sheet) {
+    return (
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetContent
+          side="bottom"
+          className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
+          aria-describedby={undefined}
+        >
+          {/* The dialog's padded box, so its header and footer band read the same. */}
+          <div className="flex min-h-0 flex-col gap-4 p-4">{form}</div>
+        </SheetContent>
+      </Sheet>
+    );
+  }
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) closeBotSettings();
-      }}
-    >
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
         layout="padded"
         className="sm:max-w-130"
         aria-describedby={undefined}
       >
-        {/* Every read and write here goes to the host that owns the chat. */}
-        <TabHostContext.Provider value={hostId}>
-          <BotSettingsForm
-            key={chat.id}
-            epicId={props.epicId}
-            viewTabId={viewTabId}
-            chat={chat}
-            hostId={hostId}
-          />
-        </TabHostContext.Provider>
+        {form}
       </DialogContent>
     </Dialog>
   );
 }
+
+/** The classes of the form's heading, fields and footer, in their surface. */
+interface FormBoxes {
+  readonly header: string | undefined;
+  readonly fields: string;
+  readonly footer: string | undefined;
+}
+
+const DIALOG_FORM_BOXES: FormBoxes = {
+  header: undefined,
+  fields: "flex flex-col gap-4",
+  footer: undefined,
+};
+
+/**
+ * In the phone's sheet the heading clears the sheet's close, the fields scroll
+ * between the heading and the footer so the footer stays in reach, and the
+ * footer is one row, as the board draws it.
+ */
+const SHEET_FORM_BOXES: FormBoxes = {
+  header: "pe-8",
+  fields: "-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4",
+  footer: "flex-row items-center justify-end",
+};
 
 function BotSettingsForm(props: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
+  readonly boxes: FormBoxes;
 }): ReactNode {
   const { epicId, viewTabId, chat, hostId } = props;
   const appearance = chat.appearance ?? null;
@@ -289,14 +333,14 @@ function BotSettingsForm(props: {
 
   return (
     <>
-      <DialogHeader>
+      <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
           <BotMascot chatId={chat.id} appearance={mascot} size="sm" />
           <span className="truncate">{shownName}</span>
           <span className="sr-only">settings</span>
         </DialogTitle>
       </DialogHeader>
-      <div className="flex flex-col gap-4">
+      <div className={props.boxes.fields}>
         <NameField
           name={name}
           taken={nameTaken}
@@ -329,7 +373,7 @@ function BotSettingsForm(props: {
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
         />
       </div>
-      <DialogFooter>
+      <DialogFooter className={props.boxes.footer}>
         {canEditTask ? (
           <EditFooterActions
             epicId={epicId}
@@ -909,7 +953,7 @@ function ArchiveBotButton(props: {
       type="button"
       variant="destructive-ghost"
       size="sm"
-      className={last ? undefined : "sm:mr-auto"}
+      className={last ? undefined : "mr-auto"}
       disabled={last || !supported || props.disabled}
       onClick={props.onArchive}
     >
@@ -925,7 +969,7 @@ function ArchiveBotButton(props: {
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="flex sm:mr-auto">{button}</span>
+      <span className="flex mr-auto">{button}</span>
     </TooltipWrapper>
   );
 }
@@ -1007,7 +1051,7 @@ function ArchiveConfirm(props: {
   });
   return (
     <>
-      <span className="text-ui-sm text-foreground sm:mr-auto">
+      <span className="text-ui-sm text-foreground mr-auto">
         {archiveBot.data === false
           ? `Couldn't archive ${displayTitle(chat.title, "bot")}. Try again.`
           : `Archive ${displayTitle(chat.title, "bot")}? Its threads go with it. You can restore it from the panel's menu, Show archived bots.`}

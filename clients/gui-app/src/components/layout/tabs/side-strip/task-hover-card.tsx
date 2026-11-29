@@ -5,11 +5,14 @@ import {
   MessagesSquare,
   MoreHorizontal,
   Plus,
+  X,
 } from "lucide-react";
 import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import type { TaskListBadgeColor } from "./task-list-grouping";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
+import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
   FactoryBadge,
@@ -84,6 +87,8 @@ interface TaskCardTask {
   readonly tabId: string;
   /** A factory's badge, beside its name; `null` for a task. */
   readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
+  /** The row's close, which the card draws where the row does not. */
+  readonly close: SideTabRowClose;
 }
 
 /**
@@ -382,6 +387,7 @@ function TaskCardView(props: {
         >
           <Maximize2 />
         </PanelIconButton>
+        <CardCloseButton task={task} />
       </div>
       {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
       {props.unavailable && bots.length === 0 ? (
@@ -452,6 +458,26 @@ function TaskCardView(props: {
   );
 }
 
+/**
+ * The task's close, in the phone's drawer only: the row there draws none, and
+ * elsewhere the row's own close is beside it.
+ */
+function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
+  const { task } = props;
+  const inDrawer = useTaskListInDrawer();
+  if (!inDrawer || task.close.disabled) return null;
+  return (
+    <PanelIconButton
+      label={
+        task.factoryBadge === null ? "Close this task" : "Close this factory"
+      }
+      onClick={task.close.onClose}
+    >
+      <X />
+    </PanelIconButton>
+  );
+}
+
 function CardBotRow(props: {
   readonly bot: TaskBotSummary;
   /** The bot a factory's people talk to. */
@@ -462,6 +488,8 @@ function CardBotRow(props: {
   readonly onStartThread: () => void;
 }): ReactNode {
   const { bot } = props;
+  // With no hover in the phone's drawer, the + is always drawn.
+  const inDrawer = useTaskListInDrawer();
   return (
     <div className="group/card-bot relative flex min-w-0 items-center">
       <button
@@ -471,7 +499,9 @@ function CardBotRow(props: {
           "flex min-h-9.5 w-full min-w-0 items-center gap-2 px-3 text-start outline-none group-hover/card-bot:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
           // The + takes room at the end, so the state stays in sight beside it.
           props.startsThreads &&
-            "group-focus-within/card-bot:pe-9.5 group-hover/card-bot:pe-9.5",
+            (inDrawer
+              ? "pe-9.5"
+              : "group-focus-within/card-bot:pe-9.5 group-hover/card-bot:pe-9.5"),
         )}
         onClick={props.onOpen}
       >
@@ -501,7 +531,14 @@ function CardBotRow(props: {
         </span>
       </button>
       {props.startsThreads ? (
-        <span className="absolute end-2 hidden group-focus-within/card-bot:flex group-hover/card-bot:flex">
+        <span
+          className={cn(
+            "absolute end-2",
+            inDrawer
+              ? "flex"
+              : "hidden group-focus-within/card-bot:flex group-hover/card-bot:flex",
+          )}
+        >
           <PanelIconButton label="New thread" onClick={props.onStartThread}>
             <Plus />
           </PanelIconButton>

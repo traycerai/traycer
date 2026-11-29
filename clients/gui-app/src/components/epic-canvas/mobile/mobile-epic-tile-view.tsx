@@ -27,6 +27,7 @@ import {
 } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
@@ -403,6 +404,7 @@ function MobileTilePane(props: {
     selection.ref.type === "terminal" ||
     selection.ref.type === "terminal-agent";
   const shortKeyboardViewport = useShortKeyboardViewport();
+  const mobileHeaderActive = useMobileHeaderActive();
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),
     [slot, tabId],
@@ -444,7 +446,9 @@ function MobileTilePane(props: {
       {children}
       <MobileCurrentTileBar
         epicId={epicId}
+        tabId={tabId}
         tile={selection.ref}
+        inHeader={form === "bar" && slot === "primary" && mobileHeaderActive}
         onSwitch={form === "pane" ? openSheet : null}
         trailing={trailing}
       />

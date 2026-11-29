@@ -39,6 +39,7 @@ import type {
   TaskChatRow,
   TaskThreadSummary,
 } from "./task-bots-model";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotAgents, openBotTab } from "./task-panel-open";
 import {
   PanelEmpty,
@@ -237,6 +238,14 @@ function ArchivedBotRow(props: {
   );
 }
 
+/** The room a bot row's text leaves for its gear, and its + when it has one. */
+function botControlsInset(startsThreads: boolean, revealed: boolean): string {
+  if (revealed) return startsThreads ? "pe-14" : "pe-7";
+  return startsThreads
+    ? "group-focus-within/bot:pe-14 group-hover/bot:pe-14"
+    : "group-focus-within/bot:pe-7 group-hover/bot:pe-7";
+}
+
 function TaskBotBlock(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
@@ -259,6 +268,8 @@ function TaskBotBlock(props: {
     bot.threads.filter((thread) => inMyThreads(readState, thread)),
   );
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
+  // With no hover in the phone's drawer, the gear and + are always drawn.
+  const revealed = useTaskPanelDrawerClose() !== null;
   const line = botStateLine(bot.state, bot.chat, readState, now);
   return (
     <div className="flex flex-col">
@@ -280,9 +291,7 @@ function TaskBotBlock(props: {
         <div
           className={cn(
             "flex min-w-0 flex-1 flex-col gap-px",
-            startsThreads
-              ? "group-focus-within/bot:pe-14 group-hover/bot:pe-14"
-              : "group-focus-within/bot:pe-7 group-hover/bot:pe-7",
+            botControlsInset(startsThreads, revealed),
           )}
         >
           <div className="flex min-w-0 items-center gap-1.5">
@@ -333,7 +342,14 @@ function TaskBotBlock(props: {
         {/* Shown by opacity, never by display: the dialog the gear opens
             gives focus back to the gear on close, which a hidden gear cannot
             take. */}
-        <span className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100">
+        <span
+          className={cn(
+            "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5",
+            revealed
+              ? "opacity-100"
+              : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100",
+          )}
+        >
           <PanelIconButton
             label="Bot settings"
             onClick={() => {

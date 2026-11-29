@@ -63,6 +63,9 @@ vi.mock("@/components/epic-canvas/canvas/tab-strip", () => ({
   TabIcon: () => <span data-testid="tab-icon" />,
   TabStrip: () => null,
 }));
+vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
+  useThreadTabTitle: () => null,
+}));
 vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
   useBrowserTabPresentation: () => null,
 }));
@@ -444,7 +447,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     renderView();
     expect(screen.getByTestId("mobile-tile-pane-header")).not.toBeNull();
     shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
-    expect(screen.getByTestId("mobile-current-tile-bar")).not.toBeNull();
+    expect(screen.queryByTestId("mobile-tile-pane-header")).toBeNull();
     shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
     expect(bodyMounts.mounted).toBe(1);
     expect(bodyMounts.unmounted).toBe(0);
@@ -455,7 +458,6 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     it("keeps the bar and the sheet at a 750 window", () => {
       setPhoneLayoutOnly(false);
       renderView();
-      expect(screen.getByTestId("mobile-current-tile-bar")).not.toBeNull();
       expect(screen.queryByTestId("mobile-tile-pane-header")).toBeNull();
       expect(screen.queryByTestId("mobile-tile-split")).toBeNull();
       act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));

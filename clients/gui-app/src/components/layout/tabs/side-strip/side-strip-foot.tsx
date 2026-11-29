@@ -154,7 +154,7 @@ function useRegionDrawn(regionId: "usageLimits" | "resourceMonitor"): boolean {
   return shown || ghost;
 }
 
-function SideStripAccount(props: {
+export function SideStripAccount(props: {
   readonly variant: SideTabRowVariant;
 }): ReactNode {
   const profile = useAuthStore((state) => state.profile);
@@ -182,6 +182,31 @@ function SideStripAccount(props: {
         />
       }
     />
+  );
+}
+
+/**
+ * The line under the account in the phone's drawer: the host the app works
+ * on, and whether the window reaches it. Nothing while there is no host.
+ */
+export function SideStripHostStatus(): ReactNode {
+  const host = useAccountHostReading();
+  if (host.hostName === null) return null;
+  return (
+    <div
+      data-testid="side-strip-host-status"
+      className="flex min-w-0 items-center gap-2.5 border-t border-border px-2 pt-1.5 text-ui-xs text-muted-foreground"
+    >
+      <span className="min-w-0 truncate">{host.hostName}</span>
+      <span aria-hidden className="min-w-0 flex-1" />
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span
+          aria-hidden
+          className={cn("size-1.5 rounded-full", HOST_HEALTH_FILL[host.health])}
+        />
+        {HOST_HEALTH_WORD[host.health]}
+      </span>
+    </div>
   );
 }
 
@@ -343,6 +368,14 @@ const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   degraded: `Host connected. ${HOST_DEGRADED_LINE}`,
   pending: "Host connecting",
   down: "Host unavailable",
+  unknown: "No host",
+};
+
+const HOST_HEALTH_WORD: Readonly<Record<HostHealth, string>> = {
+  ready: "Connected",
+  degraded: "Connected",
+  pending: "Connecting",
+  down: "Unavailable",
   unknown: "No host",
 };
 

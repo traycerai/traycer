@@ -26,6 +26,7 @@ import {
   type SideStripHandlers,
 } from "./side-strip-item-input";
 import { SIDE_TAB_TITLE_INPUT_CLASS } from "./side-strip-tokens";
+import type { SideTabRowClose } from "./side-tab-row";
 import { joinedAttribute, useSideTabJoin } from "./side-tab-join";
 import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow } from "./task-list-row";
@@ -111,6 +112,12 @@ export function TaskListTabItem(props: {
   const activate = item.rootProps.onClick;
   const summary = selectedSummaryOf(tab, props.isActive, row.recentAt);
   const title = row.draft ? row.title : item.displayName;
+  const close: SideTabRowClose = {
+    label: `Close ${title}`,
+    testId: `tab-close-${tab.kind}-${tab.id}`,
+    disabled: !item.canClose,
+    onClose: item.close,
+  };
   return (
     <m.div
       ref={frameRef}
@@ -170,12 +177,7 @@ export function TaskListTabItem(props: {
                 />
               )
             }
-            close={{
-              label: `Close ${title}`,
-              testId: `tab-close-${tab.kind}-${tab.id}`,
-              disabled: !item.canClose,
-              onClose: item.close,
-            }}
+            close={close}
             accentColor={item.appearance?.color ?? null}
             dropIndicator={props.dropIndicator}
             dragSource={item.isDragging}
@@ -190,6 +192,7 @@ export function TaskListTabItem(props: {
                     tabId: tab.id,
                     factoryBadge:
                       row.kind === "factory" ? { color: row.badgeColor } : null,
+                    close,
                   }}
                 />
               ) : null

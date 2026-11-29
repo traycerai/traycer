@@ -12,6 +12,7 @@ import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
@@ -87,8 +88,20 @@ export function TaskListRow(props: {
     props.workingCount,
     props.stoppedAt,
   );
+  const inDrawer = useTaskListInDrawer();
+  const box = rowBox(inDrawer, props.selected);
   const toggle = props.selected ? props.onTogglePanel : null;
   const [cardOpen, setCardOpen] = useState(false);
+  const markNode = props.selected ? (
+    <SelectedRowState
+      mark={mark}
+      draft={props.draft}
+      idleLine={props.idleLine}
+      agentCount={props.agentCount}
+    />
+  ) : (
+    <RowMark mark={mark} recentAt={props.row.recentAt} draft={props.draft} />
+  );
   // A press on the row shuts its card until the pointer leaves the row. The
   // card opens with no wait, so the next move of a pointer still on the row
   // would otherwise bring it back after a click, or as a drag begins.
@@ -104,6 +117,7 @@ export function TaskListRow(props: {
       className={cn(
         "group/side-tab relative flex items-center rounded-lg select-none",
         TASK_ROW_CONTAINER_CLASS,
+        box.row,
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
         !props.selected && cardOpen && SIDE_TAB_CARD_OPEN_CLASS,
         props.dragSource && "opacity-0",
@@ -113,7 +127,8 @@ export function TaskListRow(props: {
       <div
         {...frame}
         className={cn(
-          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          "flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          box.frame,
           frame.className,
         )}
       >
@@ -124,33 +139,38 @@ export function TaskListRow(props: {
           className={cn(
             SIDE_TAB_TITLE_CLASS,
             "flex min-w-0 flex-1 items-center truncate",
+            box.title,
           )}
         >
           {props.title}
         </span>
         <RowTrailing
           leaderBadge={props.leaderBadge}
-          close={props.close}
+          // In the drawer the close is in the card.
+          close={inDrawer ? null : props.close}
           mark={
-            props.selected ? (
-              <SelectedRowState
-                mark={mark}
-                draft={props.draft}
-                idleLine={props.idleLine}
-                agentCount={props.agentCount}
-              />
+            inDrawer ? (
+              <CardOpener
+                selected={props.selected}
+                open={cardOpen}
+                onOpen={() => {
+                  setCardOpen(true);
+                }}
+              >
+                {markNode}
+              </CardOpener>
             ) : (
-              <RowMark
-                mark={mark}
-                recentAt={props.row.recentAt}
-                draft={props.draft}
-              />
+              markNode
             )
           }
         />
       </div>
       {toggle === null ? null : (
-        <PanelToggle expanded={props.panelExpanded} onToggle={toggle} />
+        <PanelToggle
+          expanded={props.panelExpanded}
+          inDrawer={inDrawer}
+          onToggle={toggle}
+        />
       )}
       <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
     </div>
@@ -165,6 +185,7 @@ export function TaskListRow(props: {
     <TaskRowHoverCard
       trigger={body}
       card={props.card}
+      inDrawer={inDrawer}
       enabled={cardEnabled}
       open={cardOpen}
       onOpenChange={(open, reason) => {
@@ -228,6 +249,78 @@ function RowTrailing(props: {
   );
 }
 
+/** A row's classes: on the row, on its frame, and on its name. */
+interface RowBox {
+  readonly row: string;
+  readonly frame: string;
+  readonly title: string;
+}
+
+const STRIP_ROW_BOX: RowBox = { row: "", frame: "h-8 gap-2 px-2", title: "" };
+const DRAWER_ROW_BOX: RowBox = {
+  row: "pl-2",
+  frame: "min-h-8.5 gap-1.5 px-2 pt-1.5 pb-0.5",
+  title: "text-ui-sm",
+};
+const DRAWER_SELECTED_ROW_BOX: RowBox = {
+  row: "pr-1",
+  frame: "min-h-8.5 gap-1.5 pl-2",
+  title: "text-ui-sm",
+};
+
+/**
+ * The strip's dense 32px row, or in the phone's drawer the row its board draws
+ * (`phone.css`): a 34px line with 6px above it and 2px below, inset by the row
+ * and again by its frame, or for the selected row the 34px line alone.
+ */
+function rowBox(inDrawer: boolean, selected: boolean): RowBox {
+  if (!inDrawer) return STRIP_ROW_BOX;
+  return selected ? DRAWER_SELECTED_ROW_BOX : DRAWER_ROW_BOX;
+}
+
+const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
+/**
+ * The card inside the drawer it opens in (`card.html`): the drawer's width,
+ * 82% of the window and at most 24rem, less the row's 8px inset each side.
+ */
+const DRAWER_CARD_WIDTH_CLASS = "w-[calc(min(82vw,24rem)-1rem)]";
+
+/**
+ * The row's mark in the phone's drawer, where it opens the row's card: a
+ * press on it starts none of the row's own handlers (activate, drag, the
+ * long-press menu), so the name alone opens the task.
+ */
+function CardOpener(props: {
+  readonly selected: boolean;
+  readonly open: boolean;
+  readonly onOpen: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      aria-label="Show its card"
+      aria-expanded={props.open}
+      data-testid="task-list-row-card-opener"
+      className={cn(
+        "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        // The board's state words on the selected row, its mark on the rest.
+        props.selected ? "px-1" : "min-w-8.5 pr-2 pl-1",
+      )}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        props.onOpen();
+      }}
+    >
+      {props.children}
+    </button>
+  );
+}
+
 /**
  * The row's card. A click on anything in it closes it, so what the click
  * opens is not left under the card.
@@ -235,12 +328,15 @@ function RowTrailing(props: {
 function TaskRowHoverCard(props: {
   readonly trigger: ReactElement;
   readonly card: ReactNode;
+  /** In the phone's drawer the card opens under its row, inside the list. */
+  readonly inDrawer: boolean;
   readonly enabled: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean, reason: HoverCardOpenReason) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const placement = useColumnOverlayPlacement("row");
+  const columnPlacement = useColumnOverlayPlacement("row");
+  const placement = props.inDrawer ? DRAWER_CARD_PLACEMENT : columnPlacement;
   const { onClose } = props;
   return (
     <HoverCard
@@ -266,7 +362,10 @@ function TaskRowHoverCard(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       testId="task-row-hover-card"
-      className="w-[min(90vw,21rem)] p-0"
+      className={cn(
+        "p-0",
+        props.inDrawer ? DRAWER_CARD_WIDTH_CLASS : "w-[min(90vw,21rem)]",
+      )}
     />
   );
 }
@@ -360,17 +459,21 @@ function SelectedRowState(props: {
 
 /**
  * Shows or hides what is in the selected task, beside its tab element: dim
- * while the panel is shut, lit on its own fill while it is open.
+ * while the panel is shut, lit on its own fill while it is open. In the phone's
+ * drawer it is the board's 30px button (`phone.css`), at the row's own edge.
  */
 function PanelToggle(props: {
   readonly expanded: boolean;
+  readonly inDrawer: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
   const label = props.expanded
     ? "Hide what's in this task"
     : "Show what's in this task";
   return (
-    <span className="flex shrink-0 items-center pe-1.25">
+    <span
+      className={cn("flex shrink-0 items-center", !props.inDrawer && "pe-1.25")}
+    >
       <TooltipWrapper
         label={label}
         side="bottom"
@@ -383,8 +486,9 @@ function PanelToggle(props: {
           variant="muted"
           aria-label={label}
           aria-expanded={props.expanded}
+          data-testid="task-row-panel-toggle"
           onClick={props.onToggle}
-          className="size-5.5"
+          className={props.inDrawer ? "size-7.5" : "size-5.5"}
         >
           <LayoutList className="size-3.5" aria-hidden />
         </Button>

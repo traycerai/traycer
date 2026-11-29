@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { MobileTabSwitcherMount } from "@/components/epic-canvas/mobile/mobile-tab-switcher-mount";
+import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { MobileTileChooserPane } from "@/components/epic-canvas/mobile/mobile-tile-chooser-pane";
 import { useMobileTileListForm } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 
@@ -20,6 +21,12 @@ export function MobileEmptyPaneLevel2(props: {
       <>
         {children}
         <MobileTabSwitcherMount epicId={epicId} tabId={tabId} />
+        {/* The front tab's header carries the panel; with no tile it is here. */}
+        <MobileTaskPanelDrawer
+          epicId={epicId}
+          tabId={tabId}
+          frontInstanceId={null}
+        />
       </>
     );
   }
