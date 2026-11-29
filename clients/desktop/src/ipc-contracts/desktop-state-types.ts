@@ -3,8 +3,8 @@
  * keeps in files under `<userData>/desktop-state/`, and the operations a
  * window uses to read and change them (`window.runnerHost.desktopState`).
  *
- * A record is the object a routed store persists today (zustand's
- * `{ state, version }`), carried as parsed JSON. Every request
+ * A record is the object a routed store persists today, in the shape its
+ * route declares, carried as parsed JSON. Every request
  * carries a caller-minted `requestId`, unique across windows, and every
  * result carries the record's `revision`. Revisions come from one counter in
  * the main process, so a larger revision is always a later change, across
@@ -29,6 +29,16 @@ export type DesktopStateMembers =
   | { readonly kind: "seen"; readonly cap: number };
 
 /**
+ * What a routed store's record must look like to be saved, loaded or
+ * imported; anything else is refused or set aside.
+ *
+ * - `persist`: a zustand persist record, `{ state: object, version: number }`.
+ *   A route with `members` must be one.
+ * - `object`: any JSON object.
+ */
+export type DesktopStateRecordShape = "persist" | "object";
+
+/**
  * One routed store. `key` is the store's Local Storage key today; `file` is
  * the stem of its file name (`<file>.json`, or `<file>.<account hash>.json`
  * for an account-scoped store), lowercase letters, digits and dashes only.
@@ -37,6 +47,7 @@ export interface DesktopStateRoute {
   readonly key: string;
   readonly file: string;
   readonly scope: "device" | "account";
+  readonly record: DesktopStateRecordShape;
   readonly members: DesktopStateMembers | null;
 }
 
@@ -157,8 +168,10 @@ export interface DesktopStateWriteResult {
 }
 
 /**
- * The answer to `removeItem`. `removeLocalStorage` tells the caller to delete
- * its Local Storage copy of the key, which is now retired.
+ * The answer to `removeItem`, once the delete is on disk; a delete not on
+ * disk yet rejects and is retried until it is. The caller deletes its Local
+ * Storage copy when it asks, whatever the answer; `removeLocalStorage` is
+ * always `true`.
  */
 export interface DesktopStateRemoveResult {
   readonly requestId: string;
@@ -169,9 +182,9 @@ export interface DesktopStateRemoveResult {
 /**
  * The answer to `saveConfirmed`. `saved: true` only when the record was still
  * at `baseRevision` and exactly this value is on disk; `record` is then the
- * committed record. Otherwise `record` is the current record, or, for an
- * uncertain commit, the record as read back from disk. Nothing is broadcast
- * for a confirmed value before it is on disk or, uncertain, visible there.
+ * committed record. Otherwise `record` is the current record, unchanged, and
+ * the main process puts it back on disk if the refused value may be there.
+ * Nothing is broadcast for a confirmed value before it is on disk.
  */
 export interface DesktopStateSaveConfirmedResult {
   readonly requestId: string;
@@ -186,10 +199,11 @@ export interface DesktopStateClearResult {
 
 /**
  * Pushed to windows after every applied change. `requestId` is the request
- * that caused it, or `null` for a change the main process made itself (an
- * uncertain confirmed save, shown as read back). `retired` names device keys
- * newly retired on disk, including after a window's `open()` answered; a
- * window may now delete their Local Storage copies.
+ * that caused it, or `null` for a change the main process made itself.
+ * `record` and `cleared` for a delete or a clear are sent when it is
+ * accepted, before its files are gone. `retired` names device keys newly
+ * retired on disk, including after a window's `open()` answered; a window
+ * may now delete their Local Storage copies.
  */
 export type DesktopStateChange =
   | {

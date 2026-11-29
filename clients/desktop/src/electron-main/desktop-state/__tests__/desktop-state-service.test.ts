@@ -31,24 +31,28 @@ const routes: readonly DesktopStateRoute[] = [
     key: LAYOUT_KEY,
     file: "layout",
     scope: "device",
+    record: "persist",
     members: null,
   },
   {
     key: PINS_KEY,
     file: "surface-host-selection",
     scope: "account",
+    record: "persist",
     members: { kind: "surface-host-selection" },
   },
   {
     key: SEEN_KEY,
     file: "team-host-disclosure-seen",
     scope: "device",
+    record: "persist",
     members: { kind: "seen", cap: 2 },
   },
   {
     key: CLEARS_KEY,
     file: "local-snapshot-clears",
     scope: "device",
+    record: "persist",
     members: { kind: "local-snapshot-clears" },
   },
 ];
@@ -62,6 +66,29 @@ const seenId: DesktopStateRecordId = {
   key: SEEN_KEY,
   accountId: null,
 };
+
+const THEME_LIBRARY_KEY = "traycer-gui-app:theme-library";
+
+const themeLibraryRoute: DesktopStateRoute = {
+  key: THEME_LIBRARY_KEY,
+  file: "theme-library",
+  scope: "device",
+  record: "object",
+  members: null,
+};
+
+const themeLibraryId: DesktopStateRecordId = {
+  key: THEME_LIBRARY_KEY,
+  accountId: null,
+};
+
+function themeLibrary(selected: string): DesktopStateRecordValue {
+  return {
+    version: 2,
+    themes: [{ id: selected, name: selected }],
+    selected,
+  };
+}
 
 interface LogRecord {
   readonly level: "info" | "warn" | "error";
@@ -345,12 +372,20 @@ interface Harness {
 }
 
 function start(directory: string, control: FsControl): Harness {
+  return startWithRoutes(directory, control, routes);
+}
+
+function startWithRoutes(
+  directory: string,
+  control: FsControl,
+  serviceRoutes: readonly DesktopStateRoute[],
+): Harness {
   const clock = new FakeClock(START_MS);
   const logger = new RecordingLogger();
   const fs = createTrackedFs(control);
   const service = new DesktopStateService({
     directory,
-    routes,
+    routes: serviceRoutes,
     fs,
     clock,
     logger,
@@ -885,113 +920,71 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, "rejected")).toBe(false);
   });
 
-  it("does not retry a saveConfirmed when the folder sync fails, and a failed read-back leaves the served record", async () => {
+  it("does not retry a saveConfirmed when the folder sync fails, and the retry rewrites the served record", async () => {
     const dir = requireDirectory();
-    const value = themeRecord("night");
+    const previous = themeRecord("served-before");
+    const confirmed = themeRecord("confirmed-never");
     const control = new FsControl();
-    let failSync = true;
+    let failSync = false;
     control.syncDirectoryError = () => {
       if (!failSync) return null;
       failSync = false;
       return errno("EIO");
     };
-    const matching = start(dir, control);
-    await matching.service.load();
-    await scanEmpty(matching.service);
-
-    const result = await matching.service.saveConfirmed({
-      requestId: "uncertain",
+    const { clock, logger, fs, service } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const written = await service.setItem({
+      requestId: "served-before",
       id: layoutId,
-      value,
-      baseRevision: 0,
+      value: previous,
     });
+    await advanceSettled(clock, fs, 100);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      previous,
+    );
+    const changes = listen(service);
+    failSync = true;
 
-    const envelope = await readEnvelope(join(dir, "layout.json"));
-    expect(result.saved).toBe(false);
-    expect(result.record.value).toEqual(envelope.body);
-    expect(envelope.body).toEqual(value);
-    const served = await matching.service.open({
-      requestId: "served-uncertain",
-      importReport: { kind: "failed" },
-    });
-    expect(served.records[LAYOUT_KEY]).toEqual(result.record);
-    expect(await fileExists(join(dir, "import.json"))).toBe(false);
-    const matchingMessages = warningMessages(matching.logger, LAYOUT_KEY);
-    expect(
-      matchingMessages.some((message) => message.includes("will retry")),
-    ).toBe(false);
-    expect(
-      matchingMessages.some((message) => message.includes("it was refused")),
-    ).toBe(true);
-    const writes = matching.fs.layoutWrites;
-    await advanceSettled(matching.clock, matching.fs, 1_000);
-    await advanceSettled(matching.clock, matching.fs, 5_000);
-    await advanceSettled(matching.clock, matching.fs, 30_000);
-    expect(matching.fs.layoutWrites).toBe(writes);
-    expect(await fileExists(join(dir, "import.json"))).toBe(false);
-    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(value);
-
-    const previous = themeRecord("served-before");
-    const confirmed = themeRecord("read-back-failed");
-    await writeStore(dir, "layout", 1, previous);
-    await writeStore(dir, "import", 1, [LAYOUT_KEY]);
-    const readControl = new FsControl();
-    let failReadBackSync = false;
-    let failReadBack = false;
-    readControl.syncDirectoryError = () => {
-      if (!failReadBackSync) return null;
-      failReadBackSync = false;
-      failReadBack = true;
-      return errno("EIO");
-    };
-    readControl.readFileError = (path) =>
-      failReadBack && basename(path) === "layout.json" ? errno("EIO") : null;
-    const unreadable = start(dir, readControl);
-    await unreadable.service.load();
-    const before = await unreadable.service.open({
-      requestId: "before-read-back",
-      importReport: { kind: "failed" },
-    });
-    expect(before.records[LAYOUT_KEY].value).toEqual(previous);
-    failReadBackSync = true;
-
-    const readBack = await unreadable.service.saveConfirmed({
-      requestId: "uncertain-read-back",
+    const result = await service.saveConfirmed({
+      requestId: "uncertain-confirm",
       id: layoutId,
       value: confirmed,
-      baseRevision: before.records[LAYOUT_KEY].revision,
+      baseRevision: written.record.revision,
     });
 
-    expect(readBack.saved).toBe(false);
-    expect(readBack.record).toEqual(before.records[LAYOUT_KEY]);
-    const after = await unreadable.service.open({
-      requestId: "after-read-back",
-      importReport: { kind: "failed" },
-    });
-    expect(after.records[LAYOUT_KEY]).toEqual(before.records[LAYOUT_KEY]);
+    expect(result.saved).toBe(false);
+    expect(result.record).toEqual(written.record);
+    expect(changes.some((change) => carriesValue(change, confirmed))).toBe(
+      false,
+    );
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
       confirmed,
     );
-    const readBackMessages = warningMessages(unreadable.logger, LAYOUT_KEY);
-    expect(
-      readBackMessages.some((message) => message.includes("unknown")),
-    ).toBe(true);
-    expect(
-      readBackMessages.some((message) => message.includes("will retry")),
-    ).toBe(false);
-    const readBackWrites = unreadable.fs.layoutWrites;
-    await advanceSettled(unreadable.clock, unreadable.fs, 1_000);
-    await advanceSettled(unreadable.clock, unreadable.fs, 5_000);
-    await advanceSettled(unreadable.clock, unreadable.fs, 30_000);
-    expect(unreadable.fs.layoutWrites).toBe(readBackWrites);
-    const later = await unreadable.service.open({
-      requestId: "served-after-read-back-wait",
+    const messages = warningMessages(logger, LAYOUT_KEY);
+    expect(messages.some((message) => message.includes("will retry"))).toBe(
+      false,
+    );
+    expect(messages.some((message) => message.includes("it was refused"))).toBe(
+      true,
+    );
+    const writes = fs.layoutWrites;
+    await advanceSettled(clock, fs, 1_000);
+    await advanceSettled(clock, fs, 5_000);
+    await advanceSettled(clock, fs, 30_000);
+    expect(fs.layoutWrites).toBe(writes + 1);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      previous,
+    );
+    expect(await directoryHasText(dir, "confirmed-never")).toBe(false);
+    const later = await service.open({
+      requestId: "served-after-uncertain-confirm",
       importReport: { kind: "failed" },
     });
-    expect(later.records[LAYOUT_KEY]).toEqual(before.records[LAYOUT_KEY]);
+    expect(later.records[LAYOUT_KEY]).toEqual(written.record);
   });
 
-  it("removeItem drops a held import write before rename and retires the key", async () => {
+  it("removeItem waits for a held import, then the file is gone and the key stays retired", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
     const hold = holdFirstWrite(control, isLayoutTemp);
@@ -1018,14 +1011,14 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await directoryHasText(dir, HELD_IMPORT)).toBe(false);
     expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
-    expect(fs.layoutRenames).toBe(0);
+    expect(fs.layoutRenames).toBe(1);
     await advanceSettled(clock, fs, 100);
     await advanceSettled(clock, fs, 1_000);
     await advanceSettled(clock, fs, 5_000);
     await advanceSettled(clock, fs, 30_000);
     expect(await directoryHasText(dir, HELD_IMPORT)).toBe(false);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
-    expect(fs.layoutRenames).toBe(0);
+    expect(fs.layoutRenames).toBe(1);
   });
 
   it("a write after removeItem lands even when an older write was queued", async () => {
@@ -1045,7 +1038,7 @@ describe("DesktopStateService", () => {
     clock.advance(100);
     const held = await hold.wait();
 
-    await service.setItem({
+    const queuedWrite = service.setItem({
       requestId: "queue-layout",
       id: layoutId,
       value: queued,
@@ -1061,6 +1054,7 @@ describe("DesktopStateService", () => {
       value: afterDelete,
     });
     held.finish(null);
+    await queuedWrite;
     await removedPromise;
     await afterPromise;
     await advanceSettled(clock, fs, 100);
@@ -1068,9 +1062,10 @@ describe("DesktopStateService", () => {
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
       afterDelete,
     );
+    expect(await directoryHasText(dir, "queued")).toBe(false);
   });
 
-  it("clear drops a held import write before rename and retires the key", async () => {
+  it("clear waits for a held import, then the file is gone and the key stays retired", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
     const hold = holdFirstWrite(control, isLayoutTemp);
@@ -1086,16 +1081,13 @@ describe("DesktopStateService", () => {
     });
     const held = await hold.wait();
     const clearedPromise = service.clear({ requestId: "clear-import" });
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
     held.finish(null);
     await clearedPromise;
     await opened;
 
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await directoryHasText(dir, HELD_IMPORT)).toBe(false);
-    expect(fs.layoutRenames).toBe(0);
+    expect(fs.layoutRenames).toBe(1);
     expect(await retiredKeys(dir)).toEqual([
       LAYOUT_KEY,
       CLEARS_KEY,
@@ -1107,7 +1099,8 @@ describe("DesktopStateService", () => {
     await advanceSettled(clock, fs, 5_000);
     await advanceSettled(clock, fs, 30_000);
     expect(await directoryHasText(dir, HELD_IMPORT)).toBe(false);
-    expect(fs.layoutRenames).toBe(0);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(fs.layoutRenames).toBe(1);
   });
 
   it("flush writes a batched change before its delay", async () => {
@@ -1147,7 +1140,7 @@ describe("DesktopStateService", () => {
       baseRevision: 0,
     });
     const held = await hold.wait();
-    const written = await service.setItem({
+    const writtenPromise = service.setItem({
       requestId: "later-b",
       id: layoutId,
       value: later,
@@ -1158,12 +1151,19 @@ describe("DesktopStateService", () => {
 
     held.finish(null);
     const result = await saving;
+    const written = await writtenPromise;
     expect(result.saved).toBe(true);
     expect(result.record.value).toEqual(confirmed);
     expect(result.record.revision).toBeLessThan(written.record.revision);
-    expect(changes.some((change) => carriesValue(change, confirmed))).toBe(
-      false,
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      confirmed,
     );
+    const confirmedAt = changes.findIndex((change) =>
+      carriesValue(change, confirmed),
+    );
+    const laterAt = changes.findIndex((change) => carriesValue(change, later));
+    expect(confirmedAt).toBeGreaterThanOrEqual(0);
+    expect(laterAt).toBeGreaterThan(confirmedAt);
 
     await advanceSettled(clock, fs, 100);
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(later);
@@ -1258,7 +1258,7 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, "confirmed-never")).toBe(false);
   });
 
-  it("retries an ordinary write after an uncertain folder sync, and a failed read-back leaves the served record in place", async () => {
+  it("a failed read leaves the served record in place, and the retry lands the newer write", async () => {
     const dir = requireDirectory();
     const first = themeRecord("ordinary-a");
     const second = themeRecord("ordinary-b");
@@ -1289,17 +1289,16 @@ describe("DesktopStateService", () => {
     control.readFileError = (path) =>
       failRead && basename(path) === "layout.json" ? errno("EIO") : null;
     const written = await service.setItem({
-      requestId: "ordinary-readback",
+      requestId: "ordinary-newer",
       id: layoutId,
       value: second,
     });
     await advanceSettled(clock, fs, 100);
     const served = await service.open({
-      requestId: "served-after-readback",
+      requestId: "served-after-failed-read",
       importReport: { kind: "failed" },
     });
     expect(served.records[LAYOUT_KEY]).toEqual(written.record);
-    expect(served.records[LAYOUT_KEY].value).not.toBeNull();
     const retryWrites = fs.layoutWrites;
     failSync = false;
     failRead = false;
@@ -1313,8 +1312,9 @@ describe("DesktopStateService", () => {
     const stored = themeRecord("still-served");
     const original = await writeStore(dir, "layout", 1, stored);
     const failingLedger = new FsControl();
+    let failLedger = true;
     failingLedger.writeFileError = (path) =>
-      isStoreTemp(path, "import") ? errno("ENOSPC") : null;
+      failLedger && isStoreTemp(path, "import") ? errno("ENOSPC") : null;
     const blockedImport = start(dir, failingLedger);
     await blockedImport.service.load();
     const importChanges = listen(blockedImport.service);
@@ -1324,28 +1324,51 @@ describe("DesktopStateService", () => {
         id: layoutId,
       }),
     ).rejects.toThrow(/retired keys/);
-    expect(nullRecordBroadcasts(importChanges)).toEqual([]);
+    expect(nullRecordBroadcasts(importChanges)).toEqual([
+      {
+        kind: "record",
+        requestId: "remove-ledger-fails",
+        id: layoutId,
+        record: { value: null, revision: 1 },
+      },
+    ]);
     expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(original);
     const stillServed = await blockedImport.service.open({
       requestId: "still-served",
       importReport: { kind: "failed" },
     });
-    expect(stillServed.records[LAYOUT_KEY].value).toEqual(stored);
+    expect(stillServed.records[LAYOUT_KEY].value).toBeNull();
+    failLedger = false;
+    await advanceSettled(blockedImport.clock, blockedImport.fs, 1_000);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
 
+    const restored = await writeStore(dir, "layout", 1, stored);
     const unlinkControl = new FsControl();
+    let failUnlink = true;
     unlinkControl.unlinkError = (path) =>
-      basename(path) === "layout.json" ? errno("EIO") : null;
-    const unlinkService = start(dir, unlinkControl).service;
-    await unlinkService.load();
-    const unlinkChanges = listen(unlinkService);
+      failUnlink && basename(path) === "layout.json" ? errno("EIO") : null;
+    const unlinkHarness = start(dir, unlinkControl);
+    await unlinkHarness.service.load();
+    const unlinkChanges = listen(unlinkHarness.service);
     await expect(
-      unlinkService.removeItem({
+      unlinkHarness.service.removeItem({
         requestId: "remove-unlink-fails",
         id: layoutId,
       }),
-    ).rejects.toMatchObject({ code: "EIO" });
-    expect(unlinkChanges).toEqual([]);
-    expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(original);
+    ).rejects.toThrow(/could not delete/);
+    expect(nullRecordBroadcasts(unlinkChanges)).toEqual([
+      {
+        kind: "record",
+        requestId: "remove-unlink-fails",
+        id: layoutId,
+        record: { value: null, revision: 1 },
+      },
+    ]);
+    expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(restored);
+    failUnlink = false;
+    await advanceSettled(unlinkHarness.clock, unlinkHarness.fs, 1_000);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
 
     const future: JsonValue = { state: { theme: "from-future" }, version: 4 };
     const bytes = await writeStore(dir, "layout", 2, future);
@@ -1630,6 +1653,11 @@ describe("DesktopStateService", () => {
     const changes = listen(service);
     const confirmed = themeRecord("confirmed-theme");
     const ordinary = themeRecord("ordinary-seen");
+    await service.setItem({
+      requestId: "other-store",
+      id: seenId,
+      value: ordinary,
+    });
     const saving = service.saveConfirmed({
       requestId: "confirm-held",
       id: layoutId,
@@ -1637,11 +1665,6 @@ describe("DesktopStateService", () => {
       baseRevision: 0,
     });
     const held = await hold.wait();
-    await service.setItem({
-      requestId: "other-store",
-      id: seenId,
-      value: ordinary,
-    });
     const snapshot = await service.open({
       requestId: "open-during-confirm",
       importReport: { kind: "failed" },
@@ -1667,7 +1690,7 @@ describe("DesktopStateService", () => {
   it("removeItem and clear reject when the import ledger is blocked, and removeItem rejects when the folder sync fails after unlink", async () => {
     const dir = requireDirectory();
     const stored = themeRecord("kept-blocked");
-    const original = await writeStore(dir, "layout", 1, stored);
+    await writeStore(dir, "layout", 1, stored);
     await writeStore(dir, "import", 2, []);
     const newer = start(dir, new FsControl());
     await newer.service.load();
@@ -1681,12 +1704,27 @@ describe("DesktopStateService", () => {
     await expect(
       newer.service.clear({ requestId: "clear-newer-ledger" }),
     ).rejects.toThrow(/cannot save retired keys/);
-    expect(nullRecordBroadcasts(newerChanges)).toEqual([]);
-    expect(newerChanges.some((change) => change.kind === "cleared")).toBe(
-      false,
+    expect(nullRecordBroadcasts(newerChanges)).toEqual([
+      {
+        kind: "record",
+        requestId: "remove-newer-ledger",
+        id: layoutId,
+        record: { value: null, revision: 1 },
+      },
+    ]);
+    expect(newerChanges.some((change) => change.kind === "cleared")).toBe(true);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    const servedNewer = await newer.service.open({
+      requestId: "served-newer-ledger",
+      importReport: { kind: "failed" },
+    });
+    expect(servedNewer.records[LAYOUT_KEY].value).toBeNull();
+    expect(servedNewer.retiredKeys).not.toContain(LAYOUT_KEY);
+    expect((await readEnvelope(join(dir, "import.json"))).formatVersion).toBe(
+      2,
     );
-    expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(original);
 
+    await writeStore(dir, "layout", 1, stored);
     const unreadableLedger = new FsControl();
     unreadableLedger.readFileError = (path) =>
       basename(path) === "import.json" ? errno("EIO") : null;
@@ -1701,8 +1739,17 @@ describe("DesktopStateService", () => {
     await expect(
       unreadable.service.clear({ requestId: "clear-unreadable-ledger" }),
     ).rejects.toThrow(/cannot save retired keys/);
-    expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(original);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    const servedUnreadable = await unreadable.service.open({
+      requestId: "served-unreadable-ledger",
+      importReport: { kind: "failed" },
+    });
+    expect(servedUnreadable.records[LAYOUT_KEY].value).toBeNull();
+    expect((await readEnvelope(join(dir, "import.json"))).formatVersion).toBe(
+      2,
+    );
 
+    await writeStore(dir, "layout", 1, stored);
     await writeStore(dir, "import", 1, [LAYOUT_KEY]);
     const syncControl = new FsControl();
     let failSync = true;
@@ -1724,63 +1771,76 @@ describe("DesktopStateService", () => {
         requestId: "remove-sync-after-unlink",
         id: layoutId,
       }),
-    ).rejects.toMatchObject({ code: "EIO" });
+    ).rejects.toThrow(/could not delete/);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
-    expect(nullRecordBroadcasts(syncChanges)).toEqual([]);
+    expect(nullRecordBroadcasts(syncChanges)).toEqual([
+      {
+        kind: "record",
+        requestId: "remove-sync-after-unlink",
+        id: layoutId,
+        record: { value: null, revision: 1 },
+      },
+    ]);
     const stillServed = await syncing.service.open({
       requestId: "served-after-unsynced-unlink",
       importReport: { kind: "failed" },
     });
-    expect(stillServed.records[LAYOUT_KEY].value).toEqual(stored);
+    expect(stillServed.records[LAYOUT_KEY].value).toBeNull();
     expect(stillServed.records[LAYOUT_KEY].revision).toBeGreaterThan(
       beforeRemove.records[LAYOUT_KEY].revision,
     );
-    const owedBroadcasts = syncChanges.filter(
-      (change) => change.kind === "record" && change.requestId === null,
-    );
-    expect(owedBroadcasts).toHaveLength(1);
-    const owedBroadcast = owedBroadcasts[0];
-    if (owedBroadcast === undefined || owedBroadcast.kind !== "record") {
-      throw new Error("owed broadcast missing");
-    }
-    expect(owedBroadcast.id).toEqual(layoutId);
-    expect(owedBroadcast.record).toEqual(stillServed.records[LAYOUT_KEY]);
     await advanceSettled(syncing.clock, syncing.fs, 1_000);
-    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(stored);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "kept-blocked")).toBe(false);
+    const afterRetry = await syncing.service.open({
+      requestId: "served-after-delete-retry",
+      importReport: { kind: "failed" },
+    });
+    expect(afterRetry.records[LAYOUT_KEY].value).toBeNull();
   });
 
-  it("clear rejects when an unlink fails and writes back a file it already deleted", async () => {
+  it("clear rejects when an unlink fails, stays owed, and a retry deletes the remaining file", async () => {
     const dir = requireDirectory();
     const layoutValue = themeRecord("layout-before-clear");
     const seenValue = themeRecord("seen-before-clear");
     await writeStore(dir, "layout", 1, layoutValue);
     const seenBytes = await writeStore(dir, SEEN_KEY, 1, seenValue);
     const control = new FsControl();
+    let failSeenUnlink = true;
     let seenWrites = 0;
     control.unlinkError = (path) =>
-      basename(path) === `${SEEN_KEY}.json` ? errno("EIO") : null;
+      failSeenUnlink && basename(path) === `${SEEN_KEY}.json`
+        ? errno("EIO")
+        : null;
     control.writeFileError = (path) => {
       if (isStoreTemp(path, SEEN_KEY)) seenWrites += 1;
       return null;
     };
     const { clock, fs, service } = start(dir, control);
     await service.load();
+    const changes = listen(service);
 
     await expect(
       service.clear({ requestId: "clear-seen-unlink-fails" }),
-    ).rejects.toThrow(/could not delete/);
+    ).rejects.toThrow(/could not finish the clear/);
 
+    expect(changes.some((change) => change.kind === "cleared")).toBe(true);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(await readFile(join(dir, `${SEEN_KEY}.json`), "utf8")).toBe(
       seenBytes,
     );
+    const during = await service.open({
+      requestId: "during-owed-clear",
+      importReport: { kind: "failed" },
+    });
+    expect(during.records[LAYOUT_KEY].value).toBeNull();
+    expect(during.records[SEEN_KEY].value).toBeNull();
+    failSeenUnlink = false;
     await advanceSettled(clock, fs, 1_000);
-    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
-      layoutValue,
-    );
-    expect(await readFile(join(dir, `${SEEN_KEY}.json`), "utf8")).toBe(
-      seenBytes,
-    );
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(false);
+    expect(await directoryHasText(dir, "layout-before-clear")).toBe(false);
+    expect(await directoryHasText(dir, "seen-before-clear")).toBe(false);
     expect(seenWrites).toBe(0);
   });
 
@@ -1812,6 +1872,7 @@ describe("DesktopStateService", () => {
       duringStreak.filter((message) => message.includes("will retry")),
     ).toHaveLength(1);
 
+    const changes = listen(service);
     const result = await service.saveConfirmed({
       requestId: "confirm-during-streak",
       id: layoutId,
@@ -1819,7 +1880,10 @@ describe("DesktopStateService", () => {
       baseRevision: written.record.revision,
     });
     expect(result.saved).toBe(false);
-    expect(result.record.value).toEqual(confirmed);
+    expect(result.record.value).toEqual(ordinary);
+    expect(changes.some((change) => carriesValue(change, confirmed))).toBe(
+      false,
+    );
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
       confirmed,
     );
@@ -1828,7 +1892,10 @@ describe("DesktopStateService", () => {
     await advanceSettled(clock, fs, 1_000);
     await advanceSettled(clock, fs, 5_000);
     await advanceSettled(clock, fs, 30_000);
-    expect(fs.layoutWrites).toBe(writes);
+    expect(fs.layoutWrites).toBe(writes + 1);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      ordinary,
+    );
     const messages = warningMessages(logger, LAYOUT_KEY);
     expect(
       messages.filter((message) => message.includes("will retry")),
@@ -1865,7 +1932,7 @@ describe("DesktopStateService", () => {
         id: layoutId,
         value: {},
       }),
-    ).rejects.toThrow(/persisted store record/);
+    ).rejects.toThrow(/takes only a persist record/);
     await expect(
       scanning.service.saveConfirmed({
         requestId: "reject-missing-version",
@@ -1873,7 +1940,7 @@ describe("DesktopStateService", () => {
         value: { state: { theme: "no-version" } },
         baseRevision: 0,
       }),
-    ).rejects.toThrow(/persisted store record/);
+    ).rejects.toThrow(/takes only a persist record/);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
 
     const emptyBody = await writeStore(dir, "layout", 1, {});
@@ -1898,5 +1965,420 @@ describe("DesktopStateService", () => {
     expect(snapshot.records[SEEN_KEY]).toEqual({ value: null, revision: 0 });
     expect(snapshot.retiredKeys).toEqual([LAYOUT_KEY, SEEN_KEY]);
     expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY, SEEN_KEY]);
+  });
+
+  it("imports, saves and loads an object route's record that has no persist state", async () => {
+    const dir = requireDirectory();
+    const themeRoutes = [...routes, themeLibraryRoute];
+    const scanned = themeLibrary("dusk");
+    const scanning = startWithRoutes(dir, new FsControl(), themeRoutes);
+    await scanning.service.load();
+    const imported = await scanning.service.open({
+      requestId: "import-theme-library",
+      importReport: {
+        kind: "complete",
+        values: { [THEME_LIBRARY_KEY]: JSON.stringify(scanned) },
+      },
+    });
+    expect(imported.records[THEME_LIBRARY_KEY].value).toEqual(scanned);
+    expect(imported.retiredKeys).toContain(THEME_LIBRARY_KEY);
+    expect((await readEnvelope(join(dir, "theme-library.json"))).body).toEqual(
+      scanned,
+    );
+
+    const chosen = themeLibrary("dawn");
+    const saved = await scanning.service.saveConfirmed({
+      requestId: "save-theme-library",
+      id: themeLibraryId,
+      value: chosen,
+      baseRevision: imported.records[THEME_LIBRARY_KEY].revision,
+    });
+    expect(saved.saved).toBe(true);
+    expect((await readEnvelope(join(dir, "theme-library.json"))).body).toEqual(
+      chosen,
+    );
+
+    const loading = startWithRoutes(dir, new FsControl(), themeRoutes);
+    await loading.service.load();
+    const loaded = await loading.service.open({
+      requestId: "load-theme-library",
+      importReport: { kind: "failed" },
+    });
+    expect(loaded.records[THEME_LIBRARY_KEY].value).toEqual(chosen);
+    expect(warningsFor(loading.logger, THEME_LIBRARY_KEY)).toEqual([]);
+    expect(
+      (await readdir(dir)).filter((name) => name.includes(".unreadable-")),
+    ).toEqual([]);
+  });
+
+  it("refuses a route with members that is not a persist record", () => {
+    expect(() =>
+      startWithRoutes(requireDirectory(), new FsControl(), [
+        {
+          key: SEEN_KEY,
+          file: "team-host-disclosure-seen",
+          scope: "device",
+          record: "object",
+          members: { kind: "seen", cap: 2 },
+        },
+      ]),
+    ).toThrow(/must be a persist record/);
+  });
+
+  it("a rejected delete is carried to completion by retry and stays gone across a restart", async () => {
+    const dir = requireDirectory();
+    const stored = themeRecord("bring-back");
+    await writeStore(dir, "layout", 1, stored);
+    const control = new FsControl();
+    let failUnlink = true;
+    control.unlinkError = (path) =>
+      failUnlink && basename(path) === "layout.json" ? errno("EIO") : null;
+    const first = start(dir, control);
+    await first.service.load();
+    await expect(
+      first.service.removeItem({
+        requestId: "remove-rejects",
+        id: layoutId,
+      }),
+    ).rejects.toThrow(/could not delete/);
+    const during = await first.service.open({
+      requestId: "during-rejected-delete",
+      importReport: { kind: "failed" },
+    });
+    expect(during.records[LAYOUT_KEY].value).toBeNull();
+    expect(await fileExists(join(dir, "layout.json"))).toBe(true);
+
+    failUnlink = false;
+    await advanceSettled(first.clock, first.fs, 1_000);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "bring-back")).toBe(false);
+    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
+
+    const second = start(dir, new FsControl());
+    await second.service.load();
+    const reopened = await second.service.open({
+      requestId: "reopen-after-delete",
+      importReport: {
+        kind: "complete",
+        values: { [LAYOUT_KEY]: JSON.stringify(stored) },
+      },
+    });
+    expect(reopened.records[LAYOUT_KEY].value).toBeNull();
+    expect(reopened.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "bring-back")).toBe(false);
+  });
+
+  it("a rejected clear is carried to completion by retry and stays gone across a restart", async () => {
+    const dir = requireDirectory();
+    const layoutValue = themeRecord("clear-layout");
+    const seenValue = themeRecord("clear-seen");
+    await writeStore(dir, "layout", 1, layoutValue);
+    await writeStore(dir, SEEN_KEY, 1, seenValue);
+    const control = new FsControl();
+    let failUnlink = true;
+    control.unlinkError = (path) =>
+      failUnlink && basename(path) === `${SEEN_KEY}.json` ? errno("EIO") : null;
+    const first = start(dir, control);
+    await first.service.load();
+    await expect(
+      first.service.clear({ requestId: "clear-rejects" }),
+    ).rejects.toThrow(/could not finish the clear/);
+    const during = await first.service.open({
+      requestId: "during-rejected-clear",
+      importReport: { kind: "failed" },
+    });
+    expect(during.records[LAYOUT_KEY].value).toBeNull();
+    expect(during.records[SEEN_KEY].value).toBeNull();
+    expect(during.localStorageKeys).toEqual([]);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(true);
+
+    failUnlink = false;
+    await advanceSettled(first.clock, first.fs, 1_000);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(false);
+    expect(await directoryHasText(dir, "clear-layout")).toBe(false);
+    expect(await directoryHasText(dir, "clear-seen")).toBe(false);
+
+    const second = start(dir, new FsControl());
+    await second.service.load();
+    const reopened = await second.service.open({
+      requestId: "reopen-after-clear",
+      importReport: {
+        kind: "complete",
+        values: {
+          [LAYOUT_KEY]: JSON.stringify(layoutValue),
+          [SEEN_KEY]: JSON.stringify(seenValue),
+        },
+      },
+    });
+    expect(reopened.records[LAYOUT_KEY].value).toBeNull();
+    expect(reopened.records[SEEN_KEY].value).toBeNull();
+    expect(reopened.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(reopened.localStorageKeys).not.toContain(SEEN_KEY);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(false);
+  });
+
+  it("an uncertain confirmed save keeps the earlier value through flush", async () => {
+    const dir = requireDirectory();
+    const earlier = themeRecord("value-a");
+    const confirmed = themeRecord("value-b");
+    const control = new FsControl();
+    let failSync = false;
+    control.syncDirectoryError = () => {
+      if (!failSync) return null;
+      failSync = false;
+      return errno("EIO");
+    };
+    const { service } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const written = await service.setItem({
+      requestId: "value-a",
+      id: layoutId,
+      value: earlier,
+    });
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    failSync = true;
+
+    const result = await service.saveConfirmed({
+      requestId: "uncertain-b",
+      id: layoutId,
+      value: confirmed,
+      baseRevision: written.record.revision,
+    });
+    expect(result.saved).toBe(false);
+    expect(result.record).toEqual(written.record);
+
+    await service.flush();
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      earlier,
+    );
+    const served = await service.open({
+      requestId: "served-after-flush",
+      importReport: { kind: "failed" },
+    });
+    expect(served.records[LAYOUT_KEY]).toEqual(written.record);
+    expect(await directoryHasText(dir, "value-b")).toBe(false);
+  });
+
+  it("after a remove completes, a batch timer, a retry and a flush leave the file gone", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { clock, logger, fs, service } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const batchValue = themeRecord("batch-value");
+    await service.setItem({
+      requestId: "batch-before-remove",
+      id: layoutId,
+      value: batchValue,
+    });
+    await service.removeItem({
+      requestId: "remove-before-batch",
+      id: layoutId,
+    });
+    const writesAfterRemove = fs.layoutWrites;
+    await advanceSettled(clock, fs, 100);
+    expect(fs.layoutWrites).toBe(writesAfterRemove);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "batch-value")).toBe(false);
+
+    let failWrite = true;
+    control.writeFileError = (path) =>
+      failWrite && isLayoutTemp(path) ? errno("ENOSPC") : null;
+    const retryValue = themeRecord("retry-value");
+    await service.setItem({
+      requestId: "retry-before-remove",
+      id: layoutId,
+      value: retryValue,
+    });
+    await advanceForWarn(clock, fs, logger, 100);
+    failWrite = false;
+    await service.removeItem({
+      requestId: "remove-before-retry",
+      id: layoutId,
+    });
+    await service.flush();
+    await advanceSettled(clock, fs, 1_000);
+    await advanceSettled(clock, fs, 5_000);
+    await advanceSettled(clock, fs, 30_000);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "batch-value")).toBe(false);
+    expect(await directoryHasText(dir, "retry-value")).toBe(false);
+  });
+
+  it("a listener that throws during a confirmed save leaves the next confirm working", async () => {
+    const dir = requireDirectory();
+    const firstValue = themeRecord("first-confirm");
+    const secondValue = themeRecord("second-confirm");
+    const { logger, service } = start(dir, new FsControl());
+    await service.load();
+    await scanEmpty(service);
+    service.onChange(() => {
+      throw new Error("listener blew up");
+    });
+
+    const firstPromise = service.saveConfirmed({
+      requestId: "confirm-throw",
+      id: layoutId,
+      value: firstValue,
+      baseRevision: 0,
+    });
+    await expect(firstPromise).resolves.toMatchObject({
+      saved: true,
+      record: { value: firstValue },
+    });
+    const first = await firstPromise;
+    expect(
+      logger.records.some(
+        (record) =>
+          record.level === "error" &&
+          record.message.includes("change listener"),
+      ),
+    ).toBe(true);
+
+    const second = await service.saveConfirmed({
+      requestId: "confirm-next",
+      id: layoutId,
+      value: secondValue,
+      baseRevision: first.record.revision,
+    });
+    expect(second.saved).toBe(true);
+    expect(second.record.revision).toBeGreaterThan(first.record.revision);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      secondValue,
+    );
+  });
+
+  it("open during a held clear answers from the cleared records, and the scan does not reseed them", async () => {
+    const dir = requireDirectory();
+    await writeStore(dir, "layout", 1, themeRecord("before-held-clear"));
+    const control = new FsControl();
+    const hold = new WriteHold();
+    control.unlinkHold = hold;
+    let heldOnce = false;
+    control.unlinkHoldWhen = (path) => {
+      if (heldOnce || basename(path) !== "layout.json") return false;
+      heldOnce = true;
+      return true;
+    };
+    const { clock, fs, service } = start(dir, control);
+    await service.load();
+    const clearing = service.clear({ requestId: "held-clear" });
+    const held = await hold.wait();
+    const opened = service.open({
+      requestId: "open-during-clear",
+      importReport: {
+        kind: "complete",
+        values: {
+          [LAYOUT_KEY]: JSON.stringify(themeRecord("reseed-layout")),
+          [SEEN_KEY]: JSON.stringify(themeRecord("reseed-seen")),
+          [CLEARS_KEY]: JSON.stringify(themeRecord("reseed-clears")),
+        },
+      },
+    });
+    await Promise.resolve();
+    clock.advance(2_000);
+    const snapshot = await opened;
+    expect(snapshot.records[LAYOUT_KEY].value).toBeNull();
+    expect(snapshot.records[SEEN_KEY].value).toBeNull();
+    expect(snapshot.records[CLEARS_KEY].value).toBeNull();
+    expect(snapshot.localStorageKeys).toEqual([]);
+    expect(await directoryHasText(dir, "reseed-layout")).toBe(false);
+
+    held.finish(null);
+    await clearing;
+    await fs.settled();
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await fileExists(join(dir, `${SEEN_KEY}.json`))).toBe(false);
+    expect(await fileExists(join(dir, `${CLEARS_KEY}.json`))).toBe(false);
+    expect(await directoryHasText(dir, "reseed-layout")).toBe(false);
+    expect(await directoryHasText(dir, "reseed-seen")).toBe(false);
+    expect(await directoryHasText(dir, "reseed-clears")).toBe(false);
+  });
+
+  it("an uncertain confirmed save of an empty record unlinks the file on retry", async () => {
+    const dir = requireDirectory();
+    const confirmed = themeRecord("null-current");
+    const control = new FsControl();
+    let failSync = true;
+    control.syncDirectoryError = () => {
+      if (!failSync) return null;
+      failSync = false;
+      return errno("EIO");
+    };
+    const { clock, fs, service } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const changes = listen(service);
+
+    const result = await service.saveConfirmed({
+      requestId: "uncertain-null",
+      id: layoutId,
+      value: confirmed,
+      baseRevision: 0,
+    });
+
+    expect(result.saved).toBe(false);
+    expect(result.record.value).toBeNull();
+    expect(changes.some((change) => carriesValue(change, confirmed))).toBe(
+      false,
+    );
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      confirmed,
+    );
+    await advanceSettled(clock, fs, 1_000);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "null-current")).toBe(false);
+    const served = await service.open({
+      requestId: "served-after-null-retry",
+      importReport: { kind: "failed" },
+    });
+    expect(served.records[LAYOUT_KEY].value).toBeNull();
+  });
+
+  it("removeItem retires a key that is served only from Local Storage", async () => {
+    const dir = requireDirectory();
+    const stored = themeRecord("from-local");
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    const before = await service.open({
+      requestId: "before-remove-local",
+      importReport: { kind: "failed" },
+    });
+    expect(before.localStorageKeys).toContain(LAYOUT_KEY);
+    const changes = listen(service);
+
+    const removing = service.removeItem({
+      requestId: "remove-local-only",
+      id: layoutId,
+    });
+    await expect(removing).resolves.toMatchObject({
+      removeLocalStorage: true,
+      record: { value: null },
+    });
+    const removed = await removing;
+    expect(nullRecordBroadcasts(changes)).toEqual([
+      {
+        kind: "record",
+        requestId: "remove-local-only",
+        id: layoutId,
+        record: removed.record,
+      },
+    ]);
+    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    const after = await service.open({
+      requestId: "after-remove-local",
+      importReport: {
+        kind: "complete",
+        values: { [LAYOUT_KEY]: JSON.stringify(stored) },
+      },
+    });
+    expect(after.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(after.records[LAYOUT_KEY].value).toBeNull();
+    expect(await directoryHasText(dir, "from-local")).toBe(false);
   });
 });
