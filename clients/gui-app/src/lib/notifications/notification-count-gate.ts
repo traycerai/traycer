@@ -25,9 +25,9 @@ export type NotificationCountSubject =
  * and the app icon all go through here, for every plane. A notification it
  * refuses stays listed, and unread until read, but adds nothing.
  *
- * Invitations are listed, not counted: a room `INVITED` event here, and the
- * feed's own invitation kind once the protocol carries one. A filter on
- * `severity` belongs here too, as a clause on the feed plane.
+ * Invitations are listed, not counted: they arrive only as a room `INVITED`
+ * event. A filter on `severity` belongs here too, as a clause on the feed
+ * plane.
  *
  * Mark all is not a count: it stays enabled while any listed row is unread,
  * invitations included (`useListedNotificationUnreadCounts`).
