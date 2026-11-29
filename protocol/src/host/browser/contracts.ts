@@ -1468,6 +1468,21 @@ const browserSessionsServerFrameV23Arms = [
   lazySchema(() =>
     z
       .object({
+        // A route's input faulted: a command on it went unanswered past the
+        // host's fault guard. The desktop detaches and reattaches that guest's
+        // debugger, which drops input not yet forwarded to the renderer, and
+        // keeps the page, the binding and the capture. A registration that is
+        // no longer the tab's is ignored; every `cdpRequest` after it waits for
+        // the reattach. Answered by nothing.
+        kind: z.literal("resetNativeInput"),
+        ...textFrameFields,
+        ...nativeBindingFields,
+      })
+      .strict(),
+  ),
+  lazySchema(() =>
+    z
+      .object({
         // The host's verdict on one reported dialog: sent promptly for every
         // `electronDialogOpened`, and again with `desktop` when the remote
         // owner disconnects, expires or is taken over. The desktop presents the
@@ -1629,6 +1644,7 @@ export type BrowserSessionsClientFrame = z.infer<
 export const BROWSER_SESSIONS_V23_SERVER_FRAME_KINDS = [
   "startNativeCapture",
   "stopNativeCapture",
+  "resetNativeInput",
   "electronDialogOwner",
   "answerElectronDialog",
 ] as const satisfies readonly BrowserSessionsServerFrame["kind"][];
@@ -1656,6 +1672,7 @@ export function projectBrowserSessionsServerFrameToV22(
   switch (frame.kind) {
     case "startNativeCapture":
     case "stopNativeCapture":
+    case "resetNativeInput":
     case "electronDialogOwner":
     case "answerElectronDialog":
       return null;
@@ -1717,9 +1734,11 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "desktopIdentityChallenge",
   "primaryProfileCaptureAck",
   "primaryProfileForgetLedgerAck",
-  // 2.3: native capture and dialog control are produced and consumed in main.
+  // 2.3: native capture, input reset and dialog control are produced and
+  // consumed in main.
   "startNativeCapture",
   "stopNativeCapture",
+  "resetNativeInput",
   "electronDialogOwner",
   "answerElectronDialog",
 ] as const;

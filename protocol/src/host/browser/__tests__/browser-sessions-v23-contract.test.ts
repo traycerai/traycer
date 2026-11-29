@@ -42,6 +42,7 @@ const serverFrames = [
     maxHeight: 1080,
   },
   { kind: "stopNativeCapture", ...address, captureGeneration: 1 },
+  { kind: "resetNativeInput", ...address },
   {
     kind: "electronDialogOwner",
     ...address,
