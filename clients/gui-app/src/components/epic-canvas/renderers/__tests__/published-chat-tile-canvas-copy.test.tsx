@@ -354,15 +354,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(poolHandle.servingHostId).toBe(POOL_ID);
     expect(contextReader).not.toHaveBeenCalled();
     expect(capabilityReads).not.toHaveBeenCalled();
-    // The identity and feedback-draft observers account for these two calls.
-    expect(clientSubscriptions).toHaveBeenCalledTimes(2);
+    // The signed-out computer cover also observes the requester identity.
+    expect(clientSubscriptions).toHaveBeenCalledTimes(3);
     // Ten existing host/owner capability observers do not depend on this row.
     expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();
-    expect(clientSubscriptions).toHaveBeenCalledTimes(3);
+    expect(clientSubscriptions).toHaveBeenCalledTimes(4);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
   });
 
@@ -393,13 +393,13 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(poolHandle.servingHostId).toBe(POOL_ID);
     expect(contextReader).not.toHaveBeenCalled();
     expect(capabilityReads).not.toHaveBeenCalled();
-    expect(clientSubscriptions).toHaveBeenCalledTimes(2);
+    expect(clientSubscriptions).toHaveBeenCalledTimes(3);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(contextReader).toHaveBeenCalled());
     expect(capabilityReads).not.toHaveBeenCalled();
-    expect(clientSubscriptions).toHaveBeenCalledTimes(2);
+    expect(clientSubscriptions).toHaveBeenCalledTimes(3);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
   });
 
