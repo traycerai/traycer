@@ -15,6 +15,16 @@ interface BodyCarryReservation {
   readonly start: () => void;
 }
 
+interface SettledBodyCut {
+  readonly docGuid: string;
+  readonly localSequence: number;
+}
+
+const settledBodyCuts = new WeakMap<
+  OpenEpicStoreHandle,
+  Map<string, SettledBodyCut>
+>();
+
 export function reserveEpicSessionBodyCarry(
   registry: OpenEpicSessionRegistry,
   outgoing: OpenEpicStoreHandle | null,
@@ -56,21 +66,40 @@ export function reserveEpicSessionBodyCarry(
           continue;
         }
         const cut = pin;
-        let remaining = manifest.bodies.length;
-        return manifest.bodies.map(({ artifactId, source: body }) => ({
+        const settled =
+          settledBodyCuts.get(source) ?? new Map<string, SettledBodyCut>();
+        settledBodyCuts.set(source, settled);
+        const pending = manifest.bodies.filter(({ artifactId, source: body }) => {
+          const previous = settled.get(artifactId);
+          return (
+            previous?.docGuid !== body.sourceDocGuid ||
+            previous.localSequence < body.includedLocalSequence
+          );
+        });
+        let remaining = pending.length;
+        const retireWhenCovered = () => {
+          if (
+            remaining === 0 &&
+            manifest.complete &&
+            cut.isCurrent() &&
+            ownsSource(source)
+          ) {
+            registry.retireCoveredBodyCarrySource(source, successor);
+          }
+        };
+        retireWhenCovered();
+        return pending.map(({ artifactId, source: body }) => ({
           artifactId,
           source: body,
           covered: () => {
+            if (!ownsSource(source)) return;
+            settled.set(artifactId, {
+              docGuid: body.sourceDocGuid,
+              localSequence: body.includedLocalSequence,
+            });
             releases.get(artifactId)?.();
             remaining -= 1;
-            if (
-              remaining === 0 &&
-              manifest.complete &&
-              cut.isCurrent() &&
-              ownsSource(source)
-            ) {
-              registry.retireCoveredBodyCarrySource(source, successor);
-            }
+            retireWhenCovered();
           },
         }));
       }

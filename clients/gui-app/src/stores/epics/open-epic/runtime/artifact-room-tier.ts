@@ -156,6 +156,9 @@ export interface ArtifactRoomReplicaEntry {
   lastLocalSequence: number;
   readonly replayedSources: Map<string, number>;
   readonly carryWaiters: Set<(covered: boolean) => void>;
+  /** What this renderer saw after placement, before it typed its own tail. */
+  carryBaseline: Y.Doc | null;
+  carryStartSequence: number;
   /**
    * Local dirty watermark for the artifactRoom replica (base64 state vector at
    * the time of the most recent local edit). `null` when there is no
@@ -858,12 +861,10 @@ export function createArtifactRoomTier(
     sourceDocGuid: string,
   ): ArtifactBodyReplaySource {
     const localUpdate = Y.encodeStateAsUpdate(entry.doc);
+    const baseline = entry.carryBaseline ?? entry.coveredDoc;
     return {
       sourceDocGuid,
-      baseUpdate:
-        entry.coveredDoc === null
-          ? localUpdate
-          : Y.encodeStateAsUpdate(entry.coveredDoc),
+      baseUpdate: baseline === null ? localUpdate : Y.encodeStateAsUpdate(baseline),
       localUpdate,
       includedLocalSequence: entry.lastLocalSequence,
     };
@@ -1105,8 +1106,9 @@ export function createArtifactRoomTier(
       // Host-originated applies must not be echoed; locally-originated
       // edits become outbound `artifactRoomApplyUpdate` frames.
       if (origin === BIN_STREAM_ORIGIN) {
-        const covered = replicas.get(artifactRoomId)?.coveredDoc ?? null;
-        if (covered !== null) Y.applyUpdate(covered, update);
+        const entry = replicas.get(artifactRoomId);
+        if (entry?.coveredDoc != null) Y.applyUpdate(entry.coveredDoc, update);
+        if (entry?.carryBaseline != null) Y.applyUpdate(entry.carryBaseline, update);
         return;
       }
       const role = session.permissionRole();
@@ -1219,6 +1221,8 @@ export function createArtifactRoomTier(
       lastLocalSequence: 0,
       replayedSources: new Map(),
       carryWaiters: new Set(),
+      carryBaseline: null,
+      carryStartSequence: 0,
       dirtyWatermarkStateVectorBase64: null,
       latestHostStateVectorBase64: null,
       hotBytesSinceSettle: 0,
@@ -1270,6 +1274,9 @@ export function createArtifactRoomTier(
       );
       target.coveredDoc = source.coveredDoc;
       source.coveredDoc = null;
+      target.carryBaseline = source.carryBaseline;
+      source.carryBaseline = null;
+      target.carryStartSequence = source.carryStartSequence;
       target.lastLocalSequence = source.lastLocalSequence;
       target.dirtyWatermarkStateVectorBase64 =
         source.dirtyWatermarkStateVectorBase64;
@@ -1282,9 +1289,15 @@ export function createArtifactRoomTier(
     disposeReplaySource(source);
   }
 
+  function releaseCarryBaseline(entry: ArtifactRoomReplicaEntry): void {
+    entry.carryBaseline?.destroy();
+    entry.carryBaseline = null;
+  }
+
   function disposeReplaySource(entry: ArtifactRoomReplicaEntry): void {
     entry.doc.destroy();
     releaseCoveredDoc(entry);
+    releaseCarryBaseline(entry);
   }
 
   function retireReplaySource(
@@ -1807,8 +1820,14 @@ export function createArtifactRoomTier(
       let complete = replacedBodies.size === 0;
       for (const [artifactId, entry] of replicas) {
         if (!hasLocalWork(entry)) continue;
+        if (
+          entry.carryBaseline !== null &&
+          entry.carryStartSequence === entry.lastLocalSequence
+        ) {
+          continue;
+        }
         const guid = docGuidByRoom.get(artifactId);
-        if (guid === undefined || entry.coveredDoc === null) {
+        if (guid === undefined || (entry.coveredDoc === null && entry.carryBaseline === null)) {
           complete = false;
           continue;
         }
@@ -1825,6 +1844,13 @@ export function createArtifactRoomTier(
         target.carryWaiters.add(resolve);
         try {
           Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+          if (target.carryBaseline === null) {
+            target.carryBaseline = new Y.Doc();
+            Y.applyUpdate(target.carryBaseline, Y.encodeStateAsUpdate(target.doc));
+            target.carryStartSequence = target.lastLocalSequence;
+          } else {
+            Y.applyUpdate(target.carryBaseline, update);
+          }
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
           reject(cause);
@@ -2107,6 +2133,7 @@ export function createArtifactRoomTier(
         }
         entry.replayedSources.clear();
         settleCarryWaiters(entry, true);
+        releaseCarryBaseline(entry);
       }
       flushPending(artifactRoomId);
       onDivergenceChanged();
@@ -2300,6 +2327,7 @@ export function createArtifactRoomTier(
     clearAllPending(): void {
       for (const [artifactRoomId, entry] of replicas) {
         settleCarryWaiters(entry, false);
+        releaseCarryBaseline(entry);
         clearPendingRoomUpdates(entry);
         entry.pendingReconcileUpdate = null;
         entry.inFlightUpdate = null;
