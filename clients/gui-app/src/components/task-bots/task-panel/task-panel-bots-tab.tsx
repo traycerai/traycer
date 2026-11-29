@@ -90,7 +90,7 @@ export function TaskPanelBotsTab(props: {
         }
       />
       {props.bots.length === 0 ? (
-        <PanelEmpty text="No bots in this task yet." />
+        <PanelEmpty text="No bots in this task yet." action={null} />
       ) : (
         props.bots.map((bot) => (
           <TaskBotBlock
@@ -125,7 +125,7 @@ function ArchivedBots(props: {
         end={null}
       />
       {archived.length === 0 ? (
-        <PanelEmpty text="No archived bots." />
+        <PanelEmpty text="No archived bots." action={null} />
       ) : (
         archived.map((bot) => (
           <ArchivedBotRow

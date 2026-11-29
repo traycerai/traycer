@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { BookOpen, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
@@ -19,6 +20,8 @@ import {
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
 const ADD_SKILL_PROMPT = "Add a skill to this task: ";
+/** What the add control does: it starts a request to a bot, not an editor. */
+const ADD_SKILL_LABEL = "Ask a bot to add a skill";
 
 /** The task's skills, which every bot in it reads. */
 export function TaskPanelSkillsTab(props: {
@@ -34,6 +37,17 @@ export function TaskPanelSkillsTab(props: {
     props.bots.find((bot) => bot.chat.id === props.frontBotId) ??
     props.bots.at(0) ??
     null;
+  const askToAddSkill =
+    askBot === null
+      ? null
+      : () => {
+          openBotWithDraft(
+            props.epicId,
+            askBot.chat,
+            props.sessionHostId,
+            ADD_SKILL_PROMPT,
+          );
+        };
   return (
     <div ref={region} className="flex flex-col" data-testid="task-panel-skills">
       <PanelGroupHeading
@@ -41,25 +55,30 @@ export function TaskPanelSkillsTab(props: {
         count={skills.length}
         end={null}
         add={
-          askBot === null ? null : (
-            <PanelIconButton
-              label="Add a skill"
-              onClick={() => {
-                openBotWithDraft(
-                  props.epicId,
-                  askBot.chat,
-                  props.sessionHostId,
-                  ADD_SKILL_PROMPT,
-                );
-              }}
-            >
+          askToAddSkill === null ? null : (
+            <PanelIconButton label={ADD_SKILL_LABEL} onClick={askToAddSkill}>
               <Plus />
             </PanelIconButton>
           )
         }
       />
       {skills.length === 0 ? (
-        <PanelEmpty text="No skills in this task yet. Ask a bot to add one." />
+        <PanelEmpty
+          text="Skills every bot in this task can use show here."
+          action={
+            askToAddSkill === null ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={askToAddSkill}
+              >
+                <Plus />
+                {ADD_SKILL_LABEL}
+              </Button>
+            )
+          }
+        />
       ) : (
         skills.map((skill) => (
           <TaskSkillRow

@@ -119,8 +119,23 @@ export function PanelRow(props: {
   );
 }
 
-export function PanelEmpty(props: { readonly text: string }): ReactNode {
+/**
+ * What a list says, directly under its heading, while it has no rows: what
+ * the list holds, and the action that adds to it when there is one. It marks
+ * itself so the panel's footer, which explains a list that has rows, steps
+ * aside while it shows.
+ */
+export function PanelEmpty(props: {
+  readonly text: string;
+  readonly action: ReactNode;
+}): ReactNode {
   return (
-    <p className="px-2 py-3 text-ui-xs text-muted-foreground">{props.text}</p>
+    <div
+      className="flex flex-col items-start gap-2 px-2 py-3"
+      data-panel-empty=""
+    >
+      <p className="text-ui-xs text-muted-foreground">{props.text}</p>
+      {props.action}
+    </div>
   );
 }

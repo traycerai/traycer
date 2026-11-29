@@ -91,7 +91,10 @@ export function TaskPanelArtifactsTab(props: {
         end={<TaskArtifactsActions epicId={props.epicId} tabId={tabId} />}
       />
       {entries.length === 0 ? (
-        <PanelEmpty text="No artifacts in this task yet." />
+        <PanelEmpty
+          text="What the bots make in this task shows here."
+          action={null}
+        />
       ) : (
         entries.map((entry) =>
           tabId === null ? (

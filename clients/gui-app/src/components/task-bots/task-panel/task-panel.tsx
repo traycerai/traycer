@@ -302,7 +302,7 @@ function TaskPanelFrame(props: {
 }): ReactNode {
   return (
     <div
-      className="flex h-full min-h-0 w-full flex-col"
+      className="group/task-panel flex h-full min-h-0 w-full flex-col"
       data-testid="task-panel"
       data-epic-id={props.epicId}
       data-session-ready={props.sessionReady ? "true" : "false"}
@@ -580,8 +580,10 @@ function TaskPanelFooter(props: {
   const threadFilter = useTaskThreadFilter(props.tabId);
   const text = footerText(props.view, threadFilter === "mine");
   if (text === null) return null;
+  // A list with no rows says what it holds under its own heading
+  // (`PanelEmpty`), so the footer steps aside while one shows.
   return (
-    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground">
+    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground group-has-[[data-panel-empty]]/task-panel:hidden">
       {text}
     </p>
   );

@@ -90,6 +90,7 @@ export function TaskPanelThreadsTab(props: {
                 ? "No threads you follow right now."
                 : "No threads in this task yet."
             }
+            action={null}
           />
         ) : (
           groups.map(({ bot, threads }) => (
