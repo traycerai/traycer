@@ -1228,14 +1228,25 @@ class SettingsUnlinkFs implements DesktopStateFs {
 /**
  * Real filesystem, except one operation `clear` must refuse on.
  * `ledger` fails `import.json` reads with EIO, so the ledger stays blocked.
- * `folder` fails listings with EIO, so account files stay undiscovered.
+ * `folder` fails every listing with EIO, so account files stay undiscovered.
+ * `after-load` lists for real until `refuseListings`, then fails listings
+ * with EIO: load has seen the folder, and the failed listing is `clear`'s.
  */
 class RefusingFs implements DesktopStateFs {
   private readonly ledgerSuffix = `${sep}import.json`;
-  private readonly failure: "ledger" | "folder";
+  private readonly failure: "ledger" | "folder" | "after-load";
+  private listingsRefused: boolean;
 
-  constructor(failure: "ledger" | "folder") {
+  constructor(failure: "ledger" | "folder" | "after-load") {
     this.failure = failure;
+    // `folder` refuses load's listing too. `after-load` stays listable until
+    // `refuseListings`, so load sees the folder.
+    this.listingsRefused = failure === "folder";
+  }
+
+  /** Fail later listings with EIO. Load's listing already returned. */
+  refuseListings(): void {
+    this.listingsRefused = true;
   }
 
   mkdir(path: string): Promise<void> {
@@ -1243,7 +1254,7 @@ class RefusingFs implements DesktopStateFs {
   }
 
   readdir(path: string): Promise<readonly string[]> {
-    if (this.failure === "folder") return Promise.reject(ioError("EIO"));
+    if (this.listingsRefused) return Promise.reject(ioError("EIO"));
     return nodeDesktopStateFs.readdir(path);
   }
 
@@ -1756,6 +1767,35 @@ describe("clearAllPersistedStores — preference files", () => {
     const stored = routedChoice(SETTINGS_KEY);
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
+
+    await expect(
+      gui.clearAllPersistedStores({ hostClear: null }),
+    ).rejects.toThrow("desktop state cannot list its folder; not cleared");
+
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
+    expect(bridge.clearRevision).toBe(0);
+    expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
+      "{}",
+    );
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(reloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects and leaves the choice when the folder cannot be listed at clear", async () => {
+    const fs = new RefusingFs("after-load");
+    const { service, gui, bridge } = await openWindow(
+      directory,
+      fs,
+      systemDesktopStateClock,
+    );
+    const stored = routedChoice(SETTINGS_KEY);
+    gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
+    await service.flush();
+    // Load listed the folder. This failure is `clear`'s listing.
+    fs.refuseListings();
 
     await expect(
       gui.clearAllPersistedStores({ hostClear: null }),
