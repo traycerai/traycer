@@ -11,7 +11,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useHostBinding } from "@/lib/host/runtime";
 import { useStreamAuthRevalidatorOrNull } from "@/lib/host/stream-auth-revalidator";
-import { useRunnerHost } from "@/providers/use-runner-host";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -32,12 +32,12 @@ import { useHostDoorState } from "@/stores/host/host-door-state-store";
  * a route that builder would dial, by the same transport key: a row confirmed
  * offline with no ready session lets the session go, and the hold takes it
  * again once the row is dialable. A sandbox never holds. With no host runtime
- * above it, as in the window narrator's tree, it holds nothing.
+ * or runner host above it, as in the window narrator's tree, it holds nothing.
  */
 export function useHoldNobodySignedInSession(hostId: string | null): void {
   const globalClient = useHostBinding()?.hostClient ?? null;
   const auth = useStreamAuthRevalidatorOrNull();
-  const { authnBaseUrl, hostTokens } = useRunnerHost();
+  const runnerHost = useRunnerHostOrNull();
   const userId = useRequestContextUserId(globalClient);
   const entry = useHostDirectoryEntry(hostId);
   const nobodySignedIn = useHostDoorState(hostId)?.kind === "nobody-signed-in";
@@ -49,6 +49,7 @@ export function useHoldNobodySignedInSession(hostId: string | null): void {
       transportKey === null ||
       globalClient === null ||
       auth === null ||
+      runnerHost === null ||
       userId === null ||
       entry === null ||
       !isRemoteHostDirectoryEntry(entry) ||
@@ -63,9 +64,9 @@ export function useHoldNobodySignedInSession(hostId: string | null): void {
       bearer: () => globalClient.getRequestContext()?.credentials ?? null,
       cloudAuthorized: () =>
         authorizesCloudCapability(useAuthStore.getState().status),
-      authnBaseUrl,
+      authnBaseUrl: runnerHost.authnBaseUrl,
       auth,
-      hostTokens,
+      hostTokens: runnerHost.hostTokens,
       userId,
       proactiveWakeEligible: true,
       autoStart: true,
@@ -76,11 +77,10 @@ export function useHoldNobodySignedInSession(hostId: string | null): void {
     };
   }, [
     auth,
-    authnBaseUrl,
     entry,
     globalClient,
-    hostTokens,
     nobodySignedIn,
+    runnerHost,
     transportKey,
     userId,
   ]);
