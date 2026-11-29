@@ -56,6 +56,7 @@ const poolDrafts = vi.hoisted(() => ({
       signal: AbortSignal,
     ) => Promise<PoolDraftOpen | null>
   >(),
+  deleteRow: vi.fn<(row: PoolDraftRow) => Promise<boolean>>(),
   invalidated: [] as PoolDraftIdentity[],
 }));
 
@@ -75,6 +76,14 @@ vi.mock("@/lib/drafts/pool-drafts", async (load) => {
     }),
     readPoolDraft: (identity: PoolDraftIdentity, signal: AbortSignal) =>
       poolDrafts.read(identity, signal),
+    deletePoolDraft: async (row: PoolDraftRow) => {
+      const deleted = await poolDrafts.deleteRow(row);
+      if (deleted)
+        setPoolRows(
+          poolDrafts.rows.filter(({ row: listed }) => listed.id !== row.row.id),
+        );
+      return deleted;
+    },
     invalidatePoolDraft: (identity: PoolDraftIdentity) => {
       poolDrafts.invalidated.push(identity);
     },
@@ -342,6 +351,7 @@ beforeEach(() => {
   poolDrafts.refresh.mockReset();
   poolDrafts.refresh.mockResolvedValue(undefined);
   poolDrafts.read.mockReset();
+  poolDrafts.deleteRow.mockReset();
   poolDrafts.invalidated.length = 0;
   owner.rows = [];
   owner.routes.length = 0;
@@ -409,6 +419,42 @@ describe("avatar Drafts with a live owner computer", () => {
     }
     mountDrafts(<DisconnectOnMount />);
 
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
+      typed(ownerText),
+    );
+  });
+
+  it("keeps an acknowledged Pool Delete out of Drafts when its offline owner mirror still holds the same id", async () => {
+    const ownerText = "old copy still in the computer mirror";
+    const published = poolRow("newer draft selected for Delete");
+    ownerDirectory.dialable = true;
+    owner.rows = [listedOwnRow(ownerText)];
+    mountOwnerMirror(mountDrafts(null));
+    await screen.findByRole("option", { name: new RegExp(ownerText) });
+
+    act(() => {
+      const disconnectOwner = installOwnerDirectory();
+      disconnectOwner();
+      setPoolRows([published]);
+    });
+    const selected = screen.getByRole("option", {
+      name: new RegExp(published.row.preview),
+    });
+    expect(selected.dataset.draftRowId).toBe(DRAFT_ID);
+    const deletion = Promise.withResolvers<boolean>();
+    poolDrafts.deleteRow.mockReturnValueOnce(deletion.promise);
+    fireEvent.click(
+      within(selected).getByRole("button", { name: "Delete draft" }),
+    );
+    expect(poolDrafts.deleteRow).toHaveBeenCalledWith(published);
+    await act(async () => {
+      deletion.resolve(true);
+      await deletion.promise;
+    });
+
+    cleanup();
+    mountDrafts(null);
     expect(screen.queryByRole("option")).toBeNull();
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
       typed(ownerText),
