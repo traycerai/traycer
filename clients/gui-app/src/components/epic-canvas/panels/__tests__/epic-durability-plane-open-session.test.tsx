@@ -122,9 +122,10 @@ vi.mock(
   },
 );
 
-// Captured from task-read-protocol.test.ts through the pool's real mux status
-// subscription. The pool's @1.6 status producer emits cloud durability at the
-// top level and does not emit a localProtection answer.
+// Captured from the pool's real mux status snapshot case in
+// task-read-protocol.task-reads-through-the-pool-s-app-protocol.fences-a-new-pin.test.ts.
+// The pool's @1.6 status producer emits cloud durability at the top level and
+// does not emit a localProtection answer.
 const POOL_SNAPSHOT: EpicStatusSnapshotFrame = parseStatusSnapshot({
   kind: "snapshot",
   authorityEpoch: POOL_EPOCH,
