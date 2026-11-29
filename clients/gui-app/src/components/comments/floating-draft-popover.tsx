@@ -15,6 +15,8 @@ import {
 } from "@floating-ui/dom";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
+import { ReplaceStep } from "@tiptap/pm/transform";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { type MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -34,6 +36,23 @@ import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision
 import { CommentComposer } from "./comment-composer";
 
 const EMPTY_DRAFT_COMPOSER = { content: null, dirty: false, pending: false };
+
+function retainsDraftQuoteOnYjsReplacement(
+  transaction: Transaction,
+  draft: DraftRange,
+): boolean {
+  const [step] = transaction.steps;
+  return (
+    transaction.getMeta(ySyncPluginKey) !== undefined &&
+    transaction.steps.length === 1 &&
+    step instanceof ReplaceStep &&
+    step.from === 0 &&
+    step.to === transaction.before.content.size &&
+    draft.from >= 0 &&
+    draft.to <= transaction.doc.content.size &&
+    transaction.doc.textBetween(draft.from, draft.to, " ") === draft.quotedText
+  );
+}
 
 function canSubmitDraft(
   editor: Editor,
@@ -201,9 +220,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   // and remote edits keep the from/to offsets aligned with the original
   // text. Without this, submitting after any intervening edit would write
   // the threadAnchor mark over the wrong characters (or fail outright when
-  // the offsets fall outside the doc). When the entire range collapses
-  // (the quoted text was deleted) we drop the draft so the user notices
-  // and re-selects.
+  // the offsets fall outside the doc). A full Yjs projection maps both ends
+  // to its boundaries even when the quote is unchanged. Keep the saved
+  // range in that case and dismiss genuinely collapsed ranges.
   useEffect(() => {
     if (!draftActive) return;
     const handleTransaction = (props: { transaction: Transaction }) => {
@@ -220,6 +239,8 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       const to = props.transaction.mapping.map(current.to, -1);
       if (from === current.from && to === current.to) return;
       if (from >= to) {
+        if (retainsDraftQuoteOnYjsReplacement(props.transaction, current))
+          return;
         setDraft(epicId, null);
         return;
       }
