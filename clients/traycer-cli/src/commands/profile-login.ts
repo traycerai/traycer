@@ -875,7 +875,7 @@ function unusableProfileOutcomeResult(providerId: ProviderId): CommandResult {
 function waitingForProfileResult(providerId: ProviderId): CommandResult {
   return {
     data: { providerId, status: "waiting-for-profile" },
-    human: "Waiting for Traycer. Your sign-in is complete.",
+    human: "Your sign-in is complete. The profile is not ready to use yet.",
     exitCode: 0,
   };
 }

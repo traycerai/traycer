@@ -42,6 +42,7 @@ import {
 } from "@/hooks/providers/use-profile-move";
 import type { HostRpcRegistry } from "@/lib/host";
 import { ProfileMoveResults } from "./profile-move-results";
+import { MOVE_ALL_PAUSED_AGENTS_TEXT } from "./profile-sync-copy";
 import {
   profileDisplayLabel,
   profileInventoryNotice,
@@ -144,7 +145,7 @@ export function ProfileMoveDialog({
         showCloseButton={!commit.isPending}
       >
         <DialogHeader>
-          <DialogTitle>Move all waiting agents</DialogTitle>
+          <DialogTitle>{MOVE_ALL_PAUSED_AGENTS_TEXT}</DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-4 overflow-y-auto px-5 py-4">
           <MoveErrorNotice
@@ -311,9 +312,9 @@ function previewCountText(
   profile: string,
 ): string {
   if (data.targets.length === 0 && data.pendingComputers.length === 0)
-    return `No agents or bots are waiting on ${profile}.`;
-  if (data.targets.length === 1) return `1 agent is waiting on ${profile}.`;
-  return `${data.targets.length} agents and bots are waiting on ${profile}.`;
+    return `No agents or bots are paused on ${profile}.`;
+  if (data.targets.length === 1) return `1 agent is paused on ${profile}.`;
+  return `${data.targets.length} agents and bots are paused on ${profile}.`;
 }
 
 function closeButtonText(
