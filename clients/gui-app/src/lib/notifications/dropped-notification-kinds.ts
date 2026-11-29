@@ -5,7 +5,10 @@ import {
   type HostNotificationKind,
   type HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
-import { notificationCountsTowardUnread } from "@/lib/notifications/notification-count-gate";
+import {
+  notificationCountsTowardUnread,
+  type CountedNotificationSeverities,
+} from "@/lib/notifications/notification-count-gate";
 import {
   HOST_OPERATION_WORKTREE_AUTO_CLEANUP,
   HOST_OPERATION_WORKTREE_DELETION,
@@ -94,20 +97,23 @@ export function isLiveAnnouncedNotification(
 }
 
 /** What a held row adds to a feed summary: the summaries' own predicates,
- * behind the one count gate (`notificationCountsTowardUnread`). */
-export function notificationSummaryContribution(entry: {
-  readonly kind: HostNotificationKind;
-  readonly severity: HostNotificationSeverity;
-  readonly readAt: number | null;
-  readonly payload: unknown;
-}): { readonly unread: number; readonly attention: number } {
+ * behind the one count gate (`notificationCountsTowardUnread`), among the
+ * kinds `counted` admits. */
+export function notificationSummaryContribution(
+  entry: {
+    readonly kind: HostNotificationKind;
+    readonly severity: HostNotificationSeverity;
+    readonly readAt: number | null;
+    readonly payload: unknown;
+  },
+  counted: CountedNotificationSeverities,
+): { readonly unread: number; readonly attention: number } {
   if (entry.readAt !== null) return { unread: 0, attention: 0 };
   if (
-    !notificationCountsTowardUnread({
-      plane: "feed",
-      kind: entry.kind,
-      severity: entry.severity,
-    })
+    !notificationCountsTowardUnread(
+      { plane: "feed", kind: entry.kind, severity: entry.severity },
+      counted,
+    )
   ) {
     return { unread: 0, attention: 0 };
   }

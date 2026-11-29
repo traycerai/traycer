@@ -6,6 +6,23 @@ import {
   NOTIFICATION_EVENT_TYPES,
   type NotificationEvent,
 } from "@traycer/protocol/notifications/notification-entry";
+import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
+
+/** Per kind of notification: whether its unread rows count. */
+export type CountedNotificationSeverities = Readonly<
+  Record<HostNotificationSeverity, boolean>
+>;
+
+/** Every kind counts: what the list's own counts pass (the unread count,
+ * the Mark-all gate, the summaries' bookkeeping), which do not follow the
+ * Settings → Alerts switches. The marks pass the device's switches
+ * (`useCountedNotificationSeverities`). */
+export const EVERY_SEVERITY_COUNTED: CountedNotificationSeverities = {
+  needs_action: true,
+  failure: true,
+  done: true,
+  info: true,
+};
 
 /**
  * One listed notification, as the count gate reads it: a feed entry (a host
@@ -26,19 +43,25 @@ export type NotificationCountSubject =
  * refuses stays listed, and unread until read, but adds nothing.
  *
  * Invitations are listed, not counted: a room `INVITED` event here, and the
- * feed's own invitation kind once the protocol carries one. A filter on
- * `severity` belongs here too, as a clause on the feed plane.
+ * feed's own invitation kind once the protocol carries one. A kind `counted`
+ * leaves out (switched off in Settings → Alerts, for the marks) is not
+ * counted either, on either plane; a room event's kind is
+ * `severityForGlobalEvent`'s.
  *
  * Mark all is not a count: it stays enabled while any listed row is unread,
  * invitations included (`useListedNotificationUnreadCounts`).
  */
 export function notificationCountsTowardUnread(
   subject: NotificationCountSubject,
+  counted: CountedNotificationSeverities,
 ): boolean {
   switch (subject.plane) {
     case "feed":
-      return true;
+      return counted[subject.severity];
     case "room":
-      return subject.event.kind !== NOTIFICATION_EVENT_TYPES.INVITED;
+      return (
+        subject.event.kind !== NOTIFICATION_EVENT_TYPES.INVITED &&
+        counted[severityForGlobalEvent(subject.event)]
+      );
   }
 }

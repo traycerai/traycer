@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
@@ -31,6 +32,8 @@ import {
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 // The notifications row is not exported. The drawer's task list asks a host
 // runtime this file does not mount, so those reads are stubbed. The row's mark
@@ -118,6 +121,9 @@ function resetPlanes(): void {
   __resetAppLocalNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   useNeedsYouTaskCountStore.setState({ count: 0 });
+  useSettingsStore.setState({
+    notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+  });
   useNotificationsPopoverStore.getState().setOpen(false);
   useMobileNavStore.setState({ open: false });
   window.localStorage.clear();
@@ -143,6 +149,32 @@ function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
       chatTitle: "Deploy checkout fix",
       taskTitle: "Checkout notifications",
       approvalId: id,
+    },
+  };
+}
+
+function hostFailure(
+  id: string,
+  updatedAt: number,
+  readAt: number | null,
+): HostNotificationEntry {
+  return {
+    id,
+    updatedAt,
+    readAt,
+    kind: "agent.stopped",
+    sourceRef: id,
+    severity: "failure",
+    outcome: "errored",
+    epicId: "epic-1",
+    chatId: "chat-1",
+    payload: {
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      agentName: "Agent",
+      taskTitle: "Task",
+      outcome: "errored",
     },
   };
 }
@@ -190,6 +222,25 @@ function applyHostSummary(unreadCount: number, attentionCount: number): void {
     attention: { entries: [], nextCursor: null },
     recent: { entries: [], nextCursor: null },
     summary: { unreadCount, attentionCount },
+  });
+}
+
+function applyFailureFeed(): void {
+  const failure = hostFailure("failure-for-badge", 10, null);
+  const summary = {
+    unreadCount: 1,
+    attentionCount: 1,
+    bySeverity: {
+      info: { unread: 0, attention: 0 },
+      needs_action: { unread: 0, attention: 0 },
+      failure: { unread: 1, attention: 1 },
+      done: { unread: 0, attention: 0 },
+    },
+  } satisfies HostNotificationsSummaryV110;
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [failure], nextCursor: null },
+    recent: { entries: [failure], nextCursor: null },
+    summary,
   });
 }
 
@@ -333,6 +384,74 @@ describe("useAppIconBadge", () => {
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
     await expectPublished(counts, 0);
   });
+
+  it("publishes zero for Needs-you tasks while Needs action is switched off", async () => {
+    const counts: number[] = [];
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    await renderPublisher({
+      countSource: "bell",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+    act(() => {
+      applyHostSummary(0, 0);
+      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+    });
+    expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
+    await expectPublished(counts, 0);
+  });
+
+  it.each([
+    { countSource: "bell" as const, drawer: false },
+    { countSource: "attention" as const, drawer: true },
+  ])(
+    "publishes only enabled Failure counts for the $countSource app-icon source",
+    async ({ countSource, drawer }) => {
+      const counts: number[] = [];
+      if (drawer) useMobileNavStore.setState({ open: true });
+      await renderPublisher({
+        countSource,
+        drawer,
+        setCount: (count) => {
+          counts.push(count);
+          return Promise.resolve();
+        },
+      });
+      act(() => applyFailureFeed());
+      expect(
+        useHostNotificationsStore.getState().byId["failure-for-badge"]?.readAt,
+      ).toBeNull();
+      await expectPublished(counts, 1);
+
+      act(() => {
+        useSettingsStore.setState({
+          notificationNotify: {
+            ...DEFAULT_NOTIFICATION_NOTIFY,
+            failure: false,
+          },
+        });
+      });
+      await expectPublished(counts, 0);
+
+      act(() => {
+        useSettingsStore.setState({
+          notificationNotify: {
+            ...DEFAULT_NOTIFICATION_NOTIFY,
+            failure: true,
+          },
+        });
+      });
+      await expectPublished(counts, 1);
+    },
+  );
 
   it("publishes the phone row's attention count and ignores needs-you", async () => {
     const counts: number[] = [];

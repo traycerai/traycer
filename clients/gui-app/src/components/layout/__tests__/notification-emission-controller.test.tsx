@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -22,7 +23,10 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
-import { doubleFor } from "@/components/settings/panels/__tests__/push-permission-double";
+import {
+  doubleFor,
+  type PushPermissionDouble,
+} from "@/components/settings/panels/__tests__/push-permission-double";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -37,6 +41,7 @@ import {
 } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLocalNotificationsKey } from "@/lib/persist";
 import {
@@ -1227,6 +1232,8 @@ describe("NotificationEmissionController", () => {
     interface PhoneRig {
       readonly show: Mock<IRunnerHost["notifications"]["show"]>;
       readonly queryClient: QueryClient;
+      readonly runnerHost: IRunnerHost;
+      readonly push: PushPermissionDouble;
     }
 
     async function renderPhone(options: {
@@ -1234,19 +1241,44 @@ describe("NotificationEmissionController", () => {
       readonly muted: ReadonlyArray<"failure" | "info">;
       /** Holds the muted-set read unanswered, as before it first lands. */
       readonly readsHeld: boolean;
+      /** Preloads an old account answer before the controller mounts. */
+      readonly cachedMuted: ReadonlyArray<"failure" | "info"> | null;
+      /** Rejects the second native muted-set read after the first succeeds. */
+      readonly rejectReread: boolean;
     }): Promise<PhoneRig> {
       const push = doubleFor(options.permission);
       push.setStoredMuted(options.muted);
       if (options.readsHeld) push.holdReads();
+      let mutedReads = 0;
+      const pushPermission = options.rejectReread
+        ? {
+            ...push.host,
+            getMutedSeverities: () => {
+              mutedReads += 1;
+              return mutedReads === 1
+                ? Promise.resolve(options.muted)
+                : Promise.reject(new Error("Push mute reread failed"));
+            },
+          }
+        : push.host;
       const base = createFakeRunnerHost({});
       const show = vi.fn<IRunnerHost["notifications"]["show"]>(() =>
         Promise.resolve("presented"),
       );
       const runnerHost = createFakeRunnerHost({
-        pushPermission: push.host,
+        pushPermission,
         notifications: { ...base.notifications, show },
       });
       const queryClient = new QueryClient();
+      queryClient.setDefaultOptions({
+        queries: { retry: false },
+      });
+      if (options.cachedMuted !== null) {
+        queryClient.setQueryData(
+          runnerQueryKeys.pushMutedSeverities("user-1"),
+          options.cachedMuted,
+        );
+      }
       render(
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={runnerHost}>
@@ -1266,7 +1298,7 @@ describe("NotificationEmissionController", () => {
           ).not.toBeUndefined();
         });
       }
-      return { show, queryClient };
+      return { show, queryClient, runnerHost, push };
     }
 
     function arrive(id: string): void {
@@ -1285,6 +1317,8 @@ describe("NotificationEmissionController", () => {
         permission: "granted",
         muted: ["failure"],
         readsHeld: false,
+        cachedMuted: null,
+        rejectReread: false,
       });
 
       arrive("muted");
@@ -1305,6 +1339,8 @@ describe("NotificationEmissionController", () => {
         permission: "denied",
         muted: ["failure"],
         readsHeld: false,
+        cachedMuted: null,
+        rejectReread: false,
       });
 
       arrive("denied");
@@ -1321,6 +1357,8 @@ describe("NotificationEmissionController", () => {
         permission: "granted",
         muted: ["failure"],
         readsHeld: true,
+        cachedMuted: null,
+        rejectReread: false,
       });
 
       arrive("unread-set");
@@ -1330,6 +1368,114 @@ describe("NotificationEmissionController", () => {
 
       expect(show).toHaveBeenCalledOnce();
       expect(toastCalls).toHaveLength(1);
+    });
+
+    it.each([
+      {
+        freshMuted: [] as const,
+        expected: { kind: "attention", count: 1 } as const,
+      },
+      {
+        freshMuted: ["failure"] as const,
+        expected: { kind: "clear" } as const,
+      },
+    ])(
+      "ignores a cached account mute until its fresh Push read lands ($freshMuted)",
+      async ({ freshMuted, expected }) => {
+        const { queryClient, runnerHost, push } = await renderPhone({
+          permission: "granted",
+          muted: freshMuted,
+          readsHeld: true,
+          cachedMuted: ["failure"],
+          rejectReread: false,
+        });
+        act(() => {
+          useHostNotificationsStore.getState().applySnapshot({
+            attention: { entries: [], nextCursor: null },
+            recent: { entries: [], nextCursor: null },
+            summary: {
+              unreadCount: 1,
+              attentionCount: 1,
+              bySeverity: {
+                info: { unread: 0, attention: 0 },
+                needs_action: { unread: 0, attention: 0 },
+                failure: { unread: 1, attention: 1 },
+                done: { unread: 0, attention: 0 },
+              },
+            },
+          });
+        });
+        const wrapper = ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <RunnerHostProvider runnerHost={runnerHost}>
+              {children}
+            </RunnerHostProvider>
+          </QueryClientProvider>
+        );
+        const { result } = renderHook(() => useNotificationBellState(), {
+          wrapper,
+        });
+        expect(result.current).toEqual({ kind: "attention", count: 1 });
+
+        await act(async () => {
+          push.releaseReads();
+          await waitFor(() => {
+            expect(
+              queryClient.getQueryData(
+                runnerQueryKeys.pushMutedSeverities("user-1"),
+              ),
+            ).toEqual(freshMuted);
+          });
+        });
+        expect(result.current).toEqual(expected);
+      },
+    );
+
+    it("keeps the last successful mute set when its same-account reread fails", async () => {
+      const { queryClient, runnerHost, push } = await renderPhone({
+        permission: "granted",
+        muted: ["failure"],
+        readsHeld: false,
+        cachedMuted: null,
+        rejectReread: true,
+      });
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: {
+            unreadCount: 1,
+            attentionCount: 1,
+            bySeverity: {
+              info: { unread: 0, attention: 0 },
+              needs_action: { unread: 0, attention: 0 },
+              failure: { unread: 1, attention: 1 },
+              done: { unread: 0, attention: 0 },
+            },
+          },
+        });
+      });
+      const mutedKey = runnerQueryKeys.pushMutedSeverities("user-1");
+      const wrapper = ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            {children}
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { result } = renderHook(() => useNotificationBellState(), {
+        wrapper,
+      });
+      await waitFor(() => {
+        expect(result.current).toEqual({ kind: "clear" });
+      });
+
+      act(() => push.fireChange());
+      await waitFor(() => {
+        expect(queryClient.getQueryState(mutedKey)?.status).toBe("error");
+      });
+      expect(queryClient.getQueryData(mutedKey)).toEqual(["failure"]);
+      expect(result.current).toEqual({ kind: "clear" });
     });
   });
 });

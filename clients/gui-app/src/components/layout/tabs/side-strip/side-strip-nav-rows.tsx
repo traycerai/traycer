@@ -20,7 +20,6 @@ import {
 } from "@/lib/keybindings/chord";
 import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import { useMergedNotificationUnreadCount } from "@/stores/notifications/merged-notifications";
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
 import { isHistoryPath } from "@/stores/tabs/kinds/history";
@@ -201,7 +200,6 @@ function InboxNavRow(props: {
   } = useNotificationCenter();
   // Tasks, as the Needs you header counts them; the drawer lists requests.
   const needsYouCount = useNotificationsNeedsYouCount();
-  const unreadCount = useMergedNotificationUnreadCount();
   const attentionCount = bellState.kind === "attention" ? bellState.count : 0;
   const pill = inboxPillOf({
     needsYou: needsYouCount,
@@ -229,7 +227,7 @@ function InboxNavRow(props: {
             aria-label={inboxAccessibleLabel(
               needsYouCount,
               pill?.tone === "attention" ? pill.count : 0,
-              unreadCount,
+              quiet,
               unavailable,
             )}
             data-testid="side-strip-inbox"
@@ -475,16 +473,18 @@ function inboxTooltip(unavailable: boolean, chord: ChordString | null): string {
     : `Notifications (${formatChordForDisplay(chord)})`;
 }
 
+/** Names the marks the row draws, so a kind switched off in Settings → Alerts
+ * is no more announced than it is drawn. */
 function inboxAccessibleLabel(
   needsYou: number,
   attention: number,
-  unread: number,
+  quiet: boolean,
   unavailable: boolean,
 ): string {
   const parts = [
     needsYou > 0 ? `${needsYou} need you` : null,
     attention > 0 ? `${attention} need attention` : null,
-    unread > 0 ? `${unread} unread` : null,
+    quiet ? "unread activity" : null,
     unavailable ? "status unavailable" : null,
   ].filter((part): part is string => part !== null);
   return parts.length === 0
