@@ -92,7 +92,11 @@ export function useSandboxSetupData(
   return useMemo(() => {
     // The last answer said there is no setup here (no such route, or setup
     // off): a failed poll after it does not make a setup surface appear.
-    if (target === null || settings === null || settings?.setup.enabled === false)
+    if (
+      target === null ||
+      settings === null ||
+      settings?.setup.enabled === false
+    )
       return { kind: "idle" };
     if (settingsFailed) return { kind: "error" };
     if (settings === undefined) return { kind: "idle" };
