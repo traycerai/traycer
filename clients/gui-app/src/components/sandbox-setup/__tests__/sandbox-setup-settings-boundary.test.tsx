@@ -2387,6 +2387,27 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it("shows the setup offer on the next poll once its failed first decline read recovers, with no focus and no refetch", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    // The first read and its single retry.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
   it("stops polling the builds route after an answer of no such route", async () => {
     state.buildsReply = "route-missing";
     const client = appClientOnFakeTime();

@@ -206,6 +206,11 @@ export function useSandboxSetupDecline(
               repository,
             ),
       enabled: reads && auth !== null && userId !== null,
+      // The offer is drawn only under Settings that said on, so a failed
+      // first read polls every 5 s until one answers; after any answer only
+      // mount and a setup write read it again.
+      refetchInterval: (query) =>
+        query.state.data === undefined ? 5_000 : false,
     }),
   );
 }
