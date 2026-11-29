@@ -88,7 +88,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { Editor } from "@tiptap/react";
-import type { Transaction } from "@tiptap/pm/state";
+import { NodeSelection, type Transaction } from "@tiptap/pm/state";
 import type {
   ArtifactStreamClientFactory,
   EpicStateStreamClientFactory,
@@ -135,12 +135,12 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
-import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
 import { CollabTileBody } from "../collab-tile-body";
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
 const EPIC_ID = "epic-collab-tile-reconnect";
+const fixture = vi.hoisted(() => ({ mountDraftPopover: false }));
 const renderedEditors = new Set<Editor>();
 
 vi.mock("@tiptap/react", async (importOriginal) => {
@@ -191,10 +191,19 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   };
 });
 
-vi.mock("@/components/comments", () => ({
-  FloatingDraftPopover: () => null,
-  ThreadAnchorHoverPopover: () => null,
-}));
+vi.mock("@/components/comments", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/comments")>();
+  return {
+    ...actual,
+    FloatingDraftPopover: (
+      props: ComponentProps<typeof actual.FloatingDraftPopover>,
+    ) =>
+      fixture.mountDraftPopover ? (
+        <actual.FloatingDraftPopover {...props} />
+      ) : null,
+    ThreadAnchorHoverPopover: () => null,
+  };
+});
 vi.mock("@/editor-core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/editor-core")>();
   return {
@@ -620,6 +629,23 @@ function makeBodySeed(docGuid: string, text: string): HostBodySeed {
   return seed;
 }
 
+function makeImageBodySeed(docGuid: string, src: string): HostBodySeed {
+  const donor = new Y.Doc();
+  const image = new Y.XmlElement("image");
+  image.setAttribute("src", src);
+  image.setAttribute("alt", "");
+  image.setAttribute("attachmentHash", "a".repeat(64));
+  image.setAttribute("mediaType", "image/png");
+  donor.getXmlFragment(artifactBodyFragmentName(NODE_A.id)).insert(0, [image]);
+  const seed = {
+    docGuid,
+    update: Y.encodeStateAsUpdate(donor),
+    stateVectorBase64: encodeDocStateVectorBase64(donor),
+  };
+  donor.destroy();
+  return seed;
+}
+
 function handoverClient(hostId: string): HostClient<HostRpcRegistry> {
   const entry = { ...mockLocalHostEntry, hostId };
   const spine = new HostClient<HostRpcRegistry>({
@@ -652,72 +678,7 @@ const NODE_A: EpicNodeRef = {
   filePath: "notes-a.md",
 };
 
-interface BodyTextReplacement {
-  readonly previousText: string;
-  readonly nextText: string;
-}
-
-interface BodyTextReplacementArgs {
-  readonly editor: Editor;
-  readonly bodyDoc: Y.Doc;
-  readonly replacement: BodyTextReplacement;
-  readonly rangeStart: number;
-  readonly rangeEnd: number;
-  readonly originalText: string;
-}
-
-interface BodyProjectionWitness {
-  readonly mappedFrom: number;
-  readonly mappedTo: number;
-}
-
-async function applyBodyTextReplacement({
-  editor,
-  bodyDoc,
-  replacement,
-  rangeStart,
-  rangeEnd,
-  originalText,
-}: BodyTextReplacementArgs): Promise<BodyProjectionWitness> {
-  const originalDocSize = editor.state.doc.content.size;
-  const observedTransactions: Transaction[] = [];
-  editor.on("transaction", ({ transaction }) => {
-    if (transaction.docChanged) observedTransactions.push(transaction);
-  });
-  const donor = new Y.Doc();
-  try {
-    Y.applyUpdate(donor, Y.encodeStateAsUpdate(bodyDoc));
-    const paragraph = donor
-      .getXmlFragment(artifactBodyFragmentName(NODE_A.id))
-      .get(0);
-    if (!(paragraph instanceof Y.XmlElement))
-      throw new Error("the seeded body paragraph must be an XML element");
-    const textNode = paragraph.get(0);
-    if (!(textNode instanceof Y.XmlText))
-      throw new Error("the seeded body paragraph must contain text");
-    const replacementOffset = originalText.indexOf(replacement.previousText);
-    textNode.delete(replacementOffset, replacement.previousText.length);
-    textNode.insert(replacementOffset, replacement.nextText);
-    const update = Y.encodeStateAsUpdate(donor, Y.encodeStateVector(bodyDoc));
-    act(() => Y.applyUpdate(bodyDoc, update));
-  } finally {
-    donor.destroy();
-  }
-  await waitFor(() => expect(observedTransactions).toHaveLength(1));
-  const transaction = observedTransactions[0];
-  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
-  expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
-    "ReplaceStep",
-  ]);
-  expect(transaction.doc.content.size).toBe(originalDocSize);
-  expect(editor.state.doc.textContent).toBe(
-    originalText.replace(replacement.previousText, replacement.nextText),
-  );
-  return {
-    mappedFrom: transaction.mapping.map(rangeStart, 1),
-    mappedTo: transaction.mapping.map(rangeEnd, -1),
-  };
-}
+const COMMENT_NODE_A: EpicNodeRef = { ...NODE_A, type: "spec" };
 
 const NODE_B: EpicNodeRef = {
   id: "artifact-b",
@@ -808,11 +769,130 @@ async function mountTile(
   return result;
 }
 
+interface BodyTextReplacement {
+  readonly previousText: string;
+  readonly nextText: string;
+}
+
+interface BodyTextReplacementArgs {
+  readonly editor: Editor;
+  readonly bodyDoc: Y.Doc;
+  readonly replacement: BodyTextReplacement;
+  readonly rangeStart: number;
+  readonly rangeEnd: number;
+  readonly originalText: string;
+}
+
+interface BodyProjectionWitness {
+  readonly mappedFrom: number;
+  readonly mappedTo: number;
+}
+
+async function applyBodyTextReplacement({
+  editor,
+  bodyDoc,
+  replacement,
+  rangeStart,
+  rangeEnd,
+  originalText,
+}: BodyTextReplacementArgs): Promise<BodyProjectionWitness> {
+  const originalDocSize = editor.state.doc.content.size;
+  const observedTransactions: Transaction[] = [];
+  editor.on("transaction", ({ transaction }) => {
+    if (transaction.docChanged) observedTransactions.push(transaction);
+  });
+  const donor = new Y.Doc();
+  try {
+    Y.applyUpdate(donor, Y.encodeStateAsUpdate(bodyDoc));
+    const paragraph = donor
+      .getXmlFragment(artifactBodyFragmentName(NODE_A.id))
+      .get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("the seeded body paragraph must be an XML element");
+    const textNode = paragraph.get(0);
+    if (!(textNode instanceof Y.XmlText))
+      throw new Error("the seeded body paragraph must contain text");
+    const replacementOffset = originalText.indexOf(replacement.previousText);
+    textNode.delete(replacementOffset, replacement.previousText.length);
+    textNode.insert(replacementOffset, replacement.nextText);
+    const update = Y.encodeStateAsUpdate(donor, Y.encodeStateVector(bodyDoc));
+    act(() => Y.applyUpdate(bodyDoc, update));
+  } finally {
+    donor.destroy();
+  }
+  await waitFor(() => expect(observedTransactions).toHaveLength(1));
+  const transaction = observedTransactions[0];
+  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
+    "ReplaceStep",
+  ]);
+  expect(transaction.doc.content.size).toBe(originalDocSize);
+  expect(editor.state.doc.textContent).toBe(
+    originalText.replace(replacement.previousText, replacement.nextText),
+  );
+  return {
+    mappedFrom: transaction.mapping.map(rangeStart, 1),
+    mappedTo: transaction.mapping.map(rangeEnd, -1),
+  };
+}
+
+async function replaceImageAtom(
+  editor: Editor,
+  bodyDoc: Y.Doc,
+  rangeStart: number,
+  rangeEnd: number,
+): Promise<void> {
+  const originalDocSize = editor.state.doc.content.size;
+  const previousNode = editor.state.doc.nodeAt(rangeStart);
+  expect(previousNode?.type.name).toBe("image");
+  expect(editor.state.doc.textBetween(rangeStart, rangeEnd, " ")).toBe("");
+  const observedTransactions: Transaction[] = [];
+  editor.on("transaction", ({ transaction }) => {
+    if (transaction.docChanged) observedTransactions.push(transaction);
+  });
+  const donor = new Y.Doc();
+  try {
+    Y.applyUpdate(donor, Y.encodeStateAsUpdate(bodyDoc));
+    const fragment = donor.getXmlFragment(artifactBodyFragmentName(NODE_A.id));
+    const imageIndex = fragment
+      .toArray()
+      .findIndex(
+        (child) => child instanceof Y.XmlElement && child.nodeName === "image",
+      );
+    if (imageIndex === -1)
+      throw new Error("the body must contain an image atom");
+    fragment.delete(imageIndex, 1);
+    const replacement = new Y.XmlElement("image");
+    replacement.setAttribute("src", "images/replacement.png");
+    replacement.setAttribute("alt", "");
+    replacement.setAttribute("attachmentHash", "b".repeat(64));
+    replacement.setAttribute("mediaType", "image/png");
+    fragment.insert(imageIndex, [replacement]);
+    const update = Y.encodeStateAsUpdate(donor, Y.encodeStateVector(bodyDoc));
+    act(() => Y.applyUpdate(bodyDoc, update));
+  } finally {
+    donor.destroy();
+  }
+  await waitFor(() => expect(observedTransactions).toHaveLength(1));
+  const transaction = observedTransactions[0];
+  expect(transaction.getMeta("y-sync$")).not.toBeUndefined();
+  expect(transaction.steps.map((step) => step.constructor.name)).toEqual([
+    "ReplaceStep",
+  ]);
+  expect(transaction.doc.content.size).toBe(originalDocSize);
+  expect(transaction.before.textBetween(rangeStart, rangeEnd, " ")).toBe("");
+  expect(transaction.doc.textBetween(rangeStart, rangeEnd, " ")).toBe("");
+  const replacementNode = transaction.doc.nodeAt(rangeStart);
+  expect(replacementNode?.type.name).toBe("image");
+  expect(replacementNode?.attrs.src).not.toBe(previousNode?.attrs.src);
+}
+
 describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   const opened: OpenedStoreForTest[] = [];
   const registries: OpenEpicSessionRegistry[] = [];
 
   afterEach(() => {
+    fixture.mountDraftPopover = false;
     cleanup();
     renderedEditors.clear();
     for (const handle of opened.splice(0)) handle.dispose();
@@ -885,11 +965,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       const outgoing = rigUnderTestWithSeeds(outgoingSeeds);
       const outgoingClient = handoverClient(from);
       const receivingClient = handoverClient(to);
+      fixture.mountDraftPopover = true;
       await outgoing.announceEpoch("editor");
       const queryClient = createAppQueryClient();
       const outgoingView = render(
         <QueryClientProvider client={queryClient}>
-          {tileElement(outgoing.handle, NODE_A, outgoingClient)}
+          {tileElement(outgoing.handle, COMMENT_NODE_A, outgoingClient)}
         </QueryClientProvider>,
       );
       await settleLeaseAttach(outgoing.handle);
@@ -927,19 +1008,6 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       });
       try {
         useCommentThreadsStore.getState().setDraft(EPIC_ID, typedDraft);
-        const outgoingDraftView = render(
-          <QueryClientProvider client={queryClient}>
-            <FloatingDraftPopover
-              epicId={EPIC_ID}
-              hostClient={outgoingClient}
-              artifactType="spec"
-              artifactId={NODE_A.id}
-              tileId="tile-1"
-              editor={outgoingEditor}
-              onCreated={() => undefined}
-            />
-          </QueryClientProvider>,
-        );
         await waitFor(() => expect(composerEditors()).toHaveLength(1));
         typeIntoEditor(composerEditorAt(0), "Unsent words survive handover");
         expect(composerEditorAt(0).getText()).toBe(
@@ -959,15 +1027,33 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             projection.mappedTo,
           );
         }
+        if (preservesDraft) {
+          expect(nullSetDraftCalls, nullSetDraftCalls.join("\n")).toHaveLength(
+            0,
+          );
+          const activeDraft =
+            useCommentThreadsStore.getState().draftByEpicId[EPIC_ID] ?? null;
+          if (activeDraft === null)
+            throw new Error("the outgoing composer draft must remain stored");
+          expect(activeDraft.draftId).toBe(typedDraft.draftId);
+          expect(activeDraft.quotedText).toBe(typedDraft.quotedText);
+          expect(activeDraft.from).toBe(typedDraft.from);
+          expect(activeDraft.to).toBe(typedDraft.to);
+        }
+        if (!preservesDraft)
+          await waitFor(() => {
+            expect(
+              useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+            ).toBeNull();
+          });
         outgoingView.unmount();
-        outgoingDraftView.unmount();
         expect(screen.queryByTestId("editor-content")).toBeNull();
         const receiving = rigUnderTestWithSeeds(receivingSeeds);
         await receiving.announceEpoch("editor");
         const editorCountBeforeReceivingMount = renderedEditors.size;
         const receivingView = render(
           <QueryClientProvider client={queryClient}>
-            {tileElement(receiving.handle, NODE_A, receivingClient)}
+            {tileElement(receiving.handle, COMMENT_NODE_A, receivingClient)}
           </QueryClientProvider>,
         );
         await settleLeaseAttach(receiving.handle);
@@ -980,42 +1066,103 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
               .getAttribute("data-editor-ready"),
           ).toBe("true");
         });
-        const receivingEditor = [...renderedEditors].at(-1);
-        if (receivingEditor === undefined)
-          throw new Error("the receiving Tiptap editor must be mounted");
-        const receivingDraftView = render(
-          <QueryClientProvider client={queryClient}>
-            <FloatingDraftPopover
-              epicId={EPIC_ID}
-              hostClient={receivingClient}
-              artifactType="spec"
-              artifactId={NODE_A.id}
-              tileId="tile-1"
-              editor={receivingEditor}
-              onCreated={() => undefined}
-            />
-          </QueryClientProvider>,
-        );
-        await waitFor(() => {
-          expect(composerEditors().length).toBeLessThanOrEqual(1);
-        });
-        const restoredComposer = composerEditors().at(0) ?? null;
-        expect(
-          restoredComposer === null ? undefined : restoredComposer.getText(),
-          `draft was erased during outgoing body projection; setDraft(null) callers: ${nullSetDraftCalls.join("\n")}`,
-        ).toBe(preservesDraft ? "Unsent words survive handover" : undefined);
-        expect(
-          nullSetDraftCalls.some((stack) =>
-            stack.includes("floating-draft-popover.tsx"),
-          ),
-        ).toBe(!preservesDraft && replacement !== null);
-        receivingDraftView.unmount();
+        if (preservesDraft) {
+          await waitFor(() => {
+            expect(composerEditors()).toHaveLength(1);
+            expect(composerEditorAt(0).getText()).toBe(
+              "Unsent words survive handover",
+            );
+          });
+          expect(nullSetDraftCalls).toHaveLength(0);
+        } else {
+          await waitFor(() => {
+            expect(
+              useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+            ).toBeNull();
+            expect(composerEditors()).toHaveLength(0);
+          });
+          expect(
+            nullSetDraftCalls.some((stack) =>
+              stack.includes("floating-draft-popover.tsx"),
+            ),
+          ).toBe(true);
+        }
         receivingView.unmount();
       } finally {
+        fixture.mountDraftPopover = false;
         useCommentThreadsStore.setState({ setDraft: originalSetDraft });
       }
     },
   );
+
+  it("clears a textless node-selection draft when its image atom is replaced", async () => {
+    fixture.mountDraftPopover = true;
+    const hostSeed = makeImageBodySeed(
+      "textless-selection",
+      "images/original.png",
+    );
+    const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, hostSeed]]));
+    const client = handoverClient("pool-textless");
+    await rig.announceEpoch("editor");
+    const view = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        {tileElement(rig.handle, COMMENT_NODE_A, client)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    await rig.seedDoc(NODE_A.id, "textless-selection", false);
+    const editor = [...renderedEditors].at(-1);
+    const bodyFragment = rig.handle.store
+      .getState()
+      .getArtifactFragment(NODE_A.id);
+    if (editor === undefined || bodyFragment === null)
+      throw new Error("the image body editor and fragment must be mounted");
+    const bodyDoc = bodyFragment.doc;
+    if (bodyDoc === null)
+      throw new Error("the image fragment must own a live document");
+
+    const imagePositions: number[] = [];
+    editor.state.doc.descendants((node, position) => {
+      if (node.type.name === "image") imagePositions.push(position);
+    });
+    expect(imagePositions).toHaveLength(1);
+    const imagePosition = imagePositions.at(0);
+    if (imagePosition === undefined)
+      throw new Error("the image atom must have an editor position");
+    editor.commands.setNodeSelection(imagePosition);
+    expect(editor.state.selection).toBeInstanceOf(NodeSelection);
+    const { startCommentDraft } = await vi.importActual<
+      typeof import("@/lib/comments/start-comment-draft")
+    >("@/lib/comments/start-comment-draft");
+    const result = startCommentDraft(
+      editor,
+      {
+        epicId: EPIC_ID,
+        tabId: "view-1",
+        tileId: "tile-1",
+        artifactId: NODE_A.id,
+        bodyDoc,
+      },
+      useCommentThreadsStore.getState().setDraft,
+    );
+    expect(result.started).toBe(true);
+    const draft = result.draft;
+    if (draft === null) throw new Error("the NodeSelection draft must exist");
+    expect(draft.quotedText).toBe("");
+    expect(draft.from).toBe(imagePosition);
+    expect(editor.state.doc.nodeAt(draft.from)?.type.name).toBe("image");
+    expect(editor.state.doc.textBetween(draft.from, draft.to, " ")).toBe("");
+    await waitFor(() => expect(composerEditors()).toHaveLength(1));
+
+    await replaceImageAtom(editor, bodyDoc, draft.from, draft.to);
+    await waitFor(() => {
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+      ).toBeNull();
+      expect(composerEditors()).toHaveLength(0);
+    });
+    view.unmount();
+  });
 
   it("a real reconnect: editor, then 'Reconnecting…' once retrying is reached after a body was bound", async () => {
     const rig = rigUnderTest();
