@@ -63,17 +63,27 @@ export interface CdpScreencastSourceDeps {
  * Every frame Chromium captures is asked for (no `everyNthFrame`): it skips
  * by a counter that a start resets, so subsampling can drop that one
  * guaranteed picture, and the producer enforces the host's rate anyway.
- * The screencast runs only while drawing: a block stops it and a return to
- * drawing starts it afresh, and a frame that reaches this source while it is
- * stopped is dropped. The host reads the next frame as the page drawing
- * again, so a picture from before the block must not be it. An encode that
- * was queued at the block (a suspend pauses it with the process) can still
- * finish after the restart under the new screencast, so until the first
- * frame is let through after a return, one stamped before the block began
- * is dropped too: Chromium stamps a frame when the capturer hands it over,
- * before it is encoded. A wall clock stepped back across the block would
- * drop the fresh frames as well, so a return that lets nothing through
- * within {@link RECOVERY_FENCE_MS} lifts the fence and starts afresh.
+ * The host reads the next frame as the page drawing again and as the layout
+ * it asked for, so no frame older than what it already has may follow:
+ *
+ * - The screencast runs only while drawing: a block stops it, a return to
+ *   drawing starts it afresh, and a frame that arrives while it is stopped
+ *   is dropped.
+ * - Frames go out in capture order. Chromium stamps a frame when the
+ *   capturer hands it over, before its encode, and encodes run in parallel
+ *   and can finish out of order - or, paused by a suspend, after the wake. A
+ *   frame stamped before the newest one sent, or before the last block or
+ *   zoom change began, is dropped (the floor).
+ * - A page zoom changes the CSS viewport without changing the frame's size
+ *   in DIPs, so a frame drawn at the old zoom would read as the new layout.
+ *   The first frame at a new zoom raises the floor to that moment and
+ *   restarts the screencast instead of going out.
+ * - After a return or a zoom change, an unstamped frame cannot show it is
+ *   new and is dropped until a stamped one goes out. If none does within
+ *   {@link RECOVERY_FENCE_MS}, the screencast restarts.
+ * - A wall clock stepped back past the floor would hold every frame under
+ *   it, so a frame under the floor while the clock itself reads below the
+ *   floor resets it instead.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -87,10 +97,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private unrelayedDialogOpen = false;
   /** From sending `Page.startScreencast` until sending its stop. */
   private screencasting = false;
-  /** Seconds since the epoch at which the current or last block began. */
-  private blockedAtSeconds: number | null = null;
-  /** Armed by a return to drawing until a frame is let through. */
-  private recoveryFence: NodeJS.Timeout | null = null;
+  /** Seconds since the epoch: a frame stamped earlier is not sent. */
+  private floorSeconds: number | null = null;
+  /** After a return or a zoom change, until a stamped frame goes out. */
+  private recovery: NodeJS.Timeout | null = null;
+  private lastZoom: number | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
@@ -157,7 +168,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    this.liftRecoveryFence();
+    this.endRecovery();
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
     const browserDebugger = this.attached;
@@ -192,24 +203,35 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.drawState = next;
     this.sink?.drawState(next);
     if (next === "blocked") {
-      this.blockedAtSeconds = Date.now() / 1_000;
-      this.liftRecoveryFence();
+      this.raiseFloor(Date.now() / 1_000);
+      this.endRecovery();
       this.stopScreencast();
       return;
     }
     // Drawing again: the picture may have changed while nothing could be
     // read, and starting sends it even for an idle page.
-    this.recoveryFence = setTimeout(() => {
-      this.recoveryFence = null;
-      this.blockedAtSeconds = null;
-      this.restartScreencast();
-    }, RECOVERY_FENCE_MS);
+    this.beginRecovery();
     this.startScreencast();
   }
 
-  private liftRecoveryFence(): void {
-    if (this.recoveryFence !== null) clearTimeout(this.recoveryFence);
-    this.recoveryFence = null;
+  private raiseFloor(seconds: number): void {
+    this.floorSeconds =
+      this.floorSeconds === null
+        ? seconds
+        : Math.max(this.floorSeconds, seconds);
+  }
+
+  private beginRecovery(): void {
+    this.endRecovery();
+    this.recovery = setTimeout(() => {
+      this.recovery = null;
+      this.restartScreencast();
+    }, RECOVERY_FENCE_MS);
+  }
+
+  private endRecovery(): void {
+    if (this.recovery !== null) clearTimeout(this.recovery);
+    this.recovery = null;
   }
 
   private restartScreencast(): void {
@@ -293,23 +315,32 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const metadata = readMetadata(params.metadata);
     if (metadata === null) return;
     if (!this.screencasting || this.drawState === "blocked") return;
-    if (this.recoveryFence !== null) {
-      // An unstamped frame cannot show it is newer than the block.
-      const stamped =
-        isRecord(params.metadata) &&
-        typeof params.metadata.timestamp === "number";
-      if (
-        !stamped ||
-        (this.blockedAtSeconds !== null &&
-          metadata.timestamp < this.blockedAtSeconds)
-      ) {
-        return;
-      }
-      this.liftRecoveryFence();
-      this.blockedAtSeconds = null;
+    const stamp =
+      isRecord(params.metadata) && typeof params.metadata.timestamp === "number"
+        ? metadata.timestamp
+        : null;
+    const nowSeconds = Date.now() / 1_000;
+    if (stamp === null) {
+      if (this.recovery !== null) return;
+    } else if (this.floorSeconds !== null && stamp < this.floorSeconds) {
+      if (nowSeconds >= this.floorSeconds) return;
+      // The wall clock went back past the floor; nothing can be ordered by it.
+      this.floorSeconds = null;
     }
     const zoom = this.deps.pageZoom();
     const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    if (this.lastZoom !== null && scale !== this.lastZoom) {
+      this.lastZoom = scale;
+      this.raiseFloor(nowSeconds);
+      this.beginRecovery();
+      this.restartScreencast();
+      return;
+    }
+    this.lastZoom = scale;
+    if (stamp !== null) {
+      this.raiseFloor(stamp);
+      this.endRecovery();
+    }
     const width = Math.round(metadata.deviceWidth / scale);
     const height = Math.round(metadata.deviceHeight / scale);
     if (width < 1 || height < 1) return;

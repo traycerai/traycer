@@ -552,6 +552,87 @@ describe("NativeDialogRelay", () => {
     expect(h.presentations[2]?.dialogId).toBe(secondDialogId);
   });
 
+  it("presents every timerless waiter when Electron's dialog settles", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const firstAnswers = emitDialog(h, "confirm", "Electron slot", undefined);
+    const firstDialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, firstDialogId);
+
+    emitDialog(h, "alert", "Second waits", undefined);
+    const secondDialogId = h.opened[1]?.dialogId ?? "";
+    h.relay.setOwner(secondDialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+
+    const thirdAnswers = emitDialog(h, "alert", "Third waits", undefined);
+    const thirdDialogId = h.opened[2]?.dialogId ?? "";
+    h.relay.setOwner(thirdDialogId, "desktop");
+    await rejectDesktopPresentation(h, 2);
+    expect(h.builtinCalls).toHaveLength(1);
+
+    h.builtinCalls[0]?.answer(true, "Electron accepted");
+
+    expect(firstAnswers).toEqual([[true, "Electron accepted"]]);
+    expect(
+      h.presentations.slice(3).map((presentation) => presentation.dialogId),
+    ).toEqual([secondDialogId, thirdDialogId]);
+    h.presentations[3]?.resolve(true);
+    await vi.waitFor(() =>
+      expect(h.closed).toContainEqual({
+        dialogId: secondDialogId,
+        accepted: true,
+        owner: "desktop",
+      }),
+    );
+    expect(thirdAnswers).toEqual([]);
+    h.presentations[4]?.resolve(false);
+    await vi.waitFor(() =>
+      expect(h.closed).toContainEqual({
+        dialogId: thirdDialogId,
+        accepted: false,
+        owner: "desktop",
+      }),
+    );
+  });
+
+  it("wakes a slot waiter when another custom dialog settles", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const firstAnswers = emitDialog(h, "confirm", "Electron slot", undefined);
+    const firstDialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, firstDialogId);
+
+    emitDialog(h, "alert", "Waiting for a custom answer", undefined);
+    const waitingDialogId = h.opened[1]?.dialogId ?? "";
+    h.relay.setOwner(waitingDialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+
+    emitDialog(h, "alert", "Custom box can answer", undefined);
+    const customDialogId = h.opened[2]?.dialogId ?? "";
+    h.relay.setOwner(customDialogId, "desktop");
+    expect(h.presentations[2]?.dialogId).toBe(customDialogId);
+    h.presentations[2]?.resolve(true);
+    await vi.waitFor(() =>
+      expect(h.closed).toContainEqual({
+        dialogId: customDialogId,
+        accepted: true,
+        owner: "desktop",
+      }),
+    );
+
+    expect(h.presentations[3]?.dialogId).toBe(waitingDialogId);
+    h.presentations[3]?.resolve(false);
+    h.builtinCalls[0]?.answer(false, "Electron declined");
+    await vi.waitFor(() =>
+      expect(h.closed).toContainEqual({
+        dialogId: waitingDialogId,
+        accepted: false,
+        owner: "desktop",
+      }),
+    );
+    expect(firstAnswers).toEqual([[false, "Electron declined"]]);
+  });
+
   it("lets a remote answer settle an unpresented dialog without emitting cancel", async () => {
     const h = setup(1);
     h.relay.engage();

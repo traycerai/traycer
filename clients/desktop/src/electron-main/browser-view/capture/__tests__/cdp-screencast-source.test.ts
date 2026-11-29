@@ -112,7 +112,7 @@ function setup(options: {
   drawState?: NativeCaptureDrawState;
   guestGone?: () => boolean;
   dialogsUnrelayed?: () => boolean;
-  pageZoom?: number;
+  pageZoom?: number | (() => number);
   deviceWidth?: number;
   deviceHeight?: number;
 }) {
@@ -149,7 +149,10 @@ function setup(options: {
     }),
     drawSignal: signal,
     devicePixelRatio: () => 2,
-    pageZoom: () => options.pageZoom ?? 1,
+    pageZoom: () =>
+      typeof options.pageZoom === "function"
+        ? options.pageZoom()
+        : (options.pageZoom ?? 1),
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
   });
   const sink: NativeCaptureSourceSink = {
@@ -281,7 +284,7 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("drops pre-block frames until a current frame lifts the recovery fence", async () => {
+  it("keeps block and frame floors after the first fresh frame", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -290,33 +293,34 @@ describe("CdpScreencastSource", () => {
     h.draw("drawing");
     await h.debuggerPort.waitForStarts(2);
 
-    h.frame(9.999);
-    expect(h.frames).toEqual([]);
-    h.frame(10);
+    h.frame(10.5);
     expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
-    h.frame(1);
-    expect(h.frames).toHaveLength(2);
+    vi.setSystemTime(new Date(10_500));
+    h.frame(9.999);
+    h.frame(10.25);
+    expect(h.frames).toHaveLength(1);
     h.source.stop();
   });
 
-  it("drops unstamped frames while the recovery fence is armed", async () => {
+  it("drops an out-of-order frame even without a draw block", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
     const h = setup({});
     await h.debuggerPort.waitForStarts(1);
-    h.draw("blocked");
-    h.draw("drawing");
-    await h.debuggerPort.waitForStarts(2);
 
-    h.frame(undefined);
+    h.frame(100);
+    h.frame(99.9);
 
-    expect(h.frames).toEqual([]);
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
     h.source.stop();
   });
 
-  it("restarts the screencast and lifts the recovery fence after 1000 ms without a frame", async () => {
+  it("keeps the floor when recovery expires and restarts the screencast", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
     const h = setup({});
     await h.debuggerPort.waitForStarts(1);
+    h.frame(10);
     h.draw("blocked");
     h.draw("drawing");
     await h.debuggerPort.waitForStarts(2);
@@ -330,8 +334,31 @@ describe("CdpScreencastSource", () => {
         .slice(commandCountBeforeTimeout)
         .map((command) => command.method),
     ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
-    h.frame(1);
-    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
+    h.frame(9);
+    expect(h.frames).toHaveLength(1);
+    h.frame(11);
+    expect(h.frames).toEqual([
+      { dpr: 2, width: 800, height: 600 },
+      { dpr: 2, width: 800, height: 600 },
+    ]);
+    h.source.stop();
+  });
+
+  it("resets the floor when the system clock steps behind it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+
+    h.frame(1_000);
+    vi.setSystemTime(new Date(400_000));
+    h.frame(401);
+    expect(h.frames).toHaveLength(2);
+    vi.setSystemTime(new Date(401_000));
+    h.frame(400.5);
+    h.frame(402);
+
+    expect(h.frames).toHaveLength(3);
     h.source.stop();
   });
 
@@ -375,11 +402,55 @@ describe("CdpScreencastSource", () => {
     expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
   });
 
-  it("divides device dimensions by page zoom for the logical viewport", async () => {
-    const h = setup({ pageZoom: 1.25, deviceWidth: 800, deviceHeight: 500 });
-    await waitForScreencastStarts(h.debuggerPort, undefined);
-    h.frame(1);
-    expect(h.frames).toEqual([{ dpr: 2, width: 640, height: 400 }]);
+  it("drops and restarts on a page zoom change before sending the new viewport", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const h = setup({
+      pageZoom: () => pageZoom,
+      deviceWidth: 800,
+      deviceHeight: 500,
+    });
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    pageZoom = 1.25;
+    const commandCountBeforeZoomFrame = h.debuggerPort.commands.length;
+    h.frame(100.1);
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 500 }]);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeZoomFrame)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(99.9);
+    h.frame(100.2);
+    expect(h.frames).toEqual([
+      { dpr: 2, width: 800, height: 500 },
+      { dpr: 2, width: 640, height: 400 },
+    ]);
+    h.source.stop();
+  });
+
+  it("forwards unstamped frames outside recovery and drops them during recovery", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(undefined);
+    expect(h.frames).toHaveLength(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+
+    h.frame(undefined);
+
+    expect(h.frames).toHaveLength(1);
     h.source.stop();
   });
 

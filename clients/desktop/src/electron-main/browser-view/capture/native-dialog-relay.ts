@@ -211,10 +211,7 @@ export class NativeDialogRelay {
     if (held === undefined) return false;
     const electronBox = held.electronPresented;
     this.settle(held, accept, promptText ?? "", "host");
-    if (electronBox) {
-      this.closeElectronBoxes();
-      this.presentNextUnpresented();
-    }
+    if (electronBox) this.closeElectronBoxes();
     return true;
   }
 
@@ -328,7 +325,6 @@ export class NativeDialogRelay {
           typeof userInput === "string" ? userInput : "",
           "desktop",
         );
-        this.presentNextUnpresented();
       },
     );
     if (!isPromiseLike(shown)) return;
@@ -340,7 +336,7 @@ export class NativeDialogRelay {
       held.electronPresented = false;
       held.stage = "unpresented";
       this.retryLater(held);
-      this.presentNextUnpresented();
+      this.presentWaiting();
     });
   }
 
@@ -359,14 +355,15 @@ export class NativeDialogRelay {
   }
 
   /**
-   * Electron's slot came free: the next dialog waiting for it gets a box.
-   * One waiting on its own retry keeps to that pace.
+   * A dialog settled or Electron's slot came free: every dialog waiting for
+   * the slot tries for a box again. Its own box may show this time, and the
+   * slot takes the first that needs it. One waiting on its own retry keeps
+   * to that pace.
    */
-  private presentNextUnpresented(): void {
-    for (const held of this.held.values()) {
+  private presentWaiting(): void {
+    for (const held of Array.from(this.held.values())) {
       if (held.stage === "unpresented" && held.timer === null) {
         this.presentOnDesktop(held);
-        return;
       }
     }
   }
@@ -384,6 +381,10 @@ export class NativeDialogRelay {
     held.presentation = null;
     if (!this.source.isDestroyed()) held.answer(accepted, userInput);
     this.port.closed(held.dialog.dialogId, accepted, answeredBy);
+    // Only Electron's boxes answer to the `-cancel-dialogs` a remote answer
+    // emits after this, and a waiter reaches Electron's box only once its own
+    // fails, later, so waking the waiters here cannot put one in its way.
+    this.presentWaiting();
     this.restoreIfIdle();
   }
 
