@@ -28,12 +28,24 @@ import {
   type EpicStreamClientFactory,
   type OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useEpicLaneCommentThreads,
+  useEpicLaneCommentThreadsDroppedAt,
+} from "@/hooks/comments/use-lane-comment-threads";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "artifact-1";
+const SECOND_ARTIFACT_ID = "artifact-2";
 const QUOTED_TEXT = "the sentence this thread hangs off";
 
 // The client is a PROP now, not an ambient read. `CommentSidebar` is mounted
@@ -103,11 +115,13 @@ function threadFixtureWith(
 
 let queryClient: QueryClient;
 let messenger: MockHostMessenger<HostRpcRegistry>;
+let listCommentThreadsCalls: number;
 /** Cloud-homed open-epic session for the read-failure suite: the sidebar now
  *  reads durability via `useEpicDurabilityStatus`, which requires a live
  *  epic session. Default is non-local so those cases still exercise the RPC
  *  path rather than the local-mode gate. */
 let defaultEpicHandle: OpenEpicStoreHandle;
+let liveLaneHandle: OpenedStoreForTest | null = null;
 
 beforeEach(() => {
   // A cloud-backed room (the default handle below leaves durability unset)
@@ -121,13 +135,17 @@ beforeEach(() => {
       [],
     );
   respondToListThreads = () => ({ threads: [] });
+  listCommentThreadsCalls = 0;
   queryClient = createAppQueryClient();
   let requestCount = 0;
   messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `req-${String((requestCount += 1))}`,
     handlers: {
-      "epic.listCommentThreads": () => respondToListThreads(),
+      "epic.listCommentThreads": () => {
+        listCommentThreadsCalls += 1;
+        return respondToListThreads();
+      },
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
@@ -185,6 +203,8 @@ afterEach(() => {
   queryClient.clear();
   hostClientRef.current = null;
   defaultEpicHandle.dispose();
+  liveLaneHandle?.dispose();
+  liveLaneHandle = null;
   otherHostClientRef.current = null;
   useCommentThreadsStore.setState({
     activeByEpicId: {},
@@ -246,6 +266,354 @@ function renderSidebar(
     </QueryClientProvider>,
   );
 }
+
+function StoreBackedSidebar(props: { readonly artifactId: string }) {
+  const laneThreads = useEpicLaneCommentThreads(props.artifactId);
+  const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
+  return (
+    <CommentSidebar
+      epicId={EPIC_ID}
+      hostClient={hostClientRef.current}
+      artifactType="spec"
+      artifactId={props.artifactId}
+      laneThreads={laneThreads}
+      laneDroppedAt={laneDroppedAt}
+      commentRoomAvailability={{ kind: "available" }}
+      anchorPositions={{ positions: new Map() }}
+      currentUserId="user-1"
+      canModerate={false}
+      onActivateThread={() => undefined}
+    />
+  );
+}
+
+function stateBackedThread(threadId: string, quote: string, revision: number) {
+  const unary = threadFixtureWith(threadId, quote);
+  return {
+    artifactId: ARTIFACT_ID,
+    ...unary,
+    revision,
+  };
+}
+
+async function settleLane(handle: OpenedStoreForTest): Promise<void> {
+  await handle.flush();
+  await handle.flush();
+  await handle.flush();
+}
+
+describe("a second window's rendered comment list", () => {
+  it("uses unary rows for a cold unread room, then renders a new live thread and reply without refresh", async () => {
+    const streams: {
+      status: EpicStatusStreamCallbacks | null;
+      state: EpicStateStreamCallbacks | null;
+    } = { status: null, state: null };
+    const laneSelection: EpicLaneSelectionSources = {
+      support: () => "supported",
+      subscribeSupport: () => () => undefined,
+      unaries: absentLaneUnaries(),
+      statusStreamClientFactory: (_epicId, callbacks) => {
+        streams.status = callbacks;
+        return { close: () => undefined };
+      },
+      stateStreamClientFactory: (_epicId, callbacks) => {
+        streams.state = callbacks;
+        return { close: () => undefined };
+      },
+      artifactStreamClientFactory: () => ({
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        close: () => undefined,
+      }),
+    };
+    const liveHandle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: "user-1",
+      factories: {
+        streamClientFactory: () => {
+          throw new Error("legacy stream opened for a records-lane test");
+        },
+        laneSelection,
+      },
+      writeCommand: null,
+    });
+    liveLaneHandle = liveHandle;
+    const { status: statusCallbacks, state: stateCallbacks } = streams;
+    if (statusCallbacks === null || stateCallbacks === null) {
+      throw new Error("records lane factories were not invoked");
+    }
+    statusCallbacks.onConnectionStatus("open", null, null, null);
+    stateCallbacks.onConnectionStatus("open", null, null, null);
+    const status = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      securityEpoch: 1,
+      permissionRole: "editor",
+      cloudSyncStatus: "connected",
+      dirty: false,
+      migration: null,
+      deletion: { state: "none" },
+    });
+    if (status.kind !== "snapshot") throw new Error("expected status snapshot");
+    statusCallbacks.onSnapshot(status, true);
+    const snapshot = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      basis: "cold",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: ARTIFACT_ID,
+          folderName: "Artifact",
+          title: "Artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+        {
+          kind: "spec",
+          id: SECOND_ARTIFACT_ID,
+          folderName: "Second artifact",
+          title: "Second artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+      ],
+      deletedArtifacts: [],
+      commentThreads: [
+        {
+          ...stateBackedThread("snapshot-thread", "Snapshot thread", 1),
+          artifactId: SECOND_ARTIFACT_ID,
+        },
+      ],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
+    });
+    if (snapshot.kind !== "snapshot")
+      throw new Error("expected state snapshot");
+    stateCallbacks.onSnapshot(snapshot);
+    await settleLane(liveHandle);
+
+    respondToListThreads = () => ({
+      threads: [threadFixtureWith("unary-thread", "Unary fallback")],
+    });
+    const mounted = render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={liveHandle}>
+          <StoreBackedSidebar artifactId={ARTIFACT_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Unary fallback")).not.toBeNull();
+    expect(listCommentThreadsCalls).toBe(1);
+
+    const added = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 2,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [
+        stateBackedThread("live-thread", "Live thread", 1),
+      ],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (added.kind !== "delta") throw new Error("expected state delta");
+    act(() => stateCallbacks.onDelta(added));
+    await settleLane(liveHandle);
+
+    expect(await screen.findByText("Live thread")).not.toBeNull();
+    expect(screen.queryByText("Unary fallback")).toBeNull();
+    expect(screen.getByText("1 comment")).not.toBeNull();
+
+    const replied = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 3,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [
+        {
+          ...stateBackedThread("live-thread", "Live thread", 2),
+          comments: [
+            ...stateBackedThread("live-thread", "Live thread", 1).comments,
+            {
+              commentId: "reply-1",
+              content: { type: "doc", content: [] },
+              createdAt: 2,
+              updatedAt: null,
+              author: { userId: "user-2", fallbackHandle: "reply-author" },
+            },
+          ],
+        },
+      ],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (replied.kind !== "delta") throw new Error("expected state delta");
+    act(() => stateCallbacks.onDelta(replied));
+    await settleLane(liveHandle);
+
+    expect(await screen.findByText("2 comments")).not.toBeNull();
+    expect(listCommentThreadsCalls).toBe(1);
+    mounted.unmount();
+
+    const snapshotMounted = render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={liveHandle}>
+          <StoreBackedSidebar artifactId={SECOND_ARTIFACT_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Snapshot thread")).not.toBeNull();
+
+    const removed = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 4,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [
+        {
+          artifactId: SECOND_ARTIFACT_ID,
+          threadId: "snapshot-thread",
+          revision: 2,
+        },
+      ],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (removed.kind !== "delta") throw new Error("expected state delta");
+    act(() => stateCallbacks.onDelta(removed));
+    await settleLane(liveHandle);
+    await waitFor(() => expect(emptyPanel()).not.toBeNull());
+    expect(screen.queryByText("Snapshot thread")).toBeNull();
+
+    const beforeReplacement = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 5,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [
+        {
+          ...stateBackedThread(
+            "replacement-thread",
+            "Replacement live thread",
+            1,
+          ),
+          artifactId: SECOND_ARTIFACT_ID,
+        },
+      ],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (beforeReplacement.kind !== "delta") {
+      throw new Error("expected state delta");
+    }
+    act(() => stateCallbacks.onDelta(beforeReplacement));
+    await settleLane(liveHandle);
+    expect(await screen.findByText("Replacement live thread")).not.toBeNull();
+
+    const replacementStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch-2",
+      securityEpoch: 2,
+      permissionRole: "editor",
+      cloudSyncStatus: "connected",
+      dirty: false,
+      migration: null,
+      deletion: { state: "none" },
+    });
+    if (replacementStatus.kind !== "snapshot") {
+      throw new Error("expected replacement status snapshot");
+    }
+    statusCallbacks.onSnapshot(replacementStatus, true);
+    const replacement = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch-2",
+      basis: "authorityEpochChanged",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: ARTIFACT_ID,
+          folderName: "Artifact",
+          title: "Artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 2,
+        },
+        {
+          kind: "spec",
+          id: SECOND_ARTIFACT_ID,
+          folderName: "Second artifact",
+          title: "Second artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 2,
+        },
+      ],
+      deletedArtifacts: [],
+      commentThreads: [],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 2 } },
+    });
+    if (replacement.kind !== "snapshot") {
+      throw new Error("expected replacement state snapshot");
+    }
+    act(() => stateCallbacks.onSnapshot(replacement));
+    await settleLane(liveHandle);
+    expect(
+      Object.hasOwn(
+        liveHandle.store.getState().commentThreads.byArtifactId,
+        SECOND_ARTIFACT_ID,
+      ),
+    ).toBe(false);
+    expect(screen.queryByText("Replacement live thread")).toBeNull();
+    expect(await screen.findByText("Unary fallback")).not.toBeNull();
+    snapshotMounted.unmount();
+
+    queryClient.clear();
+    respondToListThreads = () => ({
+      threads: [threadFixtureWith("legacy-thread", "Legacy fallback")],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={defaultEpicHandle}>
+          <StoreBackedSidebar artifactId={SECOND_ARTIFACT_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Legacy fallback")).not.toBeNull();
+  });
+});
 
 // Queried by role, which is also the assertion that the correction is
 // announced: it is the only `status` region the sidebar renders. The empty and

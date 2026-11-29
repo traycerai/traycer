@@ -456,14 +456,7 @@ describe("epic.state.subscribe read model - row rules", () => {
     expect(replica.slices().epicHeader).toEqual({ title: "", updatedAt: 0 });
   });
 
-  it("emits an AUTHORITATIVELY EMPTY thread list for a known artifact, so the selector never falls back to a stale poll", () => {
-    // `selectLaneCommentThreads` already draws the distinction: a missing key
-    // means "the lane has said nothing about this artifact" and sends the
-    // caller to the poll, an empty array means "the lane says there are none".
-    // Only the SELECTOR knew that - the producer emitted a key exclusively for
-    // artifacts that had threads, so a collaborator deleting an artifact's last
-    // thread took its key away, which read as lane silence and left the deleted
-    // thread rendered from the last poll until an unrelated refresh.
+  it("does not claim an empty list for an artifact whose room has not spoken", () => {
     const { replica } = newReplica();
     replica.apply(
       snapshotEvent({
@@ -478,18 +471,9 @@ describe("epic.state.subscribe read model - row rules", () => {
       }),
     );
 
-    // THE REDDENING ASSERTION. `hasOwn`, not truthiness: the whole point is
-    // that a present-and-empty entry is a different answer from an absent one,
-    // and every other way of asking collapses them.
     const { byArtifactId } = replica.slices().commentThreads;
-    expect(Object.hasOwn(byArtifactId, "a")).toBe(true);
-    expect(byArtifactId["a"]).toEqual([]);
-
-    // The PRODUCER's own output through the real selector, rather than a
-    // hand-built keyed empty in the selector's unit test. The selector has
-    // always understood this state; nothing produced it, and that gap is
-    // invisible to a test that constructs the input it wants.
-    expect(selectLaneCommentThreads(byArtifactId, "a")).toEqual([]);
+    expect(Object.hasOwn(byArtifactId, "a")).toBe(false);
+    expect(selectLaneCommentThreads(byArtifactId, "a")).toBeNull();
     expect(selectLaneCommentThreads(byArtifactId, "never-seen")).toBeNull();
   });
 

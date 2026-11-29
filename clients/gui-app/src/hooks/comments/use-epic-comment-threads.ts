@@ -17,6 +17,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /**
  * Query-key builder shared between the threads query and the mutation
@@ -126,8 +127,8 @@ function commentThreadReadPreflight(
  * durable. Mutations from gui-app + Views land in the same Y.Doc, so this
  * query always returns the union of writers.
  *
- * This query uses a 15-second stale window. While the records lane is down,
- * it uses the table-owned poll cadence.
+ * This query uses a 15-second stale window. The table-owned cadence applies
+ * while the records lane is down or has yet to speak for this artifact.
  *
  * `client` is the caller's, and there is deliberately no app-wide wrapper: every
  * mount of this query is Epic-scoped - the collab TILE and its hover popover
@@ -143,6 +144,10 @@ export function useEpicCommentThreadsForClient(args: {
   readonly options: UseEpicCommentThreadsOptions;
 }): UseQueryResult<ListCommentThreadsResponse, HostRpcError> {
   const { client, epicId, artifactType, artifactId, options } = args;
+  const laneAnswered = useMaybeEpicStore(
+    (state) => Object.hasOwn(state.commentThreads.byArtifactId, artifactId),
+    false,
+  );
   const sessionHandle = useMaybeOpenEpicHandle();
   return useHostQuery({
     cacheKeyIdentity: undefined,
@@ -154,11 +159,9 @@ export function useEpicCommentThreadsForClient(args: {
       enabled: options.enabled,
       staleTime: 15_000,
       refetchOnWindowFocus: true,
-      // The table's cadence, but only while the lane is down - see
-      // `commentThreadsShouldPoll`. A query with `enabled: false` (the hover
-      // popover, which reads cache and must never fire traffic) is unaffected
-      // either way: TanStack does not run an interval on a disabled query.
-      poll: commentThreadsShouldPoll(options.laneDroppedAt),
+      // An open stream can serve artifacts before it has read their comment
+      // rooms. A disabled query (the hover popover) still never fires traffic.
+      poll: !laneAnswered || commentThreadsShouldPoll(options.laneDroppedAt),
     },
   });
 }
