@@ -17,6 +17,8 @@ export function StripTabContextMenu(props: {
     | "setTaskPinned"
   >;
   readonly input: StripTabItemInput;
+  /** Items the surface adds for its own rows, above the tab's; `null` for none. */
+  readonly leadingItems: ReactNode;
   readonly children: ReactElement;
 }): ReactNode {
   const { item, input } = props;
@@ -60,6 +62,7 @@ export function StripTabContextMenu(props: {
         onSplitCommand={input.onSplitCommand}
         onEditTitle={item.rename.startEditing}
         onSetTaskPinned={item.setTaskPinned}
+        leadingItems={props.leadingItems}
       />
     </ContextMenu>
   );

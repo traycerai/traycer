@@ -79,6 +79,8 @@ interface TabContextMenuContentProps {
   /** Switches the epic tab title into the inline editable input. */
   readonly onEditTitle: () => void;
   readonly onSetTaskPinned: (pinned: boolean) => void;
+  /** Items the surface adds for its own rows, above the tab's; `null` for none. */
+  readonly leadingItems: ReactNode;
 }
 
 /**
@@ -357,6 +359,12 @@ export function TabContextMenuContent(
         useGroupEditorStore.getState().openRequested();
       }}
     >
+      {props.leadingItems === null ? null : (
+        <>
+          {props.leadingItems}
+          <ContextMenuSeparator />
+        </>
+      )}
       <TabAppearanceMenu tab={tab} />
       {tab.kind === "epic" ? (
         <EpicTabMenuItems
