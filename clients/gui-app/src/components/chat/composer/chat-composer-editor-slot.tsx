@@ -14,6 +14,7 @@ import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit"
 import { isMac, modLabel } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
+import { useCourierNarrowPlaceholder } from "@/components/courier/use-courier-chat";
 
 import {
   ComposerPromptEditor,
@@ -42,6 +43,7 @@ const NARROW_STEER_HINT_PLACEHOLDER = `${modLabel()}+Enter to steer`;
 const NOOP = (): void => undefined;
 interface ChatComposerEditorSlotProps {
   readonly ref: Ref<ComposerPromptEditorHandle>;
+  readonly chatId: string;
   readonly pickerStore: ComposerPickerStore;
   readonly initialContent: JsonContent;
   readonly initialSelection: { from: number; to: number } | null;
@@ -92,6 +94,7 @@ interface ChatComposerEditorSlotProps {
 export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   const {
     ref,
+    chatId,
     pickerStore,
     initialContent,
     initialSelection,
@@ -114,8 +117,11 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onFocus,
   } = props;
   const isNarrow = useIsComposerNarrow();
+  // A narrow box in a bot's chat or a thread names where the message goes,
+  // so two panes side by side do not read alike.
+  const courierNarrowPlaceholder = useCourierNarrowPlaceholder(chatId);
   const basePlaceholder = isNarrow
-    ? NARROW_PLACEHOLDER
+    ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER)
     : CHAT_COMPOSER_PLACEHOLDER;
   let placeholder = basePlaceholder;
   // The steer hint is entirely a naming of two keys, so where shortcut hints

@@ -19,6 +19,7 @@ import {
   FilePlus,
   GitPullRequest,
   Lock,
+  MessagesSquare,
   MoreHorizontal,
   Smartphone,
   SplitSquareHorizontal,
@@ -39,10 +40,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
+import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { useShallow } from "zustand/react/shallow";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -421,6 +428,7 @@ export function TabStrip(props: TabStripProps) {
             taskPane={taskPane}
             epicId={epicId}
             activeChatId={activeChatTabId(tabs, activeTabId)}
+            conversationChatId={activeConversationChatId(tabs, activeTabId)}
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
@@ -442,22 +450,48 @@ function activeChatTabId(
   return active.id;
 }
 
+/**
+ * The chat the strip's active tab shows, its published copy included, for the
+ * conversation's view switch; null for any other tile.
+ */
+function activeConversationChatId(
+  tabs: ReadonlyArray<EpicCanvasTileRef>,
+  activeTabId: string | null,
+): string | null {
+  const active = tabs.find((tab) => tab.instanceId === activeTabId);
+  if (active === undefined) return null;
+  if (active.type === "chat") return active.id;
+  return isPublishedChatTileRef(active) ? active.chatId : null;
+}
+
+/**
+ * The strip's buttons at its right end: the conversation's view switch while
+ * the active tab is a bot's chat or a thread, in every pane, then the pane's
+ * own split and close or More.
+ */
 function TabStripTools(props: {
   readonly taskTools: boolean;
   readonly taskPane: boolean;
   readonly epicId: string;
   /** The chat the strip's active tab shows, null for any other tile. */
   readonly activeChatId: string | null;
+  /** {@link activeConversationChatId}. */
+  readonly conversationChatId: string | null;
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
   readonly canCloseOtherTiles: boolean;
   readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
-  if (props.taskPane && !props.taskTools) return null;
+  const viewSwitch =
+    props.conversationChatId === null ? null : (
+      <CourierDetailedViewToggle chatId={props.conversationChatId} />
+    );
+  if (props.taskPane && !props.taskTools) return viewSwitch;
   if (props.taskTools) {
     return (
       <>
+        {viewSwitch}
         <SplitGroupButton
           groupId={props.groupId}
           onSplit={props.onSplit}
@@ -474,6 +508,7 @@ function TabStripTools(props: {
   }
   return (
     <>
+      {viewSwitch}
       <SplitGroupButton
         groupId={props.groupId}
         onSplit={props.onSplit}
@@ -584,12 +619,12 @@ function TabItemIcon(props: {
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
   if (props.taskPane && props.tab.type === "chat") {
-    return <TaskChatTabMascot chatId={props.tab.id} />;
+    return <TaskChatTabIcon chatId={props.tab.id} />;
   }
   // A bot's or thread's published copy is still that chat: it carries its
   // read-only mark in the body, not in place of the bot's face.
   if (props.taskPane && isPublishedChatTileRef(props.tab)) {
-    return <TaskChatTabMascot chatId={props.tab.chatId} />;
+    return <TaskChatTabIcon chatId={props.tab.chatId} />;
   }
   return (
     <TabIcon
@@ -599,6 +634,73 @@ function TabItemIcon(props: {
       browserPresentation={props.browserPresentation}
     />
   );
+}
+
+/** A bot's tab draws its mascot; a thread's, the thread mark. */
+function TaskChatTabIcon(props: { readonly chatId: string }): ReactNode {
+  const owningBotChatId = useOwningBotChatId(props.chatId);
+  if (owningBotChatId !== null && owningBotChatId !== props.chatId) {
+    return (
+      <MessagesSquare
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+    );
+  }
+  return <TaskChatTabMascot chatId={props.chatId} />;
+}
+
+interface ThreadTabFacts {
+  readonly title: string;
+  readonly botChatId: string;
+  readonly botHostId: string | null;
+  readonly anchorMessageId: string | null;
+}
+
+/**
+ * A thread's tab is named as its header, chip and panel row name it; `null`
+ * for any other tab.
+ */
+function useThreadTabTitle(
+  epicId: string,
+  tab: EpicCanvasTileRef,
+): string | null {
+  const chatId = tab.type === "chat" ? tab.id : null;
+  const hostId = tabHostId(tab);
+  const facts = useEpicStore(
+    useShallow((s) => threadTabFacts(s, chatId, hostId)),
+  );
+  const anchorText = useThreadAnchorText({
+    taskId: epicId,
+    botChatId: facts?.botChatId ?? "",
+    botHostId: facts?.botHostId ?? null,
+    anchorMessageId: facts?.anchorMessageId ?? null,
+  });
+  return facts === null ? null : threadDisplayTitle(facts.title, anchorText);
+}
+
+function threadTabFacts(
+  s: OpenEpicState,
+  chatId: string | null,
+  hostId: string | null,
+): ThreadTabFacts | null {
+  if (chatId === null || !Object.hasOwn(s.chats.byId, chatId)) return null;
+  const chat = s.chats.byId[chatId];
+  const botChatId = chat.threadOf;
+  if (botChatId === undefined) return null;
+  // A record on another host than the tab's is another chat with the same id.
+  if (hostId !== null && chat.hostId !== null && chat.hostId !== hostId) {
+    return null;
+  }
+  const bot = Object.hasOwn(s.chats.byId, botChatId)
+    ? s.chats.byId[botChatId]
+    : null;
+  return {
+    title: chat.title,
+    botChatId,
+    botHostId: bot?.hostId ?? hostId,
+    anchorMessageId: chat.anchorMessageId ?? null,
+  };
 }
 
 function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
@@ -812,12 +914,14 @@ function useTabRenameControl(args: {
     epicId,
     terminalHostClient,
   );
-  useRecordTitleWriteThrough(tab, epicId, viewTabId, fallbackDisplayTitle);
+  const threadTitle = useThreadTabTitle(epicId, tab);
+  const liveTitle = threadTitle ?? fallbackDisplayTitle;
+  useRecordTitleWriteThrough(tab, epicId, viewTabId, liveTitle);
   const displayTitle =
     browserPresentation?.title ??
     (terminalControl?.mode === "capable" || terminalControl?.mode === "unknown"
       ? terminalControl.displayTitle
-      : fallbackDisplayTitle);
+      : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
@@ -1150,6 +1254,7 @@ function TabItemBody(
               isPreview={isPreview}
               leaderBadge={leaderBadge}
               pinClose={taskPane ? isActive : false}
+              taskPane={taskPane}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -1190,6 +1295,11 @@ interface TabItemLabelSlotProps {
   readonly leaderBadge: CanvasLeaderBadge | null;
   /** The active task-pane tab keeps its close button visible. */
   readonly pinClose: boolean;
+  /**
+   * A task pane's tabs keep room for the close button beside the title, so
+   * the button never cuts the title, and take a longer title before cutting.
+   */
+  readonly taskPane: boolean;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1206,6 +1316,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     isPreview,
     leaderBadge,
     pinClose,
+    taskPane,
     onClose,
     tabInstanceId,
     tabIndex,
@@ -1226,7 +1337,12 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     <>
       {/* The title keeps the tab width stable; hints share its overlay.
           On release, restore the title and close control together without an exit fade. */}
-      <span className="relative min-w-[7ch] max-w-40">
+      <span
+        className={cn(
+          "relative min-w-[7ch]",
+          taskPane ? "max-w-60 pr-5" : "max-w-40",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger asChild>
             <span

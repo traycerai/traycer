@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import { useIsCourierThread } from "@/components/courier/use-courier-chat";
@@ -6,6 +7,7 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import {
   clearCourierReply,
   readCourierReply,
+  type CourierReply,
   type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -41,9 +43,9 @@ export function useCourierComposerSubmit(input: {
 
 /**
  * `submit` with the reply the chat's box holds quoted ahead of the message,
- * as the same quote a selection makes, so the agent reads it first and the
- * sent bubble draws it above the text. The reply is let go once the send is
- * taken; a refused send keeps it.
+ * as the same quote a selection makes headed by who wrote it, so the agent
+ * reads it first and the sent bubble draws it above the text. The reply is
+ * let go once the send is taken; a refused send keeps it.
  */
 function submitWithCourierReply(
   key: CourierReplyKey,
@@ -54,10 +56,7 @@ function submitWithCourierReply(
     if (reply === null) return submit(input);
     const content = {
       ...input.content,
-      content: [
-        buildQuoteBlockquote({ text: reply.text, fenceLanguage: null }),
-        ...(input.content.content ?? []),
-      ],
+      content: [replyQuote(reply), ...(input.content.content ?? [])],
     };
     return whenTaken(
       submit({
@@ -70,6 +69,15 @@ function submitWithCourierReply(
       },
     );
   };
+}
+
+function replyQuote(reply: CourierReply): JsonContent {
+  const quote = buildQuoteBlockquote({ text: reply.text, fenceLanguage: null });
+  const author: JsonContent = {
+    type: "paragraph",
+    content: [{ type: "text", text: reply.author, marks: [{ type: "bold" }] }],
+  };
+  return { ...quote, content: [author, ...(quote.content ?? [])] };
 }
 
 /** `taken` as it was, after running `onTaken` once a send was taken. */

@@ -1,11 +1,9 @@
-import {
-  courierSegmentTime,
-  isCourierPersonSegment,
-} from "@/components/courier/courier-transcript-projection";
+import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
   courierClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
+import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -14,52 +12,70 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
  * map and set is keyed by what a row already holds (its list key, its message
  * id, its segment ids), so a row reads its marks without the row model
  * carrying them.
+ *
+ * A run is consecutive messages of one side on one local day. Each bubble has
+ * a time; a run shows it under its last bubble, and under any bubble the next
+ * one in the run follows by more than {@link RUN_BREAK_MS}. The rest show it
+ * while hovered.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
   readonly dayBefore: ReadonlyMap<string, string>;
-  /** List key of the item a group ends on, with its stamp. */
-  readonly groupEnd: ReadonlyMap<string, CourierGroupStamp>;
+  /** Each bot bubble's time, by {@link courierSegmentKey}. */
+  readonly botBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
+  /** Each of the person's messages' time, by message id. */
+  readonly personBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
+  /** List key of the item each run ends on. */
+  readonly runEnd: ReadonlySet<string>;
   /**
-   * A group that ends inside a bot turn, before a line of the person's in the
-   * same turn or after one: the segment it ends on, by
-   * {@link courierSegmentKey}, with its stamp.
+   * Of those, a run with no bubble in it, only cards, with its time under its
+   * last item. A run that ends on the running turn has none: the typing
+   * bubble stands there.
    */
-  readonly segmentEnd: ReadonlyMap<string, CourierGroupStamp>;
+  readonly cardRunTime: ReadonlyMap<string, string>;
+  /**
+   * List key of the bot turn holding the first bubble the person had not
+   * seen, which the New divider stands above; `null` for none.
+   */
+  readonly unreadFrom: string | null;
 }
 
-/** The time under a group, on the group's side. */
-export interface CourierGroupStamp {
-  /**
-   * The clock time, or `null` when the group ends on the running turn: the
-   * typing bubble stands there and carries no time.
-   */
-  readonly time: string | null;
-  /** Whether the group is the person's, drawn on the right. */
-  readonly mine: boolean;
+/** A bubble's clock time, and whether it shows without a hover. */
+export interface CourierBubbleTime {
+  readonly label: string;
+  readonly shown: boolean;
 }
+
+/** A gap in a run longer than this shows the time of the bubble before it. */
+const RUN_BREAK_MS = 5 * 60 * 1000;
 
 type Side = "you" | "bot";
 
-/** Where a group's time goes: under a list item, or after a segment in a turn. */
-interface StampAnchor {
-  readonly kind: "row" | "segment";
+/** A bubble placed in a run, with the map its time is written to. */
+interface PlacedBubble {
+  readonly times: Map<string, CourierBubbleTime>;
   readonly key: string;
+  readonly at: number;
 }
 
-interface OpenGroup {
+interface OpenRun {
   readonly side: Side;
-  anchor: StampAnchor;
+  /** List key of the run's last item so far. */
+  anchor: string;
   time: number;
   running: boolean;
-  /** The message whose later items move the row anchor. */
+  /** The message whose later items move the anchor. */
   messageId: string;
+  lastBubble: PlacedBubble | null;
 }
 
 interface MutableMarks {
   readonly dayBefore: Map<string, string>;
-  readonly groupEnd: Map<string, CourierGroupStamp>;
-  readonly segmentEnd: Map<string, CourierGroupStamp>;
+  readonly botBubbleTime: Map<string, CourierBubbleTime>;
+  readonly personBubbleTime: Map<string, CourierBubbleTime>;
+  readonly runEnd: Set<string>;
+  readonly cardRunTime: Map<string, string>;
+  unreadFrom: string | null;
 }
 
 export function courierSegmentKey(
@@ -69,21 +85,40 @@ export function courierSegmentKey(
   return `${messageId}:${segmentId}`;
 }
 
-function segmentSide(segment: MessageSegment): Side {
-  return segment.kind === "text" && isCourierPersonSegment(segment)
-    ? "you"
-    : "bot";
+/** The text blocks a bot's turn draws as bubbles. */
+function isBubble(segment: MessageSegment): boolean {
+  return segment.kind === "text" && segment.browserSession === undefined;
 }
 
-function closeGroup(group: OpenGroup | null, marks: MutableMarks): void {
-  if (group === null) return;
-  const time =
-    group.running || !Number.isFinite(group.time)
-      ? null
-      : courierClockLabel(group.time);
-  const stamp = { time, mine: group.side === "you" };
-  if (group.anchor.kind === "row") marks.groupEnd.set(group.anchor.key, stamp);
-  else marks.segmentEnd.set(group.anchor.key, stamp);
+function showTime(bubble: PlacedBubble): void {
+  const time = bubble.times.get(bubble.key);
+  if (time !== undefined)
+    bubble.times.set(bubble.key, { ...time, shown: true });
+}
+
+function placeBubble(run: OpenRun, bubble: PlacedBubble): void {
+  const previous = run.lastBubble;
+  if (previous !== null && bubble.at - previous.at > RUN_BREAK_MS) {
+    showTime(previous);
+  }
+  if (Number.isFinite(bubble.at)) {
+    bubble.times.set(bubble.key, {
+      label: courierClockLabel(bubble.at),
+      shown: false,
+    });
+  }
+  run.lastBubble = bubble;
+}
+
+function closeRun(run: OpenRun | null, marks: MutableMarks): void {
+  if (run === null) return;
+  marks.runEnd.add(run.anchor);
+  if (run.lastBubble !== null) {
+    showTime(run.lastBubble);
+    return;
+  }
+  if (run.running || !Number.isFinite(run.time)) return;
+  marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
 }
 
 function localDayOf(at: number): number {
@@ -92,19 +127,28 @@ function localDayOf(at: number): number {
   return day.getTime();
 }
 
-function openGroup(
+function openRun(
   side: Side,
-  anchor: StampAnchor,
+  anchor: string,
   at: number,
   messageId: string,
-): OpenGroup {
-  return { side, anchor, time: at, running: false, messageId };
+): OpenRun {
+  return {
+    side,
+    anchor,
+    time: at,
+    running: false,
+    messageId,
+    lastBubble: null,
+  };
 }
 
-/** The open group and the latest time shown so far, in render order. */
+/** The open run and the latest time shown so far, in render order. */
 interface Walk {
-  group: OpenGroup | null;
+  run: OpenRun | null;
   floor: number;
+  /** The bubbles the person had not seen; `null` marks none. */
+  readonly unseen: CourierUnseen | null;
 }
 
 function rowTime(message: ChatMessage): number {
@@ -136,11 +180,8 @@ function firstItemTime(message: ChatMessage, floor: number): number {
 }
 
 /**
- * Walks one bot turn's segments in order. Each shown message is its own send,
- * so a group takes the time of its last bubble. A line of the person's inside
- * the turn switches sides, so a group can end mid-turn; its time then goes
- * after the segment it ends on. The group still open when the turn ends takes
- * the turn's last list item as its anchor.
+ * Walks one bot turn's segments in order, in the bot's run. Each shown message
+ * is its own send, so each bubble takes its own time.
  */
 function walkTurn(
   walk: Walk,
@@ -148,70 +189,77 @@ function walkTurn(
   message: ChatMessage,
   marks: MutableMarks,
 ): void {
-  const rowAnchor: StampAnchor = { kind: "row", key: rowKey };
   walk.floor = later(rowTime(message), walk.floor);
-  let group = walk.group;
+  if (walk.run === null || walk.run.side !== "bot") {
+    closeRun(walk.run, marks);
+    walk.run = openRun("bot", rowKey, walk.floor, message.id);
+  }
+  const run = walk.run;
   for (const segment of message.segments) {
     const at = segmentTime(segment, walk.floor);
     walk.floor = at;
-    const side = segmentSide(segment);
-    if (group === null || group.side !== side) {
-      closeGroup(group, marks);
-      group = openGroup(side, rowAnchor, at, message.id);
+    run.time = at;
+    if (isBubble(segment)) {
+      placeBubble(run, {
+        times: marks.botBubbleTime,
+        key: courierSegmentKey(message.id, segment.id),
+        at,
+      });
+      const unseen = walk.unseen;
+      if (
+        marks.unreadFrom === null &&
+        unseen !== null &&
+        at > unseen.after &&
+        at <= unseen.upTo
+      ) {
+        marks.unreadFrom = rowKey;
+      }
     }
-    group.time = at;
-    group.anchor = {
-      kind: "segment",
-      key: courierSegmentKey(message.id, segment.id),
-    };
   }
-  // The typing bubble is the bot's and closes the turn.
-  const endsOnBot = message.runState !== null || message.segments.length === 0;
-  if (group === null || (endsOnBot && group.side !== "bot")) {
-    closeGroup(group, marks);
-    group = openGroup("bot", rowAnchor, walk.floor, message.id);
-  }
-  group.messageId = message.id;
-  group.running = message.runState !== null && group.side === "bot";
-  group.anchor = rowAnchor;
-  walk.group = group;
+  run.messageId = message.id;
+  run.running = message.runState !== null;
+  run.anchor = rowKey;
 }
 
 /**
- * Groups and day separators over the rows as the list draws them, in
- * render order. A group is consecutive bubbles of one side on one local day;
- * a system row or a placeholder closes it. A day separator compares a
- * message's day with the previous hydrated message's, so a placeholder does
+ * Runs and day separators over the rows as the list draws them, in render
+ * order. A system row or a placeholder closes a run. A day separator compares
+ * a message's day with the previous hydrated message's, so a placeholder does
  * not open a day. A long turn drawn as several items is one message: its
- * separator goes on its first item and its time on its last.
+ * separator goes on its first item and its run's end on its last.
  */
 export function courierThreadMarks(
   rows: ReadonlyArray<TranscriptListRow>,
   now: number,
+  unseen: CourierUnseen | null,
 ): CourierThreadMarks {
   const marks: MutableMarks = {
     dayBefore: new Map(),
-    groupEnd: new Map(),
-    segmentEnd: new Map(),
+    botBubbleTime: new Map(),
+    personBubbleTime: new Map(),
+    runEnd: new Set(),
+    cardRunTime: new Map(),
+    unreadFrom: null,
   };
-  const walk: Walk = { group: null, floor: Number.NEGATIVE_INFINITY };
+  const walk: Walk = {
+    run: null,
+    floor: Number.NEGATIVE_INFINITY,
+    unseen,
+  };
   let previousMessageId: string | null = null;
   let previousDay: number | null = null;
 
   for (const row of rows) {
     if (row.kind === "placeholder") {
-      closeGroup(walk.group, marks);
-      walk.group = null;
+      closeRun(walk.run, marks);
+      walk.run = null;
       previousMessageId = null;
       continue;
     }
     const message = row.model;
     if (message.id === previousMessageId) {
       // A later part of the message the previous item started.
-      const group = walk.group;
-      if (group?.messageId === message.id && group.anchor.kind === "row") {
-        group.anchor = { kind: "row", key: row.key };
-      }
+      if (walk.run?.messageId === message.id) walk.run.anchor = row.key;
       continue;
     }
     previousMessageId = message.id;
@@ -220,8 +268,8 @@ export function courierThreadMarks(
     if (day !== null && day !== previousDay) {
       marks.dayBefore.set(row.key, courierDayLabel(first, now));
       previousDay = day;
-      closeGroup(walk.group, marks);
-      walk.group = null;
+      closeRun(walk.run, marks);
+      walk.run = null;
     }
 
     if (message.role === "assistant") {
@@ -230,16 +278,21 @@ export function courierThreadMarks(
     }
     const at = rowTime(message);
     walk.floor = later(at, walk.floor);
-    if (message.role !== "user" || walk.group?.side !== "you") {
-      closeGroup(walk.group, marks);
+    if (message.role !== "user") {
+      closeRun(walk.run, marks);
+      walk.run = null;
+      continue;
     }
-    // A person's message extends their group: only its last message keeps
-    // the time, so the open group is replaced, not closed.
-    walk.group =
-      message.role === "user"
-        ? openGroup("you", { kind: "row", key: row.key }, at, message.id)
-        : null;
+    if (walk.run === null || walk.run.side !== "you") {
+      closeRun(walk.run, marks);
+      walk.run = openRun("you", row.key, at, message.id);
+    }
+    const run = walk.run;
+    run.anchor = row.key;
+    run.time = at;
+    run.messageId = message.id;
+    placeBubble(run, { times: marks.personBubbleTime, key: message.id, at });
   }
-  closeGroup(walk.group, marks);
+  closeRun(walk.run, marks);
   return marks;
 }

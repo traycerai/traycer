@@ -27,7 +27,10 @@ import {
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
 } from "../mobile-strip-form-context";
-import { useTabStripController } from "../tab-strip-controller";
+import {
+  useTabStripController,
+  type TabStripController,
+} from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
@@ -163,8 +166,9 @@ export function SideTabStrip(props: {
                   />
                 ) : (
                   <TaskListBody
+                    controller={controller}
+                    edge={edge}
                     hydrated={hydrated}
-                    collapsed={collapsed}
                     skeletonCount={persistedStripCount}
                     variant={variant}
                   />
@@ -200,12 +204,13 @@ export function SideTabStrip(props: {
 }
 
 /**
- * The tasks, once the windows bridge has hydrated. The rail has no room for
- * a task title, so a collapsed strip draws none.
+ * The open tabs, once the windows bridge has hydrated: the task list, or on
+ * the rail, which has no room for its titles, the tabs' tiles.
  */
 function TaskListBody(props: {
+  readonly controller: TabStripController;
+  readonly edge: EdgeSide;
   readonly hydrated: boolean;
-  readonly collapsed: boolean;
   readonly skeletonCount: number;
   readonly variant: SideTabRowVariant;
 }): ReactNode {
@@ -214,8 +219,16 @@ function TaskListBody(props: {
       <SideStripSkeleton count={props.skeletonCount} variant={props.variant} />
     );
   }
-  if (props.collapsed) return null;
-  return <TaskList />;
+  if (props.variant === "collapsed") {
+    return (
+      <SideStripRowList
+        controller={props.controller}
+        edge={props.edge}
+        variant="collapsed"
+      />
+    );
+  }
+  return <TaskList controller={props.controller} edge={props.edge} />;
 }
 
 /**

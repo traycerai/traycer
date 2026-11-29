@@ -1310,6 +1310,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   editor={
                     <ChatComposerEditorSlot
                       ref={editorRef}
+                      chatId={taskId}
                       pickerStore={pickerStore}
                       initialContent={initialContent}
                       initialSelection={initialSelection}

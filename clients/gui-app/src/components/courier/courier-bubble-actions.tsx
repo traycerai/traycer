@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { MessagesSquare, MoreHorizontal, Reply } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -9,12 +10,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
   createBotThread,
+  viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { cn } from "@/lib/utils";
+import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
 
 const COPIED_RESET_MS = 1600;
@@ -28,15 +33,58 @@ function reportCopyError(): void {
   });
 }
 
+/** What the line under a bubble shows only while it is hovered or holds focus. */
+const HOVER_REVEAL =
+  "opacity-0 transition-opacity group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:opacity-100";
+
 /**
- * The actions on a bot's bubble, on its top right edge while the bubble is
- * hovered or holds focus, as a click or tap on it gives it: reply with a
- * quote, open a thread from it, and copy its text.
- *
- * The bar rises no higher than the 8px every bubble has above it inside its
- * own timeline row (`CourierTimelineRow`), because the row clips what is
- * outside its box. On a bubble narrower than the bar it starts at the bubble's
- * left edge and runs past its right one, for the same reason.
+ * The line under a bubble, inside the `group/courier-bubble` element that
+ * holds both: its time and its actions, beside each other on the bubble's
+ * side. Its height is kept whether or not anything in it shows, so nothing
+ * moves on hover and nothing covers the message. The time shows while
+ * `time.shown`, the actions while `actionsShown`, and both while the bubble is
+ * hovered or holds focus or one of its menus is open.
+ */
+export function CourierBubbleLine(props: {
+  readonly side: "bot" | "person";
+  readonly time: CourierBubbleTime | null;
+  readonly actions: ReactNode;
+  readonly actionsShown: boolean;
+}): ReactNode {
+  const { time, actions } = props;
+  return (
+    <div
+      data-testid="courier-bubble-line"
+      className={cn(
+        "mt-0.5 flex h-6 max-w-full min-w-0 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground tabular-nums",
+        props.side === "person" ? "flex-row-reverse self-end" : "self-start",
+      )}
+    >
+      {time === null ? null : (
+        <span className={cn("shrink-0", time.shown ? null : HOVER_REVEAL)}>
+          {time.label}
+        </span>
+      )}
+      {actions === null ? null : (
+        <div
+          data-testid="courier-bubble-actions"
+          className={cn(
+            "flex items-center gap-0.5",
+            props.actionsShown
+              ? null
+              : "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100",
+          )}
+        >
+          {actions}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The actions on a bot's bubble, for the line under it: reply with a quote,
+ * start a thread from it or open the one it has, and copy its text.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
@@ -48,63 +96,63 @@ export function CourierBubbleActions(props: {
     onSuccess: null,
     onError: reportCopyError,
   });
+  const hasThread = useEpicStore(
+    (s) =>
+      viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
+  );
   return (
-    <div className="pointer-events-none absolute -top-2 right-2 left-0 z-10 flex justify-end-safe">
-      <div
-        data-testid="courier-bubble-actions"
-        className="pointer-events-none flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100"
+    <>
+      <BubbleActionButton
+        label="Reply"
+        onClick={() => {
+          setCourierReply(
+            { hostId: scope.hostId, chatId: scope.chatId },
+            { author: scope.botName, text: anchor.text },
+          );
+          focusIntroComposer(scope.chatId);
+        }}
       >
+        <Reply className="size-3.5" aria-hidden />
+      </BubbleActionButton>
+      {scope.canCreateThread ? (
         <BubbleActionButton
-          label="Reply"
+          label={hasThread ? "Open thread" : "Create thread"}
           onClick={() => {
-            setCourierReply(
-              { hostId: scope.hostId, chatId: scope.chatId },
-              { author: scope.botName, text: anchor.text },
-            );
+            createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
         >
-          <Reply className="size-3.5" aria-hidden />
+          <MessagesSquare className="size-3.5" aria-hidden />
         </BubbleActionButton>
-        {scope.canCreateThread ? (
-          <BubbleActionButton
-            label="Create thread"
-            onClick={() => {
-              createBotThread(scope.taskId, scope.botChatId, anchor);
+      ) : null}
+      <DropdownMenu>
+        <TooltipWrapper
+          label="More"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="More"
+            >
+              <MoreHorizontal className="size-3.5" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipWrapper>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem
+            onSelect={() => {
+              copy(anchor.text);
             }}
           >
-            <MessagesSquare className="size-3.5" aria-hidden />
-          </BubbleActionButton>
-        ) : null}
-        <DropdownMenu>
-          <TooltipWrapper
-            label="More"
-            side="top"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="More"
-              >
-                <MoreHorizontal className="size-3.5" aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-          </TooltipWrapper>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onSelect={() => {
-                copy(anchor.text);
-              }}
-            >
-              Copy text
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    </div>
+            Copy text
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
 
@@ -123,7 +171,7 @@ function BubbleActionButton(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-sm"
+        size="icon-xs"
         aria-label={props.label}
         onMouseDown={(event) => {
           event.preventDefault();

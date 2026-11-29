@@ -23,7 +23,6 @@ import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   CourierPullRequestCardsContext,
-  courierGroupStampClassName,
   useCourierThreadMarks,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
@@ -117,12 +116,6 @@ const CHAT_TIMELINE_LIST_HEADER = (
 const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
-
-/**
- * Under a bot's conversation: the 8px its last row carries above itself rather
- * than below (`CourierTimelineRow`).
- */
-const COURIER_LIST_FOOTER = <div aria-hidden="true" className="h-2" />;
 
 /** LegendList's own `initialScrollIndex` shape - a row index plus
  *  the exact pixel offset/anchoring edge to bootstrap-scroll to. */
@@ -706,9 +699,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           )}
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
-          ListFooterComponent={
-            courierSkin ? COURIER_LIST_FOOTER : CHAT_TIMELINE_LIST_FOOTER
-          }
+          ListFooterComponent={courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
           {...rest}
         />
       </ChatTimelineRowCtx>
@@ -968,23 +959,36 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   );
 });
 
-function courierRowBottomPaddingClassName(
-  midTurn: boolean,
-  endsGroup: boolean,
-): string {
-  if (midTurn) return "pb-0";
-  return endsGroup ? "pb-2.5" : "pb-0";
+/**
+ * The gap below a row of a bot's conversation: a run's end stands apart, and
+ * anything else, a split turn's inner boundary included, is the `gap-2` the
+ * turn has between items when it is drawn whole. A run never ends mid-turn.
+ */
+function courierRowBottomPaddingClassName(endsRun: boolean): string {
+  return endsRun ? "pb-4.5" : "pb-2";
 }
+
+/** Above the first message the person had not seen when the chat came on screen. */
+function CourierNewDivider() {
+  return (
+    <div
+      data-unread-divider
+      className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-primary before:h-px before:flex-1 before:bg-primary/45 after:h-px after:flex-1 after:bg-primary/45"
+    >
+      New
+    </div>
+  );
+}
+
+/** The time under a run of cards with no bubble, which has no line of its own. */
+const COURIER_CARD_RUN_TIME_CLASSNAME =
+  "self-start px-1 pt-1.5 text-ui-xs text-muted-foreground tabular-nums";
 
 /**
  * One row of a bot's conversation: the reading column, the day separator that
- * opens a day, the pull requests its turn opened, and the time under the group
- * it ends. A row inside a group sits 8px from the next, as do the parts of one
- * turn; a group's last row 18px.
- *
- * 8px of that space is the top of the row below, not the bottom of the row
- * above: a bubble's actions rise into it, and the row clips what is outside
- * its box.
+ * opens a day, the pull requests its turn opened, and the time under a run of
+ * cards it ends. A row inside a run sits 8px from the next; a run's last row
+ * 18px.
  */
 function CourierTimelineRow({
   rowKey,
@@ -1006,7 +1010,7 @@ function CourierTimelineRow({
     throw new Error("ChatTimelineRow must render inside ChatTimeline");
   }
   const day = marks.dayBefore.get(rowKey);
-  const stamp = marks.groupEnd.get(rowKey) ?? null;
+  const cardRunTime = marks.cardRunTime.get(rowKey) ?? null;
   const midTurn = part !== null && part.index < part.count - 1;
   const pullRequests = midTurn
     ? undefined
@@ -1017,8 +1021,8 @@ function CourierTimelineRow({
       data-row-key={rowKey}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
-        "mx-auto flex w-full flex-col rounded-lg px-6 pt-2 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowBottomPaddingClassName(midTurn, stamp !== null),
+        "mx-auto flex w-full flex-col rounded-lg px-6 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        courierRowBottomPaddingClassName(marks.runEnd.has(rowKey)),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),
@@ -1030,6 +1034,7 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
+      {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       <ChatMessage
         message={message}
         actions={ctx.getMessageActions(message)}
@@ -1048,10 +1053,8 @@ function CourierTimelineRow({
           ))}
         </div>
       )}
-      {stamp === null || stamp.time === null ? null : (
-        <span className={courierGroupStampClassName(stamp.mine)}>
-          {stamp.time}
-        </span>
+      {cardRunTime === null ? null : (
+        <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
     </div>
   );

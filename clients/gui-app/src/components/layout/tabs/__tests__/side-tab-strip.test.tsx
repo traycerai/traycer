@@ -259,6 +259,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
 vi.mock("@/components/layout/header/header-actions", () => ({
   HeaderUsageRegion: () => <span data-testid="foot-usage" />,
   HeaderResourceRegion: () => <span data-testid="foot-resource" />,
+  HeaderNotificationsBell: () => <span data-testid="top-bell" />,
 }));
 vi.mock("@/components/layout/header/app-update-button", () => ({
   AppUpdateHeaderButton: () => <span data-testid="foot-update" />,

@@ -1,6 +1,13 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronRight, Maximize2, Plus } from "lucide-react";
+import {
+  ChevronRight,
+  Maximize2,
+  MessagesSquare,
+  MoreHorizontal,
+  Plus,
+} from "lucide-react";
 import { useStore } from "zustand";
+import { TaskCardStatus } from "./task-card-status";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
@@ -29,7 +36,7 @@ import {
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -69,11 +76,14 @@ interface TaskCardTask {
    * card reads from; `null` for the one the app is on.
    */
   readonly servingHostId: string | null;
+  /** The open tab the card is for, whose session its status foot reads. */
+  readonly tabId: string;
 }
 
 /**
- * The card beside a task row: the task's bots and their states. An open task
- * reads its own store; any other task reads its chat records when hovered.
+ * The card beside a task row: the task's bots and their states, and at its
+ * foot the task's sync status and status actions. An open task reads its own
+ * store; any other task reads its chat records when hovered.
  */
 export function TaskHoverCard(props: {
   readonly task: TaskCardTask;
@@ -216,25 +226,30 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       parentId: agent.parentId,
     }));
   }, [terminalRecords.data]);
-  // A query that cannot run (no viewer yet, no computer to ask) has nothing
-  // on the way, so it reads as unavailable rather than loading.
+  // The viewer is unknown only while the app starts, so the card waits for
+  // it. A query that cannot run for want of a computer to ask has nothing on
+  // the way, so it reads as unavailable rather than loading.
+  const viewerKnown = viewerId.length > 0;
   const data = records.data;
   const fetching = records.fetchStatus === "fetching";
   const terminalsArriving =
     terminalRecords.data === undefined &&
     terminalRecords.fetchStatus === "fetching";
+  const unavailable =
+    viewerKnown &&
+    (client === null ||
+      records.isError ||
+      (data === undefined ? !fetching : data.kind !== "snapshot"));
   return (
     <TaskCardView
       task={props.task}
       chats={rows}
       terminalAgents={links}
       artifactIds={null}
-      loading={(data === undefined && fetching) || terminalsArriving}
-      unavailable={
-        client === null ||
-        records.isError ||
-        (data === undefined ? !fetching : data.kind !== "snapshot")
+      loading={
+        !viewerKnown || (data === undefined && fetching) || terminalsArriving
       }
+      unavailable={unavailable}
       sessionHostId={hostId ?? ""}
     />
   );
@@ -338,7 +353,7 @@ function TaskCardView(props: {
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
       <div className="flex min-w-0 items-center gap-1 ps-3 pe-1.5 pb-1">
-        <span className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
+        <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
           {displayTitle(task.title, "epic")}
         </span>
         {addBot === null ? null : (
@@ -360,16 +375,7 @@ function TaskCardView(props: {
           <Maximize2 />
         </PanelIconButton>
       </div>
-      {props.loading && bots.length === 0 ? (
-        <div className="flex px-3 py-1.5">
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="typing"
-            tone="muted"
-          />
-        </div>
-      ) : null}
+      {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
       {props.unavailable && bots.length === 0 ? (
         <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
           Unavailable right now
@@ -404,6 +410,12 @@ function TaskCardView(props: {
       ))}
       {more > 0 ? (
         <CardLinkRow
+          icon={
+            <MoreHorizontal
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          }
           label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
           needs={0}
           value={null}
@@ -414,6 +426,12 @@ function TaskCardView(props: {
       ) : null}
       {unread > 0 || needing.length > 0 ? (
         <CardLinkRow
+          icon={
+            <MessagesSquare
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          }
           label="Threads"
           needs={needing.length}
           value={unread > 0 ? `${String(unread)} unread` : null}
@@ -437,6 +455,7 @@ function TaskCardView(props: {
           }}
         />
       ) : null}
+      <TaskCardStatus epicId={task.id} tabId={task.tabId} />
     </div>
   );
 }
@@ -456,7 +475,12 @@ function CardBotRow(props: {
       <button
         type="button"
         data-testid="task-hover-card-bot"
-        className="flex min-h-8 w-full min-w-0 items-center gap-2 px-3 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className={cn(
+          "flex min-h-9.5 w-full min-w-0 items-center gap-2 px-3 text-start outline-none group-hover/card-bot:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          // The + takes room at the end, so the state stays in sight beside it.
+          props.startsThreads &&
+            "group-focus-within/card-bot:pe-9.5 group-hover/card-bot:pe-9.5",
+        )}
         onClick={props.onOpen}
       >
         <BotMascot
@@ -464,10 +488,12 @@ function CardBotRow(props: {
           appearance={bot.chat.appearance ?? null}
           size="xs"
         />
-        <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
-          {displayTitle(bot.chat.title, "agent")}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate text-ui-sm text-foreground">
+            {displayTitle(bot.chat.title, "agent")}
+          </span>
+          {props.contact ? <FactoryPocMarker /> : null}
         </span>
-        {props.contact ? <FactoryPocMarker /> : null}
         <span
           className={cn(
             "flex shrink-0 items-center gap-1.5 text-ui-xs",
@@ -475,8 +501,6 @@ function CardBotRow(props: {
             bot.state.kind === "stopped" && "text-destructive",
             (bot.state.kind === "working" || bot.state.kind === "idle") &&
               "text-muted-foreground",
-            props.startsThreads &&
-              "group-focus-within/card-bot:invisible group-hover/card-bot:invisible",
           )}
         >
           {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
@@ -495,7 +519,27 @@ function CardBotRow(props: {
   );
 }
 
+/**
+ * Two bot rows' outlines while the bots load, so the card keeps the shape it
+ * will have rather than reading as a task with nothing in it.
+ */
+function CardBotRowSkeletons(): ReactNode {
+  return (
+    <div aria-hidden data-testid="task-hover-card-loading">
+      {[0, 1].map((index) => (
+        <div key={index} className="flex min-h-9.5 items-center gap-2 px-3">
+          <Skeleton className="size-4 shrink-0 rounded-full" />
+          <Skeleton className="h-3 w-2/3" />
+          <Skeleton className="ms-auto h-3 w-1/6" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A row under the bots that leads into the panel, sized as a bot row. */
 function CardLinkRow(props: {
+  readonly icon: ReactNode;
   readonly label: string;
   /** How many of the row's conversations wait on the person. */
   readonly needs: number;
@@ -505,22 +549,26 @@ function CardLinkRow(props: {
   return (
     <button
       type="button"
-      className="mt-1 flex min-h-8 min-w-0 items-center gap-2 border-t border-border/60 px-3 pt-1 text-start text-ui-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="flex min-h-9.5 min-w-0 items-center gap-2 px-3 text-start text-ui-sm text-foreground outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
       onClick={props.onClick}
     >
+      {props.icon}
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
       {props.needs > 0 ? (
-        <span className="flex shrink-0 items-center gap-1.5 text-warning-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-warning-foreground">
           <NeedsYouDot />
           {`${String(props.needs)} ${props.needs === 1 ? "needs" : "need"} you`}
         </span>
       ) : null}
       {props.value === null ? null : (
-        <span className="shrink-0 font-semibold text-foreground">
+        <span className="shrink-0 text-ui-xs font-semibold text-foreground">
           {props.value}
         </span>
       )}
-      <ChevronRight className="size-3 shrink-0" aria-hidden />
+      <ChevronRight
+        className="size-3 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
     </button>
   );
 }

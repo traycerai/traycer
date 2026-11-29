@@ -1,9 +1,12 @@
 import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
+import type { TilePaneRole } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import {
   censusOf,
   classifiableChat,
+  classifyTaskChat,
+  isSettledBot,
   settledBotsForPane,
   type ClassifiableTaskChat,
 } from "./classify-task-chat";
@@ -51,4 +54,28 @@ export function landingBotTiles(args: {
     );
   }
   return tiles;
+}
+
+/**
+ * The pane each of a task's chats makes in a layout saved before bots and
+ * threads panes: `bots` for a bot, by the rule {@link landingBotTiles} opens
+ * them by, `threads` for a thread, and `null` for anything else (a child
+ * agent's chat, an artifact's, one the task has no row for).
+ */
+export function legacyTaskPaneRoles(args: {
+  readonly chats: ChatsSlice;
+  readonly terminalAgentIds: ReadonlyArray<string>;
+  readonly artifactIds: ReadonlyArray<string>;
+}): (chatId: string) => TilePaneRole | null {
+  const census = censusOf({
+    chatIds: args.chats.allIds,
+    terminalAgentIds: args.terminalAgentIds,
+    artifactIds: args.artifactIds,
+  });
+  return (chatId) => {
+    if (!Object.hasOwn(args.chats.byId, chatId)) return null;
+    const chat = classifiableChat(args.chats.byId[chatId]);
+    if (isSettledBot(chat, census)) return "bots";
+    return classifyTaskChat(chat, census) === "thread" ? "threads" : null;
+  };
 }

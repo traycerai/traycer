@@ -71,6 +71,7 @@ export function PromptSuggestionSwipeFixture(): ReactElement {
       <div className="flex border-t bg-card p-3">
         <ChatComposerEditorSlot
           ref={editorRef}
+          chatId="chat-1"
           pickerStore={pickerStore}
           initialContent={EMPTY_DOCUMENT}
           initialSelection={null}
