@@ -6,7 +6,6 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { v4 as uuidv4 } from "uuid";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -24,19 +23,12 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import {
+  nodeKindForSurface,
+  useOpenAgentTile,
+} from "@/hooks/agent/use-open-agent-tile";
 import { useMaybeEpicTuiAgentHarnessId } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
-
-/**
- * A row's `surface` is UI copy ("gui"/"tui"); opening a tile needs the
- * record-backed node kind. The two map 1:1 (the inverse of `surfaceOf` in
- * `use-agent-stop-controls`).
- */
-function nodeKindForSurface(surface: "gui" | "tui"): "chat" | "terminal-agent" {
-  return surface === "gui" ? "chat" : "terminal-agent";
-}
 
 function ActivityDot(props: {
   readonly activity: AgentRow["activity"];
@@ -243,29 +235,12 @@ export function AgentStopList(props: {
   readonly surface: "composer-panel" | "tui-popover";
 }) {
   const compact = props.surface === "composer-panel";
-  const { openTile } = useEpicTileNavigation();
+  const openAgentTile = useOpenAgentTile(props.viewTabId);
   const openAgent = useCallback(
     (agent: AgentRow, event: MouseEvent<HTMLButtonElement>) => {
-      openTile(
-        {
-          node: {
-            id: agent.id,
-            instanceId: uuidv4(),
-            type: nodeKindForSurface(agent.surface),
-            name: agent.title,
-            hostId: agent.hostId,
-          },
-          target: { tabId: props.viewTabId },
-          gesture: "explicit",
-          modifiers: modifiersFromMouseEvent(event),
-          placement: null,
-          dedupe: true,
-          source: "direct_ui",
-        },
-        "user",
-      );
+      openAgentTile(agent, event, null);
     },
-    [props.viewTabId, openTile],
+    [openAgentTile],
   );
   return (
     <ul className={cn("m-0 list-none", CHAT_DOCK_PANEL_LIST)}>

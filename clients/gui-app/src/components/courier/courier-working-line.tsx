@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import type { MouseEvent } from "react";
 import { ChevronDown } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -6,33 +6,37 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import { openInSidePane } from "@/lib/bots-in-tasks";
+import { useOpenAgentTile } from "@/hooks/agent/use-open-agent-tile";
+import { sideChatPlacementForTile } from "@/lib/commands/actions/start-side-chat";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import {
   setWorkingAgentsOpen,
   useWorkingAgentsOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 
-/** Opens an agent's chat; the task and the agent's chat id. */
-export type CourierOpenAgentChat = (taskId: string, chatId: string) => void;
-
 /**
  * Above a bot's message box while agents it started are working: one line,
  * "Working with N agents", that opens a list of them between itself and the
- * box. Each row names the agent and what it is doing, opens the agent's chat,
- * and, from a Stop shown while the row is hovered or holds focus, stops it
- * with everything it started.
+ * box. Each row names the agent and what it is doing, opens the agent's tile
+ * beside this chat, and, from a Stop shown while the row is hovered or holds
+ * focus, stops it with everything it started.
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
+  /** The view tab this chat's tile is in. */
+  readonly viewTabId: string;
   /** The bot's own chat, whose list this is. */
   readonly chatId: string;
   readonly agents: ReadonlyArray<AgentRow>;
-  readonly onOpenAgentChat: CourierOpenAgentChat;
 }) {
-  const { epicId, chatId, agents } = props;
+  const { epicId, viewTabId, chatId, agents } = props;
   const open = useWorkingAgentsOpen(chatId);
   const { doing } = useEpicAgentActivity(epicId);
+  const openAgentTile = useOpenAgentTile(viewTabId);
+  const onOpenAgent: CourierOpenAgent = (agent, event) => {
+    // Beside this chat's pane: never a tab among the bots or the threads.
+    openAgentTile(agent, event, sideChatPlacementForTile(viewTabId, chatId));
+  };
   const count = agents.length;
   return (
     <div
@@ -77,7 +81,7 @@ export function CourierWorkingLine(props: {
               epicId={epicId}
               agent={agent}
               doing={agentDoing(doing, agent)}
-              onOpenAgentChat={props.onOpenAgentChat}
+              onOpenAgent={onOpenAgent}
             />
           ))}
         </div>
@@ -86,11 +90,17 @@ export function CourierWorkingLine(props: {
   );
 }
 
+/** Opens an agent's tile, from the click on its row. */
+type CourierOpenAgent = (
+  agent: AgentRow,
+  event: MouseEvent<HTMLButtonElement>,
+) => void;
+
 function CourierAgentRow(props: {
   readonly epicId: string;
   readonly agent: AgentRow;
   readonly doing: string;
-  readonly onOpenAgentChat: CourierOpenAgentChat;
+  readonly onOpenAgent: CourierOpenAgent;
 }) {
   const { epicId, agent } = props;
   return (
@@ -114,19 +124,8 @@ function CourierAgentRow(props: {
           size="inline-xs-wrap"
           // A long name wraps in its half, leaving the rest for what it does.
           className="max-w-1/2"
-          onClick={() => {
-            if (agent.surface === "gui") {
-              props.onOpenAgentChat(epicId, agent.id);
-              return;
-            }
-            // A terminal agent has no chat to open; its terminal is its view.
-            openInSidePane(epicId, {
-              id: agent.id,
-              instanceId: uuidv4(),
-              type: "terminal-agent",
-              name: agent.title,
-              hostId: agent.hostId,
-            });
+          onClick={(event) => {
+            props.onOpenAgent(agent, event);
           }}
         >
           {agent.title}
