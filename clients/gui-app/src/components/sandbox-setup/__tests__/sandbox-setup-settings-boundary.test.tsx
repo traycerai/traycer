@@ -1221,6 +1221,39 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
+  it("keeps a stamped proposal hidden when its settings say off and a later settings poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    const switchedOff = {
+      ...settings,
+      setup: { enabled: false, turnOnCount: 4 },
+    };
+    state.accountResponses.set("settings", { status: 200, body: switchedOff });
+    const client = queryClient();
+    renderStampedProposal(client);
+    const settingsKey = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId: sandboxSetupProposalStamp.environmentId, os: "linux" },
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(settingsKey)).toEqual(switchedOff),
+    );
+
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await refetchAndRender(client, { queryKey: settingsKey, exact: true });
+
+    expect(client.getQueryState(settingsKey)?.status).toBe("error");
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    client.clear();
+  });
+
   it("keeps a coded version 404 private in the Review dialog", async () => {
     state.accountResponses.set("version", {
       status: 404,
