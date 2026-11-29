@@ -25,6 +25,7 @@ import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-c
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TabStripKeybindingBridge } from "@/components/layout/tabs/tab-strip-keybinding-bridge";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
+import { MobileTaskListDrawer } from "@/components/layout/shell/mobile-task-list-drawer";
 import { MobileDrawerHistoryGateProvider } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { DesktopHistorySwipes } from "@/components/layout/shell/desktop-history-swipes";
 import { useDragToDismissKeyboard } from "@/components/layout/shell/use-drag-to-dismiss-keyboard";
@@ -238,7 +239,13 @@ function AppShellBody(props: AppShellProps) {
                   <MigrationBlockingModalHost />
                   {/* Keep a pending confirmation outside the drawer. */}
                   <SignOutConfirmDialog />
-                  {isMobile && (mobileStripForm === null || isMobileApp()) ? (
+                  {/* The task list, where the phone's header has the menu
+                    button that opens it; the strip's forms keep the older
+                    drawer for the edge swipe. */}
+                  {mobileHeaderActive && mobileStripForm === null ? (
+                    <MobileTaskListDrawer />
+                  ) : null}
+                  {isMobile && mobileStripForm !== null && isMobileApp() ? (
                     <MobileNavDrawer />
                   ) : null}
                   {/* Test-only probe: binds the active hostId to a hidden DOM

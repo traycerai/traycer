@@ -12,6 +12,7 @@ import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
@@ -87,8 +88,19 @@ export function TaskListRow(props: {
     props.workingCount,
     props.stoppedAt,
   );
-  const toggle = props.selected ? props.onTogglePanel : null;
+  const inDrawer = useTaskListInDrawer();
+  const toggle = props.selected && !inDrawer ? props.onTogglePanel : null;
   const [cardOpen, setCardOpen] = useState(false);
+  const markNode = props.selected ? (
+    <SelectedRowState
+      mark={mark}
+      draft={props.draft}
+      idleLine={props.idleLine}
+      agentCount={props.agentCount}
+    />
+  ) : (
+    <RowMark mark={mark} recentAt={props.row.recentAt} draft={props.draft} />
+  );
   // A press on the row shuts its card until the pointer leaves the row. The
   // card opens with no wait, so the next move of a pointer still on the row
   // would otherwise bring it back after a click, or as a drag begins.
@@ -130,21 +142,20 @@ export function TaskListRow(props: {
         </span>
         <RowTrailing
           leaderBadge={props.leaderBadge}
-          close={props.close}
+          // In the drawer the close is in the card.
+          close={inDrawer ? null : props.close}
           mark={
-            props.selected ? (
-              <SelectedRowState
-                mark={mark}
-                draft={props.draft}
-                idleLine={props.idleLine}
-                agentCount={props.agentCount}
-              />
+            inDrawer ? (
+              <CardOpener
+                open={cardOpen}
+                onOpen={() => {
+                  setCardOpen(true);
+                }}
+              >
+                {markNode}
+              </CardOpener>
             ) : (
-              <RowMark
-                mark={mark}
-                recentAt={props.row.recentAt}
-                draft={props.draft}
-              />
+              markNode
             )
           }
         />
@@ -165,6 +176,7 @@ export function TaskListRow(props: {
     <TaskRowHoverCard
       trigger={body}
       card={props.card}
+      inDrawer={inDrawer}
       enabled={cardEnabled}
       open={cardOpen}
       onOpenChange={(open, reason) => {
@@ -228,6 +240,39 @@ function RowTrailing(props: {
   );
 }
 
+const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
+
+/**
+ * The row's mark in the phone's drawer, where it opens the row's card: a
+ * press on it starts none of the row's own handlers (activate, drag, the
+ * long-press menu), so the name alone opens the task.
+ */
+function CardOpener(props: {
+  readonly open: boolean;
+  readonly onOpen: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      aria-label="Show its card"
+      aria-expanded={props.open}
+      data-testid="task-list-row-card-opener"
+      className="-me-1 flex h-8 min-w-8 shrink-0 items-center justify-end rounded-md px-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      onPointerDown={(event) => {
+        event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        props.onOpen();
+      }}
+    >
+      {props.children}
+    </button>
+  );
+}
+
 /**
  * The row's card. A click on anything in it closes it, so what the click
  * opens is not left under the card.
@@ -235,12 +280,15 @@ function RowTrailing(props: {
 function TaskRowHoverCard(props: {
   readonly trigger: ReactElement;
   readonly card: ReactNode;
+  /** In the phone's drawer the card opens under its row, inside the list. */
+  readonly inDrawer: boolean;
   readonly enabled: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean, reason: HoverCardOpenReason) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const placement = useColumnOverlayPlacement("row");
+  const columnPlacement = useColumnOverlayPlacement("row");
+  const placement = props.inDrawer ? DRAWER_CARD_PLACEMENT : columnPlacement;
   const { onClose } = props;
   return (
     <HoverCard

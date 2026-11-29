@@ -168,6 +168,14 @@ vi.mock("@/components/layout/shell/mobile-nav-drawer", () => ({
   MobileNavDrawer: () => <div data-testid="mobile-nav-drawer-stub" />,
 }));
 
+// The phone's task list mounts the real strip controller and list, which this
+// suite does not exercise; what it asks is which drawer a form mounts.
+vi.mock("@/components/layout/shell/mobile-task-list-drawer", () => ({
+  MobileTaskListDrawer: () => (
+    <div data-testid="mobile-task-list-drawer-stub" />
+  ),
+}));
+
 // Rendered unconditionally so the surface row's clipping contract can be
 // asserted; the real host self-gates on a focused/visible draft surface.
 vi.mock("@/components/home/terminal-panel/landing-terminal-host", () => ({
@@ -321,7 +329,7 @@ describe("<AppShell /> across a form change", () => {
   async function rotateToStrip(): Promise<void> {
     setRootWidth(root, 400);
     queryClient = renderAppShell();
-    await screen.findByTestId("mobile-nav-drawer-stub");
+    await screen.findByTestId("mobile-task-list-drawer-stub");
     act(() => {
       useSignOutConfirmStore.getState().setOpen(true);
     });
@@ -334,9 +342,9 @@ describe("<AppShell /> across a form change", () => {
     await screen.findByTestId("side-tab-strip");
   }
 
-  // The installed app keeps the drawer mounted beside the strip so the edge
-  // swipe still has a drawer to open, and the confirmation it hosts with it.
-  it("keeps the drawer and a pending sign-out confirmation mounted across a rotation in the installed app", async () => {
+  // The installed app mounts a drawer beside the strip so the edge swipe still
+  // has one to open, and a pending confirmation outlives the drawer it left.
+  it("mounts the swipe drawer beside the strip and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
     await rotateToStrip();
 
     expect(screen.getByTestId("mobile-nav-drawer-stub")).not.toBeNull();
@@ -348,6 +356,7 @@ describe("<AppShell /> across a form change", () => {
 
     await rotateToStrip();
 
+    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     expect(screen.queryByTestId("mobile-nav-drawer-stub")).toBeNull();
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });

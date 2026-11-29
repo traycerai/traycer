@@ -123,10 +123,10 @@ export function FirstTaskLandingGuide(props: {
 
 const TASKS_SELECTORS = {
   "tasks-menu": '[data-testid="mobile-nav-trigger"]',
-  // The first row rather than the list around it: the drawer's own rows sit
-  // above the list, and "Show me"
-  // has to put a TASK under the finger.
-  "tasks-pick": '[data-testid="mobile-nav-task-row"]',
+  // The first task's row rather than the list around it: the step's action
+  // presses its target, and that has to open a TASK.
+  "tasks-pick":
+    '[data-testid="mobile-task-list"] [role="tab"][data-tab-kind="epic"]',
 } as const;
 
 /**

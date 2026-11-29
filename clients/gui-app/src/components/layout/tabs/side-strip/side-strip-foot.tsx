@@ -154,7 +154,7 @@ function useRegionDrawn(regionId: "usageLimits" | "resourceMonitor"): boolean {
   return shown || ghost;
 }
 
-function SideStripAccount(props: {
+export function SideStripAccount(props: {
   readonly variant: SideTabRowVariant;
 }): ReactNode {
   const profile = useAuthStore((state) => state.profile);
