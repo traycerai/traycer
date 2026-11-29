@@ -3,7 +3,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { TaskBotSummary } from "@/components/task-bots/task-panel/task-bots-model";
 import { botStateLine } from "@/components/task-bots/task-panel/task-thread-state";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
-import { useSampledNow } from "@/lib/relative-time";
+import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -50,8 +50,8 @@ function MascotRow(props: { readonly taskId: string }): ReactNode {
 /**
  * The selected task's line while nothing needs the person and nothing runs:
  * the line the task panel shows for the bot that moved last, so the row and
- * the panel say the same thing. Without an open session or a bot, the time
- * the task last moved.
+ * the panel say the same thing. Without an open session or a bot, how long
+ * ago the task last moved.
  */
 export function TaskSummaryIdleLine(props: {
   readonly taskId: string;
@@ -93,19 +93,14 @@ function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {
   return latest;
 }
 
+/**
+ * How long ago the task moved, as an unselected row says it. No bot line is
+ * there to name what moved, so it claims no reply.
+ */
 function FallbackLine(props: { readonly at: number }): ReactNode {
+  const label = useCompactRelativeTime(props.at);
   if (props.at <= 0) return null;
-  return (
-    <span className="min-w-0 truncate">{`Replied · ${formatReplyClock(props.at)}`}</span>
-  );
-}
-
-/** Clock time of a reply. Reads the timestamp only, not the current clock. */
-function formatReplyClock(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return <span className="min-w-0 truncate tabular-nums">{label}</span>;
 }
 
 function useOpenTaskHandle(taskId: string): OpenEpicStoreHandle | null {
