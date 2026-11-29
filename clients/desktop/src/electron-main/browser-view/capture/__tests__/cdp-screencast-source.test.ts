@@ -22,6 +22,10 @@ class FakeDebugger implements BrowserViewDebugger {
     readonly expectedCount: number;
     readonly resolve: () => void;
   }> = [];
+  private deferredStart: {
+    readonly promise: Promise<unknown>;
+    readonly reject: (reason: Error) => void;
+  } | null = null;
   attachCalls = 0;
   failAttachAt: number | null = null;
   attached = true;
@@ -52,8 +56,25 @@ class FakeDebugger implements BrowserViewDebugger {
         if (count >= waiter.expectedCount) waiter.resolve();
         else this.startWaiters.push(waiter);
       }
+      const deferred = this.deferredStart;
+      if (deferred !== null) {
+        this.deferredStart = null;
+        return deferred.promise;
+      }
     }
     return {};
+  }
+  deferNextStart(): {
+    readonly promise: Promise<unknown>;
+    readonly reject: (reason: Error) => void;
+  } {
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<unknown>((_resolve, rejectPromise) => {
+      reject = (reason) => rejectPromise(reason);
+    });
+    const deferred = { promise, reject };
+    this.deferredStart = deferred;
+    return deferred;
   }
   waitForStarts(expectedCount: number): Promise<void> {
     const count = this.commands.filter(
@@ -253,6 +274,39 @@ describe("CdpScreencastSource", () => {
         (command) => command.method === "Page.startScreencast",
       )?.params,
     ).toMatchObject({ everyNthFrame: 1, quality: 71 });
+    h.source.stop();
+  });
+
+  it("fails capture when a screencast start fails without a renewal", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const deferredStart = h.debuggerPort.deferNextStart();
+    h.source.configure({ ...params, maxFramesPerSecond: 20 });
+    await waitForScreencastStarts(h.debuggerPort, 2);
+
+    deferredStart.reject(new Error("start rejected"));
+    await expect(deferredStart.promise).rejects.toThrow("start rejected");
+    await vi.waitFor(() => expect(h.failures).toEqual(["capture_failed"]));
+    h.source.stop();
+  });
+
+  it("ignores an in-flight start rejected by renewal and captures a fresh frame", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const deferredStart = h.debuggerPort.deferNextStart();
+    h.source.configure({ ...params, maxFramesPerSecond: 20 });
+    await waitForScreencastStarts(h.debuggerPort, 2);
+
+    h.renew();
+    await waitForScreencastStarts(h.debuggerPort, 3);
+    deferredStart.reject(new Error("retired start rejected"));
+    await expect(deferredStart.promise).rejects.toThrow(
+      "retired start rejected",
+    );
+    h.frame(Date.now() / 1_000);
+
+    expect(h.failures).toEqual([]);
+    expect(h.frames).toHaveLength(1);
     h.source.stop();
   });
 

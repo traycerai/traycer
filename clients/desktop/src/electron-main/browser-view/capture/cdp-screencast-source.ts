@@ -158,8 +158,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.handleMessage(args);
   };
   private unsubscribeRenewed: (() => void) | null = null;
+  /** Attachments a renewal retired; their requests' failures are theirs. */
+  private retiredAttachments = 0;
   private readonly onDetach = (): void => {
-    if (this.deps.renewals.isRenewing()) return;
+    if (this.deps.renewals.isRenewing()) {
+      this.retiredAttachments += 1;
+      return;
+    }
     // A destroyed guest takes its debugger with it; that is not a failure
     // worth another attempt.
     this.sink?.failed(
@@ -421,6 +426,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
+    const attachment = this.retiredAttachments;
     void browserDebugger
       .sendCommand(
         "Page.startScreencast",
@@ -434,7 +440,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
         undefined,
       )
       .catch((error: unknown) => {
-        if (this.stopped) return;
+        // A renewal's detach rejects the start it caught in flight; the
+        // fresh attachment starts its own.
+        if (this.stopped || attachment !== this.retiredAttachments) return;
         log.warn("[native-capture] screencast start failed", {
           error: describeLogError(error),
         });

@@ -327,14 +327,26 @@ export class BrowserDebugSession {
   }
 
   /**
-   * Clears the page's device-metrics override, and forgets it even when
-   * nothing is attached to send the clear on, so no later enable puts it
-   * back. Resolves true when the clear was sent.
+   * Clears the page's device-metrics override, and forgets it so no later
+   * enable puts it back. Sent on the attachment as it is, whether or not its
+   * domains are up: a replay is sent first in any enable batch, and Chromium
+   * applies one client's commands in order, so this lands after it. Resolves
+   * true once the clear has been applied; false when nothing this session
+   * holds could carry an override.
    */
   async clearDeviceMetricsOverride(): Promise<boolean> {
     this.deviceMetricsOverride = null;
-    if (!this.isReady()) return false;
-    await this.sendCommand(CLEAR_DEVICE_METRICS, {}, undefined);
+    if (!this.isAttached() || !(this.enabled || this.attachedBySession)) {
+      return false;
+    }
+    await this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(
+        CLEAR_DEVICE_METRICS,
+        {},
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    );
     return true;
   }
 
@@ -453,30 +465,24 @@ export class BrowserDebugSession {
     const replayed = this.deviceMetricsOverride;
     enablePromise = this.raceWithDebugSessionEnd(
       Promise.all([
+        // First: a clear sent from here on is applied after it. A refused
+        // replay leaves the page at its own metrics, not the tab undriven.
+        replayed === null
+          ? Promise.resolve()
+          : browserDebugger
+              .sendCommand(SET_DEVICE_METRICS, replayed, undefined)
+              .catch((error: unknown) => {
+                log.warn("[browser-view] device metrics replay failed", {
+                  error: describeLogError(error),
+                });
+              }),
         browserDebugger.sendCommand("Page.enable", {}, undefined),
         browserDebugger.sendCommand("Runtime.enable", {}, undefined),
         browserDebugger.sendCommand("Network.enable", {}, undefined),
         // DOM.describeNode requires its domain to be enabled first.
         browserDebugger.sendCommand("DOM.enable", {}, undefined),
         this.fileChooser.sync(),
-        replayed === null
-          ? Promise.resolve()
-          : browserDebugger.sendCommand(
-              SET_DEVICE_METRICS,
-              replayed,
-              undefined,
-            ),
-      ]).then(async () => {
-        // A clear asked for while the batch ran could not be sent; the
-        // replay was.
-        if (replayed !== null && this.deviceMetricsOverride !== replayed) {
-          await browserDebugger.sendCommand(
-            CLEAR_DEVICE_METRICS,
-            {},
-            undefined,
-          );
-        }
-      }),
+      ]).then(() => undefined),
       "Browser debugger detached while enabling",
     )
       .then(() => {
@@ -738,7 +744,9 @@ function readCdpEvent(args: readonly unknown[]): CdpEvent | null {
   const method = args[1];
   if (typeof method !== "string") return null;
   const params = recordValue(args[2]) ?? {};
-  const sessionId = typeof args[3] === "string" ? args[3] : undefined;
+  // Electron hands the page's own events an empty session id.
+  const sessionId =
+    typeof args[3] === "string" && args[3] !== "" ? args[3] : undefined;
   return { method, params, sessionId };
 }
 

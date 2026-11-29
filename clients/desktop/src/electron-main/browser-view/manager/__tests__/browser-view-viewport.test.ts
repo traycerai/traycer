@@ -25,11 +25,15 @@ class RejectingWebContents extends FakeWebContents {
 }
 
 class ReadbackWebContents extends FakeWebContents {
-  constructor(private readonly geometry: BrowserViewportGeometry) {
+  constructor(
+    private readonly geometry: BrowserViewportGeometry,
+    private readonly operations: string[] | undefined,
+  ) {
     super();
   }
 
   executeJavaScript(_script: string, _userGesture: boolean): Promise<unknown> {
+    this.operations?.push("measurement");
     return Promise.resolve(this.geometry);
   }
 }
@@ -183,7 +187,7 @@ function createUnacknowledgedViewport(
     },
     isScreenLocked,
   );
-  const entry = createEntry(new ReadbackWebContents(readback));
+  const entry = createEntry(new ReadbackWebContents(readback, undefined));
   entries.register(entry);
   return { entry, viewport, presentedIntents };
 }
@@ -238,7 +242,7 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
     },
     () => false,
   );
-  const entry = createEntry(new ReadbackWebContents(readback));
+  const entry = createEntry(new ReadbackWebContents(readback, undefined));
   entries.register(entry);
   return { entry, viewport, presentedIntents };
 }
@@ -274,7 +278,7 @@ describe("BrowserViewViewport", () => {
     );
   });
 
-  it("clears device metrics before presenting an acknowledged native readback", async () => {
+  it("waits for the device metrics clear before presentation and measurement", async () => {
     const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
     const debugSessions = new BrowserViewDebugSessions({
       onDetached: () => undefined,
@@ -291,8 +295,8 @@ describe("BrowserViewViewport", () => {
       height: 732,
       dpr: 1.25,
     };
-    const webContents = new ReadbackWebContents(readback);
     const order: string[] = [];
+    const webContents = new ReadbackWebContents(readback, order);
     const viewport = createAcknowledgingViewport(entries, annotations, order);
     const entry = createEntry(webContents);
     // Only a tab something holds a debugger lease on has an override to clear.
@@ -302,18 +306,41 @@ describe("BrowserViewViewport", () => {
       intent: { mode: "fixed", width: 412, height: 732 },
       geometry: { width: 412, height: 732, dpr: 1 },
     } satisfies BrowserViewElectronViewport;
+    entries.register(entry);
+    await expect(viewport.apply(entry, input)).resolves.toEqual(readback);
+    order.length = 0;
+
+    let clearSentResolve!: () => void;
+    const clearSent = new Promise<void>((resolve) => {
+      clearSentResolve = resolve;
+    });
+    webContents.debugger.deferResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+    );
     webContents.debugger.onSendCommand = (command) => {
       order.push(`debug:${command.method}`);
+      if (command.method === "Emulation.clearDeviceMetricsOverride") {
+        clearSentResolve();
+      }
     };
-    entries.register(entry);
-
-    await expect(viewport.apply(entry, input)).resolves.toEqual(readback);
+    const applying = viewport.apply(entry, { ...input, revision: 2 });
+    await clearSent;
+    expect(order).toEqual(["debug:Emulation.clearDeviceMetricsOverride"]);
+    webContents.debugger.resolveResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(applying).resolves.toEqual(readback);
     const clearIndex = order.indexOf(
       "debug:Emulation.clearDeviceMetricsOverride",
     );
     const presentationIndex = order.indexOf("presentation");
+    const measurementIndex = order.indexOf("measurement");
     expect(clearIndex).toBeGreaterThanOrEqual(0);
     expect(presentationIndex).toBeGreaterThan(clearIndex);
+    expect(measurementIndex).toBeGreaterThan(presentationIndex);
     expect(
       webContents.debugger.commands.some(
         (command) => command.method === "Emulation.setDeviceMetricsOverride",
@@ -337,7 +364,7 @@ describe("BrowserViewViewport", () => {
       height: 600,
       dpr: 1,
     };
-    const webContents = new ReadbackWebContents(readback);
+    const webContents = new ReadbackWebContents(readback, undefined);
     const viewport = createAcknowledgingViewport(entries, annotations, []);
     const entry = createEntry(webContents);
     entries.register(entry);
