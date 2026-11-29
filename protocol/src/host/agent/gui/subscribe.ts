@@ -9286,6 +9286,22 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
     runtimeEvent: openRuntimeEventSchemaPreSandboxSetupProposal,
   }),
 );
+/**
+ * The open server frame `chat.subscribe@1.48` ships: 1.47's frames with the
+ * sandbox setup proposal stamp. A minor keeps every field the one below it
+ * carries, so the account wait stays optional here though the live frames
+ * dropped it.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchema,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchema,
+    runtimeEvent: openRuntimeEventSchema,
+  }),
+);
 
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
@@ -9591,7 +9607,7 @@ export const chatSubscribeV148 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 48 } as const,
   openRequestSchema: chatSubscribeV147.openRequestSchema,
-  serverFrameSchema: openChatSubscribeWindowedServerFrameSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV148,
   clientFrameSchema: chatSubscribeV147.clientFrameSchema,
 });
 
