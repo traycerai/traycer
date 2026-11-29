@@ -5,6 +5,7 @@ import {
   hostRpcRegistry,
   initializeWindowLineage,
   installTitleBarOverlayThemeSync,
+  installWindowReloadDirtyPublisher,
 } from "@traycer-clients/gui-app";
 import * as Sentry from "@sentry/electron/renderer";
 import { makeFetchTransport } from "@sentry/browser";
@@ -37,6 +38,13 @@ function bootstrap(): void {
     );
   }
   initializeWindowLineage(true);
+
+  const menu = bridge.menu;
+  if (typeof menu.setWindowReloadDirty === "function") {
+    installWindowReloadDirtyPublisher((dirty) =>
+      menu.setWindowReloadDirty?.(dirty),
+    );
+  }
 
   if (bridge.sentryRendererDsn.length > 0) {
     const isProd = config.environment === "production";
@@ -112,7 +120,12 @@ function bootstrap(): void {
     throw new Error("#root element not found in index.html");
   }
 
-  createRoot(container).render(
+  createRoot(container, {
+    onUncaughtError: (error) => {
+      menu.setWindowReloadDialogAvailable?.(false);
+      window.reportError(error);
+    },
+  }).render(
     <StrictMode>
       <TraycerApp
         runnerHost={host}

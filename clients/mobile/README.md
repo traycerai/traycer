@@ -92,6 +92,11 @@ release yet). A host must be enrolled against the staging
 cloud — from the internal repo, `make remote-host-staging` or a staging-target
 host on your own machine.
 
+A staging build lets a trusted computer inspect the app's page
+(`capacitor.config.ts`): Safari's Web Inspector for an iPhone with Web
+Inspector turned on, `chrome://inspect` for an Android device with USB
+debugging on. A production build does not.
+
 ## Relay traffic diagnostics
 
 For a staging iPhone capture with opt-in per-method frame and byte counters,

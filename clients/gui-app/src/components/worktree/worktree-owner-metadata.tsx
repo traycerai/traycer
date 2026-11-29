@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useState,
   type ReactElement,
   type ReactNode,
@@ -9,8 +8,6 @@ import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-s
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
-import { Kbd } from "@/components/ui/kbd";
-import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { OwnerWorkspaceMetadataContent } from "@/components/worktree/worktree-pr-metadata";
 import type { WorktreePrReference } from "@/components/worktree/worktree-pr-metadata-model";
 import { WorktreeOwnerSettingsHeader } from "@/components/worktree/worktree-owner-settings-header";
@@ -20,7 +17,6 @@ import { useOwnerListPrReferences } from "@/hooks/pr/use-owner-pr-references";
 import { makePrDetailTile } from "@/lib/pr/pr-detail-tile";
 import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 import { useWorktreeOwnerMetadata } from "@/hooks/worktree/use-worktree-owner-metadata-query";
-import { useBareKeyClaimer } from "@/lib/keybindings/use-bare-key-claimer";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
@@ -40,8 +36,8 @@ export function WorktreeOwnerMetadataTooltip(props: {
   readonly supplementalContent: ReactNode | null;
   readonly side: "top" | "right" | "bottom" | "left";
 }): ReactNode {
-  // Controlled only to know when the card is up: the metadata queries and the
-  // `R` claim run while it is, and never for a row nobody is looking at.
+  // Controlled only to know when the card is up: the metadata queries run
+  // while it is, and never for a row nobody is looking at.
   const [open, setOpen] = useState(false);
   const client = useHostClientForHostId(props.hostId);
   const { openTile } = useEpicTileNavigation();
@@ -96,41 +92,6 @@ export function WorktreeOwnerMetadataTooltip(props: {
     externalRefreshing: metadata.isRefreshing,
     timeoutMs: OWNER_METADATA_REFRESH_TIMEOUT_MS,
   });
-  const trigger = refresh.trigger;
-  const canRefresh = client !== null;
-  // The card never takes focus (it opens on hover, or on the row's own
-  // keyboard focus), so `R` can only work if it is caught at the window - the
-  // caret stays wherever it already was, which in a chat tab is the composer.
-  //
-  // Deliberately NOT skipped when the focus is a text field. That guard is the
-  // usual reflex for a bare-letter shortcut bound this high, and it is what
-  // made `R` type an "r" into the composer instead of refreshing. The card only
-  // exists while the pointer is deliberately resting on the row, and it is a
-  // large visible overlay while it is - so the open card, not the caret, is
-  // what the keystroke belongs to. The cost is real but narrow: typing into the
-  // composer with the pointer parked over a sidebar row loses that one "r".
-  //
-  // `canRefresh` repeats the button's own disabled condition rather than
-  // relying on it: a disabled button ignores clicks, but nothing stops this
-  // listener, and firing without a client would reject straight into the
-  // failure toast.
-  //
-  // Claimed through the shared owner rather than bound at the window directly:
-  // the folder-mapping picker claims bare `R` too and can be open in the same
-  // pane, and two raw window listeners would both fire for one keystroke. Last
-  // claim wins, so whichever overlay opened most recently owns the key - which
-  // is why the claim depends only on this card being OPEN. `trigger` changes
-  // identity whenever `refreshing` toggles, and re-claiming on that would let
-  // this card jump back above a picker that opened after it, purely because a
-  // refresh finished. See `useBareKeyClaimer`.
-  const claimRefreshKey = useBareKeyClaimer("r", (event) => {
-    event.preventDefault();
-    trigger();
-  });
-  useEffect(
-    () => (open && canRefresh ? claimRefreshKey() : undefined),
-    [canRefresh, claimRefreshKey, open],
-  );
   return (
     <HoverCard
       trigger={props.trigger}
@@ -194,8 +155,8 @@ export function WorktreeOwnerMetadataTooltip(props: {
           <OwnerMetadataRefreshFooter
             checkedAt={metadata.checkedAt}
             refreshing={refresh.refreshing}
-            canRefresh={canRefresh}
-            onRefresh={trigger}
+            canRefresh={client !== null}
+            onRefresh={refresh.trigger}
           />
         </div>
       }
@@ -229,6 +190,11 @@ export function WorktreeOwnerMetadataTooltip(props: {
  *
  * Outside the scroll container on purpose: a long folder list scrolls under a
  * pinned Refresh rather than scrolling it out of reach.
+ *
+ * Refresh is a press and has no key. The card opens under a resting pointer
+ * while the caret stays wherever it already was, so a letter bound here is
+ * taken from whatever the person is typing into - a rename two rows up, or the
+ * composer.
  */
 function OwnerMetadataRefreshFooter(props: {
   readonly checkedAt: number | null;
@@ -248,7 +214,6 @@ function OwnerMetadataRefreshFooter(props: {
           size="xs"
           variant="ghost"
           aria-label="Refresh folder details"
-          aria-keyshortcuts="R"
           disabled={!props.canRefresh || props.refreshing}
           // The pointer is what holds a HoverCard open; letting the button take
           // focus on press would pull it away from the trigger.
@@ -265,11 +230,6 @@ function OwnerMetadataRefreshFooter(props: {
             />
           ) : null}
           Refresh
-          <ShortcutHint>
-            <Kbd className="ml-0.5" variant="mono">
-              R
-            </Kbd>
-          </ShortcutHint>
         </Button>
       </span>
     </span>

@@ -109,9 +109,19 @@ vi.mock("@/editor-core", async (importOriginal) => {
 vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
   useActivateCommentThread: () => () => undefined,
 }));
-vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
-  useEpicCommentThreadsForClient: () => ({ data: undefined, dataUpdatedAt: 0 }),
-}));
+vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/comments/use-epic-comment-threads")
+    >();
+  return {
+    ...actual,
+    useEpicCommentThreadsForClient: () => ({
+      data: undefined,
+      dataUpdatedAt: 0,
+    }),
+  };
+});
 vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   resolveArtifactCommentThreads: () => ({ threads: null }),
   useEpicLaneCommentThreads: () => null,

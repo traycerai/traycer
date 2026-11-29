@@ -82,6 +82,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",
   },
+  "shared/host-selection/selection-evidence-kernel.ts::sleptSessionFailures": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "This window's count of failures still to follow sessions that outlived its sleep; each is used by the next failure and the host's next session clears it",
+  },
   "desktop/src/electron-main/app/support.ts::frozenEvidenceByKey": {
     class: "NOT-AN-ANSWER",
     reason:

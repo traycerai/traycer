@@ -9,7 +9,6 @@ import type {
   DeleteCommentRequest,
   SetCommentThreadResolvedRequest,
   DeleteCommentThreadRequest,
-  ListCommentThreadsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { extractUserMentionIds } from "@traycer/protocol/notifications/comment-notification-utils";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -18,7 +17,11 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
-import { commentThreadsQueryKey } from "./use-epic-comment-threads";
+import {
+  commentThreadsBindingKey,
+  commentThreadsQueryKey,
+  type CommentThreadsRead,
+} from "./use-epic-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
 import {
@@ -91,6 +94,14 @@ interface MutationContext {
   readonly finishPoolWrite: (() => void) | null;
 }
 
+interface DeleteThreadMutationContext extends MutationContext {
+  readonly queryKey: readonly unknown[] | null;
+  readonly recordScope: {
+    readonly handle: OpenEpicStoreHandle;
+    readonly bindingVersion: number;
+  } | null;
+}
+
 function useThreadInvalidator() {
   const queryClient = useQueryClient();
   return (
@@ -99,13 +110,24 @@ function useThreadInvalidator() {
     exact: boolean,
   ): void => {
     if (hostId === null) return;
+    const handle = exact ? getOpenEpicRegistry().peek(epicId) : null;
     const scope = {
       exact,
-      queryKey: commentThreadsQueryKey(
-        hostId,
-        { epicId, artifactType, artifactId },
-        viewerUserId,
-      ),
+      queryKey: [
+        ...commentThreadsQueryKey(
+          hostId,
+          { epicId, artifactType, artifactId },
+          viewerUserId,
+        ),
+        ...(exact
+          ? commentThreadsBindingKey(
+              handle,
+              hostId,
+              epicId,
+              handle?.store.getState().bindingVersion ?? null,
+            )
+          : []),
+      ],
     };
     // A successor's first fetch can still be in flight from before the write.
     // Cancel it so invalidation starts a fresh read instead of joining it.
@@ -350,10 +372,11 @@ export function useDeleteCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
   const queryClient = useQueryClient();
-  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
+  const { onMutate, ...lifecycle } = useCommentWriteLifecycle(
     client,
     "Couldn't delete thread.",
   );
+  const sessionHandle = useMaybeOpenEpicHandle();
   return useHostMutation({
     client,
     method: "epic.deleteCommentThread",
@@ -364,34 +387,65 @@ export function useDeleteCommentThreadForClient(
     ) => variables,
     options: {
       ...lifecycle,
-      onSuccess: (_data, variables, ctx) => {
+      onMutate: (variables): DeleteThreadMutationContext => {
+        const context = onMutate(variables);
+        const { hostId, viewerUserId } = context;
+        const handle =
+          sessionHandle ?? getOpenEpicRegistry().peek(variables.epicId);
+        const recordScope =
+          handle?.epicId === variables.epicId && handle.hostId === hostId
+            ? {
+                handle,
+                bindingVersion: handle.store.getState().bindingVersion,
+              }
+            : null;
+        const queryKey =
+          hostId === null
+            ? null
+            : [
+                ...commentThreadsQueryKey(
+                  hostId,
+                  {
+                    epicId: variables.epicId,
+                    artifactType: variables.artifactType,
+                    artifactId: variables.artifactId,
+                  },
+                  viewerUserId,
+                ),
+                ...commentThreadsBindingKey(
+                  sessionHandle,
+                  hostId,
+                  variables.epicId,
+                  sessionHandle?.store.getState().bindingVersion ?? null,
+                ),
+              ];
+        return { ...context, queryKey, recordScope };
+      },
+      onSuccess: async (_data, variables, ctx) => {
         ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentDeleted, null);
-        const { hostId, viewerUserId } = ctx;
-        if (hostId !== null) {
-          // Clear the deleted thread from the cached list eagerly so the
-          // sidebar drops it before the network round-trip.
-          queryClient.setQueryData<ListCommentThreadsResponse>(
-            commentThreadsQueryKey(
-              hostId,
-              {
-                epicId: variables.epicId,
-                artifactType: variables.artifactType,
-                artifactId: variables.artifactId,
-              },
-              viewerUserId,
-            ),
-            (prior) =>
-              prior === undefined
-                ? prior
-                : {
-                    threads: prior.threads.filter(
-                      (t) => t.threadId !== variables.threadId,
-                    ),
-                  },
+        const { queryKey, recordScope } = ctx;
+        recordScope?.handle.store
+          .getState()
+          .acknowledgeCommentThreadDeletion(
+            variables.artifactId,
+            variables.threadId,
+            recordScope.bindingVersion,
           );
-        }
-        invalidate(ctx, variables, false);
+        if (queryKey === null) return;
+        // A read may have captured rows before the delete was acknowledged.
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        queryClient.setQueryData<CommentThreadsRead>(queryKey, (prior) =>
+          prior === undefined
+            ? prior
+            : {
+                ...prior,
+                threads: prior.threads.filter(
+                  (t) => t.threadId !== variables.threadId,
+                ),
+              },
+        );
+        void queryClient.invalidateQueries({ queryKey, exact: true });
       },
     },
   });
