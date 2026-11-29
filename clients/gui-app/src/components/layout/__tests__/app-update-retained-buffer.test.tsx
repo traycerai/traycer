@@ -15,6 +15,7 @@ import { AppUpdateToastController } from "@/components/layout/bridges/app-update
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -248,15 +249,17 @@ function seedRetainedBuffer(liveDirty: boolean): {
     // one that said so fails rather than resolving quietly.
     writeCommand: null,
   });
+  if (liveDirty) {
+    incoming.store.setState({ isDirty: true, unsyncedQueueSize: 1 });
+  }
   registry.replaceMounted(EPIC_ID, outgoing, incoming, {
     hostStamp: "host-a",
     ownerIdentityKey: "key-a",
     editsTransferredToReplacement: false,
   });
-  if (liveDirty) {
-    incoming.store.setState({ isDirty: true, unsyncedQueueSize: 1 });
-  }
-  return { liveIsDirty: () => incoming.store.getState().isDirty };
+  return {
+    liveIsDirty: () => liveHandleHasUnsyncedEdits(incoming.store.getState()),
+  };
 }
 
 function assertRetainedPremise(
