@@ -22,11 +22,17 @@ class FakeDebugger implements BrowserViewDebugger {
     readonly expectedCount: number;
     readonly resolve: () => void;
   }> = [];
+  attachCalls = 0;
+  failAttachAt: number | null = null;
   attached = true;
   isAttached(): boolean {
     return this.attached;
   }
   attach(): void {
+    this.attachCalls += 1;
+    if (this.attachCalls === this.failAttachAt) {
+      throw new Error("debugger attach failed");
+    }
     this.attached = true;
   }
   detach(): void {
@@ -117,8 +123,9 @@ function setup(options: {
   deviceHeight?: number;
 }) {
   const debuggerPort = new FakeDebugger();
+  debuggerPort.attach();
   let renewing = false;
-  const renewedListeners = new Set<() => void>();
+  const renewedListeners = new Set<(attached: boolean) => void>();
   let drawState = options.drawState ?? "drawing";
   let drawListener: (() => void) | null = null;
   const signal: NativeCaptureDrawSignal = {
@@ -200,7 +207,7 @@ function setup(options: {
       {},
       "Page.screencastFrame",
       { sessionId: 12, data, metadata: frameMetadata },
-      undefined,
+      "",
     );
   };
   return {
@@ -223,8 +230,14 @@ function setup(options: {
       debuggerPort.attached = false;
       debuggerPort.emit("detach");
       renewing = false;
-      debuggerPort.attached = true;
-      for (const listener of Array.from(renewedListeners)) listener();
+      let attached = false;
+      try {
+        debuggerPort.attach();
+        attached = true;
+      } catch {
+        attached = false;
+      }
+      for (const listener of Array.from(renewedListeners)) listener(attached);
     },
   };
 }
@@ -259,7 +272,7 @@ describe("CdpScreencastSource", () => {
       {},
       "Page.screencastFrame",
       { sessionId: 11, data: "AQI=", metadata },
-      undefined,
+      "",
     );
     expect(h.debuggerPort.commands.at(-1)?.method).toBe(
       "Page.screencastFrameAck",
@@ -1024,13 +1037,7 @@ describe("CdpScreencastSource", () => {
   it("stops screencast while an unrelayed JavaScript dialog is open", async () => {
     const h = setup({ dialogsUnrelayed: () => true });
     await waitForScreencastStarts(h.debuggerPort, undefined);
-    h.debuggerPort.emit(
-      "message",
-      {},
-      "Page.javascriptDialogOpening",
-      {},
-      undefined,
-    );
+    h.debuggerPort.emit("message", {}, "Page.javascriptDialogOpening", {}, "");
     expect(
       h.debuggerPort.commands.filter(
         (command) => command.method === "Page.stopScreencast",
@@ -1038,13 +1045,7 @@ describe("CdpScreencastSource", () => {
     ).toHaveLength(1);
     h.frame(1);
     expect(h.frames).toEqual([]);
-    h.debuggerPort.emit(
-      "message",
-      {},
-      "Page.javascriptDialogClosed",
-      {},
-      undefined,
-    );
+    h.debuggerPort.emit("message", {}, "Page.javascriptDialogClosed", {}, "");
     expect(h.states).toEqual(["blocked", "drawing"]);
     expect(
       h.debuggerPort.commands.filter(
@@ -1058,6 +1059,18 @@ describe("CdpScreencastSource", () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);
     h.debuggerPort.emit("detach");
+    expect(h.failures).toEqual(["capture_failed"]);
+    h.source.stop();
+  });
+
+  it("fails capture when the renewed debugger attachment cannot be made", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.debuggerPort.failAttachAt = 2;
+
+    h.renew();
+
+    expect(h.debuggerPort.attached).toBe(false);
     expect(h.failures).toEqual(["capture_failed"]);
     h.source.stop();
   });

@@ -763,6 +763,9 @@ export class BrowserViewManager {
       };
     }
     const debugSession = this.debugSessions.ensure(entry);
+    // Read before the first wait: an input still waiting when the host resets
+    // the tab's input is not sent after the reset.
+    const issuedAt = debugSession.inputResetCount();
     // The first agent command attaches this tab's debugger for the rest of its
     // incarnation. There is no "agent is done with the tab" signal on the wire,
     // and a detach between two commands of one sequence would invalidate the
@@ -779,6 +782,7 @@ export class BrowserViewManager {
           debugSession,
           input.target,
           command,
+          issuedAt,
         ),
       );
     }

@@ -15,6 +15,10 @@ import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 
+const INPUT_RESET_MESSAGE = "The tab's input was reset before this was sent.";
+const SET_DEVICE_METRICS = "Emulation.setDeviceMetricsOverride";
+const CLEAR_DEVICE_METRICS = "Emulation.clearDeviceMetricsOverride";
+
 interface BrowserDebugSessionOptions {
   readonly webContents: BrowserDebugWebContents;
   readonly onDetached: (reason: string) => void;
@@ -70,7 +74,15 @@ export class BrowserDebugSession {
   private readonly sessionEnd = new AbortController();
   /** True only inside a renewal's own detach. */
   private renewing = false;
-  private readonly renewedListeners = new Set<() => void>();
+  /** Renewals so far: an input issued before the latest one is never sent. */
+  private inputResets = 0;
+  /**
+   * The page's device-metrics override as a curated command last set it,
+   * until it is cleared or the last lease goes. A detach takes the override
+   * off the page; the next enable puts it back.
+   */
+  private deviceMetricsOverride: Record<string, unknown> | null = null;
+  private readonly renewedListeners = new Set<(attached: boolean) => void>();
 
   constructor(options: BrowserDebugSessionOptions) {
     this.webContents = options.webContents;
@@ -132,8 +144,21 @@ export class BrowserDebugSession {
     return this.renewing;
   }
 
-  /** After each renewal, once the fresh attachment is up. */
-  onRenewed(listener: () => void): () => void {
+  /**
+   * Read when a command arrives, before anything it waits on, and handed to
+   * `dispatchAround`: one issued before a renewal is refused, however long
+   * its preparation took.
+   */
+  inputResetCount(): number {
+    return this.inputResets;
+  }
+
+  /**
+   * After each renewal that detached: `attached` says whether the fresh
+   * attachment came up. Without it, whatever lived on the old one is gone
+   * for good.
+   */
+  onRenewed(listener: (attached: boolean) => void): () => void {
     this.renewedListeners.add(listener);
     return () => {
       this.renewedListeners.delete(listener);
@@ -151,7 +176,11 @@ export class BrowserDebugSession {
    * as a detach takes it: the session reports one.
    */
   renewAttachment(): void {
-    if (this.disposed || !this.attachedBySession || !this.isAttached()) return;
+    if (this.disposed) return;
+    // Counted even with nothing to detach: an input still being prepared was
+    // issued before the fault, and must not be sent after it.
+    this.inputResets += 1;
+    if (!this.attachedBySession || !this.isAttached()) return;
     const browserDebugger = this.webContents.debugger;
     this.stopListening();
     this.resetDetachedState();
@@ -171,8 +200,8 @@ export class BrowserDebugSession {
       this.leases > 0 ? this.enableWhileLeased() : this.attachWhileLeased();
     // A failure is logged where it happens; the next lease tries again.
     attached.catch(() => undefined);
-    if (!this.isAttached()) return;
-    for (const listener of Array.from(this.renewedListeners)) listener();
+    const renewed = this.isAttached();
+    for (const listener of Array.from(this.renewedListeners)) listener(renewed);
   }
 
   /** Internal desktop consumers share this attachment owner. */
@@ -227,19 +256,27 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
   ): Promise<BrowserCdpResult> {
-    return this.dispatchAround(target, command, (send) => send());
+    return this.dispatchAround(target, command, this.inputResets, (send) =>
+      send(),
+    );
   }
 
   /**
    * `dispatch`, with `around` making the command's one raw call through
    * `send`, after any frame routing: Chromium moves keyboard focus for
    * injected input inside that call. A throw from `around` fails the command.
+   * `issuedAt` is {@link inputResetCount} when the command arrived; after a
+   * later renewal the command is not sent.
    */
   async dispatchAround(
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
+    issuedAt: number,
     around: (send: () => Promise<unknown>) => Promise<unknown>,
   ): Promise<BrowserCdpResult> {
+    if (issuedAt !== this.inputResets) {
+      return cdpFailure(command, "not_attached", INPUT_RESET_MESSAGE, null);
+    }
     if (!this.isReady()) {
       return cdpFailure(
         command,
@@ -256,11 +293,18 @@ export class BrowserDebugSession {
           around(async () => {
             // `around` may wait first, and the route can change meanwhile.
             this.frameRoutes.requireCurrentTargetRoute(route, false);
-            return this.webContents.debugger.sendCommand(
+            if (issuedAt !== this.inputResets) {
+              throw new Error(INPUT_RESET_MESSAGE);
+            }
+            const sent = await this.webContents.debugger.sendCommand(
               method,
               params,
               route.sessionId ?? undefined,
             );
+            if (method === SET_DEVICE_METRICS && route.sessionId === null) {
+              this.deviceMetricsOverride = params;
+            }
+            return sent;
           }),
         command,
       );
@@ -280,6 +324,18 @@ export class BrowserDebugSession {
         code,
       );
     }
+  }
+
+  /**
+   * Clears the page's device-metrics override, and forgets it even when
+   * nothing is attached to send the clear on, so no later enable puts it
+   * back. Resolves true when the clear was sent.
+   */
+  async clearDeviceMetricsOverride(): Promise<boolean> {
+    this.deviceMetricsOverride = null;
+    if (!this.isReady()) return false;
+    await this.sendCommand(CLEAR_DEVICE_METRICS, {}, undefined);
+    return true;
   }
 
   async installScriptBeforeNavigation(source: string): Promise<string> {
@@ -394,6 +450,7 @@ export class BrowserDebugSession {
 
     let enablePromise!: Promise<void>;
     const browserDebugger = this.webContents.debugger;
+    const replayed = this.deviceMetricsOverride;
     enablePromise = this.raceWithDebugSessionEnd(
       Promise.all([
         browserDebugger.sendCommand("Page.enable", {}, undefined),
@@ -402,7 +459,24 @@ export class BrowserDebugSession {
         // DOM.describeNode requires its domain to be enabled first.
         browserDebugger.sendCommand("DOM.enable", {}, undefined),
         this.fileChooser.sync(),
-      ]).then(() => undefined),
+        replayed === null
+          ? Promise.resolve()
+          : browserDebugger.sendCommand(
+              SET_DEVICE_METRICS,
+              replayed,
+              undefined,
+            ),
+      ]).then(async () => {
+        // A clear asked for while the batch ran could not be sent; the
+        // replay was.
+        if (replayed !== null && this.deviceMetricsOverride !== replayed) {
+          await browserDebugger.sendCommand(
+            CLEAR_DEVICE_METRICS,
+            {},
+            undefined,
+          );
+        }
+      }),
       "Browser debugger detached while enabling",
     )
       .then(() => {
@@ -534,6 +608,8 @@ export class BrowserDebugSession {
 
   private detachIfUnleased(): void {
     if (this.leases > 0 || this.disposed) return;
+    // Nobody who set the override is left to want it back.
+    this.deviceMetricsOverride = null;
     if (this.bareLeases > 0) {
       // A bare lease keeps the attachment. The interception the last full
       // lease put on it comes off now; its domains stay up until the detach.

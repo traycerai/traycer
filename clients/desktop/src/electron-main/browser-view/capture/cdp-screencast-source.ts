@@ -25,8 +25,8 @@ export interface NativeCaptureDrawSignal {
 export interface NativeCaptureDebuggerRenewals {
   /** True while the renewal's own detach event is being delivered. */
   readonly isRenewing: () => boolean;
-  /** Once the fresh attachment is up. */
-  readonly onRenewed: (listener: () => void) => () => void;
+  /** After a renewal's detach: whether the fresh attachment came up. */
+  readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
 }
 
 /** How long a return to drawing waits for a frame newer than the block. */
@@ -196,8 +196,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
         this.attached = browserDebugger;
         browserDebugger.on("message", this.onMessage);
         browserDebugger.on("detach", this.onDetach);
-        this.unsubscribeRenewed = this.deps.renewals.onRenewed(() => {
-          this.handleRenewed();
+        this.unsubscribeRenewed = this.deps.renewals.onRenewed((attached) => {
+          this.handleRenewed(attached);
         });
         this.enableDialogEvents();
         this.startScreencast();
@@ -255,10 +255,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /**
    * The old attachment took the screencast and the Page domain with it, and
    * every encode it still owed: the start on the fresh one sends the
-   * current picture.
+   * current picture. With no fresh one, this capture can send nothing more.
    */
-  private handleRenewed(): void {
+  private handleRenewed(attached: boolean): void {
     if (this.stopped || this.attached === null) return;
+    if (!attached) {
+      this.sink?.failed("capture_failed");
+      return;
+    }
     this.enableDialogEvents();
     this.beginRecovery();
     this.restartScreencast();
@@ -440,8 +444,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   private handleMessage(args: readonly unknown[]): void {
     // (event, method, params, sessionId): only the guest's own page, never
-    // an out-of-process iframe's session.
-    if (this.stopped || args[3] !== undefined) return;
+    // an out-of-process iframe's session. Electron hands the page's own
+    // events an empty session id.
+    const childSession = args[3];
+    if (this.stopped || (childSession !== undefined && childSession !== "")) {
+      return;
+    }
     const method = args[1];
     if (
       method === "Page.javascriptDialogOpening" ||

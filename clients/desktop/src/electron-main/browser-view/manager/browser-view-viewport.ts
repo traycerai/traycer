@@ -267,14 +267,10 @@ export class BrowserViewViewport {
     // paints an old emulated layout into a differently scaled new surface.
     // Only a curated agent command can set that override, and it holds a
     // debugger lease for the tab's life - so an unattached tab has no override
-    // to clear, and must not attach a debugger to find that out.
+    // to clear, and must not attach a debugger to find that out. A debugger
+    // not ready yet still forgets it, so its next enable does not put it back.
     const debug = entry.debugSession;
-    if (debug !== null && debug.isReady()) {
-      await debug.sendCommand(
-        "Emulation.clearDeviceMetricsOverride",
-        {},
-        undefined,
-      );
+    if (debug !== null && (await debug.clearDeviceMetricsOverride())) {
       signal.throwIfAborted();
     }
     if (!this.entries.isCurrent(entry))

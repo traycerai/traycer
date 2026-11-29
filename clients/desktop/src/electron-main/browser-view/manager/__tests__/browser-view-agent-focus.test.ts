@@ -658,7 +658,13 @@ class FocusHarness {
   }
 
   dispatch(command: BrowserCdpInputCommand): Promise<BrowserCdpResult> {
-    return this.focus.dispatchInput(this.entry, this.session, TARGET, command);
+    return this.focus.dispatchInput(
+      this.entry,
+      this.session,
+      TARGET,
+      command,
+      this.session.inputResetCount(),
+    );
   }
 
   dispatchOn(
@@ -673,7 +679,13 @@ class FocusHarness {
     });
     vi.spyOn(session, "isReady").mockReturnValue(true);
     vi.spyOn(session, "attachment").mockImplementation(() => this.attachment);
-    return this.focus.dispatchInput(entry, session, TARGET, command);
+    return this.focus.dispatchInput(
+      entry,
+      session,
+      TARGET,
+      command,
+      session.inputResetCount(),
+    );
   }
 
   flush(): void {
@@ -1138,6 +1150,58 @@ function expectPressBracket(
 }
 
 describe("BrowserViewAgentFocus", () => {
+  it("refuses input prepared before renewal and sends input issued after it", async () => {
+    const h = new FocusHarness();
+    const lease = h.session.acquire();
+    await lease.ready();
+    h.entryContents.debugger.deferResponse("Page.getFrameTree", undefined);
+    const oldInput = h.dispatch({
+      kind: "cdpInsertText",
+      text: "old-input",
+    });
+    await vi.waitFor(() => {
+      expect(
+        h.commands.some(
+          (command) =>
+            command.page === "agent" && command.method === "Page.getFrameTree",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      h.commands.some(
+        (command) =>
+          command.page === "agent" && command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+
+    h.attachment += 1;
+    h.session.renewAttachment();
+    await lease.ready();
+    await expect(
+      h.dispatch({ kind: "cdpInsertText", text: "new-input" }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    h.entryContents.debugger.resolveResponse("Page.getFrameTree", undefined, {
+      frameTree: { frame: { id: "main-frame" } },
+    });
+
+    await expect(oldInput).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        message: "The tab's input was reset before this was sent.",
+      },
+    });
+    expect(
+      h.commands
+        .filter(
+          (command) =>
+            command.page === "agent" && command.method === "Input.insertText",
+        )
+        .map((command) => command.params),
+    ).toEqual([{ text: "new-input" }]);
+    lease.release();
+  });
+
   it("hands desktop focus back after a remote pointer press", async () => {
     const h = new FocusHarness();
     await expect(h.dispatch(POINTER_PRESS)).resolves.toEqual(POINTER_OK);
