@@ -3,6 +3,7 @@ import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/i
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
+import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
 import {
   CourierJudgingApprovalsContext,
   CourierSkinContext,
@@ -5209,7 +5210,15 @@ export function ChatSessionMessagesSurface(
                     messages={props.messages}
                     transcriptWindow={props.transcriptWindow}
                   >
-                    {messagesView}
+                    <ChatGreetingHeader
+                      chatId={props.node.id}
+                      hasMessages={courierHasMessages(
+                        props.messages,
+                        props.transcriptWindow,
+                      )}
+                    >
+                      {messagesView}
+                    </ChatGreetingHeader>
                   </CourierConversationScope>
                 </TileFindContext>
               ) : (

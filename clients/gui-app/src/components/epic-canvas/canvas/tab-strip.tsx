@@ -44,6 +44,7 @@ import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
+import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -735,6 +736,13 @@ function TaskPaneMoreMenu(props: {
             chatId={props.activeChatId}
           />
         )}
+        <DropdownMenuItem
+          onSelect={() => {
+            createTaskBot(props.epicId);
+          }}
+        >
+          Add a bot
+        </DropdownMenuItem>
         <DropdownMenuItem
           disabled={!props.canCloseOtherTiles}
           onSelect={() => {

@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
-import { CourierBotBubble } from "@/components/courier/courier-cards";
+import { use, useEffect, useMemo, type ReactNode } from "react";
+import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
+import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
   courierClockLabel,
@@ -7,16 +9,24 @@ import {
 } from "@/components/courier/courier-time-label";
 import { readFirstName } from "@/components/home/read-first-name";
 import { Button } from "@/components/ui/button";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useChatGreeting,
+  type ChatGreetingScript,
+} from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
-import { chooseIntroChoice, focusIntroComposer } from "./intro-choices";
-import type { IntroDraft } from "./intro-drafts";
 import {
-  useNewBotConversationGreeting,
-  type NewBotGreeting,
-} from "./new-bot-conversation";
+  chooseIntroChoice,
+  chooseSomethingElse,
+  clearSomethingElse,
+  useSomethingElseChosen,
+} from "./intro-choices";
+import type { IntroDraft } from "./intro-drafts";
+import type { NewBotGreeting } from "./new-bot-conversation";
 
 /** What the bot says first, and the question it asks with its choices. */
 interface IntroScript {
@@ -61,6 +71,12 @@ const NEW_BOT_SCRIPT: IntroScript = {
   ],
 };
 
+const INTRO_SCRIPTS: Readonly<Record<ChatGreetingScript, IntroScript>> = {
+  task: NEW_TASK_SCRIPT,
+  factory: NEW_FACTORY_SCRIPT,
+  bot: NEW_BOT_SCRIPT,
+};
+
 const SOMETHING_ELSE = "Something else";
 
 /** The Start Page greeting of a new task or factory, above its composer. */
@@ -71,9 +87,14 @@ export function IntroDraftHero(props: {
   return (
     <div
       data-testid="intro-draft-hero"
-      className="flex max-h-full min-h-0 w-full flex-col gap-4 overflow-y-auto text-start"
+      className="flex max-h-full min-h-0 w-full flex-col gap-6 overflow-y-auto text-start"
     >
-      <span className="flex items-center gap-1.5 self-center rounded-full border border-border px-2.5 py-1 text-ui-sm font-medium text-foreground">
+      <span
+        className={cn(
+          "flex items-center gap-2 self-center rounded-full py-1.5 pr-3.5 pl-2.5 text-ui font-medium text-foreground",
+          COURIER_BOT_FILL,
+        )}
+      >
         {factory ? (
           <FactoryBadge color={null} className={undefined} />
         ) : (
@@ -90,16 +111,23 @@ export function IntroDraftHero(props: {
   );
 }
 
-/** A new top-level bot's greeting, in its empty chat. */
+/**
+ * A new top-level bot's greeting, in its empty chat: at the top of the tile,
+ * in the column its message box takes.
+ */
 export function NewBotIntro(props: {
   readonly greeting: NewBotGreeting;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   return (
     <div
       data-testid="new-bot-intro"
-      className="flex h-full flex-col justify-end overflow-y-auto px-4 pb-4"
+      className="flex h-full flex-col overflow-y-auto px-4 pt-6 pb-4"
     >
-      <div className="mx-auto w-full max-w-3xl">
+      <div
+        className={cn("mx-auto w-full", readingWidth.className)}
+        style={{ maxWidth: readingWidth.maxWidth }}
+      >
         <IntroThread
           composerKey={props.greeting.composerKey}
           at={props.greeting.at}
@@ -110,16 +138,60 @@ export function NewBotIntro(props: {
   );
 }
 
-/** The greeting above the New Conversation composer, when a task's "new bot" opened it. */
-export function NewBotConversationIntro(): ReactNode {
-  const greeting = useNewBotConversationGreeting();
-  if (greeting === null) return null;
+/**
+ * Above chat `chatId`'s first message, the greeting this device opened it
+ * with: its draft's bubble, without the choices. A chat that was not greeted
+ * here, or has nothing in it yet, keeps `children`' header.
+ */
+export function ChatGreetingHeader(props: {
+  readonly chatId: string;
+  readonly hasMessages: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const outer = use(ChatTimelineHeaderContext);
+  const greeting = useChatGreeting(props.chatId);
+  const script = greeting === null ? null : greeting.script;
+  const at = greeting === null ? null : greeting.at;
+  const header = useMemo(
+    () =>
+      script === null || at === null || !props.hasMessages ? null : (
+        <ChatGreetingIntro script={INTRO_SCRIPTS[script]} at={at} />
+      ),
+    [at, props.hasMessages, script],
+  );
   return (
-    <div data-testid="new-bot-conversation-intro" className="w-full pb-2">
-      <IntroThread
-        composerKey={greeting.composerKey}
-        at={greeting.at}
-        script={NEW_BOT_SCRIPT}
+    <ChatTimelineHeaderContext value={header ?? outer}>
+      {props.children}
+    </ChatTimelineHeaderContext>
+  );
+}
+
+/**
+ * The kept greeting, in the column the transcript's messages take, with its
+ * day and time in the line under it as a message carries its time: the first
+ * message's day separator below it starts the conversation proper.
+ */
+function ChatGreetingIntro(props: {
+  readonly script: IntroScript;
+  readonly at: number;
+}): ReactNode {
+  const readingWidth = useReadingWidthStyle();
+  const now = useSampledNow();
+  return (
+    <div
+      data-testid="chat-greeting-intro"
+      className={cn(
+        "mx-auto flex w-full flex-col items-start px-6 pt-6 pb-2",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      <IntroBubble script={props.script} />
+      <CourierBubbleLine
+        side="bot"
+        time={{ label: greetedAtLabel(props.at, now), shown: true }}
+        actions={null}
+        actionsShown={false}
       />
     </div>
   );
@@ -130,20 +202,9 @@ function IntroThread(props: {
   readonly at: number;
   readonly script: IntroScript;
 }): ReactNode {
-  const profile = useAuthStore((state) => state.profile);
-  const name = profile === null ? null : readFirstName(profile.userName);
-  const now = useSampledNow();
-  const hello = name === null ? "Hey," : `Hey ${name},`;
   return (
-    <div className="flex w-full flex-col items-start gap-2">
-      <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
-        {`${courierDayLabel(props.at, now)} ${courierClockLabel(props.at)}`}
-      </span>
-      <CourierBotBubble focusable={false}>
-        <p className="m-0 text-ui leading-7 text-foreground">
-          {`${hello} ${props.script.greeting}`}
-        </p>
-      </CourierBotBubble>
+    <div className="flex w-full flex-col items-start gap-3">
+      <IntroGreeting at={props.at} script={props.script} />
       <IntroChoices
         composerKey={props.composerKey}
         question={props.script.question}
@@ -153,32 +214,84 @@ function IntroThread(props: {
   );
 }
 
+/** When the bot greeted, and its greeting bubble: items of the caller's column. */
+function IntroGreeting(props: {
+  readonly at: number;
+  readonly script: IntroScript;
+}): ReactNode {
+  const now = useSampledNow();
+  return (
+    <>
+      <span className="self-center pb-2 text-ui-xs text-muted-foreground tabular-nums">
+        {greetedAtLabel(props.at, now)}
+      </span>
+      <IntroBubble script={props.script} />
+    </>
+  );
+}
+
+function greetedAtLabel(at: number, now: number): string {
+  return `${courierDayLabel(at, now)} ${courierClockLabel(at)}`;
+}
+
+function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
+  const profile = useAuthStore((state) => state.profile);
+  const name = profile === null ? null : readFirstName(profile.userName);
+  const hello = name === null ? "Hey," : `Hey ${name},`;
+  return (
+    // The bot's bubble, as wide as the column the choices and the message box
+    // share rather than a reply's share of it.
+    <div
+      className={cn(
+        "w-fit min-w-0 max-w-full rounded-2xl px-3.75 py-2.5 [overflow-wrap:anywhere]",
+        COURIER_BOT_FILL,
+      )}
+    >
+      <p className="m-0 text-ui leading-7 text-foreground">
+        {`${hello} ${props.script.greeting}`}
+      </p>
+    </div>
+  );
+}
+
 /**
- * The question as a card of lettered choices. A choice is sent as the first
- * message; "Something else" puts the caret in the composer.
+ * The question as one card of flat, lettered rows. A choice is sent as the
+ * first message; "Something else" stays chosen and puts the caret in the
+ * composer, which then asks the person to describe the work.
  */
 function IntroChoices(props: {
   readonly composerKey: string;
   readonly question: string;
   readonly choices: readonly string[];
 }): ReactNode {
+  const { composerKey } = props;
+  const somethingElse = useSomethingElseChosen(composerKey);
+  useEffect(
+    () => () => {
+      clearSomethingElse(composerKey);
+    },
+    [composerKey],
+  );
   return (
     <div
       data-testid="intro-choices"
-      className="flex w-full max-w-lg flex-col gap-2 rounded-xl border border-border bg-card p-3"
+      className={cn(
+        "flex w-full flex-col gap-0.5 rounded-2xl px-3 pt-4 pb-2.5",
+        COURIER_BOT_FILL,
+      )}
     >
-      <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
+      <h3 className="m-0 px-1.5 pb-2 text-ui font-semibold text-foreground">
         {props.question}
       </h3>
       {props.choices.map((choice, index) => (
         <Button
           key={choice}
           type="button"
-          variant="card-row"
-          size="card-row"
+          variant="ghost"
+          size="option-row"
           className="w-full"
           onClick={() => {
-            chooseIntroChoice(props.composerKey, choice);
+            chooseIntroChoice(composerKey, choice);
           }}
         >
           <OptionKey index={index} />
@@ -187,11 +300,12 @@ function IntroChoices(props: {
       ))}
       <Button
         type="button"
-        variant="card-row"
-        size="card-row"
+        variant="ghost"
+        size="option-row"
         className="w-full"
+        aria-pressed={somethingElse}
         onClick={() => {
-          focusIntroComposer(props.composerKey);
+          chooseSomethingElse(composerKey);
         }}
       >
         <OptionKey index={props.choices.length} />

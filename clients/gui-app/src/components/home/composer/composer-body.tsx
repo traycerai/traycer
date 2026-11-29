@@ -28,6 +28,8 @@ import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-st
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { cn } from "@/lib/utils";
 
+const COMPOSER_PLACEHOLDER = "Ask Traycer anything. @ mention for context";
+
 export interface ComposerBodyProps {
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
@@ -43,13 +45,13 @@ export interface ComposerBodyProps {
   readonly canSubmit: boolean;
   readonly isSubmitting: boolean;
   readonly editorReadOnly: boolean;
-  /** What the empty editor says. */
-  readonly placeholder: string;
   readonly attachmentPending: boolean;
   readonly workspaceDisabledHint: string | null;
   /** A staged sandbox takes a terminal Start ahead of its handoff - see
    *  `TerminalLaunchPanel`'s prop of the same name. */
   readonly stagedAhead: boolean;
+  /** The editor's prompt in place of the composer's own; `null` for its own. */
+  readonly placeholder: string | null;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -130,10 +132,10 @@ export function ComposerBody({
   canSubmit,
   isSubmitting,
   editorReadOnly,
-  placeholder,
   attachmentPending,
   workspaceDisabledHint,
   stagedAhead,
+  placeholder,
   header,
   topBanner,
   toolbarLayout,
@@ -216,7 +218,7 @@ export function ComposerBody({
                 ingestPastedComposerImages={ingestPastedComposerImages}
                 isActive={chatEditorIsActive}
                 disabled={isSubmitting || editorReadOnly}
-                placeholder={placeholder}
+                placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
                 editorClassName={editorClassName}
                 stabilizeImageAttachmentCaret
                 onDocumentChange={onDocumentChange}

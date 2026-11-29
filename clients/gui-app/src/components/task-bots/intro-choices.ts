@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { create } from "zustand";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
@@ -12,8 +13,26 @@ interface IntroComposer {
 /** By the draft id on the Start Page, by the chat id in a chat. */
 const introComposers = new Map<string, IntroComposer>();
 
+/** The message box's prompt once "Something else" is chosen. */
+const SOMETHING_ELSE_PROMPT = "Describe what you want done";
+
+/** The composers, by key, whose greeting has "Something else" chosen. */
+const useSomethingElseStore = create<{
+  readonly keys: ReadonlySet<string>;
+}>()(() => ({ keys: new Set() }));
+
+function setSomethingElse(key: string, chosen: boolean): void {
+  const keys = useSomethingElseStore.getState().keys;
+  if (keys.has(key) === chosen) return;
+  const next = new Set(keys);
+  if (chosen) next.add(key);
+  else next.delete(key);
+  useSomethingElseStore.setState({ keys: next });
+}
+
 /** Send `text` as the first message through the composer registered under `key`. */
 export function chooseIntroChoice(key: string, text: string): void {
+  setSomethingElse(key, false);
   introComposers.get(key)?.choose(text);
 }
 
@@ -23,11 +42,32 @@ export function focusIntroComposer(key: string): void {
 }
 
 /**
+ * The greeting's "Something else": the row stays chosen, the composer under
+ * `key` asks the person to describe the work, and the caret goes there.
+ */
+export function chooseSomethingElse(key: string): void {
+  setSomethingElse(key, true);
+  focusIntroComposer(key);
+}
+
+/** The greeting under `key` is gone: its "Something else" is no longer chosen. */
+export function clearSomethingElse(key: string): void {
+  setSomethingElse(key, false);
+}
+
+export function useSomethingElseChosen(key: string): boolean {
+  return useSomethingElseStore((state) => state.keys.has(key));
+}
+
+/**
  * Lets a greeting's choices answer through this composer. In an empty
  * composer a choice is put in and sent as the first message, through the
  * composer's own submit, once the composer can send it; typing anything else
  * first drops the choice. A composer already holding text or files keeps
  * them: the choice is added at the caret and waits for the person's Send.
+ *
+ * Returns the prompt the composer shows while the greeting has "Something
+ * else" chosen, or `null` for its own.
  */
 export function useIntroChoiceSubmit(input: {
   readonly key: string | null;
@@ -35,8 +75,11 @@ export function useIntroChoiceSubmit(input: {
   readonly canSubmit: boolean;
   /** The composer's own send. What it returns is not read. */
   readonly submit: () => unknown;
-}): void {
+}): string | null {
   const { key, editorRef, canSubmit, submit } = input;
+  const somethingElse = useSomethingElseStore(
+    (state) => key !== null && state.keys.has(key),
+  );
   const pendingRef = useRef<string | null>(null);
   const [requested, setRequested] = useState(0);
   useEffect(() => {
@@ -75,4 +118,5 @@ export function useIntroChoiceSubmit(input: {
     pendingRef.current = null;
     submit();
   }, [canSubmit, editorRef, requested, submit]);
+  return somethingElse ? SOMETHING_ELSE_PROMPT : null;
 }

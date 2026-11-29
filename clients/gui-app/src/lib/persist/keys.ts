@@ -540,6 +540,20 @@ export const PERSIST_STORES = [
     leaf: "task-thread-reads",
     kind: "static",
   },
+  // The chats this device started with a bot's greeting, by chat id: which
+  // greeting and when (`chat-greeting-store.ts`).
+  {
+    camelName: "chatGreetings",
+    leaf: "chat-greetings",
+    kind: "static",
+  },
+  // A new factory's kind, colour and contact not yet written on its task, by
+  // task id, so a reload finishes making it a factory (`factory-landing.ts`).
+  {
+    camelName: "factoryLandings",
+    leaf: "factory-landings",
+    kind: "static",
+  },
 
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).

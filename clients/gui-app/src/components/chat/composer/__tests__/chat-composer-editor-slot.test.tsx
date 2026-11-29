@@ -534,6 +534,7 @@ function renderEditorSlot(options: RenderEditorSlotOptions): void {
       onSelectionChange={() => undefined}
       onSubmit={() => undefined}
       steerHintActive={options.steerHintActive}
+      introPlaceholder={null}
       suggestedPrompt={options.suggestedPrompt}
       onAcceptSuggestion={options.onAcceptSuggestion}
       onPaste={() => undefined}

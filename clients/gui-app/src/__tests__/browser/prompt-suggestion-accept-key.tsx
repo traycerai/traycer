@@ -105,6 +105,7 @@ export function PromptSuggestionAcceptKeyFixture(): ReactElement {
           onSelectionChange={NOOP}
           onSubmit={onSubmit}
           steerHintActive={false}
+          introPlaceholder={null}
           suggestedPrompt={offered}
           onAcceptSuggestion={fill}
           onPaste={NOOP}

@@ -84,6 +84,7 @@ export function PromptSuggestionSwipeFixture(): ReactElement {
           onSelectionChange={NOOP}
           onSubmit={NOOP}
           steerHintActive={false}
+          introPlaceholder={null}
           suggestedPrompt={offered}
           onAcceptSuggestion={fill}
           onPaste={NOOP}

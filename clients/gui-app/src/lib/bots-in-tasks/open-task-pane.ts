@@ -1,10 +1,15 @@
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicCanvasTileRef,
@@ -137,6 +142,35 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
     return;
   }
   navigate(taskId, tabId, prepare, "user");
+}
+
+/**
+ * Open `node` as a tab in the task's bots pane, or where the canvas places a
+ * new tab when the task has none. An id already open anywhere is focused
+ * where it is.
+ */
+export function openInBotsPane(taskId: string, node: EpicCanvasTileRef): void {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.resolveTabIdForEpic(taskId);
+  const canvas = tabId === null ? undefined : store.canvasByTabId[tabId];
+  const botsPane =
+    canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
+  openTileWithNavigation(
+    {
+      node,
+      target: { epicId: taskId },
+      gesture: "explicit",
+      modifiers: null,
+      placement:
+        botsPane === null
+          ? null
+          : { kind: "tab", paneId: botsPane.id, index: null },
+      dedupe: true,
+      source: "direct_ui",
+    },
+    readNestedFocusNavigation() ?? commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
 }
 
 /**

@@ -20,6 +20,8 @@ import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snap
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
+import { ClosedChatTabsWatcher } from "@/components/task-bots/closed-chat-tabs";
+import { useResumedFactoryLanding } from "@/components/task-bots/factory-landing";
 import {
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
@@ -145,6 +147,7 @@ function EpicShellSessionBody(
 ) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
+  useResumedFactoryLanding(props.epicId);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
   );
@@ -160,6 +163,7 @@ function EpicShellSessionBody(
           opens one only to feed an old host's global fallback while a global
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
+      <ClosedChatTabsWatcher epicId={props.epicId} tabId={props.tabId} />
       {snapshotFetchError === null && !hasActiveHandoff ? (
         <ChatStreamPrewarm
           epicId={props.epicId}

@@ -8,7 +8,6 @@ import type { ComposerMode } from "@/components/home/data/landing-options";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-paths";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import { LANDING_COMPOSER_PLACEHOLDER } from "@/components/home/composer/composer-placeholder";
 
 vi.mock("@/components/chat/composer/composer-prompt-editor", () => ({
   ComposerPromptEditor: (props: {
@@ -172,10 +171,10 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       canSubmit
       isSubmitting={false}
       editorReadOnly={false}
-      placeholder={LANDING_COMPOSER_PLACEHOLDER}
       attachmentPending={false}
       workspaceDisabledHint={null}
       stagedAhead={false}
+      placeholder={null}
       header={header}
       topBanner={topBanner}
       toolbarLayout={toolbarLayout}

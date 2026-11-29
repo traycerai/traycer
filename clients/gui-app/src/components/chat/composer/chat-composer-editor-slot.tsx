@@ -25,7 +25,6 @@ import type {
   PastedComposerImageOutcome,
 } from "./editor/extensions/chat-paste-handler";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
-import { CHAT_COMPOSER_PLACEHOLDER } from "./chat-composer-placeholder";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
 import { isPromptSuggestionAcceptEvent } from "./prompt-suggestion";
 import {
@@ -33,6 +32,8 @@ import {
   usePromptSuggestionSwipe,
 } from "./use-prompt-suggestion-swipe";
 
+const PLACEHOLDER =
+  "Ask anything, @tag files/folder, or use / to show available commands";
 const NARROW_PLACEHOLDER = "Ask anything…";
 // Mid-turn steer discovery hint (decision 8): shown as the empty-composer
 // placeholder while a steer-capable turn runs, naming both keys.
@@ -65,6 +66,11 @@ interface ChatComposerEditorSlotProps {
   readonly onSubmit: (source: ChatComposerSubmitSource) => void;
   /** True while a Cmd+Enter here would steer the running turn (decision 8 hint). */
   readonly steerHintActive: boolean;
+  /**
+   * The prompt a bot's greeting asks for in place of the composer's own, or
+   * `null`. Only an empty chat greets, so no steer hint or suggestion competes.
+   */
+  readonly introPlaceholder: string | null;
   /**
    * The provider's predicted next prompt, already gated by
    * `promptSuggestionAllowed` (so the draft is empty); `null` offers nothing.
@@ -108,6 +114,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onSelectionChange,
     onSubmit,
     steerHintActive,
+    introPlaceholder,
     suggestedPrompt,
     onAcceptSuggestion,
     onPaste,
@@ -120,9 +127,9 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   // A narrow box in a bot's chat or a thread names where the message goes,
   // so two panes side by side do not read alike.
   const courierNarrowPlaceholder = useCourierNarrowPlaceholder(chatId);
-  const basePlaceholder = isNarrow
-    ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER)
-    : CHAT_COMPOSER_PLACEHOLDER;
+  const basePlaceholder =
+    introPlaceholder ??
+    (isNarrow ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER) : PLACEHOLDER);
   let placeholder = basePlaceholder;
   // The steer hint is entirely a naming of two keys, so where shortcut hints
   // are suppressed there is nothing left of it to show - the composer keeps

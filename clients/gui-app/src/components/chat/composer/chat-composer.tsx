@@ -1171,7 +1171,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
   }, [handleSubmitDraft]);
-  useIntroChoiceSubmit({
+  const introPlaceholder = useIntroChoiceSubmit({
     key: taskId,
     editorRef,
     canSubmit,
@@ -1324,6 +1324,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       onSelectionChange={handleSelectionChange}
                       onSubmit={handleSubmitDraft}
                       steerHintActive={steerHintActive}
+                      introPlaceholder={introPlaceholder}
                       suggestedPrompt={offeredSuggestion}
                       onAcceptSuggestion={fillSuggestedPrompt}
                       onPaste={onPaste}
