@@ -8,9 +8,13 @@ import {
 } from "lucide-react";
 import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
+import type { TaskListBadgeColor } from "./task-list-grouping";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
+import {
+  FactoryBadge,
+  FactoryPocMarker,
+} from "@/components/task-bots/factory-badge";
 import { useFactoryContactChatId } from "@/components/task-bots/listed-task";
 import {
   addBotAction,
@@ -78,6 +82,8 @@ interface TaskCardTask {
   readonly servingHostId: string | null;
   /** The open tab the card is for, whose session its status foot reads. */
   readonly tabId: string;
+  /** A factory's badge, beside its name; `null` for a task. */
+  readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
 }
 
 /**
@@ -338,7 +344,6 @@ function TaskCardView(props: {
           .slice(0, CARD_BOT_LIMIT)
       : bots;
   const more = bots.length - shown.length;
-  const needing = threadsOf(bots).filter((thread) => thread.needsYou);
   const unread = threadsOf(bots).filter(
     (thread) =>
       isThreadFollowed(readState, thread.chat, thread.chat.ownedByViewer) &&
@@ -353,6 +358,9 @@ function TaskCardView(props: {
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
       <div className="flex min-w-0 items-center gap-1 ps-3 pe-1.5 pb-1">
+        {task.factoryBadge === null ? null : (
+          <FactoryBadge color={task.factoryBadge.color} className={undefined} />
+        )}
         <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
           {displayTitle(task.title, "epic")}
         </span>
@@ -417,14 +425,14 @@ function TaskCardView(props: {
             />
           }
           label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
-          needs={0}
           value={null}
           onClick={() => {
             openPanel("bots");
           }}
         />
       ) : null}
-      {unread > 0 || needing.length > 0 ? (
+      {/* A thread waiting on the person already reads Needs you on its bot's row. */}
+      {unread > 0 ? (
         <CardLinkRow
           icon={
             <MessagesSquare
@@ -433,24 +441,8 @@ function TaskCardView(props: {
             />
           }
           label="Threads"
-          needs={needing.length}
-          value={unread > 0 ? `${String(unread)} unread` : null}
+          value={`${String(unread)} unread`}
           onClick={() => {
-            // A thread waiting on the person shows in Threads followed or not.
-            if (
-              needing.some(
-                (thread) =>
-                  !isThreadFollowed(
-                    readState,
-                    thread.chat,
-                    thread.chat.ownedByViewer,
-                  ),
-              )
-            ) {
-              task.onOpen();
-              showTaskPanel(task.id, "threads", "all");
-              return;
-            }
             openPanel("threads");
           }}
         />
@@ -541,8 +533,6 @@ function CardBotRowSkeletons(): ReactNode {
 function CardLinkRow(props: {
   readonly icon: ReactNode;
   readonly label: string;
-  /** How many of the row's conversations wait on the person. */
-  readonly needs: number;
   readonly value: string | null;
   readonly onClick: () => void;
 }): ReactNode {
@@ -554,12 +544,6 @@ function CardLinkRow(props: {
     >
       {props.icon}
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
-      {props.needs > 0 ? (
-        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-warning-foreground">
-          <NeedsYouDot />
-          {`${String(props.needs)} ${props.needs === 1 ? "needs" : "need"} you`}
-        </span>
-      ) : null}
       {props.value === null ? null : (
         <span className="shrink-0 text-ui-xs font-semibold text-foreground">
           {props.value}

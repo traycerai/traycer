@@ -121,6 +121,8 @@ export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
 export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
+/** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
+export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
 export const SIDE_TAB_SESSION_ACTIVE_CLASS = "bg-warning-foreground";
 /**
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):

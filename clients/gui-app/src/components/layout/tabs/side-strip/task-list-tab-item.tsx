@@ -182,6 +182,8 @@ export function TaskListTabItem(props: {
                     onOpen: activate,
                     servingHostId: tab.hostId ?? props.listHostId,
                     tabId: tab.id,
+                    factoryBadge:
+                      row.kind === "factory" ? { color: row.badgeColor } : null,
                   }}
                 />
               ) : null

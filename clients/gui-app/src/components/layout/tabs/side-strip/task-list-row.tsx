@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { LayoutList, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import {
   SIDE_TAB_ACTIVE_CLASS,
+  SIDE_TAB_CARD_OPEN_CLASS,
   SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
@@ -84,6 +85,7 @@ export function TaskListRow(props: {
     props.stoppedAt,
   );
   const toggle = props.selected ? props.onTogglePanel : null;
+  const [cardOpen, setCardOpen] = useState(false);
   const body = (
     <div
       {...props.shell}
@@ -93,6 +95,7 @@ export function TaskListRow(props: {
         "group/side-tab relative flex items-center rounded-lg select-none",
         TASK_ROW_CONTAINER_CLASS,
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
+        !props.selected && cardOpen && SIDE_TAB_CARD_OPEN_CLASS,
         props.dragSource && "opacity-0",
       )}
     >
@@ -146,7 +149,13 @@ export function TaskListRow(props: {
   const cardEnabled =
     props.cardEnabled && !props.dragSource && props.dropIndicator === null;
   return (
-    <TaskRowHoverCard trigger={body} card={props.card} enabled={cardEnabled} />
+    <TaskRowHoverCard
+      trigger={body}
+      card={props.card}
+      enabled={cardEnabled}
+      open={cardOpen}
+      onOpenChange={setCardOpen}
+    />
   );
 }
 
@@ -200,24 +209,42 @@ function RowTrailing(props: {
   );
 }
 
+/**
+ * The row's card. A click on anything in it closes it, so what the click
+ * opens is not left under the card.
+ */
 function TaskRowHoverCard(props: {
   readonly trigger: ReactElement;
   readonly card: ReactNode;
   readonly enabled: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("row");
+  const { onOpenChange } = props;
   return (
     <HoverCard
       trigger={props.trigger}
-      content={props.card}
+      content={
+        // Catches the clicks of the card's own controls as they bubble.
+        <div
+          role="presentation"
+          className="contents"
+          onClick={() => {
+            onOpenChange(false);
+          }}
+        >
+          {props.card}
+        </div>
+      }
       appearance="preview"
       semantics={{ role: "dialog", label: "Task summary" }}
       side={placement?.side ?? "right"}
       align={placement?.align ?? "start"}
       sideOffset={8}
       enabled={props.enabled}
-      open={null}
-      onOpenChange={null}
+      open={props.open}
+      onOpenChange={onOpenChange}
       testId="task-row-hover-card"
       className="w-[min(90vw,21rem)] p-0"
     />
