@@ -187,11 +187,18 @@ export function createBotThread(
 const NEW_BOT_TAB_NAME = "New bot";
 
 /**
+ * New bots this window added, by chat id. Its composer mounts with its
+ * conversation, so until that loads here nothing can have been written in one
+ * from this window.
+ */
+const freshBots = new Set<string>();
+
+/**
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
  * computer, opened as a tab in its bots pane. Its empty chat greets the
  * person, and its first message titles it. A new bot of this device's whose
- * tab is open with nothing written in it is focused instead of making
- * another.
+ * tab is open with nothing written in it, or one this window added that is
+ * still loading, is focused instead of making another.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
  * live session.
@@ -217,6 +224,7 @@ export function createTaskBot(taskId: string): void {
     failure: "Couldn't add the bot.",
     created: (chatId, ownerUserId) => {
       recordChatGreeting({ chatId, taskId, script: "bot", at: greetedAt });
+      freshBots.add(chatId);
       openInBotsPane(
         taskId,
         taskChatTileRef({
@@ -235,8 +243,8 @@ export function createTaskBot(taskId: string): void {
 /**
  * Create an untitled chat of the task on `hostId`, show it in the task at
  * once, and hand `created` the chat and its owner. `key` is held from now
- * until the chat is in the task's rows or the create fails, so the same click
- * cannot create twice.
+ * until `created` has run and the chat is in the task's rows, or the create
+ * fails, so the same click cannot create twice.
  */
 function sendTaskChatCreate(input: {
   readonly handle: OpenEpicStoreHandle;
@@ -282,9 +290,9 @@ function sendTaskChatCreate(input: {
         ownerUserId,
         thread,
       });
+      input.created(response.chatId, ownerUserId);
       releaseOnceProjected(handle, response.chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
-      input.created(response.chatId, ownerUserId);
     })
     .catch((error: unknown) => {
       release();
@@ -383,8 +391,9 @@ function isViewersThread(
 }
 
 /**
- * The tab of a new bot this device added to the task, open with nothing
- * written in it yet, or `null`.
+ * The open tab of a new bot this device added to the task with nothing
+ * written in it: its conversation loaded and empty, or added from this window
+ * and not loaded yet. `null` when there is none.
  */
 function openUnwrittenNewBot(
   handle: OpenEpicStoreHandle,
@@ -403,9 +412,13 @@ function openUnwrittenNewBot(
     if (!chat.ownedByViewer || chat.archivedAt !== null) continue;
     if (readChatGreeting(ref.id)?.script !== "bot") continue;
     const session = sessions.peek(taskId, ref.id, ref.hostId);
-    if (session !== null && isUnwritten(session.store.getState())) {
-      return ref;
+    const conversation = session === null ? null : session.store.getState();
+    if (conversation === null || !conversation.snapshotLoaded) {
+      if (freshBots.has(ref.id)) return ref;
+      continue;
     }
+    if (isUnwritten(conversation)) return ref;
+    freshBots.delete(ref.id);
   }
   return null;
 }
