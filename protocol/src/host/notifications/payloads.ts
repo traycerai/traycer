@@ -1191,6 +1191,26 @@ export type HostNotificationReadonlyAccessRetiredPayload = z.infer<
   typeof hostNotificationReadonlyAccessRetiredPayloadSchema
 >;
 
+/**
+ * `task.invited`: someone gave this person access to a task. Written by the
+ * server, which also writes `invitationId` into the notifications room's
+ * `INVITED` event, so a client holding both shows the invitation once.
+ */
+export const hostNotificationTaskInvitedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("task_invited"),
+      taskId: idSchema,
+      taskTitle: z.string().max(200),
+      invitationId: idSchema,
+      inviterName: z.string().min(1).max(200),
+    })
+    .strict(),
+);
+export type HostNotificationTaskInvitedPayload = z.infer<
+  typeof hostNotificationTaskInvitedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1220,6 +1240,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationEnvironmentApplyFailedPayloadSchema,
     hostNotificationTeamRoleChangedPayloadSchema,
     hostNotificationReadonlyAccessRetiredPayloadSchema,
+    hostNotificationTaskInvitedPayloadSchema,
     hostNotificationTeamHostReturnedPayloadSchema,
     hostNotificationSecretRemovedPayloadSchema,
     hostNotificationSandboxNoticePayloadSchema,
@@ -1322,6 +1343,8 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "environment_apply_failed";
     case "access.readonly.retired":
       return payloadKind === "readonly_access_retired";
+    case "task.invited":
+      return payloadKind === "task_invited";
     case "team.role.changed":
       return payloadKind === "team_role_changed";
     case "team.host.returned":

@@ -106,7 +106,7 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV28,
+  HostNotificationCloudEntryV29,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -495,7 +495,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV28;
+        readonly entry: HostNotificationCloudEntryV29;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,

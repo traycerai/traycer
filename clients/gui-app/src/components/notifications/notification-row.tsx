@@ -615,6 +615,8 @@ const HOST_KIND_GLYPHS: Record<
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
   "access.readonly.retired": { icon: Shield, colorClassName: NEUTRAL_COLOR },
+  // The same glyph as the notifications room's invitation it stands for.
+  "task.invited": { icon: UserPlus, colorClassName: INVITE_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,
