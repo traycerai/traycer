@@ -19,9 +19,11 @@ export function useCourierThreadMarks(): CourierThreadMarks | null {
 /** The bot chat a conversation transcript belongs to, or `null` outside one. */
 export const CourierChatIdContext = createContext<string | null>(null);
 
-/** The pull requests this chat opened, each under the bot turn that opened it. */
+/** The pull requests this chat opened, each after the bubble that followed the call that opened it. */
 export interface CourierPullRequestCards {
-  /** By the message id of the row whose last item carries the cards. */
+  /** By the segment key (`courierSegmentKey`) of the bubble the cards follow. */
+  readonly byBubble: ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
+  /** By the message id of the row whose last item carries the cards, for calls no bubble followed. */
   readonly byMessageId: ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
   /** Shows the task's changes, where the pull requests are. */
   readonly open: () => void;

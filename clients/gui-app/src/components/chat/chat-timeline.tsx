@@ -1051,9 +1051,9 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
 
 /**
  * One row of a bot's conversation: the reading column, the day separator that
- * opens a day, the pull requests its turn opened, and the time under a run of
- * cards it ends. A row inside a run sits 8px from the next; a run's last row
- * 18px.
+ * opens a day, the pull requests its turn opened that no bubble followed, and
+ * the time under a run of cards it ends. A row inside a run sits 8px from the
+ * next; a run's last row 18px.
  *
  * The column is the message box's: the reading width caps the row's content
  * box, inside the same 1rem gutter the box keeps from the pane's edges, so
