@@ -159,9 +159,11 @@ const NO_COPY_REPORT: HostCopyReport = {
  * reading and merge in `host-copy-delta.ts`. Another origin's `byId` only
  * ever holds a delta's `rows`: its stream applies no other frame.
  */
-export interface HostOriginSlice extends HostCopyReport {
+export interface HostOriginSlice {
   readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
   readonly copyDelta: HostNotificationsCopyDelta | null;
+  /** See {@link HostCopyReport.copyReport}. */
+  readonly copyReport: number | null;
   /** Taken from the store-wide `originEpoch` by every delta, so it never
    * repeats, not even across a drop and a reopen: a local write taken
    * against an older delta's rows does not land on this one. */
@@ -169,7 +171,7 @@ export interface HostOriginSlice extends HostCopyReport {
 }
 
 const EMPTY_ORIGIN_SLICE: HostOriginSlice = {
-  ...NO_COPY_REPORT,
+  copyReport: null,
   byId: {},
   copyDelta: null,
   epoch: 0,
@@ -229,16 +231,15 @@ interface HostNotificationsState {
   /** The last slice epoch handed out. Only ever increases. */
   readonly originEpoch: number;
   /**
-   * Every other origin that has served this client a copy delta since the
-   * lane stopped serving (its stream reported a copy version). A slice drops
-   * when its stream closes; the origin stays here, so its dots keep reading
-   * the copy rather than an older whole-origin answer of that host
-   * (`useCloudIndicatorRows`), until `forgetDeltaOrigins`.
+   * Every host that has served this client a copy delta since the lane
+   * stopped serving (its stream reported a copy version), the notification
+   * host included, by the id its stream was opened to. A slice drops when its
+   * stream closes, and the notification host may lose its binding or be
+   * replaced; the host stays here, so the dots of a surface still bound to it
+   * keep reading the copy rather than an older whole-origin answer of that
+   * host (`useCloudIndicatorRows`), until `forgetDeltaOrigins`.
    */
   readonly deltaOriginIds: Readonly<Record<string, true>>;
-  /** {@link deltaOriginIds} for the notification host: its stream reported
-   * a copy version. Part of its replica, so a host switch forgets it. */
-  readonly hostDeltaServed: boolean;
 
   applySnapshot: (snapshot: {
     readonly attention: {
@@ -321,7 +322,9 @@ interface HostNotificationsState {
       "rows" | "patches" | "hiddenIds" | "copyVersion"
     >,
   ) => void;
-  setOriginReport: (hostId: string, report: HostCopyReport) => void;
+  setOriginReport: (hostId: string, copyReport: number | null) => void;
+  /** `hostId`'s stream reported a copy version (`deltaOriginIds`). */
+  noteDeltaOrigin: (hostId: string) => void;
   /** Read markers this client wrote on `hostId`, on its slice's rows, while
    * the slice is still at `expectedEpoch`. */
   markOriginReadLocally: (
@@ -460,7 +463,6 @@ function initialState(): Pick<
   | "copyDelta"
   | "copyReport"
   | "deltaReader"
-  | "hostDeltaServed"
 > {
   return {
     byId: {},
@@ -478,7 +480,6 @@ function initialState(): Pick<
     copyDelta: null,
     copyReport: null,
     deltaReader: false,
-    hostDeltaServed: false,
   };
 }
 
@@ -717,20 +718,20 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
       }));
     },
 
-    setOriginReport: (hostId, report) => {
+    setOriginReport: (hostId, copyReport) => {
       set((state) => ({
         otherOrigins: withOriginSlice(state.otherOrigins, hostId, (slice) =>
-          slice.copyReport === report.copyReport &&
-          slice.deltaReader === report.deltaReader
-            ? slice
-            : { ...slice, ...report },
+          slice.copyReport === copyReport ? slice : { ...slice, copyReport },
         ),
-        deltaOriginIds:
-          report.copyReport === null ||
-          Object.hasOwn(state.deltaOriginIds, hostId)
-            ? state.deltaOriginIds
-            : { ...state.deltaOriginIds, [hostId]: true },
       }));
+    },
+
+    noteDeltaOrigin: (hostId) => {
+      set((state) =>
+        Object.hasOwn(state.deltaOriginIds, hostId)
+          ? state
+          : { deltaOriginIds: { ...state.deltaOriginIds, [hostId]: true } },
+      );
     },
 
     markOriginReadLocally: (hostId, target, readAt, expectedEpoch) => {
@@ -792,9 +793,9 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
 
     forgetDeltaOrigins: () => {
       set((state) =>
-        !state.hostDeltaServed && Object.keys(state.deltaOriginIds).length === 0
+        Object.keys(state.deltaOriginIds).length === 0
           ? state
-          : { hostDeltaServed: false, deltaOriginIds: {} },
+          : { deltaOriginIds: {} },
       );
     },
 
@@ -857,17 +858,22 @@ export function openHostNotificationsStream(
     /** `null` reports nothing about the cloud lane. */
     readonly cloudLane: HostNotificationsCloudLane | null;
     /**
-     * `null`: the notification host's feed, every frame into the store's
-     * top-level slice. A host id: another origin's copy delta alone, while
-     * this client's cloud lane does not serve. Such a stream reports only
-     * `serving: false` with the copy version and only at `@1.9`, sends no
-     * presence, and applies only `copyDelta` frames, into that host's
-     * `otherOrigins` slice, which it drops when it closes.
+     * The host this stream is opened to, and what it is to this client.
+     * `notificationHost`: its feed, every frame into the store's top-level
+     * slice. `otherOrigin`: its copy delta alone, while this client's cloud
+     * lane does not serve. Such a stream reports only `serving: false` with
+     * the copy version and only at `@1.9`, sends no presence, and applies
+     * only `copyDelta` frames, into that host's `otherOrigins` slice, which
+     * it drops when it closes.
      */
-    readonly origin: string | null;
+    readonly role: {
+      readonly kind: "notificationHost" | "otherOrigin";
+      readonly hostId: string;
+    };
   },
 ): () => void {
-  const origin = options.origin;
+  const origin =
+    options.role.kind === "otherOrigin" ? options.role.hostId : null;
   let disposed = false;
   let currentSession: IStreamSession | null = null;
   let streamOpen = false;
@@ -950,19 +956,20 @@ export function openHostNotificationsStream(
   // leaves this stream out of its per-user lane answer (`HostCopyReport`).
   const setReport = (report: HostCopyReport): void => {
     const store = useHostNotificationsStore.getState();
+    // By the host's own id, whichever role: a surface bound to it outlives
+    // this stream, and the notification host's binding with it.
+    if (report.copyReport !== null) store.noteDeltaOrigin(options.role.hostId);
     if (origin !== null) {
-      store.setOriginReport(origin, report);
+      store.setOriginReport(origin, report.copyReport);
       return;
     }
-    const served = store.hostDeltaServed || report.copyReport !== null;
     if (
       store.copyReport === report.copyReport &&
-      store.deltaReader === report.deltaReader &&
-      store.hostDeltaServed === served
+      store.deltaReader === report.deltaReader
     ) {
       return;
     }
-    useHostNotificationsStore.setState({ ...report, hostDeltaServed: served });
+    useHostNotificationsStore.setState(report);
   };
   // The frame to report on a stream negotiated at `negotiated`, recording
   // what it reports; `null` sends nothing.

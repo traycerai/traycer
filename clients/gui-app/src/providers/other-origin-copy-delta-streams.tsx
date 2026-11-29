@@ -138,7 +138,7 @@ function OtherOriginCopyDeltaStream(props: {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: OTHER_ORIGIN_CLOUD_LANE,
-        origin: hostId,
+        role: { kind: "otherOrigin", hostId },
       },
     );
     return () => {

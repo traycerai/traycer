@@ -907,7 +907,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened,
         cloudLane: null,
-        origin: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       client.session.emitOpen();
       return { client, close };
@@ -973,7 +973,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1017,7 +1017,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     expect(client.subscribeCount).toBe(1);
@@ -1471,7 +1471,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     // Notification frames are text-only; a non-null binary companion is the
@@ -1595,7 +1595,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1638,7 +1638,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1682,7 +1682,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1713,7 +1713,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1770,7 +1770,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1809,7 +1809,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1840,7 +1840,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     expect(client.session.clientFrames).toHaveLength(0);
@@ -1877,7 +1877,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
-        origin: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
 
       client.session.emitOpen();
@@ -1914,7 +1914,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
     try {
       client.session.emitOpen();
@@ -1961,7 +1961,7 @@ describe("host notifications store", () => {
       },
       onStreamOpened: () => undefined,
       cloudLane: null,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
     try {
       // No open ack ever arrives: the transport send is impossible, but the
@@ -1991,7 +1991,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
-        origin: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       expect(client.subscribeCount).toBe(1);
       client.session.emitOpen();
@@ -2040,7 +2040,7 @@ describe("host notifications store", () => {
         },
         onStreamOpened: () => undefined,
         cloudLane: null,
-        origin: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       const firstSession = client.session;
       firstSession.emitOpen();
@@ -2093,7 +2093,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
-        origin: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       const terminalClose = (): void => {
         client.session.emitClosed({
@@ -2189,7 +2189,7 @@ describe("host notifications store", () => {
             onPresenceChanged: () => undefined,
             onStreamOpened: () => undefined,
             cloudLane: null,
-            origin: null,
+            role: { kind: "notificationHost", hostId: "host-a" },
           },
         );
         client.session.emitClosed(reason);
@@ -2214,7 +2214,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
-        origin: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       client.session.emitClosed({
         kind: "fatalError",
@@ -2336,7 +2336,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane,
-      origin: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
   }
 

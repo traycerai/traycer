@@ -1489,7 +1489,7 @@ function NotificationsSessionBody(
               onPresenceChanged(frame, streamHostId),
             onStreamOpened: onHostStreamOpened,
             cloudLane: notificationCloudLane(),
-            origin: null,
+            role: { kind: "notificationHost", hostId: streamHostId },
           },
         );
       }

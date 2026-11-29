@@ -328,8 +328,6 @@ export interface OtherOriginPlane {
   /** The delta's rows, by that host's local wire ids. Listed and counted
    * only under an accepted delta (`reading === "delta"`). */
   readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
-  /** The slice's `epoch`, for a local write against these rows. */
-  readonly epoch: number;
 }
 
 export interface NotificationHostPlane {
@@ -368,7 +366,6 @@ export function notificationHostPlaneOf(input: {
         hostId,
         reading: otherOriginReading(slice, input.currentCopyVersion),
         byId: slice.byId,
-        epoch: slice.epoch,
       };
     });
   const appliedJoin = joinCopyDeltas([
@@ -466,8 +463,8 @@ function otherOriginIndicatorKey(hostId: string, localId: string): string {
  * `forkOnlyHostIds` names every host whose plane is not `released` - the
  * notification host while its reading is `awaiting` or `delta`, and every
  * other origin with a slice that reported - and every host that has served
- * this client a delta since the lane stopped serving, whose slice has since
- * gone (`deltaOriginIds`, `hostDeltaServed`): the copy, not an older
+ * this client a delta since the lane stopped serving, whose slice or binding
+ * has since gone (`deltaOriginIds`): the copy, not an older
  * whole-origin answer of that host, then stands for its origin, on the dots
  * as on the bell and the list. That host's own `indicatorState` answer then
  * gives `pendingFork` alone, and the rows here are the rest.
@@ -483,19 +480,13 @@ export function useCloudIndicatorRows(): {
 } {
   const plane = useNotificationHostPlane();
   const servingHostId = useNotificationsServingHostId();
-  const hostDeltaServed = useHostNotificationsStore(
-    (state) => state.hostDeltaServed,
-  );
   const deltaOriginIds = useHostNotificationsStore(
     (state) => state.deltaOriginIds,
   );
   return useMemo(() => {
     const forkOnlyHostIds = new Set<string>(Object.keys(deltaOriginIds));
     const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};
-    if (
-      servingHostId !== null &&
-      (plane.reading !== "released" || hostDeltaServed)
-    ) {
+    if (servingHostId !== null && plane.reading !== "released") {
       forkOnlyHostIds.add(servingHostId);
     }
     if (plane.reading === "delta" && servingHostId !== null) {
@@ -536,5 +527,5 @@ export function useCloudIndicatorRows(): {
       deltaRows,
       forkOnlyHostIds,
     };
-  }, [plane, servingHostId, hostDeltaServed, deltaOriginIds]);
+  }, [plane, servingHostId, deltaOriginIds]);
 }
