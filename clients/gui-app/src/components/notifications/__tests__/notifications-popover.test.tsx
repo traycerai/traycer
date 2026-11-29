@@ -1664,7 +1664,9 @@ describe("NotificationsPopover", () => {
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
       version: 7,
     });
-    applyHostSnapshot([hostDone("entry-local", 100, null)], {
+    // Newer than every cloud row (200), so the cloud copy cannot hold it and
+    // the host lane lists it.
+    applyHostSnapshot([hostDone("entry-local", 300, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
@@ -1714,18 +1716,15 @@ describe("NotificationsPopover", () => {
   });
 
   it("names retained host rows that Clear all cannot reach", async () => {
-    notificationFeedMode.value = "cloud";
+    // A cloud lane that delivers hides the host's rows, so the host lists
+    // them here; the app-local row is what keeps Clear all live once the
+    // host is gone.
     bindHostClient();
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-cloud-connected", null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-      version: 9,
-    });
-    useCloudNotificationsStore.getState().setConnectionState("connected");
     applyHostSnapshot([hostDone("entry-retained-host", 100, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
+    seedUnreadAppLocal("local-beside-retained");
     simulateHostDisconnect();
     const captured: TargetCapture = {
       epicId: null,
@@ -1739,11 +1738,47 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/retained from an unavailable host/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except notifications " +
+          "retained from an unavailable host. Those stay in the list.",
+      ),
     ).toBeDefined();
+  });
+
+  it("names both the cloud rows and the retained host rows Clear all cannot reach while neither lane serves", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-stranded", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 9,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    // Newer than every cloud row (200), so the host lane lists it.
+    applyHostSnapshot([hostDone("entry-retained-host", 300, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    seedUnreadAppLocal("local-beside-retained");
+    simulateHostDisconnect();
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-clear-all"));
+
     expect(
-      screen.queryByText(/except the cloud ones/, { exact: false }),
-    ).toBeNull();
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones " +
+          "and notifications retained from an unavailable host. The cloud " +
+          "feed is disconnected, so those stay in the list.",
+      ),
+    ).toBeDefined();
   });
 
   it("uses the same clear-notifications action for the local host feed", async () => {
@@ -3163,6 +3198,39 @@ describe("NotificationsPopover", () => {
         ),
     ).toBe(true);
     expect(markAllReadButton().disabled).toBe(false);
+  });
+
+  it("disables Mark all read when the host's only unread row is one the cloud-mode list leaves out", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-read", 210)],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 9,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    // Older than the cloud copy's newest row from this host: retention's
+    // leftover, which the list does not show.
+    applyHostSnapshot([hostDone("stale-host", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    await screen.findByTestId("notification-entry");
+    expect(
+      screen
+        .getAllByTestId("notification-entry")
+        .map((entry) => entry.dataset.notificationId),
+    ).toEqual(["cloud:entry-cloud-read"]);
+    expect(markAllReadButton().disabled).toBe(true);
   });
 
   it("Mark all read during disconnect skips host mutations, marks local rows, and raises no error toasts", async () => {

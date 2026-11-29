@@ -65,7 +65,7 @@ import {
   useMergedNotificationsActions,
   useNotificationCenterHostState,
   useRecentNotificationIds,
-  useShownHostNotificationUnreadCount,
+  useCloudModeHostNotificationUnreadCount,
 } from "@/stores/notifications/merged-notifications";
 import {
   type CloudNotificationsConnectionState,
@@ -173,9 +173,8 @@ function isMarkAllReadDisabled(input: {
     // the host plane's own unread rows (its liveness is the notification
     // host's, not the relay's), plus the app-local and collaboration rows,
     // which are client-side state. The merged `unreadCount` cannot stand in
-    // for them - it deliberately reads 0 while either summary is null, so a
-    // cloud feed that has not produced a snapshot yet would disable a button
-    // whose host leg is fully actionable.
+    // for them - it never counts app-local rows, so an unread app-local row
+    // alone would disable a button whose app-local leg is fully actionable.
     const cloudIndependentWork =
       actionableHostAttention +
       (input.hasActiveHost ? input.hostUnreadCount : 0) +
@@ -189,7 +188,12 @@ function isMarkAllReadDisabled(input: {
       cloudIndependentWork === 0 && input.cloudConnectionState !== "connected"
     );
   }
-  return input.unreadCount === 0 && actionableHostAttention === 0;
+  // App-local rows are listed but not counted, so they gate on their own.
+  return (
+    input.unreadCount === 0 &&
+    actionableHostAttention === 0 &&
+    input.appLocalUnreadCount === 0
+  );
 }
 
 /**
@@ -330,11 +334,12 @@ export function NotificationsPopover(
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
   const unreadCount = useMergedNotificationUnreadCount();
   const appLocalUnreadCount = useAppLocalNotificationUnreadCount();
-  // The cloud-independent planes, read for the Mark-all gate: the merged
-  // count deliberately reads 0 while either summary is null, which must not
-  // disable a button whose host/global/app-local legs are fully actionable.
-  // The host leg is the same adjusted count the merged count reads.
-  const hostUnreadCount = useShownHostNotificationUnreadCount();
+  // The cloud-independent legs, read for the Mark-all gate: the merged count
+  // never counts app-local rows, which must not disable a button whose
+  // app-local leg is fully actionable.
+  // The host leg is the host rows the cloud-mode list shows, the same
+  // predicate the merged count reads.
+  const hostUnreadCount = useCloudModeHostNotificationUnreadCount();
   const globalUnreadCount = useNotificationUnreadCount();
   const actions = useMergedNotificationsActions();
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);

@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
-  HostNotificationsSummary,
+  HostNotificationsSummaryV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -52,6 +52,8 @@ import {
   type NotificationBellState,
 } from "@/stores/notifications/merged-notifications";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __resetNotificationsStoreForTests,
   openNotificationsStream,
@@ -442,7 +444,7 @@ function seedGlobal(entries: ReadonlyArray<NotificationEntry>): void {
 
 function applyHostSnapshot(
   entries: ReadonlyArray<HostNotificationEntry | HostNotificationFeedEntry>,
-  summary: HostNotificationsSummary,
+  summary: HostNotificationsSummaryV19,
 ): void {
   useHostNotificationsStore.getState().applySnapshot({
     attention: {
@@ -456,6 +458,23 @@ function applyHostSnapshot(
     recent: { entries, nextCursor: null },
     summary,
   });
+}
+
+function severitySummary(
+  input: HostNotificationsSummaryV19["bySeverity"],
+): HostNotificationsSummaryV19 {
+  if (input === undefined) throw new Error("severity summary is required");
+  return {
+    unreadCount: Object.values(input).reduce(
+      (sum, bucket) => sum + bucket.unread,
+      0,
+    ),
+    attentionCount: Object.values(input).reduce(
+      (sum, bucket) => sum + bucket.attention,
+      0,
+    ),
+    bySeverity: input,
+  };
 }
 
 function seedAppLocal(entries: ReadonlyArray<AppLocalNotificationEntry>): void {
@@ -501,6 +520,9 @@ describe("merged notification projection (Attention / Recent)", () => {
         hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
     };
     window.localStorage.clear();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
   });
 
   afterEach(() => {
@@ -795,12 +817,55 @@ describe("merged notification projection (Attention / Recent)", () => {
   });
 });
 
+describe("local-mode unread count", () => {
+  beforeEach(() => {
+    __resetHostNotificationsStoreForTests();
+    __resetAppLocalNotificationsStoreForTests();
+    __resetNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    notificationFeedModeRef.value = "local";
+    activeHostIdRef.value = mockLocalHostEntry.hostId;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("keeps counting the host rows it lists after a disconnect nulls the host summary", () => {
+    applyHostSnapshot(
+      [hostPrompt("prompt", 200, null), hostDone("done", 100, null)],
+      { unreadCount: 2, attentionCount: 1 },
+    );
+    seedAppLocal([appLocalEntry("app-fail", 10, null)]);
+
+    const { result } = renderHook(() => ({
+      ids: useMergedNotificationIds(),
+      unreadCount: useMergedNotificationUnreadCount(),
+    }));
+    expect(result.current.unreadCount).toBe(2);
+
+    act(() => {
+      useHostNotificationsStore.getState().setConnectionStatus("connecting");
+    });
+
+    expect(result.current.ids).toEqual([
+      hostFeedId("prompt"),
+      hostFeedId("done"),
+      appLocalFeedId("app-fail"),
+    ]);
+    expect(result.current.unreadCount).toBe(2);
+  });
+});
+
 describe("cloud feed projection authority", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
     __resetNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
     notificationFeedModeRef.value = "cloud";
     activeHostIdRef.value = mockLocalHostEntry.hostId;
     directoryRef.value = {
@@ -815,137 +880,303 @@ describe("cloud feed projection authority", () => {
     useCloudNotificationsStore.getState().reset();
   });
 
-  it("interleaves the local lane - host local-home rows, renderer-local failures, collaboration rows - with the cloud partition by recency", () => {
-    // Mixed mode keeps the host feed as the exact local durable-home
-    // partition and the cloud relay as the complementary partition. App-local
-    // failures and Notifications-room collaboration rows are this machine's
-    // client-side state no feed can reproduce, so they ride in the LOCAL lane
-    // beside the partition rows; but the merged list is ONE newest-first order
-    // across both planes - `createdAt` is the origin clock in each lane, so a
-    // fresher cloud row lands ahead of a staler local-lane row and vice versa.
-    // The protocol home order (`local` before `cloud`) only breaks a tie at
-    // the exact same `createdAt`, and ascending `feedId` breaks whatever tie
-    // is left. The cloud row's `createdAt` (95) sits strictly between the
-    // host row's (100) and the app-local row's (90) below, so this only
-    // passes if the merge genuinely interleaves by date rather than grouping
-    // all local-lane rows ahead of the cloud partition.
-    applyHostSnapshot([hostDone("local-host", 100, null)], {
+  function fromServingHost(
+    row: HostNotificationsCloudFeedRow,
+  ): HostNotificationsCloudFeedRow {
+    return { ...row, originHostId: mockLocalHostEntry.hostId };
+  }
+
+  function cloudPrompt(
+    entryId: string,
+    createdAt: number,
+  ): HostNotificationsCloudFeedRow {
+    const done = cloudDone(entryId, createdAt, null);
+    return {
+      ...done,
+      coalesceKey: `approval.requested:${entryId}`,
+      entry: {
+        ...done.entry,
+        kind: "approval.requested",
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+      },
+    };
+  }
+
+  function deliverCloud(
+    rows: ReadonlyArray<HostNotificationsCloudFeedRow>,
+    summary: { unreadCount: number; attentionCount: number },
+  ): void {
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows,
+      summary: { totalCount: rows.length, ...summary },
+      version: 7,
+    });
+  }
+
+  function cloudLaneReconnects(): void {
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+  }
+
+  function renderCenter() {
+    return renderHook(() => ({
+      ids: useMergedNotificationIds(),
+      attention: useAttentionNotificationIds(),
+      unreadCount: useMergedNotificationUnreadCount(),
+      bell: useNotificationBellState(),
+      hostState: useNotificationCenterHostState(),
+    }));
+  }
+
+  it("lists the host rows newer than the cloud copy beside the cloud, app-local and collaboration rows, newest first", () => {
+    deliverCloud([fromServingHost(cloudDone("entry-cloud", 95, null))], {
       unreadCount: 1,
       attentionCount: 0,
     });
+    applyHostSnapshot(
+      [hostDone("local-host", 100, null), hostDone("stale-host", 50, null)],
+      { unreadCount: 2, attentionCount: 0 },
+    );
     seedAppLocal([appLocalEntry("local-app", 90, null)]);
     seedGlobal([globalEntry("local-global", 80, null)]);
-    const cloud = cloudDone("entry-cloud", 95, null);
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloud],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-      version: 7,
-    });
 
-    const { result } = renderHook(() => ({
-      ids: useMergedNotificationIds(),
-      hostRow: useMergedNotificationRow(hostFeedId("local-host")),
-      cloudRow: useMergedNotificationRow(
-        cloudNotificationFeedId(cloud.entryId),
-      ),
-      unreadCount: useMergedNotificationUnreadCount(),
-      bell: useNotificationBellState(),
-      hostState: useNotificationCenterHostState(),
-    }));
+    const { result } = renderCenter();
 
     expect(result.current.ids).toEqual([
       hostFeedId("local-host"),
-      cloudNotificationFeedId(cloud.entryId),
+      cloudNotificationFeedId("entry-cloud"),
       appLocalFeedId("local-app"),
       globalFeedId("local-global"),
     ]);
-    expect(result.current.hostRow?.source).toBe("host");
-    expect(result.current.cloudRow?.sourceId).toBe("entry-cloud");
-    expect(result.current.unreadCount).toBe(4);
-    // The unread app-local failure counts as attention, exactly as it does in
-    // local mode.
-    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+    // The cloud row, the new host row and the comment; the app-local row is
+    // listed but not counted.
+    expect(result.current.unreadCount).toBe(3);
+    expect(result.current.bell).toEqual({ kind: "quietDot" });
     expect(result.current.hostState.isPartial).toBe(false);
   });
 
-  it("sums exact mixed unread and attention from both partition summaries without double counting", () => {
-    applyHostSnapshot(
-      [
-        hostPrompt("local-prompt", 200, null),
-        hostDone("local-done", 150, null),
-      ],
-      { unreadCount: 2, attentionCount: 1 },
-    );
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [
-        cloudDone("cloud-done", 9, null),
-        {
-          ...cloudDone("cloud-prompt", 10, null),
-          entry: {
-            ...cloudDone("cloud-prompt", 10, null).entry,
-            kind: "approval.requested",
-            severity: "needs_action",
-            outcome: null,
-            resolvedAt: null,
-            readAt: null,
-          },
-          coalesceKey: "approval.requested:cloud-prompt",
-        },
-      ],
-      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
-      version: 12,
+  it("subtracts muted cloud rows and skips muted host rows from the cloud bell", () => {
+    deliverCloud([fromServingHost(cloudFailure("cloud-failure", 90, null))], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    applyHostSnapshot([hostFailure("local-failure", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
     });
 
     const { result } = renderHook(() => ({
-      ids: useMergedNotificationIds(),
-      unreadCount: useMergedNotificationUnreadCount(),
       bell: useNotificationBellState(),
-      attention: useAttentionNotificationIds(),
+      unread: useMergedNotificationUnreadCount(),
+      ids: useMergedNotificationIds(),
     }));
-
-    // Newest-first by createdAt across both planes - this fixture's local
-    // rows (200, 150) simply happen to be newer than the cloud rows (10, 9),
-    // so this order falls out of recency, not out of the local plane being
-    // listed first.
-    expect(result.current.ids).toEqual([
-      hostFeedId("local-prompt"),
-      hostFeedId("local-done"),
-      cloudNotificationFeedId("cloud-prompt"),
-      cloudNotificationFeedId("cloud-done"),
-    ]);
-    expect(result.current.unreadCount).toBe(4);
-    expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
-    expect(result.current.attention).toEqual([
-      hostFeedId("local-prompt"),
-      cloudNotificationFeedId("cloud-prompt"),
-    ]);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    expect(result.current.unread).toBe(2);
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("cloud-failure"),
+    );
+    expect(result.current.ids).toContain(hostFeedId("local-failure"));
   });
 
-  it("treats a null host or cloud summary as partial rather than understating the mixed total", () => {
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-cloud", 7, null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-      version: 7,
+  it("keeps the cloud count through a brief reconnect while the host serves a row the cloud no longer holds", () => {
+    // The cloud copy holds nothing from this host, so its newest row from
+    // any origin bounds what the host adds; the stale prompt predates it.
+    deliverCloud([cloudDone("entry-cloud", 1_000, 1_001)], {
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+    cloudLaneReconnects();
+    applyHostSnapshot([hostPrompt("stale-prompt", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
     });
 
-    const { result } = renderHook(() => ({
-      unreadCount: useMergedNotificationUnreadCount(),
-      bell: useNotificationBellState(),
-      hostState: useNotificationCenterHostState(),
-    }));
+    const { result } = renderCenter();
 
-    // Host summary is still null (no local partition snapshot landed).
+    expect(result.current.ids).toEqual([
+      cloudNotificationFeedId("entry-cloud"),
+    ]);
+    expect(result.current.attention).toEqual([]);
     expect(result.current.unreadCount).toBe(0);
-    expect(result.current.bell).toEqual({ kind: "unknown" });
+    expect(result.current.bell).toEqual({ kind: "clear" });
+  });
+
+  it("counts and lists a host prompt made after the cloud lane stopped, bounded on that host's clock whatever this client's reads", () => {
+    // Every time here is far behind this client's clock. Another host's row
+    // (5_000) is newer still, but only the same-host row (1_000) shares the
+    // prompts' clock, so it alone tells the new prompt from the stale one.
+    deliverCloud(
+      [
+        fromServingHost(cloudDone("entry-cloud", 1_000, 1_001)),
+        cloudDone("other-host", 5_000, 5_001),
+      ],
+      { unreadCount: 0, attentionCount: 0 },
+    );
+    cloudLaneReconnects();
+    applyHostSnapshot(
+      [
+        hostPrompt("new-prompt", 2_000, null),
+        hostPrompt("stale-prompt", 500, null),
+      ],
+      { unreadCount: 2, attentionCount: 2 },
+    );
+
+    const { result } = renderCenter();
+
+    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
+    expect(result.current.ids).not.toContain(hostFeedId("stale-prompt"));
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("counts a host prompt the cloud copy cannot hold while this client's lane delivers", () => {
+    // This client's lane is up; the host's own lane is not, so it serves its
+    // complete projection beside it.
+    deliverCloud([fromServingHost(cloudDone("entry-cloud", 1_000, 1_001))], {
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+    applyHostSnapshot(
+      [
+        hostPrompt("new-prompt", 2_000, null),
+        hostPrompt("stale-prompt", 500, null),
+      ],
+      { unreadCount: 2, attentionCount: 2 },
+    );
+
+    const { result } = renderCenter();
+
+    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("never counts a host row the cloud copy already holds", () => {
+    deliverCloud([fromServingHost(cloudPrompt("shared-prompt", 1_000))], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    cloudLaneReconnects();
+    // Newer on the host than in the cloud copy, so only its id keeps it out.
+    applyHostSnapshot([hostPrompt("shared-prompt", 3_000, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toEqual([
+      cloudNotificationFeedId("shared-prompt"),
+    ]);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("bounds a cold start's host rows by the replica page's rows when none is from this host", () => {
+    useCloudNotificationsStore.getState().seedFromReplica({
+      accountId: "user-test",
+      rows: [cloudDone("entry-cloud", 5_000, 5_001)],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+    });
+    applyHostSnapshot(
+      [
+        hostPrompt("new-prompt", 6_000, null),
+        hostPrompt("stale-prompt", 100, null),
+      ],
+      { unreadCount: 2, attentionCount: 2 },
+    );
+
+    const { result } = renderCenter();
+
+    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("keeps every host row an empty cloud copy does not hold", () => {
+    // Retention trims only above its cap, so an empty copy has removed
+    // nothing the host could still hold.
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    applyHostSnapshot([hostPrompt("host-prompt", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.attention).toEqual([hostFeedId("host-prompt")]);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("keeps counting the host rows it lists after the host disconnects", () => {
+    deliverCloud([fromServingHost(cloudDone("entry-cloud", 1_000, 1_001))], {
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+    applyHostSnapshot([hostPrompt("new-prompt", 2_000, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+
+    const { result } = renderCenter();
+    // A disconnect keeps the rendered rows and degrades only the summary.
+    act(() => {
+      useHostNotificationsStore.getState().setConnectionStatus("connecting");
+    });
+
+    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("lists app-local rows without counting them", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    seedAppLocal([appLocalEntry("app-fail", 10, null)]);
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toEqual([appLocalFeedId("app-fail")]);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+  });
+
+  it("reads the cloud count before the host summary lands, and marks the center partial", () => {
+    deliverCloud([cloudDone("entry-cloud", 7, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "quietDot" });
     expect(result.current.hostState.isPartial).toBe(true);
   });
 
+  it("counts the listed host rows, not app-local ones, but reads the bell unknown until the cloud summary lands", () => {
+    applyHostSnapshot([hostPrompt("local-prompt", 200, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    seedAppLocal([appLocalEntry("app-fail", 10, null)]);
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toEqual([
+      hostFeedId("local-prompt"),
+      appLocalFeedId("app-fail"),
+    ]);
+    expect(result.current.unreadCount).toBe(1);
+    // Rows other hosts hold may be waiting in the cloud, so the bell does
+    // not claim an exact number.
+    expect(result.current.bell).toEqual({ kind: "unknown" });
+  });
+
   it("never keeps the attention bell after optimistically marking every cloud failure read", () => {
-    // An EMPTY host snapshot, not an absent one. Mixed mode now reports
-    // `unknown` while either partition's summary is missing rather than
-    // understating the total from the one it has, so a cloud-only arrangement
-    // would assert the partial state instead of this test's subject.
-    applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
     const failure = cloudFailure("entry-failure", 7, null);
     useCloudNotificationsStore.getState().applySnapshot({
       rows: [failure],
@@ -1023,8 +1254,11 @@ describe("cloud feed projection authority", () => {
       rows: [
         cloudDone("cloud-today", now, null),
         cloudDone("cloud-yesterday", now - oneDayMs, null),
+        // This host's newest cloud row predates both of its rows below, so
+        // the cloud copy holds neither.
+        fromServingHost(cloudDone("cloud-serving", now - 8 * oneDayMs, 1)),
       ],
-      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+      summary: { totalCount: 3, unreadCount: 2, attentionCount: 0 },
       version: 9,
     });
 
@@ -1039,6 +1273,7 @@ describe("cloud feed projection authority", () => {
       hostFeedId("host-today"),
       cloudNotificationFeedId("cloud-yesterday"),
       hostFeedId("host-week-old"),
+      cloudNotificationFeedId("cloud-serving"),
     ]);
   });
 
@@ -1061,8 +1296,12 @@ describe("cloud feed projection authority", () => {
       coalesceKey: "approval.requested:cloud-prompt-new",
     };
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudPromptRow],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      // This host's newest cloud row predates its prompt.
+      rows: [
+        cloudPromptRow,
+        fromServingHost(cloudDone("cloud-serving", 50, 51)),
+      ],
+      summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
       version: 11,
     });
 
@@ -1220,37 +1459,32 @@ describe("useNotificationBellState", () => {
     __resetAppLocalNotificationsStoreForTests();
     __resetNotificationsStoreForTests();
     window.localStorage.clear();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
   });
 
   afterEach(() => {
     cleanup();
   });
 
-  it("sums host attentionCount with app-local unread for exact attention", () => {
+  it("counts the host's attention and leaves unread app-local rows out", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 3 });
     seedAppLocal([
       appLocalEntry("a1", 10, null),
       appLocalEntry("a2", 20, null),
     ]);
 
-    const { result } = renderHook(() => useNotificationBellState());
-    expect(result.current).toEqual({ kind: "attention", count: 5 });
+    const { result } = renderHook(() => ({
+      bell: useNotificationBellState(),
+      unreadCount: useMergedNotificationUnreadCount(),
+    }));
+    expect(result.current.bell).toEqual({ kind: "attention", count: 3 });
+    expect(result.current.unreadCount).toBe(0);
   });
 
   it("renders large attention counts without capping", () => {
-    applyHostSnapshot([], { unreadCount: 0, attentionCount: 140 });
-    seedAppLocal([
-      appLocalEntry("a1", 1, null),
-      appLocalEntry("a2", 2, null),
-      appLocalEntry("a3", 3, null),
-      appLocalEntry("a4", 4, null),
-      appLocalEntry("a5", 5, null),
-      appLocalEntry("a6", 6, null),
-      appLocalEntry("a7", 7, null),
-      appLocalEntry("a8", 8, null),
-      appLocalEntry("a9", 9, null),
-      appLocalEntry("a10", 10, null),
-    ]);
+    applyHostSnapshot([], { unreadCount: 0, attentionCount: 150 });
 
     const { result } = renderHook(() => useNotificationBellState());
     expect(result.current).toEqual({ kind: "attention", count: 150 });
@@ -1269,14 +1503,13 @@ describe("useNotificationBellState", () => {
     act(() => {
       useNotificationsStore.getState().markAsRead("invite");
     });
-    // The comment is still unread: activity, not attention.
-    expect(result.current).toEqual({ kind: "quietDot" });
+    // Info is off on a computer by default, so the remaining comment lights nothing.
+    expect(result.current).toEqual({ kind: "clear" });
   });
 
-  it("adds an unread task invitation to both partitions' attention in mixed mode", () => {
+  it("adds an unread task invitation to the cloud's attention in cloud mode", () => {
     notificationFeedModeRef.value = "cloud";
     try {
-      applyHostSnapshot([], { unreadCount: 0, attentionCount: 1 });
       useCloudNotificationsStore.getState().applySnapshot({
         rows: [],
         summary: { totalCount: 0, unreadCount: 0, attentionCount: 1 },
@@ -1285,7 +1518,7 @@ describe("useNotificationBellState", () => {
       seedGlobal([invitedEntry("invite", 20, null)]);
 
       const { result } = renderHook(() => useNotificationBellState());
-      expect(result.current).toEqual({ kind: "attention", count: 3 });
+      expect(result.current).toEqual({ kind: "attention", count: 2 });
     } finally {
       notificationFeedModeRef.value = "local";
       useCloudNotificationsStore.getState().reset();
@@ -1316,6 +1549,106 @@ describe("useNotificationBellState", () => {
 
     const { result } = renderHook(() => useNotificationBellState());
     expect(result.current).toEqual({ kind: "quietDot" });
+  });
+
+  it("counts only enabled host severities without changing the listed unread count", () => {
+    applyHostSnapshot(
+      [hostFailure("failure", 10, null)],
+      severitySummary({
+        info: { unread: 0, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 1, attention: 1 },
+        done: { unread: 0, attention: 0 },
+      }),
+    );
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderHook(() => ({
+      bell: useNotificationBellState(),
+      unread: useMergedNotificationUnreadCount(),
+      ids: useMergedNotificationIds(),
+    }));
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    expect(result.current.ids).toContain(hostFeedId("failure"));
+    expect(useHostNotificationsStore.getState().byId.failure.readAt).toBeNull();
+    expect(result.current.unread).toBe(1);
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("uses aggregate host totals when the host summary has no severity breakdown", () => {
+    applyHostSnapshot([hostFailure("legacy-failure", 10, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+    const { result } = renderHook(() => useNotificationBellState());
+    expect(result.current).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("does not light an info-only unread feed until Info is enabled", () => {
+    applyHostSnapshot(
+      [{ ...hostDone("info", 10, null), severity: "info" }],
+      severitySummary({
+        info: { unread: 1, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 0, attention: 0 },
+        done: { unread: 0, attention: 0 },
+      }),
+    );
+    const { result } = renderHook(() => useNotificationBellState());
+    expect(result.current).toEqual({ kind: "clear" });
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+      });
+    });
+    expect(result.current).toEqual({ kind: "quietDot" });
+  });
+
+  it("suppresses a bot answer's red count when Done is off", () => {
+    applyHostSnapshot(
+      [hostBotAnswer("answer-done", 10, null)],
+      severitySummary({
+        info: { unread: 0, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 0, attention: 0 },
+        done: { unread: 1, attention: 1 },
+      }),
+    );
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, done: false },
+    });
+    const { result } = renderHook(() => useNotificationBellState());
+    expect(result.current).toEqual({ kind: "clear" });
+  });
+
+  it("filters global invitation attention and informational dots by their severities", () => {
+    applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
+    seedGlobal([invitedEntry("muted-invite", 20, null)]);
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    const inviteBell = renderHook(() => useNotificationBellState());
+    expect(inviteBell.result.current).toEqual({ kind: "clear" });
+    inviteBell.unmount();
+
+    __resetNotificationsStoreForTests();
+    seedGlobal([globalEntry("muted-info", 21, null)]);
+    const infoBell = renderHook(() => useNotificationBellState());
+    expect(infoBell.result.current).toEqual({ kind: "clear" });
   });
 
   it("returns clear when host summary is exact and every source is fully read", () => {

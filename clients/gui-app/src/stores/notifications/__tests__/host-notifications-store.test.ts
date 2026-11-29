@@ -978,6 +978,41 @@ describe("host notifications store", () => {
     close();
   });
 
+  it("preserves bySeverity from a V19 snapshot frame", () => {
+    const client = new MockWsStreamClient();
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-v19",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: null,
+    });
+    client.session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: {
+        unreadCount: 1,
+        attentionCount: 1,
+        bySeverity: {
+          info: { unread: 0, attention: 0 },
+          needs_action: { unread: 0, attention: 0 },
+          failure: { unread: 1, attention: 1 },
+          done: { unread: 0, attention: 0 },
+        },
+      },
+    });
+    expect(useHostNotificationsStore.getState().summary).toMatchObject({
+      unreadCount: 1,
+      attentionCount: 1,
+      bySeverity: { failure: { unread: 1, attention: 1 } },
+    });
+    close();
+  });
+
   it("discards an attention page that crosses a live removal revision", () => {
     const row = promptEntry("attention-row");
     applySimpleSnapshot({
