@@ -83,10 +83,10 @@ export function seedCoversOutgoingBody(
     Y.applyUpdate(covered, requirement.coveredUpdate);
     Y.applyUpdate(seed, seedUpdate);
     const name = artifactBodyFragmentName(requirement.artifactId);
-    const { serialize } = artifactDocumentBundle.markdown;
+    const markdown = artifactDocumentBundle.markdown;
     return (
-      serialize(covered.getXmlFragment(name)) ===
-      serialize(seed.getXmlFragment(name))
+      markdown.serialize(covered.getXmlFragment(name)) ===
+      markdown.serialize(seed.getXmlFragment(name))
     );
   } catch {
     return false;

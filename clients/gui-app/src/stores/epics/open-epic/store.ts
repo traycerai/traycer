@@ -1305,7 +1305,7 @@ export interface OpenEpicStoreHandle {
   readonly sealBodyWriter?: (artifactId: string) => () => void;
   readonly pinBodyCarry?: (
     signal: AbortSignal,
-    scope?: OpenEpicBodyCarryScope,
+    scope: OpenEpicBodyCarryScope | undefined,
   ) => OpenEpicBodyCarryPin;
   readonly readBodySeedRequirements?: () => Promise<
     ArtifactBodyCarryManifest["seedRequirements"]
@@ -2253,7 +2253,7 @@ export function createOpenEpicStore(
 
   function pinBodyCarry(
     signal: AbortSignal,
-    scope?: OpenEpicBodyCarryScope,
+    scope: OpenEpicBodyCarryScope | undefined,
   ): OpenEpicBodyCarryPin {
     const includes = (artifactId: string): boolean =>
       (scope?.artifactId === undefined || scope.artifactId === artifactId) &&

@@ -1474,7 +1474,9 @@ export class OpenEpicSessionRegistry {
         return false;
       }
       if (heldBodies.length > 0) {
-        const held = this.heldBodiesByEpic.get(epicId) ?? new Map();
+        const held =
+          this.heldBodiesByEpic.get(epicId) ??
+          new Map<string, HeldArtifactBody>();
         for (const body of heldBodies) {
           // A later swap keeps the original holder and its coverage question.
           if (held.has(body.artifactId)) body.release();

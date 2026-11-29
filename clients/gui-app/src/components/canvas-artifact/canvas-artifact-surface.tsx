@@ -98,7 +98,7 @@ function LiveCanvasSurface({
   onAddError,
 }: CanvasArtifactSurfaceProps) {
   const store = useCanvasLayout(artifactId);
-  const awareness = useEpicArtifactBodyAwareness(artifactId);
+  const awareness = useEpicArtifactBodyAwareness(artifactId, undefined);
   const artifacts = useEpicStore((state) => state.artifacts);
   const client = useTabHostClient();
   const profile = useAuthStore((state) => state.profile);

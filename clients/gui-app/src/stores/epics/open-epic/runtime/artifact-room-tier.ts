@@ -877,6 +877,18 @@ export function createArtifactRoomTier(
     entry.carryWaiters.clear();
   }
 
+  function retireCoveredOffer(
+    entry: ArtifactRoomReplicaEntry,
+    coveredDoc: Y.Doc,
+  ): void {
+    if (
+      entry.offeredUpdate !== null &&
+      Y.snapshotContainsUpdate(Y.snapshot(coveredDoc), entry.offeredUpdate)
+    ) {
+      entry.offeredUpdate = null;
+    }
+  }
+
   function coverAcknowledgedCarries(entry: ArtifactRoomReplicaEntry): void {
     if (entry.carryWaiters.size === 0 || entry.coveredDoc === null) return;
     const coverage = Y.snapshot(entry.coveredDoc);
@@ -2347,15 +2359,7 @@ export function createArtifactRoomTier(
         }
         if (entry.coveredDoc !== null) {
           Y.applyUpdate(entry.coveredDoc, batch);
-          if (
-            entry.offeredUpdate !== null &&
-            Y.snapshotContainsUpdate(
-              Y.snapshot(entry.coveredDoc),
-              entry.offeredUpdate,
-            )
-          ) {
-            entry.offeredUpdate = null;
-          }
+          retireCoveredOffer(entry, entry.coveredDoc);
           if (entry.carryBaseline !== null)
             Y.applyUpdate(entry.carryBaseline, batch);
           noteHotGrowth(artifactRoomId, batch.byteLength);

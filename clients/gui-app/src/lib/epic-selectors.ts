@@ -2315,7 +2315,7 @@ export function useHeldEpicArtifactBody(
  */
 export function useEpicArtifactFragment(
   artifactId: string | null,
-  heldSource?: OpenEpicStoreHandle,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Y.XmlFragment | null {
   const active = useOpenEpicHandle();
   const handle = heldSource ?? active;
@@ -2345,7 +2345,7 @@ export function useEpicArtifactFragment(
  */
 export function useEpicArtifactBodyAwareness(
   artifactId: string | null,
-  heldSource?: OpenEpicStoreHandle,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Awareness | null {
   const active = useOpenEpicHandle();
   const handle = heldSource ?? active;
@@ -2366,7 +2366,7 @@ export function useEpicArtifactBodyAwareness(
  */
 export function useEpicArtifactBodyAvailability(
   artifactId: string | null,
-  heldSource?: OpenEpicStoreHandle,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): EpicArtifactRoomAvailability {
   const active = useOpenEpicHandle();
   const handle = heldSource ?? active;
@@ -2424,7 +2424,7 @@ export function useEpicArtifactBodySyncing(artifactId: string | null): boolean {
  */
 export function useEpicArtifactBodySubscribeAnswered(
   artifactId: string | null,
-  heldSource?: OpenEpicStoreHandle,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): boolean {
   const active = useOpenEpicHandle();
   const handle = heldSource ?? active;

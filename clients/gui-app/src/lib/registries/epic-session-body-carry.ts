@@ -1,5 +1,8 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  ArtifactBodyTakeoverSeed,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { appLogger } from "@/lib/logger";
 import { seedCoversOutgoingBody } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
@@ -43,6 +46,55 @@ function markCovered(source: OpenEpicStoreHandle, capture: BodyCapture): void {
   settledBodyCuts.set(source, previous);
 }
 
+function holdMountedBodies(
+  outgoing: OpenEpicStoreHandle,
+  alreadyHeld: ReadonlySet<string>,
+): HeldArtifactBody[] {
+  const readRequirements = outgoing.readBodySeedRequirements;
+  const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(
+    (id) => !alreadyHeld.has(id),
+  );
+  if (readRequirements === undefined || mounted.length === 0) return [];
+
+  // The worker read is posted after replacement detaches the old transport.
+  const requirements = Promise.resolve()
+    .then(() => readRequirements())
+    .catch((cause: unknown) => {
+      appLogger.error(
+        "[open-epic] could not capture outgoing body coverage",
+        { epicId: outgoing.epicId },
+        cause,
+      );
+      return undefined;
+    });
+  const held: HeldArtifactBody[] = [];
+  const state = outgoing.store.getState();
+  for (const artifactId of mounted) {
+    if (state.getArtifactFragment(artifactId) === null) continue;
+    const sourceDocGuid = outgoing.mountedBodyDocGuid?.(artifactId) ?? null;
+    if (sourceDocGuid === null) continue;
+    const lease = state.acquireResidentArtifactBodyLease(
+      artifactId,
+      "immediate",
+    );
+    void lease.resident.catch(() => undefined);
+    held.push({
+      artifactId,
+      source: outgoing,
+      requirement: requirements.then(
+        (captured) =>
+          captured?.find(
+            (cut) =>
+              cut.artifactId === artifactId &&
+              cut.sourceDocGuid === sourceDocGuid,
+          ) ?? null,
+      ),
+      release: lease.release,
+    });
+  }
+  return held;
+}
+
 export function reserveEpicSessionBodyCarry(
   registry: OpenEpicSessionRegistry,
   outgoing: OpenEpicStoreHandle | null,
@@ -52,62 +104,17 @@ export function reserveEpicSessionBodyCarry(
   if (userId === null || successor.reserveBodyCarry === undefined) return null;
   const inherited = registry.bodyCarrySources(epicId);
   const previousHolds = registry.heldArtifactBodies(epicId);
-  const heldArtifactIds = new Set(previousHolds.map((body) => body.artifactId));
   const crossesPool =
     outgoing !== null &&
     outgoing.userId === userId &&
     (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
 
-  const heldBodies: HeldArtifactBody[] = [];
-  const mounted = crossesPool
-    ? (outgoing.mountedBodyIds?.() ?? []).filter(
-        (id) => !heldArtifactIds.has(id),
+  const heldBodies = crossesPool
+    ? holdMountedBodies(
+        outgoing,
+        new Set(previousHolds.map((body) => body.artifactId)),
       )
     : [];
-  if (
-    crossesPool &&
-    mounted.length > 0 &&
-    outgoing.readBodySeedRequirements !== undefined
-  ) {
-    // The worker read is posted after the synchronous replacement detaches
-    // the source. Its acknowledged and offered history can no longer move.
-    const readRequirements = outgoing.readBodySeedRequirements;
-    const requirements = Promise.resolve()
-      .then(() => readRequirements())
-      .catch((cause: unknown) => {
-        appLogger.error(
-          "[open-epic] could not capture outgoing body coverage",
-          { epicId },
-          cause,
-        );
-        return undefined;
-      });
-    for (const artifactId of mounted) {
-      const state = outgoing.store.getState();
-      if (state.getArtifactFragment(artifactId) === null) continue;
-      const sourceDocGuid = outgoing.mountedBodyDocGuid?.(artifactId) ?? null;
-      if (sourceDocGuid === null) continue;
-      const lease = state.acquireResidentArtifactBodyLease(
-        artifactId,
-        "immediate",
-      );
-      void lease.resident.catch(() => undefined);
-      heldArtifactIds.add(artifactId);
-      heldBodies.push({
-        artifactId,
-        source: outgoing,
-        requirement: requirements.then(
-          (captured) =>
-            captured?.find(
-              (cut) =>
-                cut.artifactId === artifactId &&
-                cut.sourceDocGuid === sourceDocGuid,
-            ) ?? null,
-        ),
-        release: lease.release,
-      });
-    }
-  }
   const keepsOutgoing =
     crossesPool &&
     (heldBodies.length > 0 ||
@@ -115,6 +122,7 @@ export function reserveEpicSessionBodyCarry(
   const sources = keepsOutgoing ? [...inherited, outgoing] : inherited;
   const allHolds = [...previousHolds, ...heldBodies];
   if (sources.length === 0 && allHolds.length === 0) return null;
+  const heldArtifactIds = new Set(allHolds.map((body) => body.artifactId));
 
   const abort = new AbortController();
   const releases = new Map<string, () => void>();
@@ -154,7 +162,7 @@ export function reserveEpicSessionBodyCarry(
 
   async function captureSource(
     source: OpenEpicStoreHandle,
-    scope?: OpenEpicBodyCarryScope,
+    scope: OpenEpicBodyCarryScope | undefined,
   ): Promise<{
     readonly manifest: ArtifactBodyCarryManifest;
     readonly cut: OpenEpicBodyCarryPin;
@@ -170,7 +178,7 @@ export function reserveEpicSessionBodyCarry(
 
   async function readSource(
     source: OpenEpicStoreHandle,
-    scope?: OpenEpicBodyCarryScope,
+    scope: OpenEpicBodyCarryScope | undefined,
   ): Promise<readonly OpenEpicBodyCarryPlacement[]> {
     try {
       const captured = await captureSource(source, scope);
@@ -218,7 +226,7 @@ export function reserveEpicSessionBodyCarry(
   async function retireCoveredSource(
     source: OpenEpicStoreHandle,
   ): Promise<void> {
-    const captured = await captureSource(source);
+    const captured = await captureSource(source, undefined);
     if (
       captured !== null &&
       captured.manifest.complete &&
@@ -227,6 +235,65 @@ export function reserveEpicSessionBodyCarry(
       ownsSource(source)
     ) {
       registry.retireCoveredBodyCarrySource(source, successor);
+    }
+  }
+
+  async function joinHeldBody(
+    body: HeldArtifactBody,
+    seed: ArtifactBodyTakeoverSeed,
+    place: NonNullable<OpenEpicStoreHandle["placeHeldBodyCarry"]>,
+    seal: NonNullable<OpenEpicStoreHandle["sealBodyWriter"]>,
+  ): Promise<"joined" | "retry" | "stop"> {
+    const { artifactId } = body;
+    const unseal = seal(artifactId);
+    let installed = false;
+    try {
+      const relevant = registry
+        .bodyCarrySources(epicId)
+        .filter((source) => source.userId === userId);
+      const cuts = await Promise.all(
+        relevant.map(async (source) => ({
+          source,
+          captured: await captureSource(source, { artifactId }),
+        })),
+      );
+      if (
+        !ownsSuccessor() ||
+        cuts.some(({ captured }) => captured?.manifest.bodyComplete !== true)
+      ) {
+        return "stop";
+      }
+      const captures = cuts.flatMap(({ source, captured }) =>
+        (captured?.manifest.bodies ?? [])
+          .filter((capture) => isUncovered(source, capture))
+          .map((capture) => ({
+            artifactId,
+            source: capture.source,
+            covered: () => markCovered(source, capture),
+          })),
+      );
+      if (
+        !(await place(artifactId, seed, captures)) ||
+        !ownsSuccessor() ||
+        cuts.some(({ captured }) => captured?.cut.isCurrent() !== true)
+      ) {
+        return "retry";
+      }
+      for (const capture of captures) capture.covered();
+      installed = registry.releaseHeldArtifactBody(body, successor);
+      if (!installed) return "retry";
+      for (const { source } of cuts) {
+        void retireCoveredSource(source).catch((cause: unknown) => {
+          appLogger.error(
+            "[open-epic] could not retire the covered body",
+            { epicId, artifactId },
+            cause,
+          );
+        });
+      }
+      return "joined";
+    } finally {
+      if (!installed) unseal();
     }
   }
 
@@ -274,57 +341,7 @@ export function reserveEpicSessionBodyCarry(
         const seed = await nextSeed;
         if (seed === null || !ownsSuccessor()) return;
         if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update)) {
-          const unseal = seal(artifactId);
-          let installed = false;
-          try {
-            const relevant = registry
-              .bodyCarrySources(epicId)
-              .filter((source) => source.userId === userId);
-            const cuts = await Promise.all(
-              relevant.map(async (source) => ({
-                source,
-                captured: await captureSource(source, { artifactId }),
-              })),
-            );
-            if (
-              !ownsSuccessor() ||
-              cuts.some(
-                ({ captured }) => captured?.manifest.bodyComplete !== true,
-              )
-            )
-              return;
-            const carries = cuts.flatMap(({ source, captured }) =>
-              (captured?.manifest.bodies ?? [])
-                .filter((capture) => isUncovered(source, capture))
-                .map((capture) => ({
-                  artifactId,
-                  source: capture.source,
-                  covered: () => markCovered(source, capture),
-                })),
-            );
-            if (
-              (await place(artifactId, seed, carries)) &&
-              ownsSuccessor() &&
-              cuts.every(({ captured }) => captured?.cut.isCurrent() === true)
-            ) {
-              for (const carry of carries) carry.covered();
-              installed = registry.releaseHeldArtifactBody(body, successor);
-              if (installed) {
-                for (const { source } of cuts) {
-                  void retireCoveredSource(source).catch((cause: unknown) => {
-                    appLogger.error(
-                      "[open-epic] could not retire the covered body",
-                      { epicId, artifactId },
-                      cause,
-                    );
-                  });
-                }
-                return;
-              }
-            }
-          } finally {
-            if (!installed) unseal();
-          }
+          if ((await joinHeldBody(body, seed, place, seal)) !== "retry") return;
         }
         nextSeed = readNext(seed.generation);
       }
