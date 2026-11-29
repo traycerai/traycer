@@ -2160,18 +2160,29 @@ export type HostNotificationsSubscribeClientFrameV19 = z.infer<
   typeof hostNotificationsSubscribeClientFrameSchemaV19
 >;
 
+/** Marker news for a row the reader's copy may hold. */
+const hostNotificationsCopyDeltaPatchSchemaV19 = lazySchema(() =>
+  z.object({
+    entryId: hostNotificationEntryBaseFields.id,
+    readAt: hostNotificationEntryBaseFields.readAt,
+    resolvedAt: z.number().int().nonnegative().nullable(),
+  }),
+);
+
 /**
- * The host rows whose cloud state may differ from the reader's copy at
- * `copyVersion`, sent whole on every change. `rows` are visible rows the copy
- * may lack or hold with older markers, joined to the copy by id; `hiddenIds`
- * are ids the copy must drop. Which rows each carries is the host's rule, not
- * the wire's.
+ * What differs between the host's rows and the reader's copy at
+ * `copyVersion`, sent whole on every change:
+ * - `rows` are entries the copy cannot hold; the client adds them;
+ * - `patches` carry markers for rows the copy may hold; the client applies
+ *   one only to an id its copy holds and never adds a row from it;
+ * - `hiddenIds` are ids the client removes from its copy.
  */
 export const hostNotificationsCopyDeltaFrameSchemaV19 = lazySchema(() =>
   z.object({
     kind: z.literal("copyDelta"),
     ...textFrameFields,
     rows: z.array(hostNotificationEntrySchemaV27),
+    patches: z.array(hostNotificationsCopyDeltaPatchSchemaV19),
     hiddenIds: nonDuplicateIdArraySchema(0),
     copyVersion: hostNotificationsCopyVersionSchema,
   }),
