@@ -92,12 +92,19 @@ const isSandboxSetupNotThere = (
  * Setup is a sandbox surface, so its reads run under the sandbox reads' gate
  * (`useSandboxReadsEnabled`): signed out, or on a build that cannot reach the
  * control plane, nothing is read and no setup surface appears.
+ *
+ * With reads off the identity has no user, as when signed out, so every setup
+ * key names a query with no answer: a disabled query keeps its cached data,
+ * and an unverified session keeps its user id, so the account's own keys
+ * would go on answering every surface that reads them.
  */
 export function useSandboxSetupIdentity() {
   const auth = useHostBinding()?.auth ?? null;
-  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const accountUserId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
   const reads = useSandboxReadsEnabled();
-  return { auth, userId, reads };
+  return { auth, userId: reads ? accountUserId : null, reads };
 }
 
 export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {

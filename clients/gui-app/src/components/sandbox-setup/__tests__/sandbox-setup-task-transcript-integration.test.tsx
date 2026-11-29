@@ -1103,6 +1103,34 @@ describe("sandbox setup task transcript projection", () => {
     client.clear();
   });
 
+  it("draws no setup card, reading nothing, while the session is unverified, and draws it again once the session is verified", async () => {
+    const sessionReady = nextSession();
+    const client = makeQueryClient();
+    render(transcriptTree(true, "creator-chat", client));
+    const session = await sessionReady;
+    act(() => session.emit(sandboxSetupTaskFrames.offer));
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+
+    act(() =>
+      useAuthStore.getState().setUnverifiedSession(
+        {
+          userId: state.viewerId,
+          userName: state.viewerId,
+          email: `${state.viewerId}@example.test`,
+        },
+        { userId: state.viewerId, username: state.viewerId },
+      ),
+    );
+
+    expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(client.isFetching({ queryKey: ["sandbox-setup"] })).toBe(0);
+
+    act(() => setViewer(state.viewerId));
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+    client.clear();
+  });
+
   it("leaves the cards and every unchanged timeline row unrendered when the tile re-renders for a streamed delta", async () => {
     // The list's fake clock would hold the query observers' timer-scheduled
     // notifications back; run them inline.
