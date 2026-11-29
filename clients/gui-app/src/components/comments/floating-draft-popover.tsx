@@ -175,7 +175,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           getBoundingClientRect: () =>
             coordsRectFor(view, ownedDraft.from, ownedDraft.to),
         };
+        let active = true;
         const reposition = () => {
+          if (!active) return;
           void computePosition(virtualReference, floating, {
             placement: "bottom-start",
             // A selection taller than the pane has room neither below nor above
@@ -194,12 +196,23 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
                 },
               }),
             ],
-          }).then(({ x, y }) => {
-            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-          });
+          })
+            .then(({ x, y }) => {
+              if (!active) return;
+              floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+            })
+            .catch(() => undefined);
         };
         reposition();
-        return autoUpdate(virtualReference, floating, reposition);
+        const stopAutoUpdate = autoUpdate(
+          virtualReference,
+          floating,
+          reposition,
+        );
+        return () => {
+          active = false;
+          stopAutoUpdate();
+        };
         // `paneContainer` is a dependency: when the portal host settles (initially
         // null → the pane container), createPortal remounts the floating node, so
         // the positioning effect must re-run to bind `autoUpdate` to the live node

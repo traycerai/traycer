@@ -101,16 +101,29 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
           getBoundingClientRect: () =>
             coordsRectFor(view, range.from, range.to),
         };
+        let active = true;
         const reposition = () => {
+          if (!active) return;
           void computePosition(virtualReference, floating, {
             placement: "bottom-start",
             middleware: [offset(4), flip(), shift({ padding: 8 })],
-          }).then(({ x, y }) => {
-            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-          });
+          })
+            .then(({ x, y }) => {
+              if (!active) return;
+              floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+            })
+            .catch(() => undefined);
         };
         reposition();
-        return autoUpdate(virtualReference, floating, reposition);
+        const stopAutoUpdate = autoUpdate(
+          virtualReference,
+          floating,
+          reposition,
+        );
+        return () => {
+          active = false;
+          stopAutoUpdate();
+        };
         // `paneContainer` is a dependency for the same reason as in the comment
         // draft: when the portal host settles, createPortal remounts the floating
         // node and `autoUpdate` has to bind to the live one.

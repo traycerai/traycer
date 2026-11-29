@@ -95,6 +95,8 @@ interface HoverState {
  *    blocking on a fetch; the click fallback works regardless, because the
  *    parent invokes the sidebar swap which lazily fetches.
  */
+const hoverOwners = new Map<string, symbol>();
+
 export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   const {
     epicId,
@@ -109,7 +111,9 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   } = props;
 
   const setHoverThread = useCommentThreadsStore((s) => s.setHoverThread);
+  const hoverOwner = useRef(Symbol()).current;
   const [hover, setHover] = useState<HoverState | null>(null);
+  const hoverRef = useRef<HoverState | null>(null);
   const showTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const floatingRef = useRef<HTMLButtonElement | null>(null);
@@ -166,24 +170,33 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     }
   }, []);
 
+  const clearHover = useCallback(() => {
+    hoverRef.current = null;
+    setHover(null);
+    if (hoverOwners.get(epicId) === hoverOwner) {
+      hoverOwners.delete(epicId);
+      setHoverThread(epicId, null);
+    }
+  }, [epicId, hoverOwner, setHoverThread]);
+
   const scheduleShow = useCallback(
     (threadId: string, anchor: HTMLElement) => {
       cancelTimers();
       showTimerRef.current = window.setTimeout(() => {
-        setHover({ threadId, anchor });
+        hoverOwners.set(epicId, hoverOwner);
+        const next = { threadId, anchor };
+        hoverRef.current = next;
+        setHover(next);
         setHoverThread(epicId, threadId);
       }, HOVER_DELAY_MS);
     },
-    [cancelTimers, epicId, setHoverThread],
+    [cancelTimers, epicId, hoverOwner, setHoverThread],
   );
 
   const scheduleHide = useCallback(() => {
     cancelTimers();
-    hideTimerRef.current = window.setTimeout(() => {
-      setHover(null);
-      setHoverThread(epicId, null);
-    }, 100);
-  }, [cancelTimers, epicId, setHoverThread]);
+    hideTimerRef.current = window.setTimeout(clearHover, 100);
+  }, [cancelTimers, clearHover]);
 
   const handlePointerDown = useEffectEvent((event: PointerEvent) => {
     lastPointerTypeRef.current = event.pointerType;
@@ -224,8 +237,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     if (threadId.length === 0) return;
     if (resolvedThreadIds.has(threadId)) return;
     cancelTimers();
-    setHover(null);
-    setHoverThread(epicId, null);
+    clearHover();
     onActivateThread(threadId);
   });
 
@@ -244,25 +256,35 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
           root.removeEventListener("pointerout", handlePointerOut);
           root.removeEventListener("click", handleClick);
           cancelTimers();
+          clearHover();
         };
       }),
-    [editor, cancelTimers],
+    [editor, cancelTimers, clearHover],
   );
 
   // Position the popover against the live anchor DOM node using Floating UI.
   useLayoutEffect(() => {
     const floating = floatingRef.current;
     if (floating === null || hover === null) return;
+    let active = true;
     const reposition = () => {
+      if (!active || hoverRef.current !== hover) return;
       void computePosition(hover.anchor, floating, {
         placement: "top-start",
         middleware: [offset(6), flip(), shift({ padding: 8 })],
-      }).then(({ x, y }) => {
-        floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-      });
+      })
+        .then(({ x, y }) => {
+          if (!active || hoverRef.current !== hover) return;
+          floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+        })
+        .catch(() => undefined);
     };
     reposition();
-    return autoUpdate(hover.anchor, floating, reposition);
+    const stopAutoUpdate = autoUpdate(hover.anchor, floating, reposition);
+    return () => {
+      active = false;
+      stopAutoUpdate();
+    };
     // `paneContainer` dep: rebind positioning to the live node after the portal
     // host settles (initially null → the pane container).
   }, [hover, paneContainer]);
@@ -288,9 +310,9 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
       onPointerEnter={cancelTimers}
       onPointerLeave={scheduleHide}
       onClick={() => {
+        if (hoverRef.current !== hover) return;
         cancelTimers();
-        setHover(null);
-        setHoverThread(epicId, null);
+        clearHover();
         onActivateThread(hover.threadId);
       }}
       className={cn(
