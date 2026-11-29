@@ -215,9 +215,6 @@ describe("loadMainWindow", () => {
     electronState.webContentsListeners.clear();
     electronState.webContentsListenerLog = [];
     electronState.throttlingAllowed = true;
-    // The Dock output stays subscribed to the badge singleton once a case
-    // installs it: each case counts only its own Dock calls.
-    electronState.setBadge.mockClear();
     perfTelemetryState.events = [];
     Object.defineProperty(process, "resourcesPath", {
       configurable: true,
@@ -622,7 +619,15 @@ describe("loadMainWindow", () => {
     // The fake window emits neither: macOS emits `show` only when the window
     // stops being covered, and neither while the screen is locked.
     setProcessPlatform("darwin");
+    // The output keeps its subscription for the process; this case takes it
+    // back so nothing stays on the singleton.
+    const subscribe = vi.spyOn(appIconBadgeWindows, "subscribe");
     installAppIconBadgeOutput(appIconBadgeWindows, () => null);
+    const unsubscribe = subscribe.mock.results[0]?.value;
+    subscribe.mockRestore();
+    if (typeof unsubscribe !== "function") {
+      throw new Error("the Dock output did not subscribe");
+    }
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "badge-window",
@@ -636,6 +641,7 @@ describe("loadMainWindow", () => {
     electronState.browserWindows[0].readyToShow();
 
     expect(electronState.setBadge.mock.calls).toEqual([["2"]]);
+    unsubscribe();
     appIconBadgeWindows.forget("badge-window");
   });
 
