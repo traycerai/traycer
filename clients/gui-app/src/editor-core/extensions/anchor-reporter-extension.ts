@@ -1,6 +1,6 @@
 /**
  * AnchorReporter - Tiptap extension that pushes the live `threadAnchor`
- * mark positions out of the editor every time the doc changes. Replaces
+ * mark positions out of the editor at mount and whenever the doc changes. Replaces
  * the previous imperative `useEffect(editor.on('update'), ...)` wiring in
  * `collab-tile-body.tsx` with a declarative ProseMirror plugin so the
  * subscription lives next to the editor instance and tears down with it.
@@ -14,6 +14,7 @@
  * artifacts in the same Epic don't collide.
  */
 import { Extension } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import {
   scanThreadAnchorsFromDoc,
@@ -53,20 +54,16 @@ export const AnchorReporter = Extension.create<AnchorReporterOptions>({
     return [
       new Plugin({
         key: PLUGIN_KEY,
-        view: () => {
-          // Initial push so the receiver sees current anchors before the
-          // first edit even arrives.
-          // (Editor view is not exposed here; the plugin's `view` factory
-          //  receives the EditorView, but we want state.doc - read it via
-          //  the closure created below.)
+        view: (view) => {
+          const report = (doc: ProseMirrorNode) => {
+            onAnchorsChanged(epicId, artifactId, scanThreadAnchorsFromDoc(doc));
+          };
+
+          report(view.state.doc);
           return {
-            update: (view, prevState) => {
-              if (prevState.doc === view.state.doc) return;
-              onAnchorsChanged(
-                epicId,
-                artifactId,
-                scanThreadAnchorsFromDoc(view.state.doc),
-              );
+            update: (currentView, prevState) => {
+              if (prevState.doc === currentView.state.doc) return;
+              report(currentView.state.doc);
             },
           };
         },
