@@ -1,35 +1,21 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   ROW_PITCH,
   scrollTopOf,
   expectHeld,
   openTree,
-  pageErrors,
   recordShape,
   rowsInView,
   viewOf,
   type Recording,
   type Shape,
+  test,
 } from "./support/chat-tree-motion.ts";
 
 // A change ABOVE the viewport, with the list scrolled mid-way, leaves every
 // row in view where it is: the list moves the scroll by what the change added
 // above, so what the reader is looking at does not move. Rows in view must be
 // held on every frame, not slid back from where they were drawn.
-
-const test = base.extend<{ pageErrorLog: string[] }>({
-  pageErrorLog: [
-    async ({ page }, use) => {
-      const log: string[] = [];
-      page.on("pageerror", (error) => {
-        log.push(error.stack ?? error.message);
-      });
-      await use(log);
-      expect(log, "uncaught page errors").toEqual([]);
-    },
-    { auto: true },
-  ],
-});
 
 const ROOT_COUNT = 90;
 /** Thirty rows down: row 30 is the first in view. */
@@ -53,7 +39,6 @@ async function expectViewHeld(page: Page, recording: Recording): Promise<void> {
   expect(await scrollTopOf(page), "the anchor follows the shifted rows").toBe(
     SCROLL_TOP + ROW_PITCH,
   );
-  expect(await pageErrors(page), "errors in the fixture").toEqual([]);
 }
 
 test.describe("virtual chat tree: a change above the viewport", () => {

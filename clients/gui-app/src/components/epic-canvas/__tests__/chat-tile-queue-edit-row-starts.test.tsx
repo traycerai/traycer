@@ -381,7 +381,6 @@ describe("chat-tile: a queued message leaves the queue while the folder dialog i
     await editEnded();
     expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
     expect(toastTitles()).toEqual([BEGUN_DIALOG, BEGUN_NOTICE]);
-    expect(queueEditFrames()).toEqual([]);
     expect(await saveEdit(staleSubmit)).toBe(false);
     expect(queueEditFrames()).toEqual([]);
   });

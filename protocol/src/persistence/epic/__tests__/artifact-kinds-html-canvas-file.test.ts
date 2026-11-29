@@ -15,6 +15,7 @@ import {
   canvasArtifactSchema,
   deletedEpicArtifactSchema,
   deletedEpicArtifactSchemaPreHtml,
+  deletedHtmlArtifactSchema,
   epicArtifactSchema,
   epicArtifactSchemaPreHtml,
   fileArtifactSchema,
@@ -205,16 +206,43 @@ describe("epic artifact unions", () => {
     }
   });
 
-  it("deletedEpicArtifactSchema accepts slim tombstones of all seven kinds", () => {
-    for (const kind of [...MARKDOWN_KINDS, ...NEW_KINDS]) {
+  it("deletedEpicArtifactSchema accepts slim tombstones of the four markdown kinds", () => {
+    for (const kind of MARKDOWN_KINDS) {
       const parsed = deletedEpicArtifactSchema.safeParse(slimTombstone(kind));
       expect(parsed.success).toBe(true);
       if (parsed.success) {
         expect(parsed.data.kind).toBe(kind);
-        if ("deletionUnderstood" in parsed.data)
-          expect(parsed.data.deletionUnderstood).toBe(false);
       }
     }
+  });
+
+  it("reads a rich tombstone written without a content pointer or placement as naming none", () => {
+    for (const kind of NEW_KINDS) {
+      expect(
+        deletedEpicArtifactSchema.parse(slimTombstone(kind)),
+      ).toStrictEqual({ ...slimTombstone(kind), deletionUnderstood: false });
+    }
+  });
+
+  it("lets a reader without the pointer and placement keys parse a tombstone that has them", () => {
+    const tombstone = buildDeletedEpicArtifact(
+      htmlArtifactSchema.parse({
+        ...htmlEntry(),
+        relativePath: "docs/art-1",
+      }),
+      DELETED_AT,
+    );
+    const olderReader = deletedHtmlArtifactSchema.omit({
+      layout: true,
+      relativePath: true,
+      head: true,
+    });
+    expect({
+      ...olderReader.parse(tombstone),
+      layout: "folder",
+      relativePath: "docs/art-1",
+      head: HEAD,
+    }).toStrictEqual(tombstone);
   });
 
   it("frozen deleted pre-html union rejects the new kinds and accepts the four", () => {
@@ -444,10 +472,10 @@ describe("artifactObjectStatusSchema", () => {
 });
 
 describe("buildDeletedEpicArtifact", () => {
-  it("builds an html tombstone with a null room and null assignee and status", () => {
+  it("builds an html tombstone with its head and layout, a null room and null assignee and status, and no relativePath key when the entry has none", () => {
     const html = htmlArtifactSchema.parse(htmlEntry());
     const tombstone = buildDeletedEpicArtifact(html, DELETED_AT);
-    expect(tombstone).toEqual({
+    expect(tombstone).toStrictEqual({
       id: "art-1",
       kind: "html",
       title: "Title",
@@ -460,8 +488,10 @@ describe("buildDeletedEpicArtifact", () => {
       createdManually: false,
       assignee: null,
       status: null,
+      layout: "folder",
+      head: HEAD,
     });
-    expect(deletedEpicArtifactSchema.safeParse(tombstone).success).toBe(true);
+    expect(deletedEpicArtifactSchema.parse(tombstone)).toStrictEqual(tombstone);
   });
 
   it.each<[string, string | undefined]>([
@@ -495,8 +525,13 @@ describe("buildDeletedEpicArtifact", () => {
     expect(deletedEpicArtifactSchema.safeParse(tombstone).success).toBe(true);
   });
 
-  it("builds a file tombstone with a null room", () => {
-    const file = fileArtifactSchema.parse(fileEntry());
+  it("builds a file tombstone with a null room, keeping its object, layout and relativePath", () => {
+    const object = { ...OBJECT_REF, status: "local-only" };
+    const file = fileArtifactSchema.parse({
+      ...fileEntry(),
+      relativePath: "docs/data.csv",
+      object,
+    });
     const tombstone = buildDeletedEpicArtifact(file, DELETED_AT);
     expect(tombstone).toMatchObject({
       kind: "file",
@@ -504,12 +539,26 @@ describe("buildDeletedEpicArtifact", () => {
       deletionUnderstood: true,
       assignee: null,
       status: null,
+      layout: "file",
+      relativePath: "docs/data.csv",
     });
-    expect(deletedEpicArtifactSchema.safeParse(tombstone).success).toBe(true);
+    expect(tombstone).toHaveProperty("object", object);
+    expect(deletedEpicArtifactSchema.parse(tombstone)).toStrictEqual(tombstone);
   });
 
-  it("carries the room id on a canvas tombstone", () => {
-    const canvas = canvasArtifactSchema.parse(canvasEntry());
+  it("carries the room id on a canvas tombstone, with each head file's status as it stood", () => {
+    const head = {
+      files: {
+        "index.html": { ...OBJECT_REF, status: "uploading" },
+        "app.js": { ...OBJECT_REF, status: "failed" },
+      },
+      capturedAt: 1700000000001,
+    };
+    const canvas = canvasArtifactSchema.parse({
+      ...canvasEntry(),
+      relativePath: "boards/art-1",
+      head,
+    });
     const tombstone = buildDeletedEpicArtifact(canvas, DELETED_AT);
     expect(tombstone).toMatchObject({
       kind: "canvas",
@@ -517,8 +566,48 @@ describe("buildDeletedEpicArtifact", () => {
       deletionUnderstood: true,
       assignee: null,
       status: null,
+      layout: "folder",
+      relativePath: "boards/art-1",
     });
-    expect(deletedEpicArtifactSchema.safeParse(tombstone).success).toBe(true);
+    expect(tombstone).toHaveProperty("head", head);
+    expect(deletedEpicArtifactSchema.parse(tombstone)).toStrictEqual(tombstone);
+  });
+
+  it("gives an html entry stored without a layout the folder layout", () => {
+    const stored = htmlArtifactSchema.parse(htmlEntry());
+    // As a host delete passes it: the row as stored, with no schema default.
+    Reflect.deleteProperty(stored, "layout");
+    expect(buildDeletedEpicArtifact(stored, DELETED_AT)).toHaveProperty(
+      "layout",
+      "folder",
+    );
+  });
+
+  it("leaves out a file's object and relativePath that their own schemas refuse", () => {
+    const file = fileArtifactSchema.parse(fileEntry());
+    const tombstone = buildDeletedEpicArtifact(
+      {
+        ...file,
+        relativePath: "../x",
+        object: { ...file.object, byteLength: -1 },
+      },
+      DELETED_AT,
+    );
+    expect(tombstone).toStrictEqual({
+      id: "art-1",
+      kind: "file",
+      title: "Title",
+      deletionUnderstood: true,
+      artifactRoomId: null,
+      deletedAt: DELETED_AT,
+      folderName: "art-1",
+      parentId: null,
+      createdAt: 1000,
+      createdManually: false,
+      assignee: null,
+      status: null,
+      layout: "file",
+    });
   });
 
   it("still carries assignee and status on a ticket tombstone", () => {

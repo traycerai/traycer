@@ -17,6 +17,21 @@ import {
   type AcquireCredentialsLockOptions,
 } from "../credentials-lock";
 
+// The private temp name `tryLink` publishes from, and nothing else, can be made
+// to refuse its removal.
+const tempRemoval = vi.hoisted(() => ({ fault: null as Error | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rm: (...args: Parameters<typeof actual.rm>): Promise<void> => {
+      if (tempRemoval.fault !== null && String(args[0]).endsWith(".tmp"))
+        return Promise.reject(tempRemoval.fault);
+      return actual.rm(...args);
+    },
+  };
+});
+
 const isWindows = process.platform === "win32";
 const ORPHAN_LOCK_GRACE_MS = 60_000;
 
@@ -100,8 +115,30 @@ describe("acquireCredentialsLock", () => {
   });
 
   afterEach(() => {
+    tempRemoval.fault = null;
     vi.restoreAllMocks();
     rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it("hands over a published lock whose temp name cannot be removed, and releases it", async () => {
+    tempRemoval.fault = new Error("temp removal refused");
+
+    const result = await acquireCredentialsLock(opts({ waitMs: 0 }));
+
+    if (!result.acquired) throw new Error("the lock was not acquired");
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).pid).toBe(process.pid);
+    await result.handle.release();
+    expect(() => readFileSync(lockPath, "utf8")).toThrow();
+  });
+
+  it("still reports a temp removal fault when the lock was not published", async () => {
+    writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
+    const fault = new Error("temp removal refused");
+    tempRemoval.fault = fault;
+
+    await expect(acquireCredentialsLock(opts({ waitMs: 0 }))).rejects.toBe(
+      fault,
+    );
   });
 
   it("acquires a free lock and writes a fully-populated record", async () => {

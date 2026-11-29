@@ -247,6 +247,35 @@ function paintedAnchors(): ReadonlyArray<{
   return anchors;
 }
 
+function paintedAnchorRanges(): ReadonlyArray<{
+  readonly threadId: string;
+  readonly text: string;
+  readonly from: number;
+  readonly to: number;
+}> {
+  const anchors: Array<{
+    threadId: string;
+    text: string;
+    from: number;
+    to: number;
+  }> = [];
+  artifactEditor.state.doc.descendants((node, from) => {
+    for (const mark of node.marks) {
+      if (mark.type.name !== "threadAnchor") continue;
+      const threadId: unknown = mark.attrs.threadId;
+      if (typeof threadId === "string") {
+        anchors.push({
+          threadId,
+          text: node.text ?? "",
+          from,
+          to: from + node.nodeSize,
+        });
+      }
+    }
+  });
+  return anchors;
+}
+
 function createAt(index: number): RecordedCreate {
   const recorded = creates.at(index);
   if (recorded === undefined) {
@@ -412,6 +441,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     await waitFor(() => {
       expect(creates).toHaveLength(1);
     });
+    expect(createAt(0).request.quotedText).toBe("commentable");
 
     act(() => {
       artifactEditor.commands.insertContentAt(1, "Well, ");
@@ -424,6 +454,38 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(paintedAnchors()).toEqual([
       { threadId: "thread-1", text: "commentable" },
     ]);
+    expect(paintedAnchorRanges()).toEqual([
+      {
+        threadId: "thread-1",
+        text: "commentable",
+        from: DRAFT_FROM + 6,
+        to: DRAFT_TO + 6,
+      },
+    ]);
+  });
+
+  it("keeps the submitted quote frozen and skips anchoring if it changes before the create ack", async () => {
+    await renderPopover();
+    typeIntoEditor(composerEditorAt(0), "looks good");
+
+    fireEvent.click(submitButton());
+    await waitFor(() => {
+      expect(creates).toHaveLength(1);
+    });
+    expect(createAt(0).request.quotedText).toBe("commentable");
+
+    act(() => {
+      artifactEditor.commands.insertContentAt(DRAFT_FROM + 4, "-changed");
+    });
+    createAt(0).answer.resolve({ threadId: "thread-invalidated" });
+
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-invalidated");
+    });
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+    expect(createAt(0).request.quotedText).toBe("commentable");
+    expect(paintedAnchors()).toEqual([]);
+    expect(paintedAnchorRanges()).toEqual([]);
   });
 
   it("finalizes the saved thread without an anchor when the quoted text is deleted while the create is pending", async () => {
