@@ -1,6 +1,7 @@
 const useHostNotificationIndicatorsMock = vi.hoisted(() =>
   vi.fn(() => ({
     data: { epics: {}, chats: {} },
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,
@@ -270,6 +271,7 @@ describe("TabStrip title", () => {
     harness.install(seedDocWithChat, "owner");
     useHostNotificationIndicatorsMock.mockReturnValue({
       data: { epics: {}, chats: {} },
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,
@@ -466,6 +468,7 @@ describe("TabStrip title", () => {
           },
         },
       },
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,
@@ -499,6 +502,7 @@ describe("TabStrip title", () => {
           },
         },
       },
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,
@@ -532,6 +536,7 @@ describe("TabStrip title", () => {
           },
         },
       },
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,
@@ -566,6 +571,7 @@ describe("TabStrip title", () => {
           },
         },
       },
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,

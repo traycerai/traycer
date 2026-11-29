@@ -17,6 +17,10 @@ import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
 import {
+  mergeOtherHostDeltaIntoIndicators,
+  useOtherHostCopyDelta,
+} from "@/stores/notifications/other-host-copy-delta";
+import {
   cloudFeedLiveElsewhere,
   EMPTY_INDICATOR_STATE_RESPONSE,
   mergeHostPendingForkIntoCloudIndicators,
@@ -215,8 +219,16 @@ function ChatIndicatorHostLayers(props: {
  * serving this client's live cloud feed gives only `pendingFork`: its read
  * state is a cached answer the feed's own rows are newer than. Nor does the
  * notification host while it serves a copy delta: the base already holds its
- * rows, merged with the copy. In local mode the host response IS the answer,
- * so it merges whole.
+ * rows, merged with the copy.
+ *
+ * Another host asked with the copy's version (`indicatorState@1.3`, while the
+ * copy is not served) answers with its copy delta for these chats. Its bucket
+ * for them is then rebuilt from its origin's copy rows under that delta plus
+ * the delta's rows, the aggregate summed again over the buckets, and its
+ * answer gives `pendingFork` alone (`mergeOtherHostDeltaIntoIndicators`).
+ * Until that delta arrives its answer gives `pendingFork` alone and its
+ * origin keeps the copy's rows. In local mode the host response IS the
+ * answer, so it merges whole.
  */
 function ChatIndicatorHostLayer(props: {
   readonly freshnessMode: "base" | "activity";
@@ -271,7 +283,14 @@ function ChatIndicatorHostLayer(props: {
   const fresh = hostFresh && (!props.isCloud || cloudFresh);
   const servesDelta =
     props.notificationHostForkOnly && props.hostId === servingHostId;
+  const otherHost = useOtherHostCopyDelta({
+    mixed: props.isCloud,
+    hostId: props.hostId,
+    copy: host.copy,
+  });
+  const deltaRows = otherHost.mergedRows;
   const forkOnly =
+    otherHost.answersForkOnly ||
     cloudFeedLiveElsewhere(cloudFresh, servingHostId, props.hostId) ||
     servesDelta;
   const merged: SurfaceNotificationIndicators = useMemo(() => {
@@ -289,6 +308,15 @@ function ChatIndicatorHostLayer(props: {
           ),
         },
       };
+    }
+    if (deltaRows !== null) {
+      return mergeOtherHostDeltaIntoIndicators({
+        inherited,
+        mergedRows: deltaRows,
+        hostAnswer: host.data,
+        hostId: props.hostId,
+        requested: { epicIds: NO_EPIC_IDS, chatIds: props.chatIds },
+      });
     }
     return forkOnly
       ? mergeHostPendingForkIntoCloudIndicators(
@@ -312,33 +340,44 @@ function ChatIndicatorHostLayer(props: {
     props.hostId,
     props.chatIds,
     forkOnly,
+    deltaRows,
   ]);
   // Keep the context values stable when their inputs are unchanged.
-  // A fresh answer from the host serving a copy delta also attests that
-  // delta's rows: facts it holds now, beside a copy that is stale.
-  const attested = useMemo(
-    () =>
-      hostFresh
-        ? attestedWithHostAnswer(
-            servesDelta
-              ? withIndicators(inheritedAttested, props.notificationHostDelta)
-              : inheritedAttested,
-            host.data,
-            props.hostId,
-            props.isCloud && forkOnly,
-          )
+  const attested = useMemo(() => {
+    if (!hostFresh) return inheritedAttested;
+    // Under its copy delta a fresh answer attests this host's merged rows
+    // beside `pendingFork`.
+    if (deltaRows !== null) {
+      return mergeOtherHostDeltaIntoIndicators({
+        inherited: inheritedAttested,
+        mergedRows: deltaRows,
+        hostAnswer: host.data,
+        hostId: props.hostId,
+        requested: { epicIds: NO_EPIC_IDS, chatIds: props.chatIds },
+      });
+    }
+    // A fresh answer from the host serving a copy delta also attests that
+    // delta's rows: facts it holds now, beside a copy that is stale.
+    return attestedWithHostAnswer(
+      servesDelta
+        ? withIndicators(inheritedAttested, props.notificationHostDelta)
         : inheritedAttested,
-    [
-      hostFresh,
-      servesDelta,
-      props.notificationHostDelta,
-      inheritedAttested,
       host.data,
       props.hostId,
-      props.isCloud,
-      forkOnly,
-    ],
-  );
+      props.isCloud && forkOnly,
+    );
+  }, [
+    hostFresh,
+    servesDelta,
+    props.notificationHostDelta,
+    inheritedAttested,
+    host.data,
+    props.hostId,
+    props.chatIds,
+    props.isCloud,
+    forkOnly,
+    deltaRows,
+  ]);
   const freshHosts = useMemo(
     () => ({ ...inheritedFresh, [props.hostId]: fresh }),
     [inheritedFresh, props.hostId, fresh],

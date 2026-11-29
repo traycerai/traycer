@@ -18,6 +18,7 @@ import {
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsCopyDeltaFrameV19,
+  type HostNotificationsCopyDeltaV19,
   type HostNotificationsSubscribeClientFrameV15,
   type HostNotificationsSubscribeClientFrameV19,
   type HostNotificationsSubscribeServerFrameV19,
@@ -90,6 +91,29 @@ export interface HostNotificationsCopyDelta {
   >;
   /** The copy's feed version the delta was computed against. */
   readonly copyVersion: number;
+}
+
+/**
+ * A wire copy delta's hides and patches as the store holds them, for the feed
+ * frame and for another host's `indicatorState` answer alike: every reader
+ * of a copy joins a delta through the one conversion.
+ */
+export function copyDeltaOfWire(
+  wire: Pick<
+    HostNotificationsCopyDeltaV19,
+    "hiddenIds" | "patches" | "copyVersion"
+  >,
+): HostNotificationsCopyDelta {
+  return {
+    hiddenIds: new Set(wire.hiddenIds),
+    patches: new Map(
+      wire.patches.map((patch) => [
+        patch.entryId,
+        { readAt: patch.readAt, resolvedAt: patch.resolvedAt },
+      ]),
+    ),
+    copyVersion: wire.copyVersion,
+  };
 }
 
 /** Request lifecycle for one paginated projection. Whether more can be
@@ -402,16 +426,7 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
         unreadRecentStatus: "idle",
         snapshotEpoch: state.snapshotEpoch + 1,
         liveLifecycleRevision: state.liveLifecycleRevision + 1,
-        copyDelta: {
-          hiddenIds: new Set(frame.hiddenIds),
-          patches: new Map(
-            frame.patches.map((patch) => [
-              patch.entryId,
-              { readAt: patch.readAt, resolvedAt: patch.resolvedAt },
-            ]),
-          ),
-          copyVersion: frame.copyVersion,
-        },
+        copyDelta: copyDeltaOfWire(frame),
       }));
     },
 

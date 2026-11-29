@@ -62,12 +62,13 @@ describe("indicatorRequests", () => {
       { length: HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP + 1 },
       (_value, index) => `epic-${String(index).padStart(3, "0")}`,
     );
-    const requests = indicatorRequests(
-      [...epicIds, "epic-000"],
-      ["chat-b", "chat-a"],
-      {},
-      undefined,
-    );
+    const requests = indicatorRequests({
+      epicIds: [...epicIds, "epic-000"],
+      chatIds: ["chat-b", "chat-a"],
+      chatEpicIds: {},
+      home: undefined,
+      copyVersion: null,
+    });
 
     expect(requests).toHaveLength(2);
     expect(requests[0].epicIds).toHaveLength(
@@ -93,7 +94,13 @@ describe("indicatorRequests", () => {
       (_value, index) => `chat-${index}`,
     );
 
-    const requests = indicatorRequests(epicIds, chatIds, {}, undefined);
+    const requests = indicatorRequests({
+      epicIds,
+      chatIds,
+      chatEpicIds: {},
+      home: undefined,
+      copyVersion: null,
+    });
 
     const sortedEpicIds = [...epicIds].sort((left, right) =>
       left.localeCompare(right),
@@ -126,12 +133,13 @@ describe("indicatorRequests", () => {
   it("scopes chatEpicIds to the chat ids known to have a parent epic", () => {
     // `chat-b` has no entry in the map, so `Object.hasOwn` must keep it out
     // of `chatEpicIds` even though it is still in the request's `chatIds`.
-    const requests = indicatorRequests(
-      [],
-      ["chat-a", "chat-b"],
-      { "chat-a": "epic-x" },
-      undefined,
-    );
+    const requests = indicatorRequests({
+      epicIds: [],
+      chatIds: ["chat-a", "chat-b"],
+      chatEpicIds: { "chat-a": "epic-x" },
+      home: undefined,
+      copyVersion: null,
+    });
 
     expect(requests).toHaveLength(1);
     expect(requests[0].chatIds).toEqual(["chat-a", "chat-b"]);
