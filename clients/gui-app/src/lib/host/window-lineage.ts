@@ -26,7 +26,9 @@ function isSameBrowserReload(id: string): boolean {
 function nextWindowLineage(nativeWindow: boolean): string {
   try {
     const storage = window.sessionStorage;
-    const stored = windowLineageIdSchema.safeParse(storage.getItem(STORAGE_KEY));
+    const stored = windowLineageIdSchema.safeParse(
+      storage.getItem(STORAGE_KEY),
+    );
     if (stored.success) {
       const separator = stored.data.indexOf(".");
       const id = stored.data.slice(0, separator);

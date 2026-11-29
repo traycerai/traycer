@@ -960,8 +960,7 @@ describe("RemoteSession client identity", () => {
   it(
     "emits one configured window lineage on reconnect and on independent transports from the same page",
     async () => {
-      const windowLineageId =
-        "11111111-1111-4111-8111-111111111111.8";
+      const windowLineageId = "11111111-1111-4111-8111-111111111111.8";
       const firstRelay = new FakeRelayHost();
       const firstLease = new MutableBearerLease("valid-token", "user-1");
       const firstOptions = buildSessionOptions(firstRelay, firstLease, null);
@@ -984,7 +983,10 @@ describe("RemoteSession client identity", () => {
         await vi.waitFor(() => expect(firstSession.isReady()).toBe(true), WAIT);
 
         secondSession.start();
-        await vi.waitFor(() => expect(secondSession.isReady()).toBe(true), WAIT);
+        await vi.waitFor(
+          () => expect(secondSession.isReady()).toBe(true),
+          WAIT,
+        );
 
         expect(firstRelay.openLineageIds).toEqual([
           windowLineageId,

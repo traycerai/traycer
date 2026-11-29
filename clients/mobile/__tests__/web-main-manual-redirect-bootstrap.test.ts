@@ -39,6 +39,7 @@ vi.mock("@traycer-clients/gui-app", () => ({
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
+  initializeWindowLineage: vi.fn(),
   setMobileApp: vi.fn(),
   setMobileAppPlatform: vi.fn(),
   setPhoneLayoutOnly: vi.fn(),

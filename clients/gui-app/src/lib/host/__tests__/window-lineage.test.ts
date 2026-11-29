@@ -8,17 +8,16 @@ const SESSION_STORAGE_DESCRIPTOR = Object.getOwnPropertyDescriptor(
   "sessionStorage",
 );
 
-function setNavigationType(type: string): void {
-  vi.spyOn(window.performance, "getEntriesByType").mockReturnValue([
-    {
-      type,
-      name: "",
-      entryType: "navigation",
-      startTime: 0,
-      duration: 0,
-      toJSON: () => ({}),
-    },
-  ]);
+function setNavigationType(type: NavigationTimingType): void {
+  const entry: PerformanceEntry & Pick<PerformanceNavigationTiming, "type"> = {
+    type,
+    name: "",
+    entryType: "navigation",
+    startTime: 0,
+    duration: 0,
+    toJSON: () => ({}),
+  };
+  vi.spyOn(window.performance, "getEntriesByType").mockReturnValue([entry]);
 }
 
 async function loadLineage(nativeWindow: boolean): Promise<string> {
@@ -32,17 +31,16 @@ function failStorageMethod(method: "getItem" | "setItem"): void {
   const storage = window.sessionStorage;
   Object.defineProperty(window, "sessionStorage", {
     configurable: true,
-    value: new Proxy(storage, {
-      get(target, property) {
-        if (property === method) {
-          return () => {
-            throw new Error("storage denied");
-          };
-        }
-        const value = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
+    value: {
+      getItem(key) {
+        if (method === "getItem") throw new Error("storage denied");
+        return storage.getItem(key);
       },
-    }),
+      setItem(key, value) {
+        if (method === "setItem") throw new Error("storage denied");
+        storage.setItem(key, value);
+      },
+    } satisfies Pick<Storage, "getItem" | "setItem">,
   });
 }
 
@@ -71,7 +69,7 @@ describe("window lineage", () => {
     expect(lineage.getWindowLineageId()).toBe(reloaded);
   });
 
-  it.each(["navigate", "reload"])(
+  it.each(["navigate", "reload"] as const)(
     "mints a new browser UUID for copied storage without its matching name (%s)",
     async (navigationType) => {
       window.sessionStorage.setItem(STORAGE_KEY, `${FIRST_ID}.4`);
@@ -87,7 +85,7 @@ describe("window lineage", () => {
     },
   );
 
-  it.each(["navigate", "back_forward", "reload"])(
+  it.each(["navigate", "back_forward", "reload"] as const)(
     "keeps native window lineage on %s when session storage remains",
     async (navigationType) => {
       window.sessionStorage.setItem(STORAGE_KEY, `${FIRST_ID}.7`);
