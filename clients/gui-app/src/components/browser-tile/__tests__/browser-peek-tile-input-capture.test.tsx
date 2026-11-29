@@ -1369,6 +1369,43 @@ describe("BrowserPeekTile input capture", () => {
     ]);
   });
 
+  it("drops a held key when a pointer down is sent", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent.pointerDown(
+      overlayButton(),
+      pointerEventInit({
+        clientX: 400,
+        clientY: 300,
+        button: 0,
+        buttons: 1,
+        detail: 0,
+      }),
+    );
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({ kind: "pointer", type: "down" }),
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
   it("closes the stream and releases capture when the tile is hidden", () => {
     const view = renderPeekTile(
       <BrowserPeekTile

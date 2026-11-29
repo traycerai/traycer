@@ -100,6 +100,7 @@ export interface ScreencastOverlayHandlers {
 
 export interface ScreencastImeHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLInputElement>) => void;
+  readonly onBlur: () => void;
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onPaste: (event: ReactClipboardEvent<HTMLInputElement>) => void;
@@ -214,6 +215,8 @@ export interface ScreencastController {
   ) => void;
   readonly handleTileKeyDown: (event: KeyboardEvent) => void;
   readonly handleTileKeyUp: (event: KeyboardEvent) => void;
+  /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
+  readonly handleTileBeforeInput: (event: InputEvent) => void;
   readonly clearClaimedLocalCodes: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
   readonly overlayHandlers: ScreencastOverlayHandlers;
@@ -400,12 +403,16 @@ export function createScreencastController(options: {
    * start a composition with this very key (iOS WebKit marks neither
    * `isComposing` nor `keyCode` 229 on it), and a key that became part of a
    * composition must not also reach the page as a typed key. Its `input` of
-   * `insertText` says it typed; `compositionstart`, or an `input` of
-   * `insertCompositionText`, says it composed; a keyup before either says it
-   * typed nothing here, which is still a key the page should see.
+   * `insertText` of its own character says it typed; `compositionstart`, or a
+   * `beforeinput` or `input` of `insertCompositionText`, says it composed; a
+   * keyup before either says it typed nothing here, which is still a key the
+   * page should see. Only its own keystroke in this field decides it: focus
+   * leaving, a lost text target, a press, a paste or a nav drops it unsent, so
+   * the page never holds a key it was not told was released.
    */
   let pendingKey: {
     readonly code: string;
+    readonly text: string;
     readonly frames: readonly ScreencastInputFrame[];
   } | null = null;
   let suppressPointerId: number | null = null;
@@ -476,6 +483,7 @@ export function createScreencastController(options: {
     if (activeArmEpoch === null) return;
     if (frame.kind === "pointer" && frame.type === "down") {
       textTargetLost = false;
+      pendingKey = null;
     }
     noteForwardedKey(frame);
     // One encoder, two sinks: the DataChannels carry the SAME wire frame the
@@ -832,12 +840,17 @@ export function createScreencastController(options: {
 
   /** A press refused before it reached the page, in the order it was made. */
   const noteLostPress = (): void => {
-    if (activeArmEpoch !== null) textTargetLost = true;
-    else pendingInput.push({ kind: "lostPress" });
+    if (activeArmEpoch === null) {
+      pendingInput.push({ kind: "lostPress" });
+      return;
+    }
+    textTargetLost = true;
+    pendingKey = null;
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
     if (activeArmEpoch !== null) {
+      pendingKey = null;
       sendInput(frame);
       return;
     }
@@ -1261,17 +1274,8 @@ export function createScreencastController(options: {
 
   const onImeKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (activeDialog !== null) return;
-    // `keyCode` 229 is a key an input method is processing: desktop IMEs in
-    // every engine, and Gboard for most keys. Its text, if any, arrives as
-    // `input` or at the composition's end.
-    if (
-      event.nativeEvent.isComposing ||
-      composing ||
-      // eslint-disable-next-line @typescript-eslint/no-deprecated -- an IME-processed key reports isComposing false in Chrome, Firefox and Safari; only keyCode 229 marks it, and there is no non-deprecated spelling
-      event.nativeEvent.keyCode === 229
-    ) {
-      return;
-    }
+    const key = event.key;
+    if (composing || isInputMethodKey(event.nativeEvent, key)) return;
     if (activeArmEpoch === null) {
       // A bare modifier, or a Ctrl or Cmd chord, is the start of an app
       // shortcut rather than typing, and claims nothing. Any other key asks
@@ -1279,7 +1283,7 @@ export function createScreencastController(options: {
       // key's text arrives as `input` and is held until the grant; a key
       // that types nothing, such as Enter, goes nowhere until then.
       const altGraph = event.getModifierState("AltGraph");
-      if (MODIFIER_KEYS.has(event.key)) return;
+      if (MODIFIER_KEYS.has(key)) return;
       if ((event.ctrlKey || event.metaKey) && !altGraph) return;
       armForGesture();
       return;
@@ -1308,7 +1312,7 @@ export function createScreencastController(options: {
       ),
       autoRepeat: event.repeat,
     };
-    if (event.key.length !== 1 || event.ctrlKey || event.metaKey) {
+    if (key.length !== 1 || event.ctrlKey || event.metaKey) {
       event.preventDefault();
       sendInput(rawKeyDown);
       return;
@@ -1316,13 +1320,14 @@ export function createScreencastController(options: {
     // Not cancelled: whether it types or composes is told by what follows.
     pendingKey = {
       code: event.code,
+      text: key,
       frames: [
         rawKeyDown,
         {
           kind: "keyboard",
           type: "char",
           code: event.code,
-          key: event.key,
+          key,
           modifiers: inputModifiers(event),
           autoRepeat: event.repeat,
         },
@@ -1529,6 +1534,16 @@ export function createScreencastController(options: {
       event.preventDefault();
       event.stopPropagation();
     },
+    handleTileBeforeInput: (event) => {
+      // The held key is about to become composed text, which reaches the page
+      // when the composition ends.
+      if (
+        event.target === refs.imeInputRef.current &&
+        event.inputType === "insertCompositionText"
+      ) {
+        pendingKey = null;
+      }
+    },
     clearClaimedLocalCodes: () => {
       claimedLocalCodes.clear();
     },
@@ -1612,9 +1627,13 @@ export function createScreencastController(options: {
         if (isWindowFocusRestore(event.target)) return;
         armForGesture();
       },
+      onBlur: () => {
+        pendingKey = null;
+      },
       onKeyDown: onImeKeyDown,
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
+        pendingKey = null;
         if (activeArmEpoch === null) return;
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
@@ -1656,11 +1675,13 @@ export function createScreencastController(options: {
         // nothing on the page it could be said to replace.
         if (native.inputType !== "insertText") return;
         // The held key's own text: it typed, so it goes to the page as that
-        // key, not as text.
-        if (pendingKey !== null) {
+        // key, not as text. Other text is what was committed instead, and is
+        // sent as it is.
+        if (pendingKey?.text === native.data) {
           flushPendingKey();
           return;
         }
+        pendingKey = null;
         // A soft keyboard commits some text outside any composition: a space
         // or punctuation after a word, an emoji. Its keydown is `keyCode` 229
         // or `Unidentified`, so no key is held for it.
@@ -1677,6 +1698,22 @@ interface RafCoalescer {
   readonly flush: () => void;
   /** Drops whatever is pending without emitting it (teardown, pointer cancel). */
   readonly cancel: () => void;
+}
+
+/**
+ * A key whose text, if any, an input method or a dead key delivers later, as
+ * `input` or at the composition's end, so it is neither sent nor cancelled.
+ * `keyCode` 229 is a key an input method is processing: desktop IMEs in every
+ * engine, and Gboard for most keys. A dead key starts a composition with the
+ * key after it.
+ */
+function isInputMethodKey(event: KeyboardEvent, key: string): boolean {
+  return (
+    event.isComposing ||
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- an IME-processed key reports isComposing false in Chrome, Firefox and Safari; only keyCode 229 marks it, and there is no non-deprecated spelling
+    event.keyCode === 229 ||
+    key === "Dead"
+  );
 }
 
 /**

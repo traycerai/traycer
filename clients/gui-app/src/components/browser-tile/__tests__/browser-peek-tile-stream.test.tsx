@@ -24,6 +24,7 @@ import {
   sessionInfo,
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import { isMac } from "@/lib/keybindings/platform";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -392,6 +393,40 @@ function insertTextFrames(
   stream: FakeStreamSession,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === "insertText");
+}
+
+function pastePlain(target: HTMLElement, text: string): void {
+  fireEvent.paste(target, {
+    clipboardData: {
+      files: [],
+      items: [],
+      types: ["text/plain"],
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+    },
+  });
+}
+
+/** The native event React's `onBeforeInput` never sees. */
+function compositionBeforeInput(): InputEvent {
+  return new InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertCompositionText",
+  });
+}
+
+function dispatchReloadChord(target: HTMLElement): void {
+  const mac = isMac();
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "r",
+      code: "KeyR",
+      metaKey: mac,
+      ctrlKey: !mac,
+    }),
+  );
 }
 
 function framesOfKind(
@@ -1665,6 +1700,171 @@ describe("BrowserPeekTile", () => {
         key: "Backspace",
         code: "Backspace",
         seq: 1,
+      }),
+    ]);
+  });
+
+  it("drops a held key when the IME blurs and sends only the key typed after focus returns", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent.blur(ime);
+    fireEvent.focus(ime);
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("drops a held key on paste and sends only the pasted text", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    pastePlain(ime, "z");
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "z",
+        seq: 0,
+      }),
+    ]);
+  });
+
+  it("drops a held key when a reload is requested", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    dispatchReloadChord(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({ kind: "reload", armEpoch: 1, seq: 0 }),
+    ]);
+  });
+
+  it("drops a held key when the IME receives an insertCompositionText beforeinput", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    const mark = stream.sentFrames.length;
+
+    ime.dispatchEvent(compositionBeforeInput());
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("keeps a held key when a beforeinput comes from the address field", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    const mark = stream.sentFrames.length;
+
+    screen
+      .getByRole("textbox", { name: "Browser address" })
+      .dispatchEvent(compositionBeforeInput());
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "k",
+        code: "KeyK",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "k", code: "KeyK", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "k",
+        code: "KeyK",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("sends no frame for a dead key and sends the character that follows it", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    // keyCode stays 0, the dead-key default. Naming it is a deprecated read.
+    const dead = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Dead",
+      code: "KeyE",
+      isComposing: false,
+    });
+    ime.dispatchEvent(dead);
+    expect(dead.defaultPrevented).toBe(false);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "ê", code: "KeyE" });
+    fireEvent(ime, imeInsertEvent("insertText", "ê"));
+    fireEvent.keyUp(ime, { key: "ê", code: "KeyE" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "ê",
+        code: "KeyE",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "ê", code: "KeyE", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "ê",
+        code: "KeyE",
+        seq: 2,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("sends insertText when the committed text is not the held key", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent(ime, imeInsertEvent("insertText", "abc"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "abc",
+        seq: 0,
       }),
     ]);
   });

@@ -940,6 +940,25 @@ describe("BrowserPeekTile touch translation", () => {
     ]);
   });
 
+  it("drops a held key when an armed tap is refused", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+    fireEvent.focus(ime);
+    emitArmed(stream);
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(keyboardFrames(stream)).toEqual([]);
+    expect(pointerFrames(stream, "down")).toEqual([]);
+    expect(pointerFrames(stream, "up")).toEqual([]);
+    expect(pointerFrames(stream, "wheel")).toEqual([]);
+  });
+
   it("drops text typed after a denied arm discarded its tap, then a later tap types again", () => {
     const stream = renderTile();
     const { button, ime } = leaveImeFocusedAfterSteal(stream);

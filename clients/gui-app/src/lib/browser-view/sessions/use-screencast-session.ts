@@ -999,15 +999,20 @@ export function useScreencastSession(
     const onKeyUp = (event: KeyboardEvent): void => {
       controller.handleTileKeyUp(event);
     };
+    const onBeforeInput = (event: InputEvent): void => {
+      controller.handleTileBeforeInput(event);
+    };
     const onWindowBlur = (): void => {
       controller.clearClaimedLocalCodes();
     };
     tile.addEventListener("keydown", onKeyDown, true);
     tile.addEventListener("keyup", onKeyUp, true);
+    tile.addEventListener("beforeinput", onBeforeInput, true);
     window.addEventListener("blur", onWindowBlur);
     return () => {
       tile.removeEventListener("keydown", onKeyDown, true);
       tile.removeEventListener("keyup", onKeyUp, true);
+      tile.removeEventListener("beforeinput", onBeforeInput, true);
       window.removeEventListener("blur", onWindowBlur);
     };
   }, [armedEpoch, controller]);
