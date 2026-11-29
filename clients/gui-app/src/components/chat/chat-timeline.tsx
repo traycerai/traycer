@@ -432,8 +432,10 @@ export const ChatTimeline = memo(function ChatTimeline({
   // which propagates through LegendList's memo.
   const renderItem = useCallback(
     ({ item }: { item: TranscriptListRow }) => {
-      // A placeholder's reserved height already holds the setup rows its
-      // hydrated item was measured with, so it paints none of them.
+      // A placeholder reserves its row's last measured height and paints none
+      // of the setup rows. That height holds them only if they were drawn at
+      // that measure; otherwise the row grows by their height once when it
+      // hydrates, and the list holds the reader's position.
       if (item.kind === "placeholder") {
         return (
           <ChatTranscriptPlaceholderRow

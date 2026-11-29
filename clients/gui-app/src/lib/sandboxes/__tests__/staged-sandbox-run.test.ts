@@ -36,17 +36,19 @@ import {
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
-  watchLandingDraftOpen,
   type InstallLandingDraftInput,
 } from "@/stores/home/landing-draft-store";
+import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
   installSetupOriginDraft,
   SETUP_ORIGIN,
 } from "@/hooks/sandbox-setup/__tests__/sandbox-setup-origin-fixture";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
+import { withoutTabRecovery } from "@/lib/tab-recovery/history";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
+  handoffOwnerLive,
   holdHandoffOwner,
   ownerGoneOnUnmount,
   readStagedSandbox,
@@ -1968,6 +1970,36 @@ describe("a setup draft's own stage once its draft is gone", () => {
     });
   }
 
+  /** Each failure the stage records, and whether its draft was live then. */
+  function failuresSeen(): Array<{
+    readonly kind: string;
+    readonly ownerLive: boolean;
+  }> {
+    const seen: Array<{ readonly kind: string; readonly ownerLive: boolean }> =
+      [];
+    let last: unknown = null;
+    const unsubscribe = useStagedSandboxStore.subscribe((state) => {
+      const failure = state.bySurface[OWN_KEY]?.failure ?? null;
+      if (failure === last) return;
+      last = failure;
+      if (failure === null) return;
+      seen.push({
+        kind: failure.kind,
+        ownerLive: handoffOwnerLive(OWN_KEY, DRAFT_ID),
+      });
+    });
+    onTestFinished(unsubscribe);
+    return seen;
+  }
+
+  function closeDraftTab(unmount: () => void): void {
+    unmount();
+    tabCommandCoordinator.closeRefAfterConfirmed({
+      kind: "draft",
+      id: DRAFT_ID,
+    });
+  }
+
   function runOwnStage(deps: StagedSandboxRunDeps): Promise<void> {
     return runStagedSandbox(
       OWN_KEY,
@@ -1982,25 +2014,106 @@ describe("a setup draft's own stage once its draft is gone", () => {
     const { auth, deps } = harness(
       {
         createSandbox: () => {
-          unmount();
-          tabCommandCoordinator.closeRefAfterConfirmed({
-            kind: "draft",
-            id: DRAFT_ID,
-          });
+          closeDraftTab(unmount);
           return created;
         },
         lists: [SETTINGS_FAILED],
       },
       true,
     );
+    const failures = failuresSeen();
     const removed = stageRemoved();
 
     await runOwnStage(deps);
     await removed;
 
+    expect(failures).toEqual([{ kind: "settings", ownerLive: false }]);
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
     expect(
       useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
     ).toBeUndefined();
+  });
+
+  it("stops the sandbox and removes the stage when the run stopped short while the draft was open and its tab closes after", async () => {
+    const unmount = openSetupDraft();
+    const { auth, deps } = harness({ lists: [SETTINGS_FAILED] }, true);
+    const failures = failuresSeen();
+
+    await runOwnStage(deps);
+
+    expect(failures).toEqual([{ kind: "settings", ownerLive: true }]);
+    expect(readStagedSandbox(OWN_KEY)?.failure).toMatchObject({
+      kind: "settings",
+    });
+    expect(auth.verbs).toEqual([]);
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+  });
+
+  it("in the window the draft moved out of mid-create, waits for a sandbox that comes up after the budget ran out, then stops it and removes the stage", async () => {
+    const unmount = openSetupDraft();
+    const { auth, deps, clock } = harness(
+      {
+        createSandbox: () => {
+          unmount();
+          // The move closes the draft here the way a close does, without
+          // recording it for reopening.
+          withoutTabRecovery(() =>
+            tabCommandCoordinator.closeRefAfterConfirmed({
+              kind: "draft",
+              id: DRAFT_ID,
+            }),
+          );
+          return created;
+        },
+      },
+      true,
+    );
+    const comesUpAt = clock.now + STAGED_CREATE_BUDGET_MS + 30_000;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+      Promise.resolve(
+        listOf(
+          row(
+            clock.now < comesUpAt
+              ? { state: "creating" }
+              : { state: "awake", guestConfigured: true },
+          ),
+        ),
+      ),
+    );
+    const failures = failuresSeen();
+    const removed = stageRemoved();
+
+    await runOwnStage(deps);
+    await removed;
+
+    expect(failures).toEqual([{ kind: "timed-out", ownerLive: false }]);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(clock.now).toBeGreaterThanOrEqual(comesUpAt);
+  });
+
+  it("leaves a healthy run whose draft closed mid-create to hand off as any send's does: the window pinned to the new host, the stage cleared, nothing stopped", async () => {
+    const unmount = openSetupDraft();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          closeDraftTab(unmount);
+          return created;
+        },
+      },
+      true,
+    );
+
+    await runOwnStage(deps);
+
+    expect(readStagedSandbox(OWN_KEY)).toBeNull();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
+    ).toBe(NEW_HOST_ID);
+    expect(auth.verbs).toEqual([]);
   });
 });

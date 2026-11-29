@@ -93,8 +93,8 @@ import {
   landingRowIsForeign,
   useLandingDraftNamedHostId,
   useLandingDraftStore,
-  watchLandingDraftOpen,
 } from "@/stores/home/landing-draft-store";
+import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import {
   readStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
