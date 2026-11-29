@@ -89,9 +89,11 @@ function parsePane(
     activeTabId,
     previewTabId,
     activationHistory,
+    ...(role === null ? {} : { role }),
   };
-  if (role === null) return pane;
-  return { ...pane, role };
+  // Only an opener still empty is waiting for its landing.
+  if (value.seededOpener !== true || tabInstanceIds.length > 0) return pane;
+  return { ...pane, seededOpener: true };
 }
 
 /** Only the two known roles survive a load. Anything else is a free pane. */
@@ -286,16 +288,6 @@ export function parseCanvasByTabId(
 
 export function serializeTileNode(node: TileLayoutNode): DesktopJsonValue {
   if (node.kind === "pane") {
-    if (node.role === undefined) {
-      return {
-        kind: "pane",
-        id: node.id,
-        tabInstanceIds: node.tabInstanceIds,
-        activeTabId: node.activeTabId,
-        previewTabId: node.previewTabId,
-        activationHistory: node.activationHistory,
-      };
-    }
     return {
       kind: "pane",
       id: node.id,
@@ -303,7 +295,8 @@ export function serializeTileNode(node: TileLayoutNode): DesktopJsonValue {
       activeTabId: node.activeTabId,
       previewTabId: node.previewTabId,
       activationHistory: node.activationHistory,
-      role: node.role,
+      ...(node.role === undefined ? {} : { role: node.role }),
+      ...(node.seededOpener === true ? { seededOpener: true } : {}),
     };
   }
   return {

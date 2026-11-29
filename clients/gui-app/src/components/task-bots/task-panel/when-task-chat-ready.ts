@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -105,18 +106,11 @@ export function whenTaskChatReady(
 
 /**
  * Whether a view tab shows a layout: one restored, one a landing seeded, or
- * one the person left. A missing layout, or only the empty opener pane the
- * session put up while the task's records load, has not landed.
+ * one the person left. A missing layout, or only the seeded opener pane put
+ * up while the task's records load, has not landed.
  */
 function tabLanded(tabId: string): boolean {
-  const state = useEpicCanvasStore.getState();
-  const canvas = state.canvasByTabId[tabId];
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined || canvas.root === null) return false;
-  const openerPaneId = state.seededOpenerPaneIdByTabId[tabId];
-  return !(
-    openerPaneId !== undefined &&
-    canvas.root.kind === "pane" &&
-    canvas.root.id === openerPaneId &&
-    Object.keys(canvas.tilesByInstanceId).length === 0
-  );
+  return seededOpenerPaneId(canvas.root) === null;
 }

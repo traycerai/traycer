@@ -59,7 +59,7 @@ import {
   isChatVisibleToUser,
 } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import {
   isThreadFollowed,
   isThreadUnread,
@@ -313,7 +313,7 @@ function TaskCardView(props: {
 }): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
-  const needsYouItems = useNeedsYouItems();
+  const needsYouPrompts = useNeedsYouPrompts();
   const stoppedAt = useTaskStoppedAt(task.id);
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const readState = { byChatId };
@@ -325,12 +325,12 @@ function TaskCardView(props: {
         terminalAgents: props.terminalAgents,
         artifactIds: props.artifactIds,
         activity,
-        needsYou: needsYouByChat(needsYouItems, task.id),
+        needsYou: needsYouByChat(needsYouPrompts, task.id),
         stoppedAt,
       }),
     [
       activity,
-      needsYouItems,
+      needsYouPrompts,
       props.artifactIds,
       props.chats,
       props.terminalAgents,

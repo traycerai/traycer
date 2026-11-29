@@ -69,70 +69,124 @@ function currentViewerId(): string | null {
 }
 
 /**
- * `state` with the viewer's entry for `chatId` replaced by what `next` makes
- * of it. Nothing is written while nobody is signed in.
+ * The viewer's entries with the one for `chatId` replaced by what `next`
+ * makes of it; `null` when that changes nothing, and while nobody is signed in.
  */
 function withEntry(
   state: ThreadReadState,
   chatId: string,
   next: (entry: ThreadReadEntry | null) => ThreadReadEntry | null,
-): Partial<ThreadReadState> {
+): Partial<ThreadReadState> | null {
   const viewerId = state.viewerId;
-  if (viewerId === null) return state;
+  if (viewerId === null) return null;
   const entry = next(entryOf(state.byChatId, chatId));
-  if (entry === null) return state;
+  if (entry === null) return null;
   const byChatId = { ...state.byChatId, [chatId]: entry };
   return { byChatId, byViewer: { ...state.byViewer, [viewerId]: byChatId } };
 }
 
+/**
+ * The viewer's entries with each of `threads` it has none for seen up to its
+ * `updatedAt`; `null` when it has one for each, and while nobody is signed in.
+ */
+function withThreadsMet(
+  state: ThreadReadState,
+  threads: ReadonlyArray<ThreadReadSubject>,
+): Partial<ThreadReadState> | null {
+  const viewerId = state.viewerId;
+  if (viewerId === null) return null;
+  const met = threads.filter(
+    (thread) => entryOf(state.byChatId, thread.id) === null,
+  );
+  if (met.length === 0) return null;
+  const byChatId: Record<string, ThreadReadEntry> = { ...state.byChatId };
+  for (const thread of met) {
+    byChatId[thread.id] = {
+      following: undefined,
+      lastSeenAt: thread.updatedAt,
+    };
+  }
+  return { byChatId, byViewer: { ...state.byViewer, [viewerId]: byChatId } };
+}
+
+/**
+ * Set by a rehydrate that kept reads storage does not hold, until this window
+ * writes them back.
+ */
+let storageBehind = false;
+
+/**
+ * Storage's entries with this window's newer reads kept: entry by entry the
+ * later `lastSeenAt` and storage's `following`, so another window's write
+ * never moves a read backwards. Nothing stored (another window signing out
+ * clears storage) clears this window's entries too.
+ */
+function mergedReads(
+  current: Readonly<Record<string, ThreadReads>>,
+  persisted: unknown,
+): Readonly<Record<string, ThreadReads>> {
+  const stored = readPersistedByViewer(persisted);
+  if (typeof persisted !== "object" || persisted === null) return stored;
+  const merged: Record<string, ThreadReads> = { ...stored };
+  const viewers: ReadonlyArray<[string, ThreadReads]> = Object.entries(current);
+  for (const [viewerId, reads] of viewers) {
+    const storedReads = readsOf(stored, viewerId);
+    const entries: Record<string, ThreadReadEntry> = { ...storedReads };
+    const pairs: ReadonlyArray<[string, ThreadReadEntry]> =
+      Object.entries(reads);
+    for (const [chatId, entry] of pairs) {
+      const storedEntry = entryOf(storedReads, chatId);
+      if (storedEntry !== null && storedEntry.lastSeenAt >= entry.lastSeenAt) {
+        continue;
+      }
+      storageBehind = true;
+      entries[chatId] = {
+        following:
+          storedEntry === null ? entry.following : storedEntry.following,
+        lastSeenAt: entry.lastSeenAt,
+      };
+    }
+    merged[viewerId] = entries;
+  }
+  return merged;
+}
+
 export const useThreadReadStore = create<ThreadReadState>()(
   persist(
-    (set) => ({
-      byViewer: {},
-      viewerId: currentViewerId(),
-      byChatId: NO_READS,
-      markThreadSeen: (chatId, at) => {
-        set((state) =>
-          withEntry(state, chatId, (entry) =>
-            entry !== null && entry.lastSeenAt >= at
-              ? null
-              : { following: entry?.following, lastSeenAt: at },
-          ),
-        );
-      },
-      setThreadFollowing: (chatId, following) => {
-        set((state) =>
-          withEntry(state, chatId, (entry) =>
-            entry?.following === following
-              ? null
-              : { following, lastSeenAt: entry?.lastSeenAt ?? 0 },
-          ),
-        );
-      },
-      meetThreads: (threads) => {
-        set((state) => {
-          const viewerId = state.viewerId;
-          if (viewerId === null) return state;
-          const met = threads.filter(
-            (thread) => entryOf(state.byChatId, thread.id) === null,
+    (set, get) => {
+      // `persist` writes the whole map on every `set`, so an action that
+      // changes nothing must not call it: the write would put this window's
+      // older entries over a newer one another window has just stored.
+      const write = (next: Partial<ThreadReadState> | null): void => {
+        if (next !== null) set(next);
+      };
+      return {
+        byViewer: {},
+        viewerId: currentViewerId(),
+        byChatId: NO_READS,
+        markThreadSeen: (chatId, at) => {
+          write(
+            withEntry(get(), chatId, (entry) =>
+              entry !== null && entry.lastSeenAt >= at
+                ? null
+                : { following: entry?.following, lastSeenAt: at },
+            ),
           );
-          if (met.length === 0) return state;
-          const byChatId: Record<string, ThreadReadEntry> = {
-            ...state.byChatId,
-          };
-          for (const thread of met) {
-            byChatId[thread.id] = {
-              following: undefined,
-              lastSeenAt: thread.updatedAt,
-            };
-          }
-          return {
-            byChatId,
-            byViewer: { ...state.byViewer, [viewerId]: byChatId },
-          };
-        });
-      },
-    }),
+        },
+        setThreadFollowing: (chatId, following) => {
+          write(
+            withEntry(get(), chatId, (entry) =>
+              entry?.following === following
+                ? null
+                : { following, lastSeenAt: entry?.lastSeenAt ?? 0 },
+            ),
+          );
+        },
+        meetThreads: (threads) => {
+          write(withThreadsMet(get(), threads));
+        },
+      };
+    },
     {
       ...basePersistOptions(THREAD_READ_PERSIST_KEY),
       version: THREAD_READ_PERSIST_VERSION,
@@ -140,7 +194,7 @@ export const useThreadReadStore = create<ThreadReadState>()(
       partialize: (state) => ({ byViewer: state.byViewer }),
       migrate: () => ({ byViewer: {} }),
       merge: (persisted, current) => {
-        const byViewer = readPersistedByViewer(persisted);
+        const byViewer = mergedReads(current.byViewer, persisted);
         return {
           ...current,
           byViewer,
@@ -188,6 +242,13 @@ function isReadEntry(value: unknown): value is ThreadReadEntry {
 
 /** Another window's read or follow change reaches this one live. */
 installCrossWindowRehydrate(useThreadReadStore, THREAD_READ_PERSIST_KEY);
+
+/** Newer reads a rehydrate kept go back to storage, for the other windows and a reload. */
+useThreadReadStore.persist.onFinishHydration((state) => {
+  if (!storageBehind) return;
+  storageBehind = false;
+  useThreadReadStore.setState({ byViewer: state.byViewer });
+});
 
 useAuthStore.subscribe((next, previous) => {
   const viewerId = next.profile?.userId ?? null;

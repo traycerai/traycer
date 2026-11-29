@@ -47,6 +47,7 @@ import {
   NEW_THREAD_TITLE,
   openCreatedThread,
   openInBotsPane,
+  openInBotsPaneOnLeft,
   openInSidePane,
   openThread,
   taskChatTileRef,
@@ -244,7 +245,9 @@ export function isFreshBot(chatId: string): boolean {
  * computer, opened as a tab in its bots pane. Its empty chat greets the
  * person, and its first message titles it. A new bot of this device's whose
  * tab is open and unused is focused instead of making another, and one whose
- * conversation is still loading is focused and waited on.
+ * conversation is still loading is focused and waited on. A task closed
+ * before the host answers stays closed: the new bot waits as the front tab of
+ * its bots pane for the task to be opened again.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
  * live session.
@@ -294,7 +297,7 @@ export function createTaskBot(taskId: string): void {
     created: (ownerUserId) => {
       freshBots.add(chatId);
       markChatGreetingOpened(chatId);
-      openInBotsPane(
+      openInBotsPaneOnLeft(
         taskId,
         taskChatTileRef({
           taskId,

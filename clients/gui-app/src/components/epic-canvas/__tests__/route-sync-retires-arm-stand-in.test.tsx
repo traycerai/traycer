@@ -73,7 +73,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     closeCanvasTab: () => undefined,
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},
-    seededOpenerPaneIdByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
   };
   const emptyCanvas = {

@@ -37,7 +37,10 @@ import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  seededOpenerPaneId,
+} from "@/stores/epics/canvas/tile-tree";
 import {
   epicNodeRecency,
   useEpicArtifactRecords,
@@ -215,11 +218,7 @@ export function useEpicRouteSynchronization(
       collectPanes(canvas.root).some((pane) => pane.tabInstanceIds.length > 0),
     [canvas.root],
   );
-  const landingAwaitsFirstRecords = useCanvasAwaitsLanding(
-    tabId,
-    canvas.root,
-    canvasHoldsTiles,
-  );
+  const landingAwaitsFirstRecords = useCanvasAwaitsLanding(tabId, canvas.root);
   useLegacyTaskPaneRoles({
     tabId,
     root: canvas.root,
@@ -987,10 +986,12 @@ function holdForLandingBotTabs(args: {
   });
   if (nodes.length === 0) return false;
   const canvasStore = useEpicCanvasStore.getState();
-  const seededPaneId =
-    canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null;
   const before = canvasStore.canvasByTabId[args.tabId];
-  canvasStore.prepareSeedBotTabsFocusTarget(args.tabId, seededPaneId, nodes);
+  canvasStore.prepareSeedBotTabsFocusTarget(
+    args.tabId,
+    seededOpenerPaneId(before?.root ?? null),
+    nodes,
+  );
   const after = useEpicCanvasStore.getState().canvasByTabId[args.tabId];
   if (before === after) return false;
   args.spendKey();
@@ -1030,7 +1031,7 @@ function targetOpenedWithoutTile(args: {
   const before = canvasStore.canvasByTabId[args.tabId];
   canvasStore.prepareSeedBotTabsFocusTarget(
     args.tabId,
-    canvasStore.seededOpenerPaneIdByTabId[args.tabId] ?? null,
+    seededOpenerPaneId(before?.root ?? null),
     [
       {
         id: args.target.id,
@@ -1088,38 +1089,29 @@ function useLegacyTaskPaneRoles(args: {
 
 /**
  * Whether the canvas has no layout, or still exactly the empty opener pane
- * this session seeded in place of one: a task opened for the first time on
- * this machine, whose chat records come later from the polled record list.
- * Only that landing is unanswered. The seed is recorded by the store rather
- * than inferred from an empty canvas, because a pane the person emptied and a
- * restored empty pane look the same from here and must stay empty.
+ * seeded in place of one: a task opened for the first time on this machine,
+ * whose chat records come later from the polled record list. Only that
+ * landing is unanswered, across a reload too. The seed is marked on the pane
+ * rather than inferred from an empty canvas, because a pane the person
+ * emptied looks the same from here and must stay empty.
  *
- * One way: once the seeded pane has held a tile or left the layout the record
+ * One way: once the seeded pane has held a tile or shared the canvas its mark
  * is retired, so a pane that is empty later is the person's, whatever id it
  * carries.
  */
 function useCanvasAwaitsLanding(
   tabId: string,
   root: TileLayoutNode | null,
-  canvasHoldsTiles: boolean,
 ): boolean {
-  const seededOpenerPaneId = useEpicCanvasStore(
-    (s) => s.seededOpenerPaneIdByTabId[tabId],
-  );
   const retireSeededOpenerPane = useEpicCanvasStore(
     (s) => s.retireSeededOpenerPane,
   );
-  const awaitsLanding =
-    root === null ||
-    (seededOpenerPaneId !== undefined &&
-      root.kind === "pane" &&
-      root.id === seededOpenerPaneId &&
-      !canvasHoldsTiles);
+  const marked = collectPanes(root).some((pane) => pane.seededOpener === true);
+  const awaitsLanding = root === null || seededOpenerPaneId(root) !== null;
   useEffect(() => {
-    if (seededOpenerPaneId === undefined) return;
-    if (awaitsLanding) return;
+    if (!marked || awaitsLanding) return;
     retireSeededOpenerPane(tabId);
-  }, [seededOpenerPaneId, awaitsLanding, retireSeededOpenerPane, tabId]);
+  }, [marked, awaitsLanding, retireSeededOpenerPane, tabId]);
   return awaitsLanding;
 }
 
@@ -1308,8 +1300,8 @@ function shouldSuppressLegacyAutoOpen(args: {
    */
   readonly requestOutrunsNestedRoute: boolean;
   /**
-   * Whether the canvas has no layout, or still the empty opener pane this
-   * session seeded. The nested-route effect writes that pane into the URL, so
+   * Whether the canvas has no layout, or still the empty opener pane seeded
+   * in its place. The nested-route effect writes that pane into the URL, so
    * the route names a target nobody chose, or it names a pane of a layout that
    * is gone; neither stands the landing down. Every other empty pane in a
    * route is one the person left empty, and governs as before, as does any

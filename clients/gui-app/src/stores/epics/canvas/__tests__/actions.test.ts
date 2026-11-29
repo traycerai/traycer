@@ -7,6 +7,7 @@ import {
   closePane,
   closeRightTabs,
   closeTab,
+  ensureEmptyCanvasPane,
   paneTabRefs,
   cloneEpicCanvasState,
   dropOnTabStrip,
@@ -15,7 +16,9 @@ import {
   openBlankTabInPane,
   openTile,
   openTileInBackgroundTab,
+  openTileInBotsPane,
   openTileInPane,
+  openTileInSidePane,
   promotePreview,
   restorePreview,
   renameArtifact,
@@ -56,6 +59,7 @@ import {
   TEST_HOST_ID,
   asPane,
   expectCanvasInvariants,
+  paneLayout,
   paneTabIds,
   rootGroup,
   rootPane,
@@ -1870,5 +1874,72 @@ describe("withLegacyTaskPaneRoles (a layout saved before bots panes)", () => {
     const state = openPinned(openPinned(createEmptyCanvas(), SPEC_A), CHAT_A);
 
     expect(withLegacyTaskPaneRoles(state, roleOfChat)).toBe(state);
+  });
+});
+
+describe("opening a thread or a bot into a canvas with no content", () => {
+  const BOT: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-bot",
+    instanceId: "inst-bot",
+  };
+  const THREAD: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-thread",
+    instanceId: "inst-thread",
+  };
+
+  /** A bot fills a one-pane canvas and its tab is closed, which leaves one empty pane. */
+  function canvasEmptiedOfItsBot(): EpicCanvasState {
+    const withBot = openTileInBotsPane(createEmptyCanvas(), BOT);
+    const closed = closeTab(withBot, rootPane(withBot).id, BOT.instanceId);
+    expect(paneLayout(closed)).toEqual([{ role: undefined, tabs: [] }]);
+    return closed;
+  }
+
+  it("puts a thread opened after the last bot closed in the one pane, as a threads pane", () => {
+    const next = openTileInSidePane(canvasEmptiedOfItsBot(), THREAD);
+
+    expect(paneLayout(next)).toEqual([{ role: "threads", tabs: [THREAD.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("puts a bot opened after the last bot closed in the one pane, as a bots pane", () => {
+    const next = openTileInBotsPane(canvasEmptiedOfItsBot(), BOT);
+
+    expect(paneLayout(next)).toEqual([{ role: "bots", tabs: [BOT.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("puts a thread opened on a task's first visit in the one pane, as a threads pane", () => {
+    const next = openTileInSidePane(
+      ensureEmptyCanvasPane(createEmptyCanvas()),
+      THREAD,
+    );
+
+    expect(paneLayout(next)).toEqual([{ role: "threads", tabs: [THREAD.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("puts a bot opened on a task's first visit in the one pane, as a bots pane", () => {
+    const next = openTileInBotsPane(
+      ensureEmptyCanvasPane(createEmptyCanvas()),
+      BOT,
+    );
+
+    expect(paneLayout(next)).toEqual([{ role: "bots", tabs: [BOT.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("opens a thread to the right of a bot's pane", () => {
+    const withBot = openTileInBotsPane(createEmptyCanvas(), BOT);
+
+    const next = openTileInSidePane(withBot, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT.id] },
+      { role: "threads", tabs: [THREAD.id] },
+    ]);
+    expectCanvasInvariants(next);
   });
 });

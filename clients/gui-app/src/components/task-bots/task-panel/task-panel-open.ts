@@ -1,25 +1,20 @@
 import { v4 as uuidv4 } from "uuid";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { openInSidePane } from "@/lib/bots-in-tasks";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
-  openTileWithNavigation,
-  MANUAL_TILE_OPEN,
-  commitWithoutNavigation,
-} from "@/lib/canvas/tile-open/open-tile";
+  openInBotsPane,
+  taskChatTileRef,
+} from "@/lib/bots-in-tasks/open-task-pane";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { displayTitle } from "@/lib/display-title";
-import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
-  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -34,10 +29,10 @@ import type { TaskChatRow } from "./task-bots-model";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
- * live or as its published copy, else added to the task's bots pane, as the
- * published copy when the bot's computer is known to refuse the task's
- * store. Mints the task's view tab when it has none. The chat marks itself
- * seen once it shows.
+ * live or as its published copy, else added to the task's bots pane (made on
+ * the left when the task has none), as the published copy when the bot's
+ * computer is known to refuse the task's store. Mints the task's view tab
+ * when it has none. The chat marks itself seen once it shows.
  */
 export function openBotTab(
   taskId: string,
@@ -52,7 +47,7 @@ export function openBotTab(
     ownerUserId: bot.userId,
     sessionHostId,
   });
-  openInTask(taskId, node, botsPaneId(taskId));
+  openInBotsPane(taskId, node);
 }
 
 /** {@link openBotTab}, with the bot's working agents listed above its message box. */
@@ -112,35 +107,6 @@ export function showTaskPanel(
   if (isMobileViewport()) {
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
   }
-}
-
-function openInTask(
-  taskId: string,
-  node: EpicCanvasTileRef,
-  paneId: string | null,
-): void {
-  openTileWithNavigation(
-    {
-      node,
-      target: { epicId: taskId },
-      gesture: "explicit",
-      modifiers: null,
-      placement: paneId === null ? null : { kind: "tab", paneId, index: null },
-      dedupe: true,
-      source: "direct_ui",
-    },
-    readNestedFocusNavigation() ?? commitWithoutNavigation,
-    { ...MANUAL_TILE_OPEN, provenance: "user" },
-  );
-}
-
-function botsPaneId(taskId: string): string | null {
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(taskId);
-  if (tabId === null) return null;
-  const canvas = store.canvasByTabId[tabId];
-  if (canvas === undefined) return null;
-  return findPaneByRole(canvas.root, "bots")?.id ?? null;
 }
 
 /** Opens an artifact beside the chat, in the task's side pane. */

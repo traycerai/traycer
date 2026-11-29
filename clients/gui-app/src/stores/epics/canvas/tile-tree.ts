@@ -45,6 +45,14 @@ export interface TilePane {
    * from before the distinction, or a tile split out of one.
    */
   readonly role?: TilePaneRole;
+  /**
+   * The empty opener pane put up for a tab that had no layout, which the
+   * task's landing may still fill once its records arrive. Saved with the
+   * layout, so a reload before then still lands; taken off for good once the
+   * pane holds a tab or shares the canvas, so an empty pane without it is one
+   * the person left empty.
+   */
+  readonly seededOpener?: true;
 }
 
 /**
@@ -259,6 +267,15 @@ export function findPaneByRole(
     if (pane.role === role) return pane;
   }
   return null;
+}
+
+/**
+ * The seeded opener pane while it is still the whole canvas and empty: the
+ * landing that has not happened yet. `null` otherwise.
+ */
+export function seededOpenerPaneId(root: TileLayoutNode | null): string | null {
+  if (root?.kind !== "pane" || root.seededOpener !== true) return null;
+  return root.tabInstanceIds.length === 0 ? root.id : null;
 }
 
 /**
