@@ -533,6 +533,22 @@ interface HandoffOwner {
 
 const handoffOwners = new Map<string, HandoffOwner>();
 
+const handoffOwnerGoneListeners = new Set<(surfaceKey: string) => void>();
+
+/**
+ * Runs `listener` with the surface key each time a draft holding a stage is
+ * gone ({@link holdHandoffOwner}), after the store has dropped its send. The
+ * staged run listens: a stage no composer can draw is its to release.
+ */
+export function onHandoffOwnerGone(
+  listener: (surfaceKey: string) => void,
+): () => void {
+  handoffOwnerGoneListeners.add(listener);
+  return () => {
+    handoffOwnerGoneListeners.delete(listener);
+  };
+}
+
 function handoffOwnerKey(surfaceKey: string, ownerId: string | null): string {
   return `${surfaceKey}\u0000${ownerId ?? ""}`;
 }
@@ -553,7 +569,9 @@ export function handoffOwnerLive(
  * draft is gone (`watch`), its send is abandoned, the draft kept: a handoff
  * still waiting on it is cleared (the sandbox stays awake), and a stage still
  * on its way, or stopped short, is left to the surface's next send or line
- * action to claim, with any terminal ask it carries.
+ * action to claim, with any terminal ask it carries. A landing draft's own
+ * stage has no other surface to claim it, so the staged run releases it
+ * ({@link onHandoffOwnerGone}).
  */
 export function holdHandoffOwner(
   surfaceKey: string,
@@ -572,14 +590,16 @@ export function holdHandoffOwner(
     owner.stopWatching?.();
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
-    if (stage === null || !stage.sendTaken || stage.ownerId !== ownerId) return;
-    if (stage.phase === "creating") {
-      useStagedSandboxStore
-        .getState()
-        .report(surfaceKey, { sendTaken: false, ownerId: null });
-    } else if (stage.phase === "handoff" && stage.failure === null) {
-      useStagedSandboxStore.getState().clear(surfaceKey);
+    if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
+      if (stage.phase === "creating") {
+        useStagedSandboxStore
+          .getState()
+          .report(surfaceKey, { sendTaken: false, ownerId: null });
+      } else if (stage.phase === "handoff" && stage.failure === null) {
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      }
     }
+    for (const listener of handoffOwnerGoneListeners) listener(surfaceKey);
   };
   return () => {
     owner.mounted -= 1;

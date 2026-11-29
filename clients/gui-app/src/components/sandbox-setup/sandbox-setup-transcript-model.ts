@@ -8,8 +8,11 @@ import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 /**
  * Where the setup rows paint around the transcript's own. A row's extras
  * (`afterWorktree`, `beforeRows`) render inside its list item, so they are
- * part of the height a hydrated row records; the placeholder that later
- * stands in for it reserves that height and paints none of them.
+ * part of the height a hydrated row records. The placeholder that later
+ * stands in for it reserves the row's last measured height and paints none of
+ * them: that height holds them only if they were drawn at that measure.
+ * Otherwise the row grows by their height once when it hydrates, and the list
+ * holds the reader's position.
  */
 interface SetupTranscriptRows {
   readonly header: ReactNode;
@@ -45,11 +48,13 @@ export interface SetupTranscriptLayout {
 /**
  * `lastWorktreeKey` is the row the cards last followed. While that row is a
  * placeholder after every hydrated worktree row, the cards stay with it,
- * unpainted, instead of moving to the header or to an older worktree row: its
- * reserved height already holds them. Once that placeholder is gone, or is
- * hydrated again, the cards go to the newest hydrated worktree row. The row is
- * followed while there are no cards too, so cards that return while it is a
- * placeholder stay with it.
+ * unpainted, instead of moving to the header or to an older worktree row. The
+ * placeholder reserves the row's last measured height, which holds the cards
+ * only if they were drawn at that measure; otherwise the row grows by the
+ * cards' height once when it hydrates, and the list holds the reader's
+ * position. Once that placeholder is gone, or is hydrated again, the cards go
+ * to the newest hydrated worktree row. The row is followed while there are no
+ * cards too, so cards that return while it is a placeholder stay with it.
  */
 export function setupTranscriptLayout(
   rows: readonly TranscriptListRow[],
