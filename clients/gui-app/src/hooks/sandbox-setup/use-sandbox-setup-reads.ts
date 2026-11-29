@@ -49,10 +49,13 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
           ? null
           : readSandboxSetupSettings(auth.environmentCloud(), target),
       enabled: reads && auth !== null && userId !== null && target !== null,
-      // Only an answer that setup is on polls. Before one, or after "off" or
-      // "no such route", the read goes out again on mount and on focus.
+      // Polls before any answer (a failed first read is read again) and while
+      // the answer says on. After "off" or "no such route" only mount and
+      // focus read again.
       refetchInterval: (query) =>
-        isSandboxSetupOn(query.state.data) ? 5_000 : false,
+        query.state.data === undefined || isSandboxSetupOn(query.state.data)
+          ? 5_000
+          : false,
       refetchOnWindowFocus: true,
     }),
   );
@@ -160,10 +163,13 @@ export function useSandboxSetupVersion(
               versionId,
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
+      // Polls before any answer (a failed first read is read again). After
+      // "off" or "no such route" only mount and focus read again; while on,
+      // it polls only a version still waiting (`ready` or `sent`).
       refetchInterval: (query) => {
         const read = query.state.data;
-        if (read === undefined || read === null || !isSandboxSetupOn(read))
-          return false;
+        if (read === undefined) return 5_000;
+        if (read === null || !isSandboxSetupOn(read)) return false;
         return read.version.state === "ready" || read.version.state === "sent"
           ? 5_000
           : false;

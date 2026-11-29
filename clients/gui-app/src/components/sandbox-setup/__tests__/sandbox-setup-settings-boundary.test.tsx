@@ -2330,6 +2330,63 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it("shows Setup on the next poll once a failed first Settings read recovers, with no focus and no refetch", async () => {
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+    // The first read and its single retry.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(client.getQueryState(linuxSettings)?.status).toBe("error");
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows a stamped proposal on the next poll once its failed first version read recovers, with no focus and no refetch", async () => {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(client.getQueryState(versionKey)?.status).toBe("error");
+    expect(screen.queryByText("Building")).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByText("Building")).toBeTruthy();
+    client.clear();
+  });
+
   it("stops polling the builds route after an answer of no such route", async () => {
     state.buildsReply = "route-missing";
     const client = appClientOnFakeTime();
