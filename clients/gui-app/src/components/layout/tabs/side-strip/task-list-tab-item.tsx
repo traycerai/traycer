@@ -30,9 +30,8 @@ import { TaskHoverCard } from "./task-hover-card";
 import { TaskListRow } from "./task-list-row";
 import type { TaskListTabRow } from "./task-list-tab-rows";
 import {
+  TaskSummaryAgentCount,
   TaskSummaryIdleLine,
-  TaskSummaryMascots,
-  TaskSummaryWorkingLine,
 } from "./task-summary-bots";
 
 /**
@@ -152,9 +151,8 @@ export function TaskListTabItem(props: {
             stoppedAt={props.stoppedAt}
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
-            mascots={summary.mascots}
             idleLine={summary.idleLine}
-            workingLine={summary.workingLine}
+            agentCount={summary.agentCount}
             leaderBadge={
               item.leaderBadge === null ? null : (
                 <LeaderDigitBadge
@@ -197,24 +195,22 @@ export function TaskListTabItem(props: {
 }
 
 /**
- * What the selected row's summary line draws from the task's bots: nothing
- * for a row that is not selected or a tab that is not a task's.
+ * What the selected row's words draw from the task's bots: nothing for a row
+ * that is not selected or a tab that is not a task's.
  */
 function selectedSummaryOf(
   tab: HeaderTab,
   selected: boolean,
   recentAt: number,
 ): {
-  readonly mascots: ReactNode;
   readonly idleLine: ReactNode;
-  readonly workingLine: ReactNode;
+  readonly agentCount: ReactNode;
 } {
   if (!selected || tab.kind !== "epic")
-    return { mascots: null, idleLine: null, workingLine: null };
+    return { idleLine: null, agentCount: null };
   return {
-    mascots: <TaskSummaryMascots taskId={tab.epicId} />,
     idleLine: <TaskSummaryIdleLine taskId={tab.epicId} fallbackAt={recentAt} />,
-    workingLine: <TaskSummaryWorkingLine taskId={tab.epicId} />,
+    agentCount: <TaskSummaryAgentCount taskId={tab.epicId} />,
   };
 }
 

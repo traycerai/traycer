@@ -1,12 +1,12 @@
 import type { ReactElement, ReactNode } from "react";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { LayoutList, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import { panelTimeLabel } from "@/components/task-bots/task-panel/task-thread-state";
-import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
+import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import {
@@ -14,9 +14,9 @@ import {
   SIDE_TAB_HOVER_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
+  TASK_ROW_CONTAINER_CLASS,
 } from "./side-strip-tokens";
 import {
-  JOIN_ON_REVEAL_CLASS,
   REVEAL_CLASS,
   SideTabAccent,
   SideTabDropIndicator,
@@ -26,12 +26,14 @@ import {
 } from "./side-tab-row";
 
 /**
- * One open tab in the task list, as paint only. The row holds the tab element,
- * its title line, whose behaviour (activate, drag, middle-click close,
- * long-press menu) arrives through `frame`; the selected row adds its summary
- * line beside it, a control of its own whose chevron opens the task panel. A
- * press on the summary line reaches none of the tab's handlers, so it neither
- * activates nor drags the tab.
+ * One open tab in the task list, as paint only: one line, the same height
+ * selected or not, so a change of selection moves no row. The row holds the
+ * tab element, whose behaviour (activate, drag, middle-click close, long-press
+ * menu) arrives through `frame`; the selected row says its state in short
+ * words where the others draw a mark, and adds beside the tab element a
+ * control of its own that shows or hides what is in the task. A press on that
+ * control reaches none of the tab's handlers, so it neither activates nor
+ * drags the tab.
  */
 export function TaskListRow(props: {
   /** The tab element's own props: role, aria, handlers, drag listeners. */
@@ -53,18 +55,16 @@ export function TaskListRow(props: {
   readonly stoppedAt: number | null;
   readonly panelExpanded: boolean;
   readonly onTogglePanel: (() => void) | null;
-  /** The task's bots, leading the selected row's summary line. */
-  readonly mascots: ReactNode;
   /**
-   * The selected row's summary while nothing needs the person and nothing
+   * The selected row's words while nothing needs the person and nothing
    * runs; `null` for a row with nothing to say then.
    */
   readonly idleLine: ReactNode;
   /**
-   * The selected row's summary while something runs and nothing needs the
-   * person; `null` for a row with nothing to say then.
+   * How many agents the selected row's task runs, beside its working dots;
+   * `null` for a row with no count to give.
    */
-  readonly workingLine: ReactNode;
+  readonly agentCount: ReactNode;
   /** Replaces the trailing edge while the tab-number chord is held. */
   readonly leaderBadge: ReactNode | null;
   readonly close: SideTabRowClose | null;
@@ -83,13 +83,15 @@ export function TaskListRow(props: {
     props.workingCount,
     props.stoppedAt,
   );
+  const toggle = props.selected ? props.onTogglePanel : null;
   const body = (
     <div
       {...props.shell}
       data-task-list-row={props.row.id}
       data-selected={props.selected ? true : undefined}
       className={cn(
-        "group/side-tab relative flex flex-col rounded-lg select-none",
+        "group/side-tab relative flex items-center rounded-lg select-none",
+        TASK_ROW_CONTAINER_CLASS,
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
         props.dragSource && "opacity-0",
       )}
@@ -98,7 +100,7 @@ export function TaskListRow(props: {
       <div
         {...frame}
         className={cn(
-          "flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
           frame.className,
         )}
       >
@@ -117,7 +119,14 @@ export function TaskListRow(props: {
           leaderBadge={props.leaderBadge}
           close={props.close}
           mark={
-            props.selected ? null : (
+            props.selected ? (
+              <SelectedRowState
+                mark={mark}
+                draft={props.draft}
+                idleLine={props.idleLine}
+                agentCount={props.agentCount}
+              />
+            ) : (
               <RowMark
                 mark={mark}
                 recentAt={props.row.recentAt}
@@ -127,30 +136,9 @@ export function TaskListRow(props: {
           }
         />
       </div>
-      {props.selected ? (
-        <button
-          type="button"
-          className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 pb-1.5 text-start text-ui-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-          aria-expanded={props.panelExpanded}
-          onClick={() => {
-            props.onTogglePanel?.();
-          }}
-        >
-          {props.mascots}
-          <SummaryMark
-            mark={mark}
-            statusLine={props.row.statusLine}
-            draft={props.draft}
-            idleLine={props.idleLine}
-            workingLine={props.workingLine}
-          />
-          {props.panelExpanded ? (
-            <ChevronDown className="ms-auto size-3 shrink-0" aria-hidden />
-          ) : (
-            <ChevronRight className="ms-auto size-3 shrink-0" aria-hidden />
-          )}
-        </button>
-      ) : null}
+      {toggle === null ? null : (
+        <PanelToggle expanded={props.panelExpanded} onToggle={toggle} />
+      )}
       <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
     </div>
   );
@@ -163,9 +151,9 @@ export function TaskListRow(props: {
 }
 
 /**
- * The title line's trailing edge: the row's mark, which yields its cell to the
- * close while the row is hovered or focused, or the leader badge in its place.
- * With no mark (the selected row) the close takes room only while revealed.
+ * The tab element's trailing edge: the row's mark, or the selected row's
+ * words, which yield their cell to the close while the row is hovered or
+ * focused, or the leader badge in its place.
  */
 function RowTrailing(props: {
   readonly leaderBadge: ReactNode | null;
@@ -179,19 +167,17 @@ function RowTrailing(props: {
     <span
       className={cn(
         "grid shrink-0 items-center justify-items-end",
-        mark === null ? JOIN_ON_REVEAL_CLASS : SIDE_TAB_TRAILING_CLASS,
+        SIDE_TAB_TRAILING_CLASS,
       )}
     >
-      {mark === null ? null : (
-        <span
-          className={cn(
-            "col-start-1 row-start-1 flex items-center",
-            YIELD_TO_CLOSE_CLASS,
-          )}
-        >
-          {mark}
-        </span>
-      )}
+      <span
+        className={cn(
+          "col-start-1 row-start-1 flex items-center",
+          YIELD_TO_CLOSE_CLASS,
+        )}
+      >
+        {mark}
+      </span>
       <span className={cn("col-start-1 row-start-1 flex", REVEAL_CLASS)}>
         <Button
           type="button"
@@ -282,52 +268,82 @@ function RowMark(props: {
   return <TaskListWhen at={props.recentAt} />;
 }
 
-function SummaryMark(props: {
+/**
+ * The selected row's state in short words, at its trailing edge: who waits on
+ * the person, how many agents run, Stopped, or the idle line.
+ */
+function SelectedRowState(props: {
   readonly mark: RowMarkKind;
-  readonly statusLine: string | null;
   readonly draft: boolean;
   readonly idleLine: ReactNode;
-  readonly workingLine: ReactNode;
+  readonly agentCount: ReactNode;
 }): ReactNode {
-  if (props.statusLine !== null) {
-    return (
-      <>
-        {props.mark.kind === "needs-you" ? <NeedsYouDot /> : null}
-        {props.mark.kind === "working" ? <WorkingDots /> : null}
-        {props.mark.kind === "stopped" ? <StoppedDot /> : null}
-        <span className="min-w-0 truncate">{props.statusLine}</span>
-      </>
-    );
-  }
   if (props.mark.kind === "needs-you") {
-    const sentence = `${String(props.mark.count)} ${props.mark.count === 1 ? "needs" : "need"} you`;
+    const { count } = props.mark;
     return (
-      <>
+      <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-warning-foreground">
         <NeedsYouDot />
-        <span className="min-w-0 truncate text-warning-foreground">
-          {sentence}
-        </span>
-      </>
+        {`${String(count)} ${count === 1 ? "needs" : "need"} you`}
+      </span>
     );
   }
   if (props.mark.kind === "working") {
     return (
-      <>
+      <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-muted-foreground">
         <WorkingDots />
-        {props.workingLine}
-      </>
+        {props.agentCount}
+      </span>
     );
   }
   if (props.mark.kind === "stopped") {
     return (
-      <>
+      <span className="flex items-center gap-1.5 text-ui-xs whitespace-nowrap text-destructive">
         <StoppedDot />
-        <StoppedLine at={props.mark.at} />
-      </>
+        Stopped
+      </span>
     );
   }
-  if (props.draft) return <span className="min-w-0 truncate">Draft</span>;
-  return props.idleLine;
+  if (props.draft) return <DraftMark />;
+  return (
+    <span className="text-ui-xs whitespace-nowrap text-muted-foreground">
+      {props.idleLine}
+    </span>
+  );
+}
+
+/**
+ * Shows or hides what is in the selected task, beside its tab element: dim
+ * while the panel is shut, lit on its own fill while it is open.
+ */
+function PanelToggle(props: {
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const label = props.expanded
+    ? "Hide what's in this task"
+    : "Show what's in this task";
+  return (
+    <span className="flex shrink-0 items-center pe-1.25">
+      <TooltipWrapper
+        label={label}
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="muted"
+          aria-label={label}
+          aria-expanded={props.expanded}
+          onClick={props.onToggle}
+          className="size-5.5"
+        >
+          <LayoutList className="size-3.5" aria-hidden />
+        </Button>
+      </TooltipWrapper>
+    </span>
+  );
 }
 
 function StoppedDot(): ReactNode {
@@ -336,16 +352,6 @@ function StoppedDot(): ReactNode {
       aria-hidden
       className="size-1.5 shrink-0 rounded-full bg-destructive"
     />
-  );
-}
-
-/** The panel's words for a stopped bot. Its own leaf, so the clock does not repaint the row. */
-function StoppedLine(props: { readonly at: number }): ReactNode {
-  const now = useSampledNow();
-  return (
-    <span className="min-w-0 truncate text-destructive">
-      {`Stopped · ${panelTimeLabel(props.at, now)}`}
-    </span>
   );
 }
 

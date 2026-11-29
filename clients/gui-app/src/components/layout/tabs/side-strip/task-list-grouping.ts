@@ -50,8 +50,6 @@ export interface TaskListGroupInput {
   readonly badgeColor: TaskListBadgeColor | null;
   /** The chat a row points at, when it names one. Not drawn by the list itself. */
   readonly contactChatId: string | null;
-  /** The row's own summary sentence, when the list carried one. */
-  readonly statusLine: string | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly accessType: AccessType | undefined;
   readonly permissionUserId: string | undefined;
@@ -273,7 +271,6 @@ export function groupInputInEnvironment(input: {
     kind: input.kind,
     badgeColor: null,
     contactChatId: null,
-    statusLine: null,
     ownerEnvironmentId: team ? environment.id : undefined,
     accessType: accessTypeIn(environment.bucket),
     permissionUserId: personal && viewerId !== null ? viewerId : undefined,
@@ -400,7 +397,6 @@ function rowFields(task: ListTaskLight): {
   readonly kind: "task" | "factory" | undefined;
   readonly badgeColor: TaskListBadgeColor | null;
   readonly contactChatId: string | null;
-  readonly statusLine: string | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly homeLocal: boolean;
 } {
@@ -408,7 +404,6 @@ function rowFields(task: ListTaskLight): {
     kind: task.kind,
     badgeColor: task.badgeColor ?? null,
     contactChatId: nonEmpty(task.contactChatId),
-    statusLine: nonEmpty(task.statusLine),
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
   };

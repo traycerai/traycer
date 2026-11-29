@@ -251,6 +251,15 @@ export const STRIP_AGENT_GROUP_CLASS =
 export const TASK_LIST_ENVIRONMENT_ROWS_CLASS =
   "flex flex-col gap-0.5 ms-3 border-s border-foreground/15 ps-1.75 dark:border-border/70";
 /**
+ * A task row is a container, so the selected row's state words can give way
+ * to its title: under 12.5rem, where the title would keep fewer than about 12
+ * characters beside the full words, an idle line drops its word and keeps its
+ * time.
+ */
+export const TASK_ROW_CONTAINER_CLASS = "@container/task-row";
+export const TASK_ROW_STATE_WORD_CLASS =
+  "hidden @min-[12.5rem]/task-row:inline";
+/**
  * A nested agent row: 26px tall, 12px text, muted at rest, with the strip's
  * own hover tint. The 8px start padding sets the agent's glyph just inside the
  * guide, and the gap takes the name one step past.

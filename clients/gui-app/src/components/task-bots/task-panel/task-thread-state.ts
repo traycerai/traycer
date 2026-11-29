@@ -61,19 +61,38 @@ export function botStateLine(
   readState: ReadState,
   now: number,
 ): string {
+  const { word, detail } = botStateParts(state, bot, readState, now);
+  return detail === null ? word : `${word} · ${detail}`;
+}
+
+/**
+ * A bot's state line in its two parts: the state's word, and what follows
+ * it (when, or what it asks); `null` where the word stands alone.
+ */
+export function botStateParts(
+  state: TaskBotState,
+  bot: TaskChatRow,
+  readState: ReadState,
+  now: number,
+): { readonly word: string; readonly detail: string | null } {
   if (state.kind === "needs-you") {
-    return `Needs you · ${NEEDS_YOU_ASK[state.reason]}`;
+    return { word: "Needs you", detail: NEEDS_YOU_ASK[state.reason] };
   }
   if (state.kind === "working") {
-    if (state.agents === 0) return "Working";
-    const noun = state.agents === 1 ? "agent" : "agents";
-    return `Working · ${String(state.agents)} ${noun}`;
+    if (state.agents === 0) return { word: "Working", detail: null };
+    return { word: "Working", detail: agentCountWords(state.agents) };
   }
   if (state.kind === "stopped") {
-    return `Stopped · ${panelTimeLabel(state.at, now)}`;
+    return { word: "Stopped", detail: panelTimeLabel(state.at, now) };
   }
-  const word = botReplied(readState, bot) ? "Replied" : "Idle";
-  return `${word} · ${panelTimeLabel(bot.updatedAt, now)}`;
+  return {
+    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    detail: panelTimeLabel(bot.updatedAt, now),
+  };
+}
+
+export function agentCountWords(count: number): string {
+  return `${String(count)} ${count === 1 ? "agent" : "agents"}`;
 }
 
 /** The hover card's word for a bot. */

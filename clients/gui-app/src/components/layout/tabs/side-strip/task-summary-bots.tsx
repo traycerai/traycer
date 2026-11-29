@@ -1,7 +1,9 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { TaskBotSummary } from "@/components/task-bots/task-panel/task-bots-model";
-import { botStateLine } from "@/components/task-bots/task-panel/task-thread-state";
+import {
+  agentCountWords,
+  botStateParts,
+} from "@/components/task-bots/task-panel/task-thread-state";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { useCompactRelativeTime, useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -11,48 +13,13 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-
-/** The most mascots the selected row's summary draws. */
-const SUMMARY_MASCOT_LIMIT = 4;
+import { TASK_ROW_STATE_WORD_CLASS } from "./side-strip-tokens";
 
 /**
- * The selected task's bots as a row of mascots, read from its open session;
- * nothing while the session is not open yet.
- */
-export function TaskSummaryMascots(props: {
-  readonly taskId: string;
-}): ReactNode {
-  const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return null;
-  return (
-    <EpicSessionContext.Provider value={handle}>
-      <MascotRow taskId={props.taskId} />
-    </EpicSessionContext.Provider>
-  );
-}
-
-function MascotRow(props: { readonly taskId: string }): ReactNode {
-  const bots = useOpenTaskBots(props.taskId);
-  if (bots.length === 0) return null;
-  return (
-    <span className="flex shrink-0 items-center gap-0.5" aria-hidden>
-      {bots.slice(0, SUMMARY_MASCOT_LIMIT).map((bot) => (
-        <BotMascot
-          key={bot.chat.id}
-          chatId={bot.chat.id}
-          appearance={bot.chat.appearance ?? null}
-          size="xs"
-        />
-      ))}
-    </span>
-  );
-}
-
-/**
- * The selected task's line while nothing needs the person and nothing runs:
- * the line the task panel shows for the bot that moved last, so the row and
- * the panel say the same thing. Without an open session or a bot, how long
- * ago the task last moved.
+ * The selected task's words while nothing needs the person and nothing runs:
+ * the panel's line for the bot that moved last, so the row and the panel say
+ * the same thing; on a narrow row its time alone. Without an open session or
+ * a bot, how long ago the task last moved.
  */
 export function TaskSummaryIdleLine(props: {
   readonly taskId: string;
@@ -77,59 +44,56 @@ function BotLine(props: {
   const now = useSampledNow();
   const bot = lastMoved(bots);
   if (bot === null) return <FallbackLine at={props.fallbackAt} />;
+  const { word, detail } = botStateParts(
+    bot.state,
+    bot.chat,
+    { byChatId },
+    now,
+  );
   return (
     <span
       className={cn(
-        "min-w-0 truncate",
+        "tabular-nums",
         bot.state.kind === "stopped" && "text-destructive",
       )}
     >
-      {botStateLine(bot.state, bot.chat, { byChatId }, now)}
+      {detail === null ? (
+        word
+      ) : (
+        <>
+          <span className={TASK_ROW_STATE_WORD_CLASS}>{`${word} · `}</span>
+          {detail}
+        </>
+      )}
     </span>
   );
 }
 
 /**
- * The selected task's line while something runs, in the panel's words: its
- * bots' running agents counted, a bot or a thread running its own turn not.
- * Without an open session there is nothing to tell them apart, so it counts
- * none.
+ * How many agents the selected task's working bots are running, in the
+ * panel's words; nothing while a bot or a thread works on its own turn, or
+ * without an open session to tell them apart.
  */
-export function TaskSummaryWorkingLine(props: {
+export function TaskSummaryAgentCount(props: {
   readonly taskId: string;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.taskId);
-  if (handle === null) return <span className="min-w-0 truncate">Working</span>;
+  if (handle === null) return null;
   return (
     <EpicSessionContext.Provider value={handle}>
-      <WorkingBotsLine taskId={props.taskId} />
+      <AgentCount taskId={props.taskId} />
     </EpicSessionContext.Provider>
   );
 }
 
-function WorkingBotsLine(props: { readonly taskId: string }): ReactNode {
+function AgentCount(props: { readonly taskId: string }): ReactNode {
   const bots = useOpenTaskBots(props.taskId);
-  const byChatId = useThreadReadStore((state) => state.byChatId);
-  const now = useSampledNow();
   let agents = 0;
-  let working: TaskBotSummary | null = null;
   for (const bot of bots) {
-    if (bot.state.kind !== "working") continue;
-    agents += bot.state.agents;
-    working ??= bot;
+    if (bot.state.kind === "working") agents += bot.state.agents;
   }
-  if (working === null)
-    return <span className="min-w-0 truncate">Working</span>;
-  return (
-    <span className="min-w-0 truncate">
-      {botStateLine(
-        { kind: "working", agents },
-        working.chat,
-        { byChatId },
-        now,
-      )}
-    </span>
-  );
+  if (agents === 0) return null;
+  return <span>{agentCountWords(agents)}</span>;
 }
 
 function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {
@@ -149,7 +113,7 @@ function lastMoved(bots: ReadonlyArray<TaskBotSummary>): TaskBotSummary | null {
 function FallbackLine(props: { readonly at: number }): ReactNode {
   const label = useCompactRelativeTime(props.at);
   if (props.at <= 0) return null;
-  return <span className="min-w-0 truncate tabular-nums">{label}</span>;
+  return <span className="tabular-nums">{label}</span>;
 }
 
 function useOpenTaskHandle(taskId: string): OpenEpicStoreHandle | null {
