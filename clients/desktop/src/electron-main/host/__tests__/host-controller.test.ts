@@ -7600,6 +7600,74 @@ describe("parked update teardown fences", () => {
     }
   });
 
+  it.each([
+    { race: "a replacement publication", outcome: "deferred", sequence: 9 },
+    { race: "a moved park", outcome: "failed", sequence: 10 },
+  ])(
+    "keeps exit evidence when $race arrives during the kernel probe",
+    async ({ race, outcome, sequence }) => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
+        guard(),
+      );
+      seedParkAndHost();
+      const replacementPid = 30_416;
+      const entered = Promise.withResolvers<void>();
+      const releaseExit = Promise.withResolvers<"dead">();
+      let replacementExited = false;
+      const priorLiveness = __setAsyncProcessLivenessReaderForTest(
+        async (pid) => {
+          if (pid === replacementPid)
+            return replacementExited ? "dead" : "alive";
+          if (pid !== addressedPid) return priorLiveness(pid);
+          entered.resolve();
+          return releaseExit.promise;
+        },
+      );
+      const controller = newController("production");
+      const hostHomeDir = getHostFsLayout("production").rootDir;
+      try {
+        const disabling = controller.deregisterService();
+        await Promise.race([
+          entered.promise,
+          disabling.then(() => {
+            throw new Error("Disable finished before its kernel probe");
+          }),
+        ]);
+        if (race === "a replacement publication") {
+          writePidMetadata("production", {
+            version: "1.7.0",
+            pid: replacementPid,
+            processStartIdentity: "linux:boot-a 4243",
+          });
+        } else {
+          writeActivationPark({
+            attemptId: "teardown-park",
+            generation: 4,
+            sequence,
+          });
+        }
+        releaseExit.resolve("dead");
+        await expect(disabling).resolves.toMatchObject({ kind: outcome });
+        expect(await parkedSequence()).toBe(sequence);
+        expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([
+          { pid: addressedPid, startIdentity: "linux:boot-a 4242" },
+        ]);
+
+        replacementExited = true;
+        await expect(controller.deregisterService()).resolves.toEqual({
+          kind: "ok",
+          value: { registered: false },
+        });
+        expect(await parkedSequence()).toBe(sequence + 1);
+        expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([]);
+      } finally {
+        releaseExit.resolve("dead");
+        __setAsyncProcessLivenessReaderForTest(priorLiveness);
+      }
+    },
+  );
+
   it("Remove waits for the exact published host and fences its park before uninstalling", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     readSupervisorRunMock.mockResolvedValue({
@@ -7714,6 +7782,7 @@ describe("parked update teardown fences", () => {
         kind: "failed",
       });
       expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([
+        { pid: priorPid, startIdentity: "linux:boot-a 4241" },
         { pid: addressedPid, startIdentity },
       ]);
       expect(await parkedSequence()).toBe(9);

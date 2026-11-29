@@ -267,7 +267,36 @@ export async function unregisterHostLoginItemWithAttempt(
   const finalCapture = await remember(after);
   const proof = await checkNativeTeardownHosts(addressed, before, after);
   let stopped = finalCapture && proof.stopped;
-  if (receiptAvailable && proof.remaining.length < addressed.length) {
+  if (stopped && pidMetadataFile !== null) {
+    // A foreground or successor host can publish while the kernel probes
+    // above are in flight, even while both teardown locks are held.
+    const latest = await readNativeTeardownTarget(pidMetadataFile);
+    stopped =
+      latest.kind === "absent" ||
+      (latest.kind === "published" &&
+        after.kind === "published" &&
+        latest.pid === after.pid &&
+        latest.startIdentity === after.startIdentity);
+  }
+  // A Linked supervisor can delegate its fence before the login-item removal
+  // settles. Retain exit evidence until the park has durably advanced.
+  let parkFenced = false;
+  if (stopped && park !== null) {
+    const fenced = await advanceParkSequenceWithCapability(capability, park);
+    if (fenced.kind === "refused") {
+      log.warn("[host-controller] teardown could not fence the parked update", {
+        reason: fenced.reason,
+      });
+      if (ran) return "park-not-fenced";
+    } else {
+      parkFenced = true;
+    }
+  }
+  if (
+    (park === null || parkFenced) &&
+    receiptAvailable &&
+    proof.remaining.length < addressed.length
+  ) {
     try {
       await retireHostTeardownProcesses(
         hostHomeDir,
@@ -278,17 +307,6 @@ export async function unregisterHostLoginItemWithAttempt(
     } catch (err) {
       if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
       if (park !== null) stopped = false;
-    }
-  }
-  // The Linked supervisor may already have left and handed us its fence even
-  // if a later unregister step failed. Complete it when exit can be proved.
-  if (stopped && park !== null) {
-    const fenced = await advanceParkSequenceWithCapability(capability, park);
-    if (fenced.kind === "refused") {
-      log.warn("[host-controller] teardown could not fence the parked update", {
-        reason: fenced.reason,
-      });
-      if (ran) return "park-not-fenced";
     }
   }
   await verify();
