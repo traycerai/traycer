@@ -3631,6 +3631,112 @@ describe("<SideTabStrip />", () => {
     });
   });
 
+  describe("the desktop task list's selected row", () => {
+    afterEach(() => {
+      coolAllEpics();
+      __resetAgentActivityStoreForTests();
+      __resetHostNotificationsStoreForTests();
+      indicatorState.value = { epics: {}, chats: {} };
+    });
+
+    const BOT = chatProjection("c-bot", {
+      title: "Builder",
+      parentId: null,
+      creatorOrigin: "person",
+    });
+
+    function stoppedEntry(input: {
+      readonly id: string;
+      readonly chatId: string;
+      readonly outcome: "errored" | "completed";
+      readonly updatedAt: number;
+      readonly automaticRecovery: boolean;
+    }): HostNotificationEntryV23 {
+      const { id, chatId, outcome, updatedAt, automaticRecovery } = input;
+      return {
+        id,
+        updatedAt,
+        readAt: automaticRecovery ? updatedAt : null,
+        kind: "agent.stopped",
+        sourceRef: id,
+        severity: outcome === "errored" ? "failure" : "done",
+        outcome,
+        epicId: "e-alpha",
+        chatId,
+        payload: {
+          kind: "chat",
+          epicId: "e-alpha",
+          chatId,
+          agentName: "Chat",
+          taskTitle: "Task",
+          outcome,
+          ...(automaticRecovery ? { automaticRecovery: true } : {}),
+        },
+      };
+    }
+
+    function seedNotifications(
+      entries: ReadonlyArray<HostNotificationEntryV23>,
+    ): void {
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries, nextCursor: null },
+          recent: { entries, nextCursor: null },
+          summary: { unreadCount: entries.length, attentionCount: 0 },
+        });
+      });
+    }
+
+    function failure(
+      chatId: string,
+      updatedAt: number,
+    ): HostNotificationEntryV23 {
+      return stoppedEntry({
+        id: `agent.failed:${chatId}:1`,
+        chatId,
+        outcome: "errored",
+        updatedAt,
+        automaticRecovery: false,
+      });
+    }
+
+    /**
+     * The row's own Stopped mark. The idle line beside it reads
+     * "Stopped · <time>" from the panel's model, so only an exact match is
+     * the mark.
+     */
+    function stoppedMark(row: HTMLElement): HTMLElement | null {
+      return within(row).queryByText("Stopped");
+    }
+
+    async function selectedRow(): Promise<HTMLElement> {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      return screen.getByTestId("tab-epic-e-alpha");
+    }
+
+    it("stops reading Stopped once the bot's next turn, run without the person, completes", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      const failed = failure("c-bot", 10);
+      seedNotifications([failed]);
+      const row = await selectedRow();
+      expect(stoppedMark(row)).not.toBeNull();
+
+      seedNotifications([
+        failed,
+        stoppedEntry({
+          id: "agent.recovered:c-bot",
+          chatId: "c-bot",
+          outcome: "completed",
+          updatedAt: 20,
+          automaticRecovery: true,
+        }),
+      ]);
+
+      expect(stoppedMark(row)).toBeNull();
+    });
+  });
+
   describe("New Task and the collapsed rail (F1, F7)", () => {
     const precedes = (a: HTMLElement, b: HTMLElement): boolean =>
       (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;

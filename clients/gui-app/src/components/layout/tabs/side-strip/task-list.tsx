@@ -52,7 +52,7 @@ import {
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
 import {
-  useMergedNotificationRows,
+  useTurnOutcomeRows,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { tabRefKey } from "@/stores/tabs/layout";
@@ -218,11 +218,11 @@ export function TaskList(props: {
     () => needsYouConversationsByEpic(needsYouItems, selectedAncestry),
     [needsYouItems, selectedAncestry],
   );
-  const notificationRows = useMergedNotificationRows();
+  const turnOutcomeRows = useTurnOutcomeRows();
   const stoppedAtByEpic = useMemo(
     () =>
-      lastTurnFailedAtByEpic(notificationRows, openEpicIds, selectedAncestry),
-    [notificationRows, openEpicIds, selectedAncestry],
+      lastTurnFailedAtByEpic(turnOutcomeRows, openEpicIds, selectedAncestry),
+    [turnOutcomeRows, openEpicIds, selectedAncestry],
   );
   const workingCounts = useEpicsWorkingCounts(openEpicIds);
   const workingById = useMemo(() => {
