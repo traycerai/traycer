@@ -78,6 +78,7 @@ import { epicMutationKeys } from "@/lib/query-keys";
 import {
   MASCOT_DEFAULT_COLORS,
   chatMascotColor,
+  drawsSameMascot,
   savedChatAppearance,
 } from "@/lib/task-bots/mascot-mark";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -176,7 +177,9 @@ function BotSettingsForm(props: {
   );
 
   const [name, setName] = useState(chat.title);
-  const [color, setColor] = useState(chatMascotColor(chat.id, appearance));
+  const [mascot, setMascot] = useState(() =>
+    savedChatAppearance(chat.id, appearance),
+  );
   const memoryQuery = useEpicChatMemory({
     client: ownerClient,
     epicId,
@@ -233,7 +236,7 @@ function BotSettingsForm(props: {
     if (
       canWriteOwn &&
       appearanceSupported &&
-      (appearance === null || chatMascotColor(chat.id, appearance) !== color)
+      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot))
     ) {
       writes.push({
         field: "Mascot",
@@ -243,7 +246,7 @@ function BotSettingsForm(props: {
               epicId,
               chatId: chat.id,
               hostId,
-              appearance: savedChatAppearance(chat.id, appearance, color),
+              appearance: mascot,
             })
             .then((answer) => answer.updated),
       });
@@ -287,11 +290,7 @@ function BotSettingsForm(props: {
     <>
       <DialogHeader>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
-          <BotMascot
-            chatId={chat.id}
-            appearance={savedChatAppearance(chat.id, appearance, color)}
-            size="sm"
-          />
+          <BotMascot chatId={chat.id} appearance={mascot} size="sm" />
           <span className="truncate">{shownName}</span>
           <span className="sr-only">settings</span>
         </DialogTitle>
@@ -306,10 +305,9 @@ function BotSettingsForm(props: {
         />
         <MascotField
           chatId={chat.id}
-          appearance={appearance}
-          color={color}
+          mascot={mascot}
           disabled={ownLocked || !appearanceSupported}
-          onChange={setColor}
+          onChange={setMascot}
         />
         <MemoryField
           memory={memory}
@@ -607,15 +605,15 @@ function FieldCaption(props: { readonly children: ReactNode }): ReactNode {
   return <p className="text-ui-xs text-muted-foreground">{props.children}</p>;
 }
 
-/** A row of the bot's own mascot in each colour on offer; its colour pressed. */
+/** A row of the bot's mascot in each default colour; its colour pressed. */
 function MascotField(props: {
   readonly chatId: string;
-  readonly appearance: ChatAppearance | null;
-  readonly color: string;
+  readonly mascot: ChatAppearance;
   readonly disabled: boolean;
-  readonly onChange: (color: string) => void;
+  readonly onChange: (mascot: ChatAppearance) => void;
 }): ReactNode {
   const labelId = useId();
+  const color = chatMascotColor(props.chatId, props.mascot);
   return (
     <div className="flex flex-col gap-1.5">
       <span id={labelId} className="text-ui-sm font-medium text-foreground">
@@ -633,17 +631,13 @@ function MascotField(props: {
             variant="swatch"
             size="icon-lg"
             aria-label={`Mascot: ${name}`}
-            aria-pressed={props.color === hex}
+            aria-pressed={color === hex}
             disabled={props.disabled}
-            onClick={() => props.onChange(hex)}
+            onClick={() => props.onChange({ ...props.mascot, color: hex })}
           >
             <BotMascot
               chatId={props.chatId}
-              appearance={savedChatAppearance(
-                props.chatId,
-                props.appearance,
-                hex,
-              )}
+              appearance={{ ...props.mascot, color: hex }}
               size="sm"
             />
           </Button>

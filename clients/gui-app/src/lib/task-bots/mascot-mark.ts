@@ -16,7 +16,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 const GRID = 10;
 
 /** The bodies this client draws. */
-const MASCOT_SHAPES = [
+export const MASCOT_SHAPES = [
   "blob",
   "flame",
   "ghost",
@@ -24,14 +24,14 @@ const MASCOT_SHAPES = [
   "cat",
   "sun",
 ] as const;
-type MascotShape = (typeof MASCOT_SHAPES)[number];
+export type MascotShape = (typeof MASCOT_SHAPES)[number];
 
 /** What a mascot wears over its eyes; `none` is a choice to wear nothing. */
-const MASCOT_EYEWEAR = ["none", "glasses", "shades", "visor"] as const;
-type MascotEyewear = (typeof MASCOT_EYEWEAR)[number];
+export const MASCOT_EYEWEAR = ["none", "glasses", "shades", "visor"] as const;
+export type MascotEyewear = (typeof MASCOT_EYEWEAR)[number];
 
 /** What a mascot carries on its head; `none` is a choice to carry nothing. */
-const MASCOT_ACCESSORIES = [
+export const MASCOT_ACCESSORIES = [
   "none",
   "antenna",
   "antennae",
@@ -42,7 +42,7 @@ const MASCOT_ACCESSORIES = [
   "horns",
   "halo",
 ] as const;
-type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
+export type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
 
 /**
  * The colours a bot that saved none is drawn in, picked by its chat id, and
@@ -873,16 +873,25 @@ function ownPart<Part extends string>(
   return options[1 + ((hash >>> 10) % (options.length - 1))];
 }
 
-/** What a bot wears over its eyes when nothing was chosen: most wear nothing. */
+/** Most mascots wear nothing over their eyes. */
+const EYEWEAR_PLAIN_PER_MILLE = 600;
+/** A third of mascots carry nothing. */
+const ACCESSORY_PLAIN_PER_MILLE = 340;
+
+/** What a bot wears over its eyes when nothing was chosen. */
 function ownMascotEyewear(chatId: string): MascotEyewear {
-  return ownPart(saltedHash("mascot-eyewear", chatId), 600, MASCOT_EYEWEAR);
+  return ownPart(
+    saltedHash("mascot-eyewear", chatId),
+    EYEWEAR_PLAIN_PER_MILLE,
+    MASCOT_EYEWEAR,
+  );
 }
 
-/** What a bot carries when nothing was chosen: a third carry nothing. */
+/** What a bot carries when nothing was chosen. */
 function ownMascotAccessory(chatId: string): MascotAccessory {
   return ownPart(
     saltedHash("mascot-accessory", chatId),
-    340,
+    ACCESSORY_PLAIN_PER_MILLE,
     MASCOT_ACCESSORIES,
   );
 }
@@ -959,25 +968,69 @@ export function chatMascotColor(
 }
 
 /**
- * The appearance a bot is saved with in `color`: each part it already saved,
- * and for a bot that saved none, the parts its chat id gives it, so the
- * mascot it was drawn with is the one it keeps.
+ * The appearance a bot's settings start from: each part it saved, and for a
+ * part it did not, the one it is drawn with, so the mascot it was drawn with
+ * is the one Save keeps.
  */
 export function savedChatAppearance(
   chatId: string,
   appearance: ChatAppearance | null,
-  color: string,
 ): ChatAppearance {
   return {
     mark: appearance?.mark ?? {
       kind: "mascot",
       shape: ownMascotShape(chatId),
     },
-    color,
+    color: chatMascotColor(chatId, appearance),
     eyewear: appearance?.eyewear ?? ownMascotEyewear(chatId),
     accessory: appearance?.accessory ?? ownMascotAccessory(chatId),
     createdColor: appearance?.createdColor ?? ownMascotColor(chatId),
   };
+}
+
+/** Whether two appearances draw `chatId`'s mascot the same. */
+export function drawsSameMascot(
+  chatId: string,
+  one: ChatAppearance | null,
+  other: ChatAppearance | null,
+): boolean {
+  const a = chatMascot(chatId, one);
+  const b = chatMascot(chatId, other);
+  return (
+    a.shape === b.shape &&
+    a.eyewear === b.eyewear &&
+    a.accessory === b.accessory &&
+    chatMascotColor(chatId, one) === chatMascotColor(chatId, other)
+  );
+}
+
+/**
+ * A mascot rolled in one go from `random` (as `Math.random` answers): any
+ * body and any colour on offer, with eyewear and an accessory at the odds a
+ * bot's own are given, so most rolls are not busy. Never the mascot
+ * `current` draws: a roll that lands on it takes the next colour.
+ */
+export function rolledChatAppearance(
+  chatId: string,
+  current: ChatAppearance,
+  random: () => number,
+): ChatAppearance {
+  const roll = (): number => Math.floor(random() * 2 ** 32);
+  const colorAt = roll() % MASCOT_COLOR_LINE_UP.length;
+  const rolled: ChatAppearance = {
+    mark: {
+      kind: "mascot",
+      shape: MASCOT_SHAPES[roll() % MASCOT_SHAPES.length],
+    },
+    color: MASCOT_COLOR_LINE_UP[colorAt].hex,
+    eyewear: ownPart(roll(), EYEWEAR_PLAIN_PER_MILLE, MASCOT_EYEWEAR),
+    accessory: ownPart(roll(), ACCESSORY_PLAIN_PER_MILLE, MASCOT_ACCESSORIES),
+    createdColor: current.createdColor ?? null,
+  };
+  if (!drawsSameMascot(chatId, rolled, current)) return rolled;
+  const next =
+    MASCOT_COLOR_LINE_UP[(colorAt + 1) % MASCOT_COLOR_LINE_UP.length];
+  return { ...rolled, color: next.hex };
 }
 
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
