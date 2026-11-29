@@ -8,7 +8,10 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
+import type {
+  HostNotificationEntry,
+  HostNotificationsCloudFeedRow,
+} from "@traycer/protocol/host/notifications/contracts";
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TestRouterProvider } from "../../../__tests__/with-test-router";
@@ -141,6 +144,36 @@ function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
       taskTitle: "Checkout notifications",
       approvalId: id,
     },
+  };
+}
+
+/** A read completion the cloud copy holds, made at `updatedAt`. */
+function readCloudRow(
+  entryId: string,
+  updatedAt: number,
+): HostNotificationsCloudFeedRow {
+  return {
+    entryId,
+    originHostId: "host-cloud",
+    coalesceKey: `agent.stopped:${entryId}`,
+    entry: {
+      id: entryId,
+      updatedAt,
+      readAt: updatedAt,
+      kind: "agent.stopped",
+      sourceRef: entryId,
+      severity: "done",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        outcome: "completed",
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
   };
 }
 
@@ -418,13 +451,13 @@ describe("useAppIconBadge", () => {
 
     act(() => {
       useCloudNotificationsStore.getState().applySnapshot({
-        rows: [],
-        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        rows: [readCloudRow("cloud-read", 2_000)],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
         version: 1,
       });
       useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-      // The host's complete projection still holds a prompt from before the
-      // last delivery, which the cloud has since let go.
+      // The host's complete projection still holds a prompt older than the
+      // cloud copy, which the cloud has since let go.
       applyHostEntries([hostPrompt("stale-prompt", 1_000)]);
     });
     await expectPublished(counts, 0);
@@ -433,7 +466,7 @@ describe("useAppIconBadge", () => {
     act(() => {
       applyHostEntries([
         hostPrompt("stale-prompt", 1_000),
-        hostPrompt("new-prompt", Date.now() + 60_000),
+        hostPrompt("new-prompt", 3_000),
       ]);
     });
     expect(renderedInteger("notifications-attention-count")).toBe(1);

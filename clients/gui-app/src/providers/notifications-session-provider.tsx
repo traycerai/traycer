@@ -1330,7 +1330,6 @@ function NotificationsSessionBody(
                     cloudFeedStreamClient.getMethodSchemaVersion(
                       "host.notifications.cloudFeed.subscribe",
                     ),
-                  deliveredAt: accepted.lastDeliveredAt,
                 },
                 version: accepted.version,
               });

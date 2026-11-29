@@ -65,7 +65,7 @@ import {
   useMergedNotificationsActions,
   useNotificationCenterHostState,
   useRecentNotificationIds,
-  useShownHostNotificationUnreadCount,
+  useCloudModeHostNotificationUnreadCount,
 } from "@/stores/notifications/merged-notifications";
 import {
   type CloudNotificationsConnectionState,
@@ -339,8 +339,9 @@ export function NotificationsPopover(
   // reads 0 while the cloud summary is null and never counts app-local rows,
   // which must not disable a button whose host/global/app-local legs are
   // fully actionable.
-  // The host leg is the same adjusted count the merged count reads.
-  const hostUnreadCount = useShownHostNotificationUnreadCount();
+  // The host leg is the host rows the cloud-mode list shows, the same
+  // predicate the merged count reads.
+  const hostUnreadCount = useCloudModeHostNotificationUnreadCount();
   const globalUnreadCount = useNotificationUnreadCount();
   const actions = useMergedNotificationsActions();
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);

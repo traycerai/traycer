@@ -47,7 +47,6 @@ async function seedPreviousSession(entryIds: readonly string[]): Promise<void> {
       rows: entryIds.map(feedRow),
       summary: FEED_SUMMARY,
       cloudFeedVersion: { major: 1, minor: 2 },
-      deliveredAt: 100,
     },
     { observedAt: 100, sourceGeneration: 7 },
   );
@@ -94,7 +93,6 @@ describe("notification feed replica", () => {
       accountId: ACCOUNT,
       rows: page.rows,
       summary: page.summary,
-      deliveredAt: page.deliveredAt,
     });
 
     expect(seededKeys()).toEqual(
@@ -106,7 +104,6 @@ describe("notification feed replica", () => {
     const state = useCloudNotificationsStore.getState();
     expect(state.hasSnapshot).toBe(false);
     expect(state.version).toBeNull();
-    expect(state.lastDeliveredAt).toBe(100);
   });
 
   it("does not seed over a live snapshot", () => {
@@ -120,7 +117,6 @@ describe("notification feed replica", () => {
       accountId: ACCOUNT,
       rows: [feedRow("cached-1")],
       summary: FEED_SUMMARY,
-      deliveredAt: null,
     });
 
     expect(seededKeys()).toEqual([cloudNotificationFeedId("live-1")]);
@@ -131,7 +127,6 @@ describe("notification feed replica", () => {
       accountId: ACCOUNT,
       rows: [feedRow("cached-1"), feedRow("cached-2")],
       summary: FEED_SUMMARY,
-      deliveredAt: null,
     });
 
     useCloudNotificationsStore.getState().applySnapshot({
@@ -153,14 +148,12 @@ describe("notification feed replica", () => {
       accountId: ACCOUNT,
       rows: [feedRow("cached-1")],
       summary: FEED_SUMMARY,
-      deliveredAt: null,
     });
 
     useCloudNotificationsStore.getState().seedFromReplica({
       accountId: "another-account",
       rows: [feedRow("other-1")],
       summary: FEED_SUMMARY,
-      deliveredAt: null,
     });
 
     expect(seededKeys()).toEqual([cloudNotificationFeedId("cached-1")]);
@@ -172,7 +165,6 @@ describe("notification feed replica", () => {
       accountId: ACCOUNT,
       rows: [feedRow("cached-1")],
       summary: FEED_SUMMARY,
-      deliveredAt: null,
     });
 
     useCloudNotificationsStore.getState().revokeReplicaSeed();
@@ -221,7 +213,6 @@ describe("notification feed replica", () => {
         ],
         summary: FEED_SUMMARY,
         cloudFeedVersion: { major: 1, minor: 4 },
-        deliveredAt: 100,
       },
       { observedAt: 100, sourceGeneration: 7 },
     );
@@ -265,7 +256,6 @@ describe("notification feed replica", () => {
           rows: [feedRow("unread")],
           summary: FEED_SUMMARY,
           cloudFeedVersion: { major: 1, minor: 2 },
-          deliveredAt: 100,
         },
         version,
       });

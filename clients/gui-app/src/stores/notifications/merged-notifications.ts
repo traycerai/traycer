@@ -63,7 +63,6 @@ import {
 } from "@/stores/notifications/host-notifications-store";
 import {
   cloudNotificationFeedId,
-  selectCloudLaneServing,
   useCloudNotificationsStore,
   type CloudNotificationsState,
 } from "@/stores/notifications/cloud-notifications-store";
@@ -603,40 +602,46 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
 
 /**
  * Which host-plane entries a cloud-mode surface lists and counts. While the
- * cloud lane serves the person the host's local view serves an empty
- * partition; while it does not, the host serves its complete origin
- * projection (`traycer-host/src/domain/notifications/AGENTS.md`, "Mode and
- * fallback"): rows the painted cloud copy already holds, rows the cloud's
- * retention has since removed, and rows made after the cloud copy was taken.
- * Only the last are news. So with cloud rows painted, a host entry is kept
- * only when the cloud rows do not hold it and it is newer than anything the
- * cloud copy can know: newer than the newest cloud row from the same host
- * (one clock on both sides) or, with no such row, than the last delivery
- * (this client's clock). With nothing from the cloud painted, the host plane
- * is the whole feed.
+ * HOST's own cloud lane serves the person it serves an empty partition; while
+ * that lane does not, it serves its complete origin projection
+ * (`traycer-host/src/domain/notifications/AGENTS.md`, "Mode and fallback"):
+ * rows the painted cloud copy already holds, rows the cloud's retention has
+ * since removed, and rows made after the cloud copy was taken. Only the last
+ * are news. This client's own lane says nothing about the host's (a pool
+ * build reads the cloud from the pool), so the rule is the same whether or
+ * not it delivers.
+ *
+ * With cloud rows painted, a host entry is kept only when the cloud rows do
+ * not hold it and it is newer than anything the cloud copy can know, on a
+ * host's clock, never this client's: newer than the newest cloud row from
+ * the same host, or, with none, than the newest cloud row from any origin.
+ * Retention removes the oldest insertions first, so every row it removed is
+ * older than the rows it kept. With no cloud row at all there is no bound:
+ * retention trims only above its cap, so no host row can be one it removed.
+ * With nothing from the cloud painted, the host plane is the whole feed.
  */
 function cloudModeHostEntryFilter(input: {
   readonly cloudPainted: boolean;
-  readonly cloudDelivering: boolean;
-  readonly lastDeliveredAt: number | null;
   readonly cloudRows: CloudNotificationsState["rows"];
   readonly servingHostId: string | null;
 }): (entry: HostNotificationFeedEntry) => boolean {
   if (!input.cloudPainted) return () => true;
-  if (input.cloudDelivering) return () => false;
   let newestFromServingHost: number | null = null;
+  let newestFromAnyOrigin: number | null = null;
   for (const row of Object.values(input.cloudRows)) {
-    if (row === undefined || row.originHostId !== input.servingHostId) {
-      continue;
+    if (row === undefined) continue;
+    const at = row.entry.updatedAt;
+    if (newestFromAnyOrigin === null || at > newestFromAnyOrigin) {
+      newestFromAnyOrigin = at;
     }
     if (
-      newestFromServingHost === null ||
-      row.entry.updatedAt > newestFromServingHost
+      row.originHostId === input.servingHostId &&
+      (newestFromServingHost === null || at > newestFromServingHost)
     ) {
-      newestFromServingHost = row.entry.updatedAt;
+      newestFromServingHost = at;
     }
   }
-  const bound = newestFromServingHost ?? input.lastDeliveredAt;
+  const bound = newestFromServingHost ?? newestFromAnyOrigin;
   const { cloudRows } = input;
   return (entry) =>
     cloudRows[cloudNotificationFeedId(entry.id)] === undefined &&
@@ -652,41 +657,28 @@ function useCloudModeHostEntryFilter(): (
   const cloudPainted = useCloudNotificationsStore(
     (state) => state.summary !== null,
   );
-  const cloudDelivering = useCloudNotificationsStore(selectCloudLaneServing);
-  const lastDeliveredAt = useCloudNotificationsStore(
-    (state) => state.lastDeliveredAt,
-  );
   const cloudRows = useCloudNotificationsStore((state) => state.rows);
   return useMemo(
-    () =>
-      cloudModeHostEntryFilter({
-        cloudPainted,
-        cloudDelivering,
-        lastDeliveredAt,
-        cloudRows,
-        servingHostId,
-      }),
-    [cloudPainted, cloudDelivering, lastDeliveredAt, cloudRows, servingHostId],
+    () => cloudModeHostEntryFilter({ cloudPainted, cloudRows, servingHostId }),
+    [cloudPainted, cloudRows, servingHostId],
   );
 }
 
 /**
  * What the host plane adds to a cloud-mode count: the shown entries
- * `useCloudModeHostEntryFilter` keeps, nothing while the host summary is
- * unknown. Counted from the entries, not the host summary, because the
- * summary covers the whole origin projection.
+ * `useCloudModeHostEntryFilter` keeps, counted from the entries themselves so
+ * the count is the list. The host summary covers the whole origin projection,
+ * and a disconnect nulls it while the rows stay listed.
  */
 function useCloudModeHostContribution(): {
   readonly unread: number;
   readonly attention: number;
 } {
   const keep = useCloudModeHostEntryFilter();
-  const hostSummary = useHostNotificationsStore(selectHostNotificationSummary);
   const hostById = useHostNotificationsStore((state) => state.byId);
   return useMemo(() => {
     let unread = 0;
     let attention = 0;
-    if (hostSummary === null) return { unread, attention };
     for (const entry of Object.values(hostById)) {
       if (!isShownHostEntry(entry) || !keep(entry)) continue;
       const counted = notificationSummaryContribution(entry);
@@ -694,7 +686,12 @@ function useCloudModeHostContribution(): {
       attention += counted.attention;
     }
     return { unread, attention };
-  }, [hostSummary, hostById, keep]);
+  }, [hostById, keep]);
+}
+
+/** The unread host rows a cloud-mode list shows: the Mark-all gate's host leg. */
+export function useCloudModeHostNotificationUnreadCount(): number {
+  return useCloudModeHostContribution().unread;
 }
 
 /** What the host summary counts for held rows the merged list drops. */
@@ -786,11 +783,6 @@ function useShownHostNotificationSummary(): HostNotificationsSummary | null {
   }, [rawHostSummary, hostById]);
 }
 
-/** The host plane's unread count as the merged list shows it. */
-export function useShownHostNotificationUnreadCount(): number {
-  return useShownHostNotificationSummary()?.unreadCount ?? 0;
-}
-
 /**
  * The unread count every surface shows. App-local rows are listed but never
  * counted: they are one device's own state, which no other device and no
@@ -798,7 +790,7 @@ export function useShownHostNotificationUnreadCount(): number {
  */
 export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
-  const hostUnread = useShownHostNotificationUnreadCount();
+  const hostUnread = useShownHostNotificationSummary()?.unreadCount ?? 0;
   const cloudHost = useCloudModeHostContribution();
   const globalUnread = useNotificationUnreadCount();
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);

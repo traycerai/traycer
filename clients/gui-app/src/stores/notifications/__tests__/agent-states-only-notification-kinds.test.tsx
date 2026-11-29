@@ -529,20 +529,6 @@ function applyHost(
   });
 }
 
-/**
- * The cloud copy is empty and its lane is reconnecting after a delivery older
- * than every host row here, so the host's rows are news it cannot hold yet.
- */
-function hostServesWhileCloudReconnects(): void {
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [],
-    summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-    version: 3,
-  });
-  useCloudNotificationsStore.setState({ lastDeliveredAt: 0 });
-  useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-}
-
 function readCenter() {
   return renderHook(() => ({
     sourceIds: useMergedNotificationRows().map((row) => row.sourceId),
@@ -607,14 +593,17 @@ describe("the notification center carries agent states only", () => {
         unreadCount: rows.length,
         attentionCount: attentionCount(rows),
       },
-      deliveredAt: null,
     });
 
     expect(readCenter()).toEqual(ONE_AGENT_FAILURE);
   });
 
   it("drops every non-agent kind and operation a host still holds", () => {
-    hostServesWhileCloudReconnects();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 3,
+    });
     const rows = [agentFailureEntry(AGENT_ID), ...droppedEntries()];
     applyHost(rows, {
       unreadCount: rows.length,
@@ -672,7 +661,11 @@ describe("the notification center carries agent states only", () => {
   });
 
   it("keeps a role change a host still holds", () => {
-    hostServesWhileCloudReconnects();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 3,
+    });
     const rows = [roleChangedEntry("role-held"), ...droppedEntries()];
     applyHost(rows, {
       unreadCount: rows.length,
@@ -960,7 +953,11 @@ describe("agent operation rows still show in the notification center", () => {
   });
 
   it("keeps them when a host holds them", () => {
-    hostServesWhileCloudReconnects();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 3,
+    });
     applyHost(agentOperationEntries(), { unreadCount: 4, attentionCount: 3 });
 
     expectAgentRows(readRows());

@@ -49,16 +49,6 @@ export interface CloudNotificationsState {
    * complete snapshot. Until then an in-progress retry must not masquerade as
    * a usable feed. */
   readonly hasSnapshot: boolean;
-  /**
-   * When this client last took a snapshot from the cloud lane (its own
-   * clock), or when the replica page it painted was taken; kept through a
-   * reconnect and cleared by `reset`. It is the last moment the painted rows
-   * are known to be current: a phone's lane stops delivering when the app is
-   * frozen, and the client only notices on return, so the time of the last
-   * delivery, not of the noticed stop, is what bounds which host rows the
-   * cloud copy can already hold.
-   */
-  readonly lastDeliveredAt: number | null;
   /** Increments whenever ownership changes, so a late command from an old
    * host/session cannot change the replacement session's presentation. */
   readonly sessionEpoch: number;
@@ -102,7 +92,6 @@ export interface CloudNotificationsState {
     readonly accountId: string;
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
-    readonly deliveredAt: number | null;
   }): void;
   /** The replica no longer admits its page: drop the rows it seeded. A live
    * snapshot, once held, is the feed's own and stays. */
@@ -286,7 +275,6 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     version: null,
     connectionState: "unavailable",
     hasSnapshot: false,
-    lastDeliveredAt: null,
     sessionEpoch: 0,
     accountId: null,
     entityReadSucceeded: new Set<string>(),
@@ -315,7 +303,6 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           version: input.version,
           connectionState: "connected",
           hasSnapshot: true,
-          lastDeliveredAt: Date.now(),
         };
       });
       return arrivals;
@@ -335,7 +322,6 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           accountId: input.accountId,
           rows,
           summary: kept.summary,
-          lastDeliveredAt: input.deliveredAt,
         };
       });
     },
@@ -344,7 +330,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         state.hasSnapshot ||
         (state.summary === null && Object.keys(state.rows).length === 0)
           ? state
-          : { rows: {}, summary: null, lastDeliveredAt: null },
+          : { rows: {}, summary: null },
       );
     },
     markReadLocally: (entryId, readAt) =>
@@ -463,7 +449,6 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         version: null,
         connectionState: "unavailable",
         hasSnapshot: false,
-        lastDeliveredAt: null,
         sessionEpoch: state.sessionEpoch + 1,
         accountId: null,
         // View-consumption bookkeeping is relay-session scoped, like every

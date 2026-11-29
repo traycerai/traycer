@@ -32,13 +32,6 @@ export interface NotificationFeedReplicaPage {
    * negotiated yet (see `useNotificationFeedModeFor`).
    */
   readonly cloudFeedVersion: SchemaVersion | null;
-  /**
-   * When this snapshot was delivered, on this client's clock; null for a page
-   * stored before the field existed. A cold start paints it as the cloud
-   * store's `lastDeliveredAt`, which bounds the host rows the painted copy
-   * can already hold.
-   */
-  readonly deliveredAt: number | null;
 }
 
 const shellSchema = z.object({
@@ -49,7 +42,6 @@ const shellSchema = z.object({
       minor: z.number().int().nonnegative(),
     })
     .nullable(),
-  deliveredAt: z.number().nullable().catch(null),
 });
 const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV18);
 
@@ -72,11 +64,7 @@ export const notificationFeedReplicaService =
     service: SERVICE,
     canonicalVersion: clientStreamCanonicalVersion(SERVICE),
     split: (page) => ({
-      shell: {
-        summary: page.summary,
-        cloudFeedVersion: page.cloudFeedVersion,
-        deliveredAt: page.deliveredAt,
-      },
+      shell: { summary: page.summary, cloudFeedVersion: page.cloudFeedVersion },
       rows: page.rows.map((row) => ({ scope: ACCOUNT_ROW_SCOPE, value: row })),
     }),
     join: (shell, rows) => {
@@ -87,7 +75,6 @@ export const notificationFeedReplicaService =
         rows: parsedRows.data,
         summary: parsedShell.data.summary,
         cloudFeedVersion: parsedShell.data.cloudFeedVersion,
-        deliveredAt: parsedShell.data.deliveredAt,
       };
     },
     asCached: (page) => page,

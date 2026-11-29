@@ -128,20 +128,6 @@ function applyHost(
   });
 }
 
-/**
- * The cloud copy is empty and its lane is reconnecting after a delivery older
- * than every host row here, so the host's rows are news it cannot hold yet.
- */
-function hostServesWhileCloudReconnects(): void {
-  useCloudNotificationsStore.getState().applySnapshot({
-    rows: [],
-    summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-    version: 3,
-  });
-  useCloudNotificationsStore.setState({ lastDeliveredAt: 0 });
-  useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-}
-
 function readCenter() {
   return renderHook(() => ({
     sourceIds: useMergedNotificationRows().map((row) => row.sourceId),
@@ -195,7 +181,6 @@ describe("sandbox and environment-apply notices stay out of the notification cen
         cloudRow(applyFailedEntry("apply-failed-row")),
       ],
       summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
-      deliveredAt: null,
     });
 
     expect(readCenter()).toEqual(ONE_AGENT_FAILURE);
@@ -215,7 +200,11 @@ describe("sandbox and environment-apply notices stay out of the notification cen
   });
 
   it("drops rows a host still holds", () => {
-    hostServesWhileCloudReconnects();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 3,
+    });
     applyHost(
       [
         agentFailureEntry(AGENT_ID),

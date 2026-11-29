@@ -854,13 +854,6 @@ describe("cloud feed projection authority", () => {
     useCloudNotificationsStore.getState().setConnectionState("reconnecting");
   }
 
-  /** The cloud lane last delivered at `at` and is reconnecting, so every host
-   * row newer than `at` is news the cloud copy cannot hold yet. */
-  function cloudLaneReconnectsAfterDeliveringAt(at: number): void {
-    useCloudNotificationsStore.setState({ lastDeliveredAt: at });
-    cloudLaneReconnects();
-  }
-
   function renderCenter() {
     return renderHook(() => ({
       ids: useMergedNotificationIds(),
@@ -876,7 +869,6 @@ describe("cloud feed projection authority", () => {
       unreadCount: 1,
       attentionCount: 0,
     });
-    cloudLaneReconnects();
     applyHostSnapshot(
       [hostDone("local-host", 100, null), hostDone("stale-host", 50, null)],
       { unreadCount: 2, attentionCount: 0 },
@@ -900,9 +892,9 @@ describe("cloud feed projection authority", () => {
   });
 
   it("keeps the cloud count through a brief reconnect while the host serves a row the cloud no longer holds", () => {
-    // The cloud copy holds nothing from this host, so the last delivery
-    // bounds what the host adds; the stale prompt predates it.
-    deliverCloud([cloudDone("entry-cloud", 7, 8)], {
+    // The cloud copy holds nothing from this host, so its newest row from
+    // any origin bounds what the host adds; the stale prompt predates it.
+    deliverCloud([cloudDone("entry-cloud", 1_000, 1_001)], {
       unreadCount: 0,
       attentionCount: 0,
     });
@@ -922,13 +914,17 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "clear" });
   });
 
-  it("counts and lists a host prompt made after the cloud lane stopped, bounded by the newest cloud row from that host", () => {
-    // Both host times are far behind this client's clock, so only the
-    // same-host cloud row (1_000) can tell the new prompt from the stale one.
-    deliverCloud([fromServingHost(cloudDone("entry-cloud", 1_000, 1_001))], {
-      unreadCount: 0,
-      attentionCount: 0,
-    });
+  it("counts and lists a host prompt made after the cloud lane stopped, bounded on that host's clock whatever this client's reads", () => {
+    // Every time here is far behind this client's clock. Another host's row
+    // (5_000) is newer still, but only the same-host row (1_000) shares the
+    // prompts' clock, so it alone tells the new prompt from the stale one.
+    deliverCloud(
+      [
+        fromServingHost(cloudDone("entry-cloud", 1_000, 1_001)),
+        cloudDone("other-host", 5_000, 5_001),
+      ],
+      { unreadCount: 0, attentionCount: 0 },
+    );
     cloudLaneReconnects();
     applyHostSnapshot(
       [
@@ -942,6 +938,28 @@ describe("cloud feed projection authority", () => {
 
     expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
     expect(result.current.ids).not.toContain(hostFeedId("stale-prompt"));
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("counts a host prompt the cloud copy cannot hold while this client's lane delivers", () => {
+    // This client's lane is up; the host's own lane is not, so it serves its
+    // complete projection beside it.
+    deliverCloud([fromServingHost(cloudDone("entry-cloud", 1_000, 1_001))], {
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+    applyHostSnapshot(
+      [
+        hostPrompt("new-prompt", 2_000, null),
+        hostPrompt("stale-prompt", 500, null),
+      ],
+      { unreadCount: 2, attentionCount: 2 },
+    );
+
+    const { result } = renderCenter();
+
+    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
     expect(result.current.unreadCount).toBe(1);
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
@@ -967,12 +985,11 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
-  it("bounds a cold start's host rows by when the replica page was delivered", () => {
+  it("bounds a cold start's host rows by the replica page's rows when none is from this host", () => {
     useCloudNotificationsStore.getState().seedFromReplica({
       accountId: "user-test",
-      rows: [cloudDone("entry-cloud", 7, 8)],
+      rows: [cloudDone("entry-cloud", 5_000, 5_001)],
       summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
-      deliveredAt: 5_000,
     });
     applyHostSnapshot(
       [
@@ -988,6 +1005,43 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
+  it("keeps every host row an empty cloud copy does not hold", () => {
+    // Retention trims only above its cap, so an empty copy has removed
+    // nothing the host could still hold.
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    applyHostSnapshot([hostPrompt("host-prompt", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.attention).toEqual([hostFeedId("host-prompt")]);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("keeps counting the host rows it lists after the host disconnects", () => {
+    deliverCloud([fromServingHost(cloudDone("entry-cloud", 1_000, 1_001))], {
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+    applyHostSnapshot([hostPrompt("new-prompt", 2_000, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+
+    const { result } = renderCenter();
+    // A disconnect keeps the rendered rows and degrades only the summary.
+    act(() => {
+      useHostNotificationsStore.getState().setConnectionStatus("connecting");
+    });
+
+    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
   it("lists app-local rows without counting them", () => {
     deliverCloud([], { unreadCount: 0, attentionCount: 0 });
     seedAppLocal([appLocalEntry("app-fail", 10, null)]);
@@ -997,25 +1051,6 @@ describe("cloud feed projection authority", () => {
     expect(result.current.ids).toEqual([appLocalFeedId("app-fail")]);
     expect(result.current.unreadCount).toBe(0);
     expect(result.current.bell).toEqual({ kind: "clear" });
-  });
-
-  it("counts no host row while the cloud lane delivers", () => {
-    applyHostSnapshot([hostPrompt("local-prompt", 200, null)], {
-      unreadCount: 1,
-      attentionCount: 1,
-    });
-    deliverCloud([cloudPrompt("cloud-prompt", 10)], {
-      unreadCount: 1,
-      attentionCount: 1,
-    });
-
-    const { result } = renderCenter();
-
-    expect(result.current.ids).toEqual([
-      cloudNotificationFeedId("cloud-prompt"),
-    ]);
-    expect(result.current.unreadCount).toBe(1);
-    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
   it("reads the cloud count before the host summary lands, and marks the center partial", () => {
@@ -1122,11 +1157,13 @@ describe("cloud feed projection authority", () => {
       rows: [
         cloudDone("cloud-today", now, null),
         cloudDone("cloud-yesterday", now - oneDayMs, null),
+        // This host's newest cloud row predates both of its rows below, so
+        // the cloud copy holds neither.
+        fromServingHost(cloudDone("cloud-serving", now - 8 * oneDayMs, 1)),
       ],
-      summary: { totalCount: 2, unreadCount: 2, attentionCount: 0 },
+      summary: { totalCount: 3, unreadCount: 2, attentionCount: 0 },
       version: 9,
     });
-    cloudLaneReconnectsAfterDeliveringAt(now - 8 * oneDayMs);
 
     const { result } = renderHook(() => useRecentNotificationIds());
 
@@ -1139,6 +1176,7 @@ describe("cloud feed projection authority", () => {
       hostFeedId("host-today"),
       cloudNotificationFeedId("cloud-yesterday"),
       hostFeedId("host-week-old"),
+      cloudNotificationFeedId("cloud-serving"),
     ]);
   });
 
@@ -1161,11 +1199,14 @@ describe("cloud feed projection authority", () => {
       coalesceKey: "approval.requested:cloud-prompt-new",
     };
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudPromptRow],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      // This host's newest cloud row predates its prompt.
+      rows: [
+        cloudPromptRow,
+        fromServingHost(cloudDone("cloud-serving", 50, 51)),
+      ],
+      summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
       version: 11,
     });
-    cloudLaneReconnectsAfterDeliveringAt(50);
 
     const { result } = renderHook(() => useAttentionNotificationIds());
 
