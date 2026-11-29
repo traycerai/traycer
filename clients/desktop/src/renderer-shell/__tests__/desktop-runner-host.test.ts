@@ -1030,7 +1030,12 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
     };
 
     await host.listSandboxSetupBuilds("bearer", "env-1");
-    await host.readSandboxSetupBuildLog("bearer", "env-1", "build-1");
+    await host.readSandboxSetupBuildLog(
+      "bearer",
+      "env-1",
+      "build-1",
+      "page/older",
+    );
     await host.rebuildSandboxSetup("bearer", "env-1", approval);
     await host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7);
 
@@ -1042,6 +1047,7 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "bearer",
       "env-1",
       "build-1",
+      "page/older",
     );
     expect(fake.bridge.rebuildSandboxSetup).toHaveBeenCalledWith(
       "bearer",

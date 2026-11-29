@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "fake-indexeddb/auto";
 import {
   act,
   cleanup,
@@ -6,6 +7,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -21,7 +23,11 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SandboxSetupSubscribeServerFrame } from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type {
+  SandboxSetupBuild,
+  SandboxSetupBuildLogPage,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type { PutFileBlobVariables } from "@/lib/composer/file-attachment-upload";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   IHostStreamClient,
@@ -56,7 +62,10 @@ import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-conte
 import { SandboxSetupTaskTranscript } from "../sandbox-setup-task-transcript";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
-import type { SandboxSetupProposalRead } from "../sandbox-setup-account";
+import type {
+  SandboxSetupProposalRead,
+  SandboxSetupSettings,
+} from "../sandbox-setup-account";
 
 type FakeSessionContract = IStreamSession & {
   emit(frame: SandboxSetupSubscribeServerFrame): void;
@@ -77,6 +86,11 @@ const state = vi.hoisted(() => ({
   }>,
   setupAccountReads: [] as string[],
   buildListReads: [] as string[],
+  builds: [] as SandboxSetupBuild[],
+  logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
+  logReads: [] as Array<string | null>,
+  filePuts: [] as Array<PutFileBlobVariables["request"]>,
+  approved: null as SandboxSetupSettings["approved"],
   taskRows: new Map<
     string,
     { readonly epic: { readonly light: { readonly title: string } } }
@@ -329,6 +343,19 @@ vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({
     mutate: (variables: unknown) => state.recordMutations.push(variables),
   }),
+  useHostMutationWithResponseTimeout: () => ({
+    mutateAsync: (variables: PutFileBlobVariables) => {
+      state.filePuts.push(variables.request);
+      return Promise.resolve({ ok: true });
+    },
+    reset: () => undefined,
+  }),
+}));
+
+vi.mock("@/hooks/host/use-composer-placement", () => ({
+  useComposerPlacement: () => ({
+    submitTarget: { resolvedHostId: "task-host", client: state.hostClient },
+  }),
 }));
 
 vi.mock("@/components/diff/diff-content-primitive", () => ({
@@ -344,7 +371,7 @@ function setupSettingsReply() {
     canEdit: true,
     waiting: [],
     waitingRepositories: [],
-    approved: null,
+    approved: state.approved,
     running: null,
     history: [],
   };
@@ -383,7 +410,23 @@ function makeSetupAuth() {
     environmentCloud: () => cloud,
     listSandboxSetupBuilds: (_environmentId: string) => {
       state.buildListReads.push(_environmentId);
-      return Promise.resolve({ kind: "ok" as const, value: { builds: [] } });
+      return Promise.resolve({
+        kind: "ok" as const,
+        value: { builds: state.builds },
+      });
+    },
+    readSandboxSetupBuildLog: (
+      _environmentId: string,
+      _buildId: string,
+      before: string | null,
+    ) => {
+      state.logReads.push(before);
+      const value = state.logPages.get(before);
+      return Promise.resolve(
+        value === undefined
+          ? { kind: "unavailable" as const }
+          : { kind: "ok" as const, value },
+      );
     },
   };
 }
@@ -460,6 +503,11 @@ beforeEach(() => {
   state.openRequests.length = 0;
   state.setupAccountReads.length = 0;
   state.buildListReads.length = 0;
+  state.builds = [];
+  state.approved = null;
+  state.logPages.clear();
+  state.logReads.length = 0;
+  state.filePuts.length = 0;
   state.taskRows.clear();
   for (const [
     index,
@@ -729,6 +777,115 @@ describe("sandbox setup task transcript projection", () => {
     expect(persisted).not.toHaveProperty("state.drafts[0].sandboxSetupOrigin");
     expect(onSend).not.toHaveBeenCalled();
     queryClient.clear();
+  });
+
+  it("opens Fix through the real setup draft opener with a bounded UTF-8 log attachment", async () => {
+    const { versionId, repositories } = sandboxSetupProposalStamp;
+    const buildId = "failed-build";
+    const prior = outOfDateProposalRead();
+    state.versionRead = {
+      ...prior,
+      version: { ...prior.version, state: "approved" },
+    };
+    state.approved = {
+      versionId,
+      repositories: [...repositories],
+      approvalNumber: 3,
+      approvedAt: "2026-11-28T00:00:00Z",
+      approver: {
+        userId: "11111111-1111-4111-8111-111111111111",
+        displayName: "Editor",
+      },
+      script: null,
+    };
+    state.builds = [
+      {
+        versionId,
+        buildId,
+        os: "linux",
+        state: "failed",
+        failureKind: "script",
+        failedStep: "install",
+        buildNumber: 1,
+        reason: "approved",
+        turnOnCount: 4,
+        approvalNumber: 3,
+        startedAt: 1,
+        endedAt: 2,
+        imageCreatedAt: null,
+        costMillicredits: 0,
+        payer: null,
+      },
+    ];
+    state.logPages.set(null, {
+      text: "failure\n",
+      before: "earlier",
+      detail: null,
+    });
+    state.logPages.set("earlier", {
+      text: "🐙".repeat(20_000),
+      before: "unused",
+      detail: null,
+    });
+    const client = makeQueryClient();
+    render(
+      <TestRouterProvider>
+        <QueryClientProvider client={client}>
+          <StampedSandboxSetupProposal
+            stamp={sandboxSetupProposalStamp}
+            nextStepActions={null}
+            findUnitId="failed-proposal"
+          />
+        </QueryClientProvider>
+      </TestRouterProvider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Fix with an agent" }),
+    );
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().activeDraftId).not.toBeNull(),
+    );
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    const draft = drafts.find(({ id }) => id === activeDraftId);
+    const [uploaded] = state.filePuts;
+    expect(state.logReads).toEqual([null, "earlier"]);
+    expect(uploaded.fileName).toBe("build-log.txt");
+    const bytes = Buffer.from(uploaded.bytesBase64, "base64");
+    expect(bytes.length).toBeLessThanOrEqual(64 * 1024);
+    expect(bytes.length).toBeGreaterThan(64 * 1024 - 4);
+    const [header, tail] = new TextDecoder("utf-8", { fatal: true })
+      .decode(bytes)
+      .split("\n\n");
+    expect(header).toBe(JSON.stringify({ versionId, buildId }));
+    expect(tail).toMatch(/^🐙+failure\n$/u);
+    expect(draft?.content.content).toMatchObject([
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "The build of this environment's setup failed. Fix it.",
+          },
+        ],
+      },
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "fileAttachment",
+            attrs: {
+              hash: uploaded.sha256,
+              fileName: "build-log.txt",
+              mediaType: "text/plain",
+              size: bytes.length,
+              uploadState: null,
+            },
+          },
+        ],
+      },
+    ]);
+    client.clear();
   });
 });
 

@@ -149,6 +149,7 @@ type AccountOperation =
   | "read-decline"
   | "decline"
   | "approve"
+  | "edit"
   | "send"
   | "discard";
 
@@ -229,6 +230,18 @@ export async function readSandboxSetupVersion(
   if (read.version.versionId !== versionId)
     throw new SandboxSetupAccountError(status, null);
   return read;
+}
+
+export function editSandboxSetupScript(
+  cloud: EnvironmentCloud,
+  input: SandboxSetupTarget & {
+    readonly turnOnCount: number;
+    readonly baseVersionId: string;
+    readonly script: string;
+    readonly needsSecrets: boolean;
+  },
+) {
+  return accountSetup(cloud, "edit", input, approvalSchema);
 }
 
 const declineSchema = z.object({ setup: setupSchema, declined: z.boolean() });

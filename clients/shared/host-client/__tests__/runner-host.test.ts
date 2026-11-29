@@ -31,7 +31,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
     }> = [];
     const responses = [
       { status: 200, body: { builds: [] } },
-      { status: 200, body: { log: "build log" } },
+      { status: 200, body: { text: "build log", before: null, detail: null } },
       { status: 200, body: { buildId: "build-new" } },
       {
         status: 200,
@@ -81,8 +81,16 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       value: { builds: [] },
     });
     await expect(
-      host.readSandboxSetupBuildLog("bearer", "env-1", "build-1"),
-    ).resolves.toEqual({ kind: "ok", value: { log: "build log" } });
+      host.readSandboxSetupBuildLog(
+        "bearer",
+        "env-1",
+        "build-1",
+        "page/first+second",
+      ),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { text: "build log", before: null, detail: null },
+    });
     await expect(
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
@@ -100,7 +108,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
         body: null,
       },
       {
-        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/builds/build-1/log",
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/builds/build-1/log?before=page%2Ffirst%2Bsecond",
         method: "GET",
         body: null,
       },
@@ -156,7 +164,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       host.useSandboxSetupBuild("bearer", "env-1", "older", 7),
     ).resolves.toEqual({ kind: "route-missing" });
     await expect(
-      host.readSandboxSetupBuildLog("bearer", "env-1", "gone"),
+      host.readSandboxSetupBuildLog("bearer", "env-1", "gone", null),
     ).resolves.toEqual({ kind: "refused", status: 404 });
   });
 

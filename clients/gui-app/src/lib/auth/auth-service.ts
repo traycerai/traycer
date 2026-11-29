@@ -3398,6 +3398,21 @@ export class AuthService
     );
   }
 
+  readSandboxSetupBuildLog(
+    environmentId: string,
+    buildId: string,
+    before: string | null,
+  ) {
+    return this.withSandboxSetupBuildBearer((bearer) =>
+      this.runnerHost.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      ),
+    );
+  }
+
   rebuildSandboxSetup(environmentId: string, approval: SandboxSetupApproval) {
     return this.withSandboxSetupBuildBearer((bearer) =>
       this.runnerHost.rebuildSandboxSetup(bearer, environmentId, approval),

@@ -1415,8 +1415,13 @@ export class DesktopRunnerHost implements IRunnerHost {
   ) => this.bridge.listSandboxSetupBuilds(bearer, environmentId);
 
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
-    (bearer, environmentId, buildId) =>
-      this.bridge.readSandboxSetupBuildLog(bearer, environmentId, buildId);
+    (bearer, environmentId, buildId, before) =>
+      this.bridge.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
 
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
     bearer,
