@@ -2,7 +2,10 @@ import { publishHostStartAdoption } from "@traycer-clients/shared/host-start-ado
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  advanceParkSequenceWithCapability,
+  attemptIdentityOf,
   createUpdateMutationCapabilityAdoption,
+  readUpdateAttemptRecord,
   verifyUpdateMutationCapability,
   writeAdoptionProof,
   type UpdateMutationCapability,
@@ -17,10 +20,22 @@ import {
 import {
   hostStopIntentPath,
   type StopIntent,
+  type StopIntentReason,
 } from "@traycer/protocol/config/host-stop-intent";
 import type { HostServiceSubstrate } from "./host-owner";
 import type { HostFsLayout } from "./host-paths";
-import { SUBSTRATE_RECORD_WRITE_VERSION } from "@traycer-clients/shared/host-lifecycle";
+import {
+  HostTeardownProcessEvidenceError,
+  readHostTeardownProcesses,
+  rememberHostTeardownProcesses,
+  retireHostTeardownProcesses,
+  SUBSTRATE_RECORD_WRITE_VERSION,
+  type HostTeardownProcess,
+} from "@traycer-clients/shared/host-lifecycle";
+import { readPidMetadataState } from "./host-lifecycle";
+import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
+import { getPublishedProcessIdentityVerdict } from "./process-identity";
+import { log } from "../app/logger";
 
 export class DesktopAttemptCapabilityError extends Error {
   readonly verdict: string;
@@ -94,29 +109,191 @@ export async function registerHostLoginItemWithStartGrant(
   }
 }
 
-/** Capability-consuming SMAppService deregistration/bootout. */
+export type LoginItemTeardownOutcome =
+  | "unregistered"
+  | "exit-evidence-unavailable"
+  | "host-not-confirmed-stopped"
+  | "park-not-fenced";
+
+async function publishedHostHasExited(
+  pid: number,
+  startIdentity: string | null,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  const verdict = await getPublishedProcessIdentityVerdict(pid, startIdentity);
+  return verdict === "dead" || verdict === "mismatch";
+}
+
+async function readNativeTeardownTarget(
+  pidMetadataFile: string,
+): Promise<RestartTargetPublished> {
+  const read = await readPidMetadataState(pidMetadataFile);
+  switch (read.kind) {
+    case "absent":
+      return read;
+    case "indeterminate":
+      return { kind: "unreadable" };
+    case "parsed":
+      return {
+        kind: "published",
+        pid: read.snapshot.pid,
+        startIdentity: read.startIdentity,
+      };
+  }
+}
+
+async function checkNativeTeardownHosts(
+  addressed: readonly HostTeardownProcess[],
+  before: RestartTargetPublished,
+  after: RestartTargetPublished,
+): Promise<{
+  readonly stopped: boolean;
+  readonly remaining: readonly HostTeardownProcess[];
+}> {
+  const remaining: HostTeardownProcess[] = [];
+  for (const host of addressed) {
+    if (!(await publishedHostHasExited(host.pid, host.startIdentity))) {
+      remaining.push(host);
+    }
+  }
+  let stopped = remaining.length === 0;
+  for (const target of [before, after]) {
+    if (target.kind === "unreadable") stopped = false;
+    if (
+      target.kind === "published" &&
+      !addressed.some(
+        (host) =>
+          host.pid === target.pid &&
+          host.startIdentity === target.startIdentity,
+      ) &&
+      !(await publishedHostHasExited(target.pid, target.startIdentity))
+    ) {
+      stopped = false;
+    }
+  }
+  return { stopped, remaining };
+}
+
+/**
+ * Keep the teardown locks through the service host's exit and the exact park
+ * fence. Launchd waits for its supervisor, which can exit before the host
+ * child. Persist the addressed identity before bootout because shutdown can
+ * remove pid.json while the child is still alive.
+ */
 export async function unregisterHostLoginItemWithAttempt(
   capability: UpdateMutationCapability,
   hostHomeDir: string,
-): Promise<void> {
-  await requireLiveCapability(capability, hostHomeDir);
+  // Null when Disable is deregistering beside a foreground host it leaves alone.
+  pidMetadataFile: string | null,
+): Promise<LoginItemTeardownOutcome> {
+  const verify = (): Promise<void> =>
+    requireLiveCapability(capability, hostHomeDir);
+  await verify();
+  const read = await readUpdateAttemptRecord(hostHomeDir);
+  if (read.kind !== "valid" && read.kind !== "absent") {
+    throw new DesktopAttemptCapabilityError(read.kind);
+  }
+  const park =
+    read.kind === "valid" && read.value.execution === "parked"
+      ? attemptIdentityOf(read.value)
+      : null;
+  let addressed: readonly HostTeardownProcess[] = [];
+  let receiptAvailable = true;
+  try {
+    addressed = await readHostTeardownProcesses(hostHomeDir);
+  } catch (err) {
+    if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
+    if (park !== null) return "exit-evidence-unavailable";
+    receiptAvailable = false;
+  }
+  const remember = async (target: RestartTargetPublished): Promise<boolean> => {
+    if (target.kind === "absent") return true;
+    if (target.kind === "unreadable" || target.startIdentity === null) {
+      return park === null;
+    }
+    if (!receiptAvailable) return true;
+    try {
+      addressed = await rememberHostTeardownProcesses(
+        hostHomeDir,
+        [{ pid: target.pid, startIdentity: target.startIdentity }],
+        verify,
+      );
+      return true;
+    } catch (err) {
+      if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
+      receiptAvailable = false;
+      return park === null;
+    }
+  };
+  let before: RestartTargetPublished = { kind: "absent" };
+  let intentPublished = false;
+  let exitEvidenceUnavailable = false;
   const ran = await unregisterHostLoginItemGuarded(async () => {
     const verdict = await verifyUpdateMutationCapability(
       capability,
       hostHomeDir,
     );
-    return verdict.kind === "live";
+    if (verdict.kind !== "live") return false;
+    if (pidMetadataFile !== null && !intentPublished) {
+      before = await readNativeTeardownTarget(pidMetadataFile);
+      if (!(await remember(before))) {
+        exitEvidenceUnavailable = true;
+        return false;
+      }
+      // launchd waits for its supervisor. A committed Linked supervisor
+      // whose child has exited can give us the fence without taking our lock.
+      const intent = await publishStopIntentWithAttempt(
+        capability,
+        hostHomeDir,
+        "uninstall",
+      );
+      if (intent.kind === "not-published") {
+        log.warn("[host-controller] native teardown intent unavailable");
+        throw new DesktopAttemptCapabilityError("stop-intent-unavailable");
+      }
+      intentPublished = true;
+    }
+    return true;
   });
-  if (!ran) {
-    const verdict = await verifyUpdateMutationCapability(
-      capability,
-      hostHomeDir,
-    );
-    throw new DesktopAttemptCapabilityError(
-      verdict.kind === "live" ? "indeterminate" : verdict.kind,
-    );
+  await verify();
+  if (exitEvidenceUnavailable) return "exit-evidence-unavailable";
+  if (!ran && !intentPublished) {
+    throw new DesktopAttemptCapabilityError("indeterminate");
   }
-  await requireLiveCapability(capability, hostHomeDir);
+  const after: RestartTargetPublished =
+    pidMetadataFile === null
+      ? { kind: "absent" }
+      : await readNativeTeardownTarget(pidMetadataFile);
+  const finalCapture = await remember(after);
+  const proof = await checkNativeTeardownHosts(addressed, before, after);
+  let stopped = finalCapture && proof.stopped;
+  if (receiptAvailable && proof.remaining.length < addressed.length) {
+    try {
+      await retireHostTeardownProcesses(
+        hostHomeDir,
+        addressed,
+        proof.remaining,
+        verify,
+      );
+    } catch (err) {
+      if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
+      if (park !== null) stopped = false;
+    }
+  }
+  // The Linked supervisor may already have left and handed us its fence even
+  // if a later unregister step failed. Complete it when exit can be proved.
+  if (stopped && park !== null) {
+    const fenced = await advanceParkSequenceWithCapability(capability, park);
+    if (fenced.kind === "refused") {
+      log.warn("[host-controller] teardown could not fence the parked update", {
+        reason: fenced.reason,
+      });
+      if (ran) return "park-not-fenced";
+    }
+  }
+  await verify();
+  if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
+  return stopped ? "unregistered" : "host-not-confirmed-stopped";
 }
 
 /**
@@ -269,17 +446,27 @@ export async function publishRestartTombstoneWithAttempt(
   capability: UpdateMutationCapability,
   layout: HostFsLayout,
 ): Promise<RestartTombstoneOutcome> {
-  await requireLiveCapability(capability, layout.rootDir);
-  const target = hostStopIntentPath(layout.rootDir);
+  return publishStopIntentWithAttempt(capability, layout.rootDir, "restart");
+}
+
+async function publishStopIntentWithAttempt(
+  capability: UpdateMutationCapability,
+  hostHomeDir: string,
+  reason: StopIntentReason,
+): Promise<RestartTombstoneOutcome> {
+  await requireLiveCapability(capability, hostHomeDir);
+  const target = hostStopIntentPath(hostHomeDir);
   const temp = join(
-    layout.rootDir,
+    hostHomeDir,
     `.stop-intent.${process.pid}.${Date.now()}.tmp`,
   );
+  const description =
+    reason === "restart" ? "restart tombstone" : "stop intent";
   // Stamped ONCE, before the write, and reused by the post-flush freshness
   // check so the two cannot drift.
   const requestedAtMs = Date.now();
   try {
-    await mkdir(layout.rootDir, { recursive: true });
+    await mkdir(hostHomeDir, { recursive: true });
     const handle = await open(temp, "w", 0o600);
     // Tracks whether the deadline arm already detached the close.
     let closed = false;
@@ -290,7 +477,7 @@ export async function publishRestartTombstoneWithAttempt(
         v: STOP_INTENT_VERSION,
         requestedAt: new Date(requestedAtMs).toISOString(),
         requestedByPid: process.pid,
-        reason: "restart",
+        reason,
       };
       await handle.writeFile(`${JSON.stringify(intent)}\n`, "utf8");
       // The durability barrier the contract needs. A rename publishes the
@@ -346,8 +533,8 @@ export async function publishRestartTombstoneWithAttempt(
           // terminal attempt record persists and an operator reads.
           cause:
             flush.kind === "rejected"
-              ? `restart tombstone flush failed: ${flush.cause}`
-              : `restart tombstone flush exceeded ${TOMBSTONE_FLUSH_DEADLINE_MS}ms`,
+              ? `${description} flush failed: ${flush.cause}`
+              : `${description} flush exceeded ${TOMBSTONE_FLUSH_DEADLINE_MS}ms`,
         };
       }
     } finally {
@@ -377,10 +564,10 @@ export async function publishRestartTombstoneWithAttempt(
       await rm(temp, { force: true }).catch(() => undefined);
       return {
         kind: "not-published",
-        cause: `restart tombstone went stale during flush (${ageMs}ms)`,
+        cause: `${description} went stale during flush (${ageMs}ms)`,
       };
     }
-    await requireLiveCapability(capability, layout.rootDir);
+    await requireLiveCapability(capability, hostHomeDir);
     await rename(temp, target);
   } catch (err) {
     await rm(temp, { force: true }).catch(() => undefined);

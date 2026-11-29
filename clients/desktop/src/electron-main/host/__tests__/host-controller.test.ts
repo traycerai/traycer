@@ -369,6 +369,7 @@ import {
   type HostUpdateParkReason,
 } from "../host-update-park-latch";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
+import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import type { SupervisorRunRead } from "../host-lifecycle-policy";
 import { DEV_DESKTOP_SLOT_ENV } from "../dev-desktop-slot";
@@ -3922,6 +3923,87 @@ describe("yank/apply ordering", () => {
 });
 
 describe("idle activation Defer handoff", () => {
+  it("passes the exact process observed for automatic activation and leaves the park on refusal", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: null,
+    });
+    const target = {
+      kind: "host",
+      attemptId: "activation-origin",
+      generation: 4,
+      sequence: 9,
+      installGeneration: activationInstallGeneration,
+    } as const;
+    writeActivationPark(target);
+    const pid = 30_415;
+    const startIdentity = "linux:boot-a 4242";
+    writePidMetadata("production", {
+      pid,
+      version: "1.6.0",
+      processStartIdentity: startIdentity,
+    });
+    const priorLiveness = __setAsyncProcessLivenessReaderForTest((observed) =>
+      observed === pid ? Promise.resolve("alive") : priorLiveness(observed),
+    );
+    const priorIdentity = __setAsyncProcessStartIdentityReaderForTest(
+      (observed) =>
+        observed === pid
+          ? Promise.resolve(startIdentity)
+          : priorIdentity(observed),
+    );
+    const controller = newController("production");
+
+    try {
+      const park = await controller.readIdleActivationPark(target);
+      expect(park).toEqual({
+        kind: "parked",
+        target,
+        origin: { pid, startIdentity },
+      });
+      if (park.kind !== "parked" || park.origin === null) return;
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        Object.assign(
+          new TraycerCliError(
+            "E_HOST_NOT_RUNNING",
+            "The originating host changed.",
+          ),
+          { details: { reason: "refused-origin-changed" } },
+        ),
+      );
+      await expect(
+        controller.activateIdleHandoffWhenIdle(park.target, park.origin),
+      ).resolves.toEqual({ kind: "ok", value: { activated: false } });
+      expect(streamBundledTraycerCliJson).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          args: [
+            "host",
+            "update",
+            "--intent",
+            "activate",
+            "--expect-attempt",
+            target.attemptId,
+            "--expect-generation",
+            "4",
+            "--expect-sequence",
+            "9",
+            "--release",
+            "1.7.0",
+            "--require-cooperative-stop",
+            "--expect-origin-pid",
+            String(pid),
+            "--expect-origin-start-identity",
+            startIdentity,
+          ],
+        }),
+      );
+      expect(await controller.readIdleActivationPark(target)).toEqual(park);
+    } finally {
+      __setAsyncProcessLivenessReaderForTest(priorLiveness);
+      __setAsyncProcessStartIdentityReaderForTest(priorIdentity);
+    }
+  });
+
   it("defers the Desktop click when the private CLI handoff sees removal and passes its sentinel path", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     writeInstallRecord("production", {
@@ -7349,6 +7431,333 @@ describe("platform matrix", () => {
         ],
       }),
     );
+  });
+});
+
+describe("parked update teardown fences", () => {
+  const addressedPid = 30_415;
+
+  async function parkedSequence(): Promise<number> {
+    const read = await readUpdateAttemptRecord(
+      getHostFsLayout("production").rootDir,
+    );
+    if (read.kind !== "valid") {
+      throw new Error(`parked attempt unreadable: ${read.kind}`);
+    }
+    return read.value.sequence;
+  }
+
+  function seedParkAndHost(): void {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeActivationPark({
+      attemptId: "teardown-park",
+      generation: 4,
+      sequence: 9,
+    });
+    writePidMetadata("production", {
+      version: "1.7.0",
+      pid: addressedPid,
+      processStartIdentity: "linux:boot-a 4242",
+    });
+  }
+
+  it("refuses Remove before native bootout when a retained teardown receipt cannot be read", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    seedParkAndHost();
+    const receiptPath = join(
+      getHostFsLayout("production").rootDir,
+      "teardown-processes.json",
+    );
+    const unsupported = '{"v":2,"processes":[]}';
+    writeFileSync(receiptPath, unsupported);
+
+    await expect(newController("production").removeTraycer()).resolves.toEqual({
+      kind: "deferred",
+      message:
+        "Traycer couldn't confirm an earlier host stop finished. Restart the host, then try again.",
+    });
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+    expect(await isHostRemovedByUser()).toBe(false);
+    expect(readFileSync(receiptPath, "utf8")).toBe(unsupported);
+    expect(await parkedSequence()).toBe(9);
+  });
+
+  it("leaves an unreadable receipt alone when Disable has no park to preserve", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
+      guard(),
+    );
+    const { rootDir } = getHostFsLayout("production");
+    mkdirSync(rootDir, { recursive: true });
+    const receiptPath = join(rootDir, "teardown-processes.json");
+    const unsupported = '{"v":2,"processes":[]}';
+    writeFileSync(receiptPath, unsupported);
+
+    await expect(
+      newController("production").deregisterService(),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { registered: false },
+    });
+    expect(unregisterHostLoginItemGuarded).toHaveBeenCalledOnce();
+    expect(readFileSync(receiptPath, "utf8")).toBe(unsupported);
+  });
+
+  it("Disable waits for the exact published host to exit, then advances the park before success", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    seedParkAndHost();
+    const bootout = Promise.withResolvers<void>();
+    const finishBootout = Promise.withResolvers<void>();
+    const exitProbeStarted = Promise.withResolvers<void>();
+    const exitProof = Promise.withResolvers<
+      "alive" | "dead" | "indeterminate"
+    >();
+    const priorLivenessReader = __setAsyncProcessLivenessReaderForTest(
+      async (pid) => {
+        if (pid !== addressedPid) return priorLivenessReader(pid);
+        exitProbeStarted.resolve();
+        return exitProof.promise;
+      },
+    );
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (revalidateBeforeBootout) => {
+        expect(await revalidateBeforeBootout()).toBe(true);
+        bootout.resolve();
+        await finishBootout.promise;
+        return true;
+      },
+    );
+    const controller = newController("production");
+
+    try {
+      const operation = controller.deregisterService();
+      await bootout.promise;
+      const layout = getHostFsLayout("production");
+      expect(
+        JSON.parse(readFileSync(hostStopIntentPath(layout.rootDir), "utf8")),
+      ).toMatchObject({ reason: "uninstall", requestedByPid: process.pid });
+      const canonicalDuringBootout = await acquireUpdateAttemptLock({
+        hostHomeDir: layout.rootDir,
+        reason: "deregister-bootout-lock-probe",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (canonicalDuringBootout.kind === "acquired") {
+        await canonicalDuringBootout.handle.release();
+      }
+      expect(canonicalDuringBootout).toMatchObject({
+        kind: "held-in-process",
+        holder: { pid: process.pid, reason: "host-controller-deregister" },
+      });
+      const innerDuringBootout = await acquireDesktopCliLock({
+        lockPath: cliLockPath("production"),
+        reason: "deregister-bootout-inner-lock-probe",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      if (innerDuringBootout.kind === "acquired") {
+        await innerDuringBootout.handle.release();
+      }
+      if (canonicalDuringBootout.kind !== "held-in-process") {
+        throw new Error("expected the canonical lock at native bootout");
+      }
+      expect(canonicalDuringBootout.holder.processStartIdentity).not.toBeNull();
+      expect(innerDuringBootout).toMatchObject({
+        kind: "busy",
+        holder: {
+          pid: process.pid,
+          reason: canonicalDuringBootout.holder.reason,
+          processStartIdentity:
+            canonicalDuringBootout.holder.processStartIdentity,
+        },
+      });
+      removePidMetadata("production");
+      finishBootout.resolve();
+      await exitProbeStarted.promise;
+      expect(await parkedSequence()).toBe(9);
+      const lockDuringExit = await acquireDesktopCliLock({
+        lockPath: cliLockPath("production"),
+        reason: "deregister-exit-lock-probe",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      expect(lockDuringExit.kind).toBe("busy");
+      exitProof.resolve("dead");
+
+      await expect(operation).resolves.toEqual({
+        kind: "ok",
+        value: { registered: false },
+      });
+      expect(await parkedSequence()).toBe(10);
+    } finally {
+      finishBootout.resolve();
+      exitProof.resolve("dead");
+      __setAsyncProcessLivenessReaderForTest(priorLivenessReader);
+    }
+  });
+
+  it("Remove waits for the exact published host and fences its park before uninstalling", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    readSupervisorRunMock.mockResolvedValue({
+      state: "enforcing",
+      supervisorPid: 9001,
+      admittedAs: "service",
+      cliVersion: null,
+    });
+    seedParkAndHost();
+    const bootout = Promise.withResolvers<void>();
+    const exitProbeStarted = Promise.withResolvers<void>();
+    const exitProof = Promise.withResolvers<
+      "alive" | "dead" | "indeterminate"
+    >();
+    const priorLivenessReader = __setAsyncProcessLivenessReaderForTest(
+      async (pid) => {
+        if (pid !== addressedPid) return priorLivenessReader(pid);
+        exitProbeStarted.resolve();
+        return exitProof.promise;
+      },
+    );
+    let sequenceAtUninstall: number | null = null;
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (revalidateBeforeBootout) => {
+        expect(await revalidateBeforeBootout()).toBe(true);
+        bootout.resolve();
+        return true;
+      },
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("uninstall")) {
+        sequenceAtUninstall = await parkedSequence();
+      }
+      return { data: { removedInstallDir: true, serviceUninstalled: true } };
+    });
+    const controller = newController("production");
+
+    try {
+      const operation = controller.removeTraycer();
+      await bootout.promise;
+      await exitProbeStarted.promise;
+      expect(sequenceAtUninstall).toBeNull();
+      expect(await isHostRemovedByUser()).toBe(true);
+      const lockDuringExit = await acquireDesktopCliLock({
+        lockPath: cliLockPath("production"),
+        reason: "remove-exit-lock-probe",
+        waitMs: 0,
+        pollIntervalMs: 10,
+      });
+      expect(lockDuringExit.kind).toBe("busy");
+      exitProof.resolve("dead");
+
+      await expect(operation).resolves.toMatchObject({ kind: "ok" });
+      expect(sequenceAtUninstall).toBe(10);
+      expect(await parkedSequence()).toBe(10);
+    } finally {
+      exitProof.resolve("dead");
+      __setAsyncProcessLivenessReaderForTest(priorLivenessReader);
+    }
+  });
+
+  it("Remove still verifies the exact host after a failed Disable unlinked its PID record", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    readSupervisorRunMock.mockResolvedValue({
+      state: "enforcing",
+      supervisorPid: 9001,
+      admittedAs: "service",
+      cliVersion: null,
+    });
+    seedParkAndHost();
+    const hostHomeDir = getHostFsLayout("production").rootDir;
+    const priorPid = 30_414;
+    writeFileSync(
+      join(hostHomeDir, "teardown-processes.json"),
+      JSON.stringify({
+        v: 1,
+        processes: [{ pid: priorPid, startIdentity: "linux:boot-a 4241" }],
+      }),
+    );
+    const startIdentityObserved = Promise.withResolvers<void>();
+    const identityProof = Promise.withResolvers<string | null>();
+    const startIdentity = "linux:boot-a 4242";
+    let holdIdentityProbe = false;
+    let exited = false;
+    const priorLivenessReader = __setAsyncProcessLivenessReaderForTest(
+      async (pid) => {
+        if (pid === priorPid) return "dead";
+        if (pid !== addressedPid) return priorLivenessReader(pid);
+        return exited ? "dead" : "alive";
+      },
+    );
+    const priorStartReader = __setAsyncProcessStartIdentityReaderForTest(
+      async (pid) => {
+        if (pid !== addressedPid) return priorStartReader(pid);
+        if (!holdIdentityProbe) return startIdentity;
+        startIdentityObserved.resolve();
+        return identityProof.promise;
+      },
+    );
+    vi.mocked(unregisterHostLoginItemGuarded)
+      .mockImplementationOnce(async (guard) => {
+        expect(await guard()).toBe(true);
+        removePidMetadata("production");
+        return false;
+      })
+      .mockImplementation((guard) => guard());
+
+    try {
+      await expect(
+        newController("production").deregisterService(),
+      ).resolves.toMatchObject({
+        kind: "failed",
+      });
+      expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([
+        { pid: addressedPid, startIdentity },
+      ]);
+      expect(await parkedSequence()).toBe(9);
+
+      holdIdentityProbe = true;
+      const operation = newController("production").removeTraycer();
+      await Promise.race([
+        startIdentityObserved.promise,
+        operation.then(() => {
+          throw new Error(
+            "Remove finished before it checked the original host",
+          );
+        }),
+      ]);
+      identityProof.resolve(startIdentity);
+      await expect(operation).resolves.toEqual({
+        kind: "deferred",
+        message: HOST_UNINSTALL_HOST_RUNNING_MESSAGE,
+      });
+      expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.arrayContaining(["uninstall"]),
+        }),
+      );
+      expect(await isHostRemovedByUser()).toBe(true);
+      expect(await parkedSequence()).toBe(9);
+
+      exited = true;
+      vi.mocked(streamBundledTraycerCliJson).mockResolvedValueOnce({
+        data: { removedInstallDir: true, serviceUninstalled: true },
+      });
+      await expect(
+        newController("production").removeTraycer(),
+      ).resolves.toMatchObject({
+        kind: "ok",
+        value: { removedHost: true },
+      });
+      expect(await parkedSequence()).toBe(10);
+      expect(await readHostTeardownProcesses(hostHomeDir)).toEqual([]);
+    } finally {
+      identityProof.resolve(startIdentity);
+      __setAsyncProcessLivenessReaderForTest(priorLivenessReader);
+      __setAsyncProcessStartIdentityReaderForTest(priorStartReader);
+    }
   });
 });
 

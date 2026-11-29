@@ -231,7 +231,11 @@ describe("Desktop guarded final actuators", () => {
       },
       async (capability) => {
         await expect(
-          unregisterHostLoginItemWithAttempt(capability, hostHomeDir),
+          unregisterHostLoginItemWithAttempt(
+            capability,
+            hostHomeDir,
+            join(hostHomeDir, "pid.json"),
+          ),
         ).rejects.toMatchObject({
           verdict: "lost",
         });
@@ -249,7 +253,11 @@ describe("Desktop guarded final actuators", () => {
     const hostHomeDir = await freshHome();
     const forged = { hostHomeDir } as UpdateMutationCapability;
     await expect(
-      unregisterHostLoginItemWithAttempt(forged, hostHomeDir),
+      unregisterHostLoginItemWithAttempt(
+        forged,
+        hostHomeDir,
+        join(hostHomeDir, "pid.json"),
+      ),
     ).rejects.toMatchObject({ verdict: "not-issued" });
     expect(loginItemMocks.unregister).not.toHaveBeenCalled();
   });

@@ -1,5 +1,6 @@
 import { log } from "../app/logger";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type {
   ActivateInstalledOk,
   HostControllerStatus,
@@ -13,7 +14,11 @@ export type BoundIdleTarget = Extract<
 >;
 export type BoundIdlePark =
   | { readonly kind: "gone" | "wait" }
-  | { readonly kind: "parked"; readonly target: BoundIdleTarget };
+  | {
+      readonly kind: "parked";
+      readonly target: BoundIdleTarget;
+      readonly origin: RestartTargetHost | null;
+    };
 export type IdleHandoffOutcome = MutationOutcome<ActivateInstalledOk> & {
   readonly activationTarget?: BoundIdleTarget;
 };
@@ -60,6 +65,7 @@ export interface PendingActivationIdleMonitorHostController {
   readIdleActivationPark?(target: BoundIdleTarget): Promise<BoundIdlePark>;
   activateIdleHandoffWhenIdle?(
     target: BoundIdleTarget,
+    origin: RestartTargetHost,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   activateInstalled(
     force: boolean,
@@ -148,13 +154,15 @@ export function createPendingActivationIdleMonitor(
       const park = await deps.hostController.readIdleActivationPark?.(target);
       if (armed !== generation) return null;
       if (park?.kind === "gone") return NOTHING_PENDING;
-      if (park?.kind !== "parked") return IDLE_ACTIVATION_ARMED;
+      if (park?.kind !== "parked" || park.origin === null)
+        return IDLE_ACTIVATION_ARMED;
       const verdict = await deps.probeHostBusy();
       if (armed !== generation) return null;
       if (verdict !== "idle") return IDLE_ACTIVATION_ARMED;
       return (
         (await deps.hostController.activateIdleHandoffWhenIdle?.(
           park.target,
+          park.origin,
         )) ?? NOTHING_PENDING
       );
     }

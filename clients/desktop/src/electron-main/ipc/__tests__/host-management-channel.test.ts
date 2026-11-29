@@ -90,6 +90,10 @@ type ExactActivationTarget = Extract<
   HostActivationDeferTarget,
   { readonly kind: "host" }
 >;
+const EXACT_ACTIVATION_ORIGIN = {
+  pid: 4242,
+  startIdentity: "linux:boot-a 4242",
+};
 
 interface MacActivationMonitorHarness {
   readonly bridge: FakeBridge;
@@ -1092,6 +1096,7 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       Promise.resolve({
         kind: "parked" as const,
         target: { ...target, generation: 5, sequence: 10 },
+        origin: EXACT_ACTIVATION_ORIGIN,
       }),
     );
     Object.assign(bridge.options.hostController, { readIdleActivationPark });
@@ -1132,10 +1137,14 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       Promise.resolve({
         kind: "parked" as const,
         target: currentPosition,
+        origin: EXACT_ACTIVATION_ORIGIN,
       }),
     );
     const activateIdleHandoffWhenIdle = vi.fn(
-      (_position: ExactActivationTarget) => {
+      (
+        _position: ExactActivationTarget,
+        _origin: typeof EXACT_ACTIVATION_ORIGIN,
+      ) => {
         takeCount += 1;
         if (takeCount === 1) {
           firstTakeStarted.resolve();
@@ -1195,8 +1204,8 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       ]);
       expect(activateIdleHandoff).toHaveBeenCalledExactlyOnceWith(target, true);
       expect(activateIdleHandoffWhenIdle.mock.calls).toEqual([
-        [target],
-        [reparked],
+        [target, EXACT_ACTIVATION_ORIGIN],
+        [reparked, EXACT_ACTIVATION_ORIGIN],
       ]);
       expect(harness.bridge.options.hostController.calls).not.toContainEqual({
         method: "armIdleActivation",
@@ -1237,14 +1246,22 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
         if (readState === "gone") {
           return Promise.resolve({ kind: "gone" as const });
         }
-        return Promise.resolve({ kind: "parked" as const, target: reparked });
+        return Promise.resolve({
+          kind: "parked" as const,
+          target: reparked,
+          origin: EXACT_ACTIVATION_ORIGIN,
+        });
       },
     );
-    const activateIdleHandoffWhenIdle = vi.fn(() =>
-      Promise.resolve({
-        kind: "ok" as const,
-        value: { activated: true },
-      }),
+    const activateIdleHandoffWhenIdle = vi.fn(
+      (
+        _position: ExactActivationTarget,
+        _origin: typeof EXACT_ACTIVATION_ORIGIN,
+      ) =>
+        Promise.resolve({
+          kind: "ok" as const,
+          value: { activated: true },
+        }),
     );
     Object.assign(harness.bridge.options.hostController, {
       getStatusResult: statusForActivationTarget(target),
@@ -1281,6 +1298,7 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       await vi.advanceTimersByTimeAsync(ACTIVATION_POLL_INTERVAL_MS);
       expect(activateIdleHandoffWhenIdle).toHaveBeenCalledExactlyOnceWith(
         reparked,
+        EXACT_ACTIVATION_ORIGIN,
       );
 
       readState = "gone";
@@ -1334,13 +1352,21 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       value: { activated: false },
     };
     const readIdleActivationPark = vi.fn(() =>
-      Promise.resolve({ kind: "parked" as const, target }),
-    );
-    const activateIdleHandoffWhenIdle = vi.fn(() =>
       Promise.resolve({
-        kind: "ok" as const,
-        value: { activated: true },
+        kind: "parked" as const,
+        target,
+        origin: EXACT_ACTIVATION_ORIGIN,
       }),
+    );
+    const activateIdleHandoffWhenIdle = vi.fn(
+      (
+        _position: ExactActivationTarget,
+        _origin: typeof EXACT_ACTIVATION_ORIGIN,
+      ) =>
+        Promise.resolve({
+          kind: "ok" as const,
+          value: { activated: true },
+        }),
     );
     Object.assign(harness.bridge.options.hostController, {
       getStatusResult: statusForActivationTarget(target),
@@ -1378,6 +1404,7 @@ describe("host-management IPC - CLI subprocess argv carries NO --environment (CL
       expect(readIdleActivationPark.mock.calls).toEqual([[target], [target]]);
       expect(activateIdleHandoffWhenIdle).toHaveBeenCalledExactlyOnceWith(
         target,
+        EXACT_ACTIVATION_ORIGIN,
       );
     } finally {
       harness.dispose();

@@ -48,6 +48,7 @@ import {
   publishRestartTombstoneWithAttempt,
   clearRestartTombstoneWithAttempt,
   withMintedAdoption,
+  type LoginItemTeardownOutcome,
 } from "./update-mutation";
 import {
   readUpdateAttemptRecord,
@@ -124,6 +125,7 @@ import {
   type HostEndpointReachabilityProbe,
 } from "./host-state";
 import { readPidMetadataState } from "./host-lifecycle";
+import { getPublishedProcessIdentityVerdict } from "./process-identity";
 import {
   restartTargetStillCurrent,
   type RestartTargetHost,
@@ -5443,8 +5445,22 @@ export class HostController {
     ) {
       return { kind: "gone" };
     }
+    const published = await readPidMetadataState(this.layout.pidMetadataFile);
+    const origin =
+      published.kind === "parsed" &&
+      published.startIdentity !== null &&
+      (await getPublishedProcessIdentityVerdict(
+        published.snapshot.pid,
+        published.startIdentity,
+      )) === "current"
+        ? {
+            pid: published.snapshot.pid,
+            startIdentity: published.startIdentity,
+          }
+        : null;
     return {
       kind: "parked",
+      origin,
       target: {
         ...target,
         generation: value.generation,
@@ -5455,8 +5471,9 @@ export class HostController {
 
   activateIdleHandoffWhenIdle(
     target: BoundIdleTarget,
+    origin: RestartTargetHost,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
-    return this.activateIdleHandoffAtPosition(target, false, false, true);
+    return this.activateIdleHandoffAtPosition(target, false, false, origin);
   }
 
   private requestIdleActivation(): Promise<IdleHandoffOutcome | null> {
@@ -5567,18 +5584,27 @@ export class HostController {
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
-    return this.activateIdleHandoffAtPosition(target, force, true, false);
+    return this.activateIdleHandoffAtPosition(target, force, true, null);
   }
 
   private activateIdleHandoffAtPosition(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,
     force: boolean,
     allowRepark: boolean,
-    requireCooperativeStop: boolean,
+    origin: RestartTargetHost | null,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
     return this.enqueueHostStart<MutationOutcome<ActivateInstalledOk>>(
       "activate",
-      `activate:${target.attemptId}:${target.generation}:${target.sequence}:${force}:${allowRepark}:${requireCooperativeStop}`,
+      JSON.stringify([
+        "activate",
+        target.attemptId,
+        target.generation,
+        target.sequence,
+        force,
+        allowRepark,
+        origin?.pid,
+        origin?.startIdentity,
+      ]),
       "defer",
       async () => {
         if (await isHostRemovedByUser()) {
@@ -5618,7 +5644,15 @@ export class HostController {
             "--release",
             read.value.targetVersion,
             ...(force ? ["--force"] : []),
-            ...(requireCooperativeStop ? ["--require-cooperative-stop"] : []),
+            ...(origin === null
+              ? []
+              : [
+                  "--require-cooperative-stop",
+                  "--expect-origin-pid",
+                  String(origin.pid),
+                  "--expect-origin-start-identity",
+                  origin.startIdentity,
+                ]),
           ]);
           const lifecycle = isPlainObject(result)
             ? result.serviceLifecycle
@@ -5632,6 +5666,16 @@ export class HostController {
             },
           };
         } catch (err) {
+          if (
+            origin !== null &&
+            err instanceof TraycerCliError &&
+            isPlainObject(err.details) &&
+            (err.details.reason === "refused-attempt-moved" ||
+              err.details.reason === "refused-origin-changed" ||
+              err.details.reason === "refused-origin-service-unstartable")
+          ) {
+            return { kind: "ok", value: { activated: false } };
+          }
           return this.classifyApplyLikeError(err, "activate");
         }
       },
@@ -5667,7 +5711,7 @@ export class HostController {
               outcome.activationTarget,
               force,
               false,
-              false,
+              null,
             );
       });
     }
@@ -6175,23 +6219,20 @@ export class HostController {
       "deregister",
       async () => {
         if (await this.isPackagedMacOwned()) {
-          const outcome = await withDesktopLifecycleTeardownContender(
-            {
-              hostHomeDir: this.layout.rootDir,
-              lockPath: this.lockPath,
-              installRecordPath: this.layout.installRecordFile,
-              reason: "host-controller-deregister",
-              waitMs: this.desktopLockWaitMs,
-              pollIntervalMs: this.desktopLockPollIntervalMs,
-            },
-            async (capability) =>
-              unregisterHostLoginItemWithAttempt(
-                capability,
-                this.layout.rootDir,
-              ),
+          const outcome = await this.teardownMacLoginItem(
+            "host-controller-deregister",
           );
           if (outcome.kind !== "acquired") {
             return this.desktopContenderRefusal(outcome);
+          }
+          if (outcome.result === "terminal-run") {
+            return {
+              kind: "deferred",
+              message: HOST_NOT_SERVICE_RUN_MESSAGE,
+            };
+          }
+          if (outcome.result !== "unregistered") {
+            return this.loginItemTeardownRefusal(outcome.result, false);
           }
           return { kind: "ok", value: { registered: false } };
         }
@@ -7213,14 +7254,19 @@ export class HostController {
   }
 
   /**
-   * The packaged-macOS login-item unregister, refused over a terminal run.
-   * The read runs INSIDE the update contender: every `host start` takes that
-   * lock before it publishes a run, so none can begin between the read and
-   * the unregister.
+   * Packaged macOS login-item teardown. Disable leaves a terminal run in
+   * place. Uninstall and Remove refuse it before touching the registration.
+   * Read under the update lock, so a terminal run cannot begin between the
+   * check and unregistering the login item.
    */
-  private async unregisterLoginItemUnlessTerminalRun(
-    reason: "host-controller-uninstall" | "host-controller-remove",
-  ): Promise<DesktopUpdateContenderOutcome<"unregistered" | "terminal-run">> {
+  private async teardownMacLoginItem(
+    reason:
+      | "host-controller-deregister"
+      | "host-controller-uninstall"
+      | "host-controller-remove",
+  ): Promise<
+    DesktopUpdateContenderOutcome<LoginItemTeardownOutcome | "terminal-run">
+  > {
     return withDesktopLifecycleTeardownContender(
       {
         hostHomeDir: this.layout.rootDir,
@@ -7230,15 +7276,48 @@ export class HostController {
         waitMs: this.desktopLockWaitMs,
         pollIntervalMs: this.desktopLockPollIntervalMs,
       },
-      async (capability): Promise<"unregistered" | "terminal-run"> => {
-        if (await this.isTerminalHostRun()) return "terminal-run";
-        await unregisterHostLoginItemWithAttempt(
+      async (
+        capability,
+      ): Promise<LoginItemTeardownOutcome | "terminal-run"> => {
+        const terminalRun = await this.isTerminalHostRun();
+        if (terminalRun && reason !== "host-controller-deregister") {
+          return "terminal-run";
+        }
+        return unregisterHostLoginItemWithAttempt(
           capability,
           this.layout.rootDir,
+          terminalRun ? null : this.layout.pidMetadataFile,
         );
-        return "unregistered";
       },
     );
+  }
+
+  private loginItemTeardownRefusal<T>(
+    result: Exclude<LoginItemTeardownOutcome, "unregistered">,
+    removing: boolean,
+  ): MutationOutcome<T> {
+    switch (result) {
+      case "exit-evidence-unavailable":
+        return {
+          kind: "deferred",
+          message:
+            "Traycer couldn't confirm an earlier host stop finished. Restart the host, then try again.",
+        };
+      case "host-not-confirmed-stopped":
+        return {
+          kind: "deferred",
+          message: removing
+            ? HOST_UNINSTALL_HOST_RUNNING_MESSAGE
+            : "Automatic start was turned off, but Traycer Host could not be confirmed as stopped. Try again in a moment.",
+        };
+      case "park-not-fenced":
+        return {
+          kind: "failed",
+          message:
+            "Automatic start was turned off, but the pending update could not be paused. Try again.",
+          errorCode: null,
+        };
+    }
   }
 
   // ---- uninstallHost (Settings; no sentinel) -------------------------------
@@ -7252,7 +7331,7 @@ export class HostController {
         // terminal run itself before it touches anything.
         let removedLoginItem = false;
         if (all && (await this.isPackagedMacOwned())) {
-          const outcome = await this.unregisterLoginItemUnlessTerminalRun(
+          const outcome = await this.teardownMacLoginItem(
             "host-controller-uninstall",
           );
           if (outcome.kind !== "acquired") {
@@ -7260,6 +7339,9 @@ export class HostController {
           }
           if (outcome.result === "terminal-run") {
             return this.terminalRunRefusal("uninstallHost");
+          }
+          if (outcome.result !== "unregistered") {
+            return this.loginItemTeardownRefusal(outcome.result, true);
           }
           removedLoginItem = true;
         }
@@ -7326,7 +7408,7 @@ export class HostController {
       await this.awaitDownloadLaneIdle();
       let removedLoginItem = false;
       if (await this.isPackagedMacOwned()) {
-        const unregistered = await this.unregisterLoginItemUnlessTerminalRun(
+        const unregistered = await this.teardownMacLoginItem(
           "host-controller-remove",
         );
         if (unregistered.kind !== "acquired") {
@@ -7334,6 +7416,10 @@ export class HostController {
         }
         if (unregistered.result === "terminal-run") {
           return this.terminalRunRefusal("removeTraycer");
+        }
+        startupTurnedOff = unregistered.result !== "exit-evidence-unavailable";
+        if (unregistered.result !== "unregistered") {
+          return this.loginItemTeardownRefusal(unregistered.result, true);
         }
         removedLoginItem = true;
       }

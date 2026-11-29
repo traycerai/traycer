@@ -45,6 +45,7 @@ const BOUND_TARGET: BoundIdleTarget = {
   sequence: 9,
   installGeneration: "install-generation-1",
 };
+const BOUND_ORIGIN = { pid: 4242, startIdentity: "linux:boot-a 4242" };
 
 function statusWith(
   activation: HostControllerStatus["activation"],
@@ -94,7 +95,9 @@ describe("createPendingActivationIdleMonitor", () => {
     (force: boolean, promote: boolean) => Promise<Outcome>
   >;
   let readBoundPark: Mock<(target: BoundIdleTarget) => Promise<BoundIdlePark>>;
-  let activateBound: Mock<(target: BoundIdleTarget) => Promise<Outcome>>;
+  let activateBound: Mock<
+    (target: BoundIdleTarget, origin: typeof BOUND_ORIGIN) => Promise<Outcome>
+  >;
 
   function build() {
     const hostController: PendingActivationIdleMonitorHostController = {
@@ -127,6 +130,7 @@ describe("createPendingActivationIdleMonitor", () => {
       async (target: BoundIdleTarget): Promise<BoundIdlePark> => ({
         kind: "parked",
         target,
+        origin: BOUND_ORIGIN,
       }),
     );
     activateBound = vi.fn(async () => OK_ACTIVATED);
@@ -253,9 +257,52 @@ describe("createPendingActivationIdleMonitor", () => {
     ).not.toBeNull();
     await ticks(1);
     expect(activateBound).toHaveBeenCalledTimes(4);
-    expect(activateBound).toHaveBeenLastCalledWith(BOUND_TARGET);
+    expect(activateBound).toHaveBeenLastCalledWith(BOUND_TARGET, BOUND_ORIGIN);
     expect(monitor.armedGenerationForStatus(statusWithBoundPark())).toBeNull();
     monitor.dispose();
+  });
+
+  it("declines a late exact idle activation with its captured origin", async () => {
+    const probeStarted = Promise.withResolvers<void>();
+    const releaseProbe = Promise.withResolvers<HostBusyVerdict>();
+    const activationStarted = Promise.withResolvers<void>();
+    probe.mockImplementationOnce(async () => {
+      probeStarted.resolve();
+      return releaseProbe.promise;
+    });
+    activateBound.mockImplementationOnce(async () => {
+      activationStarted.resolve();
+      return { kind: "ok", value: { activated: false } };
+    });
+    const monitor = build();
+    monitor.armBound(BOUND_TARGET);
+
+    const ticking = ticks(1);
+    await probeStarted.promise;
+    expect(readBoundPark).toHaveBeenCalledWith(BOUND_TARGET);
+    releaseProbe.resolve("idle");
+    await activationStarted.promise;
+    await ticking;
+
+    expect(activateBound).toHaveBeenCalledExactlyOnceWith(
+      BOUND_TARGET,
+      BOUND_ORIGIN,
+    );
+    expect(
+      monitor.armedGenerationForStatus(statusWithBoundPark()),
+    ).not.toBeNull();
+    monitor.dispose();
+
+    activateInstalled.mockClear();
+    verdict = "idle";
+    const explicitMonitor = build();
+    await expect(explicitMonitor.arm(null)).resolves.toEqual(OK_ACTIVATED);
+    expect(activateInstalled).toHaveBeenCalledExactlyOnceWith(false, false);
+    expect(activateBound).toHaveBeenCalledExactlyOnceWith(
+      BOUND_TARGET,
+      BOUND_ORIGIN,
+    );
+    explicitMonitor.dispose();
   });
 
   it("re-reads and follows the newer position when the same park is re-parked", async () => {
@@ -264,8 +311,16 @@ describe("createPendingActivationIdleMonitor", () => {
     monitor.armBound(BOUND_TARGET);
     verdict = "idle";
     readBoundPark
-      .mockResolvedValueOnce({ kind: "parked", target: BOUND_TARGET })
-      .mockResolvedValueOnce({ kind: "parked", target: reparked });
+      .mockResolvedValueOnce({
+        kind: "parked",
+        target: BOUND_TARGET,
+        origin: BOUND_ORIGIN,
+      })
+      .mockResolvedValueOnce({
+        kind: "parked",
+        target: reparked,
+        origin: BOUND_ORIGIN,
+      });
     activateBound
       .mockResolvedValueOnce({ kind: "ok", value: { activated: false } })
       .mockResolvedValueOnce(OK_ACTIVATED);
@@ -276,7 +331,10 @@ describe("createPendingActivationIdleMonitor", () => {
     ).not.toBeNull();
     await ticks(1);
 
-    expect(activateBound.mock.calls).toEqual([[BOUND_TARGET], [reparked]]);
+    expect(activateBound.mock.calls).toEqual([
+      [BOUND_TARGET, BOUND_ORIGIN],
+      [reparked, BOUND_ORIGIN],
+    ]);
     expect(monitor.armedGenerationForStatus(statusWithBoundPark())).toBeNull();
     monitor.dispose();
   });

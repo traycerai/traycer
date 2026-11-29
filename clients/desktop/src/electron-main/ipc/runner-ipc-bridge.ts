@@ -1,5 +1,6 @@
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -571,6 +572,7 @@ export interface IpcHostController {
   ): Promise<import("../host/pending-activation-idle-monitor").BoundIdlePark>;
   activateIdleHandoffWhenIdle?(
     target: LocalIdleHandoff,
+    origin: RestartTargetHost,
   ): Promise<MutationOutcome<ActivateInstalledOk>>;
   deferIdleActivation?(
     target: Extract<HostActivationDeferTarget, { readonly kind: "host" }>,

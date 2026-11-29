@@ -1102,9 +1102,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
 
   it("happy path: a present manifest is genuinely removed and unregister reports true", async () => {
     writeLegacyCliManifest();
-    getLoginItemSettings
-      .mockReturnValueOnce({ status: "not-registered" }) // snapshot: primary
-      .mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
+    getLoginItemSettings.mockReturnValue({ status: "not-registered" });
 
     await expect(
       unregisterHostLoginItemGuarded(async () => true),
@@ -1234,9 +1232,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
   });
 
   it("absent: a clean machine with no manifest still succeeds - the fix must not turn a clean machine into a park", async () => {
-    getLoginItemSettings
-      .mockReturnValueOnce({ status: "not-registered" })
-      .mockReturnValueOnce({ status: "not-registered" });
+    getLoginItemSettings.mockReturnValue({ status: "not-registered" });
 
     await expect(
       unregisterHostLoginItemGuarded(async () => true),
@@ -2795,8 +2791,8 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
 describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
   it("REMOVES a registered-but-disabled (requires-approval) login item", async () => {
     getLoginItemSettings
-      .mockReturnValueOnce({ status: "requires-approval" }) // snapshot: primary
-      .mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
+      .mockReturnValue({ status: "not-registered" })
+      .mockReturnValueOnce({ status: "requires-approval" });
 
     await expect(
       unregisterHostLoginItemGuarded(async () => true),
@@ -2808,6 +2804,7 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
 
   it("REMOVES it on the legacy label too", async () => {
     getLoginItemSettings
+      .mockReturnValue({ status: "not-registered" })
       .mockReturnValueOnce({ status: "not-registered" }) // snapshot: primary
       .mockReturnValueOnce({ status: "requires-approval" }); // snapshot: legacy
 
@@ -2826,8 +2823,8 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
   // status) or an unreadable legacy manifest still refuse outright.
   it("not-found admits removal — its own clear leg is skipped, the other label's still runs", async () => {
     getLoginItemSettings
-      .mockReturnValueOnce({ status: "not-found" }) // snapshot: primary
-      .mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
+      .mockReturnValue({ status: "not-registered" })
+      .mockReturnValueOnce({ status: "not-found" });
 
     await expect(
       unregisterHostLoginItemGuarded(async () => true),
@@ -2840,6 +2837,21 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
       serviceName: "ai.traycer.host.plist",
     });
   });
+
+  it.each(["requires-approval", undefined])(
+    "refuses to report a removed registration when the final status is %s",
+    async (finalStatus) => {
+      getLoginItemSettings
+        .mockReturnValueOnce({ status: "enabled" })
+        .mockReturnValueOnce({ status: "not-registered" })
+        .mockReturnValue({ status: finalStatus });
+
+      await expect(
+        unregisterHostLoginItemGuarded(async () => true),
+      ).resolves.toBe(false);
+      expect(setLoginItemSettings).toHaveBeenCalledTimes(2);
+    },
+  );
 });
 
 // Production change A, items (2) and (3): `bootoutStaleAgent` now
@@ -3103,5 +3115,24 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     expect(setLoginItemSettings).not.toHaveBeenCalled();
     // Both bootouts ran: primary succeeded, legacy failed.
     expect(spawnStub).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses completion when final launchd evidence shows the legacy job still loaded", async () => {
+    const spawnStub = scriptBootoutExits([3, 3]);
+    getLoginItemSettings.mockReturnValue({ status: "not-registered" });
+    const readJob = vi.fn(async (target: string) =>
+      target.endsWith(".agent")
+        ? agentJobNotFoundPrintResult()
+        : agentJobLoadedPrintResult(),
+    );
+    overrideAgentPrintRunnerForTests(readJob);
+
+    await expect(
+      unregisterHostLoginItemGuarded(async () => true),
+    ).resolves.toBe(false);
+    expect(spawnStub).toHaveBeenCalledTimes(2);
+    expect(
+      readJob.mock.calls.map(([target]) => target.split("/").at(-1)),
+    ).toEqual(["ai.traycer.host.agent", "ai.traycer.host"]);
   });
 });
