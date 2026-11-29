@@ -50,7 +50,7 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
-import { isUnwritten } from "./unused-chat";
+import { isUnwritten, readChatUse, whenChatUseKnown } from "./unused-chat";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -131,11 +131,15 @@ export function threadDisplayTitle(
 }
 
 /**
- * Threads being created, by task, bot and anchor, from the click until the
- * created thread is in the task's rows or the create fails. A second click in
- * that window would make a second thread the person did not ask for.
+ * Bots and threads being created, by task, bot and anchor, from the click
+ * until the created chat is in the task's rows or the create fails, and while
+ * a click waits to learn whether an open new one is unused. A second click in
+ * that window would make a second chat the person did not ask for.
  */
 const creating = new Set<string>();
+
+/** How long a click waits on an open new chat's conversation before leaving it to load. */
+const REUSE_WAIT_MS = 15_000;
 
 function creationKey(
   taskId: string,
@@ -395,41 +399,84 @@ function releaseOnceProjected(
 
 /**
  * Open a thread of `botChatId` with no anchor. A fresh thread of the same bot
- * whose tab is open and still has nothing written in it is focused instead of
- * making another; once its tab is closed, the plus makes a new one.
+ * whose tab is open and unused is focused instead of making another, and one
+ * whose conversation is still loading is focused and waited on; once its tab
+ * is closed, the plus makes a new one.
  */
 export function startFreshThread(taskId: string, botChatId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const reusable = openUnwrittenFreshThread(handle, taskId, botChatId);
-  if (reusable !== null) {
-    openInSidePane(taskId, reusable);
-    return;
-  }
+  const key = creationKey(taskId, botChatId, null);
+  if (creating.has(key)) return;
+  const reused = reuseNewChat({
+    taskId,
+    key,
+    matches: (chatId) => {
+      const chats = handle.store.getState().chats.byId;
+      return (
+        Object.hasOwn(chats, chatId) &&
+        isViewersThread(chats[chatId], botChatId, null)
+      );
+    },
+    open: (ref) => {
+      openInSidePane(taskId, ref);
+    },
+    retry: () => {
+      startFreshThread(taskId, botChatId);
+    },
+  });
+  if (reused) return;
   createBotThread(taskId, botChatId, null);
 }
 
-function openUnwrittenFreshThread(
-  handle: OpenEpicStoreHandle,
-  taskId: string,
-  botChatId: string,
-): EpicCanvasTileRef | null {
+/**
+ * Focus the open tab of a new chat of the viewer's that `matches` and is
+ * unused, rather than make another. When none is but one has not said yet, it
+ * is focused and waited on under `key`, and `retry` runs the click again once
+ * it turns out to be in use. Returns whether a tab was focused.
+ */
+function reuseNewChat(input: {
+  readonly taskId: string;
+  readonly key: string;
+  readonly matches: (chatId: string) => boolean;
+  readonly open: (ref: EpicCanvasTileRef) => void;
+  readonly retry: () => void;
+}): boolean {
+  const { taskId, key } = input;
   const canvasStore = useEpicCanvasStore.getState();
   const tabId = canvasStore.resolveTabIdForEpic(taskId);
-  if (tabId === null) return null;
-  const canvas = canvasStore.canvasByTabId[tabId];
-  if (canvas === undefined) return null;
-  const chats = handle.store.getState().chats.byId;
-  const sessions = getChatSessionRegistry();
+  const canvas = tabId === null ? undefined : canvasStore.canvasByTabId[tabId];
+  if (canvas === undefined) return false;
+  let loading: {
+    readonly ref: EpicCanvasTileRef;
+    readonly chatId: string;
+    readonly hostId: string;
+  } | null = null;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref?.type !== "chat" || !Object.hasOwn(chats, ref.id)) continue;
-    if (!isViewersThread(chats[ref.id], botChatId, null)) continue;
-    const session = sessions.peek(taskId, ref.id, ref.hostId);
-    if (session !== null && isUnwritten(session.store.getState())) {
-      return ref;
+    if (ref?.type !== "chat" || !input.matches(ref.id)) continue;
+    const use = readChatUse(taskId, ref.id, ref.hostId);
+    if (use === "unused") {
+      input.open(ref);
+      return true;
+    }
+    if (use === "unknown" && loading === null) {
+      loading = { ref, chatId: ref.id, hostId: ref.hostId };
     }
   }
-  return null;
+  if (loading === null) return false;
+  input.open(loading.ref);
+  creating.add(key);
+  whenChatUseKnown({
+    taskId,
+    chatId: loading.chatId,
+    sessionHostId: loading.hostId,
+    timeoutMs: REUSE_WAIT_MS,
+    answered: (use) => {
+      creating.delete(key);
+      if (use === "kept") input.retry();
+    },
+  });
+  return true;
 }
 
 /**

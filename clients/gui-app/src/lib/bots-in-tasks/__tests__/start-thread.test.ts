@@ -1,0 +1,434 @@
+import { createElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CreateChatRequestV16 } from "@traycer/protocol/host/epic/unary-schemas";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+
+vi.mock("sonner", () => ({
+  toast: {
+    error: vi.fn(),
+    success: vi.fn(),
+    message: vi.fn(),
+    warning: vi.fn(),
+    dismiss: vi.fn(),
+    getToasts: vi.fn(() => []),
+  },
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly location: { readonly pathname: string };
+    }) => unknown;
+  }) => options.select({ location: { pathname: "/epics" } }),
+}));
+
+vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
+  useWorktreeDeleteStreamTransportFactory: () => () => null,
+}));
+
+const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
+  () => ({ value: null }),
+);
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () =>
+    spineRef.value === null
+      ? null
+      : { hostClient: spineRef.value, hostId: null },
+  useHostRuntimeClient: () => spineRef.value,
+  getHostBindingSnapshot: () =>
+    spineRef.value === null
+      ? null
+      : { hostClient: spineRef.value, hostId: null },
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () =>
+    spineRef.value === null
+      ? null
+      : { hostClient: spineRef.value, hostId: null },
+  useHostRuntimeClient: () => spineRef.value,
+}));
+
+const TASK_ID = "task-start-thread";
+const BOT_ID = "bot-start-thread";
+const OWNER_ID = "viewer-start-thread";
+const SCOPE_KEY = "start-thread-test";
+const SETTLE_MS = 1_000;
+
+function chatRow(
+  chatId: string,
+  overrides: Partial<ChatRecordSummaryV17>,
+  hostId: string,
+): ChatRecordSummaryV17 {
+  return {
+    chatId,
+    ownerUserId: OWNER_ID,
+    originHostId: hostId,
+    title: "",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    creatorOrigin: "person",
+    ...overrides,
+  };
+}
+
+interface ChatSessionFixture {
+  readonly loadEmpty: () => void;
+}
+
+interface App {
+  readonly tabId: string;
+  /** Every `epic.createChat` the host was sent, in order. */
+  readonly createChatRequests: CreateChatRequestV16[];
+  readonly createTaskBot: () => void;
+  readonly startFreshThread: () => void;
+  readonly recordBotGreeting: (chatId: string) => void;
+  readonly putRows: (
+    rows: ReadonlyArray<(hostId: string) => ChatRecordSummaryV17>,
+  ) => void;
+  readonly markChatListAnswered: () => void;
+  /** Opens the chat's tab in the task's canvas, as a restored tab opens. */
+  readonly openChatTab: (chatId: string) => void;
+  /** The chat's session as its tab acquires it: present, not yet loaded. */
+  readonly acquireSession: (chatId: string) => ChatSessionFixture;
+  readonly chatTabIds: () => string[];
+  readonly mountWatcher: () => void;
+  readonly dispose: () => void;
+}
+
+/**
+ * A fresh module graph of the app with one task open on one host. Booting
+ * again is a reload: module state is gone, localStorage is not.
+ */
+async function bootApp(createChat: "answer" | "never"): Promise<App> {
+  vi.resetModules();
+  const [
+    { HostClient: HostClientClass },
+    { MockHostMessenger },
+    { mockLocalHostEntry },
+    { createRequestContextFixture },
+    { hostRpcRegistry },
+    manifests,
+    startThread,
+    { useEpicCanvasStore },
+    { collectPanes },
+    epicRegistry,
+    chatRegistry,
+    { newEmptyEpicSession },
+    { useAuthStore },
+    { createChatSessionStore },
+    { IMMEDIATE_STREAM_FLUSH_COORDINATOR },
+    { CHAT_STORE_TEST_ENVIRONMENT },
+    { recordChatGreeting },
+    { createHostQueryInvalidator },
+    { ClosedChatTabsWatcher },
+    snapshotLoading,
+  ] = await Promise.all([
+    import("@traycer-clients/shared/host-client/host-client"),
+    import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
+    import("@traycer-clients/shared/host-client/mock/mock-host-directory"),
+    import("@traycer-clients/shared/test-fixtures/request-context"),
+    import("@traycer/protocol/host/index"),
+    import("@traycer-clients/shared/host-transport/negotiated-manifest-registry"),
+    import("@/lib/bots-in-tasks/start-thread"),
+    import("@/stores/epics/canvas/store"),
+    import("@/stores/epics/canvas/tile-tree"),
+    import("@/lib/registries/epic-session-registry"),
+    import("@/lib/registries/chat-session-registry"),
+    import("@/stores/epics/open-epic/test-support/empty-epic-session"),
+    import("@/stores/auth/auth-store"),
+    import("@/stores/chats/chat-session-store"),
+    import("@/stores/chats/stream-flush-coordinator"),
+    import("@/stores/chats/test-support/chat-store-test-environment"),
+    import("@/stores/task-bots/chat-greeting-store"),
+    import("@/lib/host/query-invalidator"),
+    import("@/components/task-bots/closed-chat-tabs"),
+    import("@/components/epic-canvas/snapshots/snapshot-loading-context-value"),
+  ]);
+
+  // The task's session is stamped with the harness's own host id.
+  const hostId = "test-host";
+  const hostEntry = { ...mockLocalHostEntry, hostId };
+  const createChatRequests: CreateChatRequestV16[] = [];
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `start-thread-${String(createChatRequests.length)}`,
+    handlers: {
+      "worktree.listBindingsForEpic": () => ({
+        rows: [],
+        folderlessCwd: null,
+      }),
+      "epic.createChat": (request: CreateChatRequestV16) => {
+        createChatRequests.push(request);
+        if (createChat === "never") return new Promise(() => undefined);
+        return { chatId: request.chatId };
+      },
+      "epic.listChatRecords": () => ({
+        kind: "snapshot" as const,
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [],
+      }),
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const spine = new HostClientClass<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => (id === hostId ? hostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "start-thread-token",
+    }),
+  );
+  spineRef.value = spine;
+  manifests.recordNegotiatedHostManifest(hostId, {
+    "epic.createChat": { major: 1, minor: 6, supportedMajors: [1] },
+    "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
+  });
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: OWNER_ID, userName: OWNER_ID, email: `${OWNER_ID}@test.dev` },
+      { userId: OWNER_ID, username: OWNER_ID },
+      [],
+    );
+
+  const epic = newEmptyEpicSession(TASK_ID, hostId);
+  const canvas = useEpicCanvasStore.getState();
+  const tabId =
+    canvas.resolveTabIdForEpic(TASK_ID) ?? canvas.openEpicTab(TASK_ID, "Task");
+  const sessionClient = spine.createRequester(hostEntry);
+
+  return {
+    tabId,
+    createChatRequests,
+    createTaskBot: () => {
+      startThread.createTaskBot(TASK_ID);
+    },
+    startFreshThread: () => {
+      startThread.startFreshThread(TASK_ID, BOT_ID);
+    },
+    recordBotGreeting: (chatId) => {
+      recordChatGreeting({
+        chatId,
+        taskId: TASK_ID,
+        script: "bot",
+        at: Date.now(),
+      });
+    },
+    putRows: (rows) => {
+      const state = epic.store.getState();
+      state.applyChatRecords(
+        rows.map((row) => row(hostId)),
+        state.peekChatIngestSeq(),
+      );
+    },
+    markChatListAnswered: () => {
+      epic.store.getState().markChatRecordListAuthoritative();
+    },
+    openChatTab: (chatId) => {
+      useEpicCanvasStore.getState().openTileInTab(tabId, {
+        id: chatId,
+        instanceId: `inst-${chatId}`,
+        type: "chat",
+        name: "Chat",
+        hostId,
+      });
+    },
+    acquireSession: (chatId) => {
+      const captured: { value: ChatStreamCallbacks | null } = { value: null };
+      chatRegistry
+        .getChatSessionRegistry()
+        .acquire(
+          { epicId: TASK_ID, chatId, hostId, scopeKey: SCOPE_KEY },
+          (epicId, sessionChatId) =>
+            createChatSessionStore({
+              environment: CHAT_STORE_TEST_ENVIRONMENT,
+              hostId,
+              epicId,
+              chatId: sessionChatId,
+              userId: OWNER_ID,
+              onAuthError: null,
+              onProviderAuthError: null,
+              wakeTransport: null,
+              streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+              streamClientFactory: (_epicId, _chatId, callbacks) => {
+                captured.value = callbacks;
+                return {
+                  sendAction: () => undefined,
+                  sameTurnSteeringProtocolSupported: () => true,
+                  draftBlobBridgeSupported: () => true,
+                  requestTranscriptRange: () => undefined,
+                  requestResnapshot: () => undefined,
+                  close: () => undefined,
+                };
+              },
+            }),
+        );
+      return {
+        loadEmpty: () => {
+          const callbacks = captured.value;
+          if (callbacks === null) throw new Error("stream never opened");
+          const chat: Chat = {
+            id: chatId,
+            parentId: null,
+            userId: OWNER_ID,
+            hostId,
+            title: "",
+            createdAt: 1,
+            updatedAt: 1,
+            isTitleEditedByUser: false,
+            settings: null,
+            activeSessionChain: null,
+            claudePendingWakes: [],
+            messages: [],
+            events: [],
+            archivedAt: null,
+            pinnedUserProviderHandle: null,
+            lastDeliveredRolesDigest: null,
+          };
+          callbacks.onConnectionStatus("open", null, null, null);
+          callbacks.onSnapshot({
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            epicId: TASK_ID,
+            chatId,
+            snapshot: {
+              chat,
+              access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+              queue: { status: "idle", items: [] },
+              runStatus: "idle",
+              sendWouldQueue: false,
+              activeTurn: null,
+              pendingApprovals: [],
+              pendingInterviews: [],
+              worktreeBinding: null,
+              missingWorktreePaths: [],
+              pendingFileEditApprovals: [],
+              accumulatedFileChanges: [],
+              managedCommands: [],
+              heldUpdates: [],
+              portForwards: [],
+            },
+          });
+        },
+      };
+    },
+    chatTabIds: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined) return [];
+      return collectPanes(tabCanvas.root)
+        .flatMap((pane) => pane.tabInstanceIds)
+        .flatMap((instanceId) => {
+          const ref = tabCanvas.tilesByInstanceId[instanceId];
+          return ref !== undefined && ref.type === "chat" ? [ref.id] : [];
+        });
+    },
+    mountWatcher: () => {
+      const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(
+            epicRegistry.EpicSessionContext.Provider,
+            { value: epic },
+            createElement(
+              epicRegistry.EpicSessionHostClientContext.Provider,
+              { value: sessionClient },
+              createElement(
+                snapshotLoading.SnapshotLoadingContext.Provider,
+                { value: { snapshotLoaded: true, snapshotFetchError: null } },
+                props.children,
+              ),
+            ),
+          ),
+        );
+      render(createElement(ClosedChatTabsWatcher, { epicId: TASK_ID, tabId }), {
+        wrapper,
+      });
+    },
+    dispose: () => {
+      chatRegistry.getChatSessionRegistry().disposeAll();
+      epicRegistry.__getOpenEpicRegistryForTests().disposeAll();
+      manifests.resetNegotiatedManifests();
+      spineRef.value = null;
+    },
+  };
+}
+
+const booted: App[] = [];
+
+async function boot(createChat: "answer" | "never"): Promise<App> {
+  const app = await bootApp(createChat);
+  booted.push(app);
+  return app;
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  for (const app of booted.splice(0)) app.dispose();
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+describe("the thread plus", () => {
+  it("two quick clicks on the thread plus make one thread", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+
+    app.startFreshThread();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    const threadId = app.createChatRequests[0].chatId;
+    expect(app.chatTabIds()).toEqual([threadId]);
+    const session = app.acquireSession(threadId);
+
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
+    session.loadEmpty();
+    await settle();
+    expect(app.chatTabIds()).toEqual([threadId]);
+  });
+});
