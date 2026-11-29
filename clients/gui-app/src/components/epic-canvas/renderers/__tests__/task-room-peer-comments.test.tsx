@@ -344,6 +344,12 @@ function endpoint(hostId: string, available: boolean): Endpoint {
   return endpointWithBehavior(hostId, available, {});
 }
 
+function expectNoCommentCreateRpc(peer: Endpoint): void {
+  expect(
+    peer.calls.filter((call) => call.method === "epic.createCommentThread"),
+  ).toHaveLength(0);
+}
+
 function threadWire(threadId: string): CommentThreadWire {
   return {
     threadId,
@@ -530,7 +536,8 @@ describe("task-room comment peer after a handover", () => {
     async (from, to) => {
       const oldEndpoint = endpoint(from, true);
       const newEndpoint = endpoint(to, true);
-      fixture.staleClient = endpoint(from, false).client;
+      const staleEndpoint = endpoint(from, false);
+      fixture.staleClient = staleEndpoint.client;
       const handle = openStoreForTest({
         epicId: EPIC_ID,
         userId: "peer-test-user",
@@ -602,6 +609,7 @@ describe("task-room comment peer after a handover", () => {
               (call) => call.method === "epic.createCommentThread",
             ),
           ).toHaveLength(0);
+          expectNoCommentCreateRpc(staleEndpoint);
           const created = newEndpoint.calls.find(
             (call) => call.method === "epic.createCommentThread",
           );
@@ -646,7 +654,8 @@ describe("task-room comment peer after a handover", () => {
     async (from, to) => {
       const oldEndpoint = endpoint(from, true);
       const newEndpoint = endpoint(to, true);
-      fixture.staleClient = endpoint(from, false).client;
+      const staleEndpoint = endpoint(from, false);
+      fixture.staleClient = staleEndpoint.client;
       const handle = openStoreForTest({
         epicId: EPIC_ID,
         userId: "peer-test-user",
@@ -703,6 +712,7 @@ describe("task-room comment peer after a handover", () => {
             (call) => call.method === "epic.createCommentThread",
           ),
         ).toHaveLength(0);
+        expectNoCommentCreateRpc(staleEndpoint);
         expect(
           newEndpoint.calls.find(
             (call) => call.method === "epic.createCommentThread",
