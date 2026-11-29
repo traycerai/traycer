@@ -1780,7 +1780,7 @@ describe("NotificationsPopover", () => {
 
     expect(
       screen.getByText(
-        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed has loaded to remove them.",
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
       ),
     ).toBeDefined();
   });

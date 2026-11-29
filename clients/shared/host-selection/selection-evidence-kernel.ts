@@ -125,7 +125,8 @@ export interface SelectionEvidenceKernelOptions {
 interface KernelSessionRecord {
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
-  readonly establishedAt: number;
+  /** {@link SelectionEvidenceKernel.sleeps} when this session opened. */
+  readonly sleepsBeforeOpen: number;
 }
 
 /**
@@ -165,14 +166,16 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   >();
 
   /**
-   * When this window last went to sleep (the app left the foreground, the
-   * machine slept), or null while it is awake. A frozen window's sockets die
-   * with the freeze, and its timers keep counting: neither says anything
-   * about a host.
+   * Whether this window is asleep (the app left the foreground, the machine
+   * slept). A frozen window's sockets die with the freeze, and its timers
+   * keep counting: neither says anything about a host.
    */
-  private suspendedAt: number | null = null;
-  /** When the window last went to sleep, kept after it wakes. */
-  private lastSuspendedAt: number | null = null;
+  private asleep = false;
+  /**
+   * How many times this window has gone to sleep. A count rather than a
+   * time, so a clock change cannot reorder a session and a sleep.
+   */
+  private sleeps = 0;
   /**
    * Session losses seen while asleep, reported when the window wakes so the
    * engine's no-session deadline counts from the wake, not from the freeze.
@@ -291,11 +294,11 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   // ----------------------------------------------------------- suspension
 
-  /** The window went to sleep: see {@link suspendedAt}. */
+  /** The window went to sleep: see {@link asleep}. */
   noteSuspended(): void {
-    if (this.suspendedAt !== null) return;
-    this.suspendedAt = this.options.now();
-    this.lastSuspendedAt = this.suspendedAt;
+    if (this.asleep) return;
+    this.asleep = true;
+    this.sleeps += 1;
   }
 
   /**
@@ -303,8 +306,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * only what the transports find after the wake can count against a host.
    */
   noteResumed(): void {
-    if (this.suspendedAt === null) return;
-    this.suspendedAt = null;
+    if (!this.asleep) return;
+    this.asleep = false;
     const losses = this.lossesWhileSuspended.splice(0);
     for (const loss of losses) {
       this.reportSessionLost(loss.hostId, loss.sessionId, loss.transportKind);
@@ -318,7 +321,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * latter uses it up.
    */
   private takeSleepFailure(hostId: string): boolean {
-    if (this.suspendedAt !== null) return true;
+    if (this.asleep) return true;
     const pending = this.sleptSessionFailures.get(hostId) ?? 0;
     if (pending === 0) return false;
     if (pending === 1) {
@@ -342,7 +345,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     this.sessions.set(sessionId, {
       hostId,
       transportKind,
-      establishedAt: this.options.now(),
+      sleepsBeforeOpen: this.sleeps,
     });
     // The host is back, so the restart it announced is over - the same rule
     // the relay applies, and it agrees with the engine by construction, since
@@ -368,15 +371,11 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   ): void {
     const session = this.sessions.get(sessionId);
     this.sessions.delete(sessionId);
-    if (this.suspendedAt !== null) {
+    if (this.asleep) {
       this.lossesWhileSuspended.push({ hostId, sessionId, transportKind });
       return;
     }
-    if (
-      session !== undefined &&
-      this.lastSuspendedAt !== null &&
-      session.establishedAt <= this.lastSuspendedAt
-    ) {
+    if (session !== undefined && session.sleepsBeforeOpen < this.sleeps) {
       this.sleptSessionFailures.set(
         hostId,
         (this.sleptSessionFailures.get(hostId) ?? 0) + 1,

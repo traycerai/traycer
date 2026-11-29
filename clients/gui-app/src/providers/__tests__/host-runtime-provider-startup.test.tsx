@@ -175,14 +175,11 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
     expect(messengerSpy.hostListChanged).toBeGreaterThan(0);
   });
 
-  it("reports a host's refusal as inconclusive while the app is in the background, and as a refusal once it returns", async () => {
+  it("reports a host's refusal as inconclusive while the app is in the background, and as a refusal once it returns", () => {
+    // The wiring is the provider's own mount effect, so startup need not
+    // settle first.
     const runnerHost = buildRunnerHost();
     renderProvider(runnerHost);
-    expect(
-      await settledWithin(
-        () => screen.queryByTestId("startup-complete") !== null,
-      ),
-    ).toBe(true);
     const reportEvidence = vi.spyOn(
       runnerHost.selectionAuthority,
       "reportEvidence",

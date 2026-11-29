@@ -340,6 +340,29 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     ]);
   });
 
+  it("orders sessions and sleeps by when they happened, whatever the clock reads", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    clock.now = 1000;
+    kernel.sessionEstablished("H", "s1", "remote-relay");
+    // The clock moves back before the sleep, then again after the wake.
+    clock.now = 900;
+    kernel.noteSuspended();
+    kernel.noteResumed();
+    clock.now = 500;
+    kernel.sessionEstablished("H", "s2", "remote-relay");
+    client.reportEvidenceCalls.length = 0;
+
+    kernel.sessionLost("H", "s1", "remote-relay");
+    kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
+    kernel.sessionLost("H", "s2", "remote-relay");
+    kernel.reportDialRefusal("H", "s2-lost", "remote-relay");
+
+    expect(dialOutcomes(client)).toEqual([
+      { attemptId: "s1-lost", outcome: "indeterminate" },
+      { attemptId: "s2-lost", outcome: "confirmed-refusal" },
+    ]);
+  });
+
   it("a session opened after the wake counts when it is lost", async () => {
     const { client, kernel, clock } = await startedKernel();
     clock.now = 10;
