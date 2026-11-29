@@ -115,10 +115,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
-  useEpicDraftGuard(
-    epicId,
-    attachment === null && ownedDraft?.composer?.dirty === true,
-  );
+  // This component retains the text when the portal unmounts. Keep its park
+  // veto in place for the lifetime of that text.
+  useEpicDraftGuard(epicId, ownedDraft?.composer?.dirty === true);
   // Render into the pane's portal host so this kept-mounted composer (its typed
   // draft survives focus changes) is hidden with the pane instead of covering a
   // focused split partner. `null` outside a pane falls back to `document.body`.
