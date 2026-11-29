@@ -1,12 +1,15 @@
+import {
+  mountedEditorView,
+  observeMountedEditorView,
+} from "@/editor-core/observe-mounted-editor-view";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import { relativePositionToAbsolutePosition } from "@tiptap/y-tiptap";
 import {
-  absolutePositionToRelativePosition,
-  ProsemirrorBinding,
-  relativePositionToAbsolutePosition,
-  ySyncPluginKey,
-} from "@tiptap/y-tiptap";
+  editorAbsoluteToRelativePosition,
+  editorYjsBinding,
+} from "@/editor-core/yjs-editor-positions";
 import {
   autoUpdate,
   computePosition,
@@ -28,7 +31,7 @@ import {
   type FocusEvent as ReactFocusEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import { Button } from "@/components/ui/button";
 import { HOVER_PREVIEW_SURFACE_CLASS } from "@/components/ui/hover-preview-surface";
 import {
@@ -135,12 +138,6 @@ interface YRangeBookmark {
 interface ResolvedYBookmark {
   readonly range: Range;
   readonly anchor: number;
-}
-
-interface YSyncState {
-  readonly binding: ProsemirrorBinding;
-  readonly doc: Y.Doc;
-  readonly type: Y.XmlFragment;
 }
 
 function linkAnchor(target: EventTarget | null): HTMLAnchorElement | null {
@@ -255,55 +252,17 @@ function targetExcludesPosition(target: LinkTarget, position: number): boolean {
   return position < target.range.from || position > target.range.to;
 }
 
-function ySyncState(editor: Editor): YSyncState | null {
-  const value: unknown = ySyncPluginKey.getState(editor.state);
-  if (typeof value !== "object" || value === null) return null;
-  if (!("binding" in value) || !(value.binding instanceof ProsemirrorBinding)) {
-    return null;
-  }
-  const binding = value.binding;
-  return { binding, doc: binding.doc, type: binding.type };
-}
-
-function typedRelativePosition(
-  position: number,
-  type: Y.XmlFragment,
-  mapping: ProsemirrorBinding["mapping"],
-): Y.RelativePosition {
-  const relativePosition: unknown = absolutePositionToRelativePosition(
-    position,
-    type,
-    mapping,
-  );
-  if (!(relativePosition instanceof Y.RelativePosition)) {
-    throw new Error("Yjs returned an invalid relative position.");
-  }
-  return relativePosition;
-}
-
 function createYBookmark(
   editor: Editor,
   range: Range,
   anchorPositionValue: number,
 ): YRangeBookmark | null {
-  const syncState = ySyncState(editor);
-  if (syncState === null) return null;
+  const binding = editorYjsBinding(editor);
+  if (binding === null) return null;
   return {
-    from: typedRelativePosition(
-      range.from,
-      syncState.type,
-      syncState.binding.mapping,
-    ),
-    to: typedRelativePosition(
-      range.to,
-      syncState.type,
-      syncState.binding.mapping,
-    ),
-    anchor: typedRelativePosition(
-      anchorPositionValue,
-      syncState.type,
-      syncState.binding.mapping,
-    ),
+    from: editorAbsoluteToRelativePosition(range.from, binding),
+    to: editorAbsoluteToRelativePosition(range.to, binding),
+    anchor: editorAbsoluteToRelativePosition(anchorPositionValue, binding),
   };
 }
 
@@ -311,25 +270,26 @@ function resolveYBookmark(
   editor: Editor,
   bookmark: YRangeBookmark,
 ): ResolvedYBookmark | null {
-  const syncState = ySyncState(editor);
-  if (syncState === null) return null;
+  const binding = editorYjsBinding(editor);
+  if (binding === null) return null;
+  const { doc, type, mapping } = binding;
   const from = relativePositionToAbsolutePosition(
-    syncState.doc,
-    syncState.type,
+    doc,
+    type,
     bookmark.from,
-    syncState.binding.mapping,
+    mapping,
   );
   const to = relativePositionToAbsolutePosition(
-    syncState.doc,
-    syncState.type,
+    doc,
+    type,
     bookmark.to,
-    syncState.binding.mapping,
+    mapping,
   );
   const anchor = relativePositionToAbsolutePosition(
-    syncState.doc,
-    syncState.type,
+    doc,
+    type,
     bookmark.anchor,
-    syncState.binding.mapping,
+    mapping,
   );
   if (from === null || to === null || anchor === null || from >= to) {
     return null;
@@ -869,7 +829,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     );
     showTimerRef.current = window.setTimeout(() => {
       showTimerRef.current = null;
-      if (!anchor.isConnected) return;
+      if (!anchor.isConnected || mountedEditorView(editor) === null) return;
       if (!editor.state.selection.empty) return;
       const nextTarget = linkTargetAtPosition(editor, fallbackPosition, {
         trigger: "hover",
@@ -1049,11 +1009,12 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   });
 
   const handleFocusOut = useEffectEvent((event: FocusEvent): void => {
-    if (targetRef.current === null) return;
+    const view = mountedEditorView(editor);
+    if (targetRef.current === null || view === null) return;
     const next = event.relatedTarget;
     if (next instanceof Node && cardRef.current?.contains(next)) return;
     const nextAnchor = linkAnchor(next);
-    if (nextAnchor !== null && editor.view.dom.contains(nextAnchor)) return;
+    if (nextAnchor !== null && view.dom.contains(nextAnchor)) return;
     if (editable && editor.state.selection.empty) {
       const nextTarget = linkTargetAtPosition(
         editor,
@@ -1168,8 +1129,10 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const dismissAndFocusEditor = useCallback((): void => {
     close();
-    expectCaretPosition(editor.state.selection.from);
-    editor.view.focus();
+    const view = mountedEditorView(editor);
+    if (view === null) return;
+    expectCaretPosition(view.state.selection.from);
+    view.focus();
   }, [close, editor, expectCaretPosition]);
 
   const handleCardKeyDown = useEffectEvent((event: KeyboardEvent): void => {
@@ -1187,74 +1150,91 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     dismissAndFocusEditor();
   });
 
-  useLayoutEffect(() => {
-    const syncLinkInteractionAttributes = (): void => {
-      editor.view.dom
-        .querySelectorAll<HTMLAnchorElement>("a[data-link-href]")
-        .forEach((anchor) => {
-          const rawHref = anchor.dataset.linkHref ?? "";
-          const normalizedHref = rawHref.trim();
-          if (editable) {
-            anchor.removeAttribute("href");
-            anchor.removeAttribute("tabindex");
-            return;
-          }
-          anchor.tabIndex = 0;
-          if (normalizedHref.startsWith("#")) {
-            anchor.setAttribute("href", normalizedHref);
-          } else {
-            anchor.removeAttribute("href");
-          }
-        });
-    };
-    syncLinkInteractionAttributes();
-    if (editor.isEditable === editable) return;
-    editor.on("transaction", syncLinkInteractionAttributes);
-    return () => {
-      editor.off("transaction", syncLinkInteractionAttributes);
-    };
-  }, [editable, editor]);
+  useLayoutEffect(
+    () =>
+      observeMountedEditorView(editor, (view) => {
+        const syncLinkInteractionAttributes = (): void => {
+          view.dom
+            .querySelectorAll<HTMLAnchorElement>("a[data-link-href]")
+            .forEach((anchor) => {
+              const rawHref = anchor.dataset.linkHref ?? "";
+              const normalizedHref = rawHref.trim();
+              if (editable) {
+                anchor.removeAttribute("href");
+                anchor.removeAttribute("tabindex");
+                return;
+              }
+              anchor.tabIndex = 0;
+              if (normalizedHref.startsWith("#")) {
+                anchor.setAttribute("href", normalizedHref);
+              } else {
+                anchor.removeAttribute("href");
+              }
+            });
+        };
+        syncLinkInteractionAttributes();
+        if (editor.isEditable === editable) return;
+        editor.on("transaction", syncLinkInteractionAttributes);
+        return () => {
+          editor.off("transaction", syncLinkInteractionAttributes);
+        };
+      }),
+    [editable, editor],
+  );
 
-  useEffect(() => {
-    const root = editor.view.dom;
-    root.addEventListener("pointerover", handlePointerOver);
-    root.addEventListener("pointerout", handlePointerOut);
-    root.addEventListener("mousedown", handleMouseDown, true);
-    root.addEventListener("click", handleClick);
-    root.addEventListener("auxclick", handleAuxClick);
-    root.addEventListener("keydown", handleKeyDown, true);
-    root.addEventListener("focusin", handleFocusIn);
-    root.addEventListener("focusout", handleFocusOut);
-    root.addEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
-    editor.on("selectionUpdate", syncSelection);
-    editor.on("transaction", syncTransaction);
-    const initialSyncTimer = window.setTimeout(
-      () => syncSelection({ transaction: null }),
-      0,
-    );
-    return () => {
-      root.removeEventListener("pointerover", handlePointerOver);
-      root.removeEventListener("pointerout", handlePointerOut);
-      root.removeEventListener("mousedown", handleMouseDown, true);
-      root.removeEventListener("click", handleClick);
-      root.removeEventListener("auxclick", handleAuxClick);
-      root.removeEventListener("keydown", handleKeyDown, true);
-      root.removeEventListener("focusin", handleFocusIn);
-      root.removeEventListener("focusout", handleFocusOut);
-      root.removeEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
-      editor.off("selectionUpdate", syncSelection);
-      editor.off("transaction", syncTransaction);
-      window.clearTimeout(initialSyncTimer);
-      cancelShow();
-      cancelHide();
-      setLiveTarget(null);
-      onOpenChange(false);
-    };
-  }, [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget]);
+  const hideDetachedCard = useEffectEvent(() => {
+    if (cardRef.current !== null) cardRef.current.style.visibility = "hidden";
+  });
+
+  useEffect(
+    () =>
+      observeMountedEditorView(editor, (view) => {
+        const root = view.dom;
+        root.addEventListener("pointerover", handlePointerOver);
+        root.addEventListener("pointerout", handlePointerOut);
+        root.addEventListener("mousedown", handleMouseDown, true);
+        root.addEventListener("click", handleClick);
+        root.addEventListener("auxclick", handleAuxClick);
+        root.addEventListener("keydown", handleKeyDown, true);
+        root.addEventListener("focusin", handleFocusIn);
+        root.addEventListener("focusout", handleFocusOut);
+        root.addEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
+        editor.on("selectionUpdate", syncSelection);
+        editor.on("transaction", syncTransaction);
+        const initialSyncTimer = window.setTimeout(
+          () => syncSelection({ transaction: null }),
+          0,
+        );
+        return () => {
+          root.removeEventListener("pointerover", handlePointerOver);
+          root.removeEventListener("pointerout", handlePointerOut);
+          root.removeEventListener("mousedown", handleMouseDown, true);
+          root.removeEventListener("click", handleClick);
+          root.removeEventListener("auxclick", handleAuxClick);
+          root.removeEventListener("keydown", handleKeyDown, true);
+          root.removeEventListener("focusin", handleFocusIn);
+          root.removeEventListener("focusout", handleFocusOut);
+          root.removeEventListener(
+            ARTIFACT_LINK_CREATE_EVENT,
+            openFromSelection,
+          );
+          editor.off("selectionUpdate", syncSelection);
+          editor.off("transaction", syncTransaction);
+          window.clearTimeout(initialSyncTimer);
+          cancelShow();
+          cancelHide();
+          hideDetachedCard();
+          setLiveTarget(null);
+          onOpenChange(false);
+        };
+      }),
+    [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget],
+  );
 
   useLayoutEffect(() => {
     const card = cardRef.current;
-    if (target === null || card === null) return;
+    const view = mountedEditorView(editor);
+    if (target === null || card === null || view === null) return;
     let active = true;
     const middleware =
       scrollContainer === null
@@ -1266,14 +1246,15 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
             hide({ boundary: scrollContainer, padding: 8 }),
           ];
     const reposition = (): void => {
-      if (!active || editor.isDestroyed) return;
+      if (!active || view.isDestroyed || targetRef.current !== target) return;
       void computePosition(target.anchor, card, {
         strategy: "fixed",
         placement: "top-start",
         middleware,
       })
         .then(({ x, y, middlewareData }) => {
-          if (!active || editor.isDestroyed) return;
+          if (!active || view.isDestroyed || targetRef.current !== target)
+            return;
           card.style.visibility = middlewareData.hide?.referenceHidden
             ? "hidden"
             : "visible";
@@ -1322,15 +1303,19 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   }, [cancelHide, scheduleHoverHide, target, paneContainer]);
 
   useLayoutEffect(() => {
-    if (target?.mode === "create" || focusEditUrlRef.current) {
+    if (
+      mountedEditorView(editor) !== null &&
+      (target?.mode === "create" || focusEditUrlRef.current)
+    ) {
       focusEditUrlRef.current = false;
       urlInputRef.current?.focus();
     }
-  }, [target]);
+  }, [editor, target]);
 
   const commit = useCallback((): void => {
     const current = targetRef.current;
-    if (current === null || !editable) return;
+    const view = mountedEditorView(editor);
+    if (current === null || !editable || view === null) return;
     // Read-state edit targets must not commit: Escape revert restores
     // `editing: false` while the unmounting form can still emit blur with
     // stale draft values from the pre-revert render.
@@ -1370,9 +1355,9 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     transaction.setSelection(
       TextSelection.create(transaction.doc, current.range.from + text.length),
     );
-    editor.view.dispatch(transaction);
+    view.dispatch(transaction);
     expectCaretPosition(current.range.from + text.length);
-    editor.view.focus();
+    if (!view.isDestroyed) view.focus();
   }, [
     dismissAndFocusEditor,
     displayText,
@@ -1390,11 +1375,12 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const remove = useCallback((): void => {
     const current = targetRef.current;
-    if (current === null || !editable) return;
+    const view = mountedEditorView(editor);
+    if (current === null || !editable || view === null) return;
     setLiveTarget(null);
     onOpenChange(false);
     if (current.mode === "edit") {
-      editor.view.dispatch(
+      view.dispatch(
         editor.state.tr.removeMark(
           current.range.from,
           current.range.to,
@@ -1402,7 +1388,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         ),
       );
     }
-    editor.view.focus();
+    if (!view.isDestroyed) view.focus();
   }, [editable, editor, onOpenChange, setLiveTarget]);
 
   if (target === null || typeof document === "undefined") return null;
@@ -1453,9 +1439,16 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
           copied={copied}
           editable={editable}
           href={href}
-          onCopy={() => copy(href.trim())}
-          onEdit={beginEditing}
-          onOpen={() => routeHref(href, PLAIN_ACTIVATION)}
+          onCopy={() => {
+            if (mountedEditorView(editor) !== null) copy(href.trim());
+          }}
+          onEdit={() => {
+            if (mountedEditorView(editor) !== null) beginEditing();
+          }}
+          onOpen={() => {
+            if (mountedEditorView(editor) !== null)
+              routeHref(href, PLAIN_ACTIVATION);
+          }}
         />
       ) : (
         <form

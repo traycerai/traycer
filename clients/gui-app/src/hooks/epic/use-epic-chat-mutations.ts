@@ -648,8 +648,7 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
     options: {
       mutationKey: epicMutationKeys.updateChatProfile(),
       // Same host-swap capture and the same reason as
-      // `useEpicUpdateChatRunSettings` above - a profile move is a settings
-      // write that reaches only the host's own record.
+      // `useEpicUpdateChatRunSettings` above - this writes only the owning host's record.
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (_data, _variables, ctx) => {
         invalidateChatRunSettings(queryClient, ctx.hostId);
@@ -1195,7 +1194,7 @@ function useEpicDeleteChatMutation(
             variables.chatId,
             ownerHostId,
           );
-          // This mutation-level callback survives the optimistic sidebar row
+          // This mutation-level callback survives the sidebar row
           // unmounting. Per-call callbacks owned by that row do not, which can
           // otherwise leave a deleted chat tile visible indefinitely while the
           // cloud record query is unresolved.
@@ -1267,7 +1266,7 @@ function useEpicDeleteChatMutation(
         if (ctx !== undefined) {
           refreshChatDeletionLists(queryClient, variables.epicId, ctx, null);
         }
-        // The optimistic sidebar row may already be unmounted, so its
+        // The sidebar row may already be unmounted, so its
         // per-call error callback is not a reliable rollback owner either.
         useEpicCanvasStore
           .getState()

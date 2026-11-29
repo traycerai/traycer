@@ -146,6 +146,17 @@ const work = row({
   otherNames: [],
 });
 
+const ambient = row({
+  profileId: "ambient-row",
+  label: "Terminal account",
+  kind: "ambient",
+  authStatus: "authenticated",
+  aliases: [],
+  personNotice: null,
+  terminalOnThisComputer: true,
+  otherNames: [],
+});
+
 describe("PickerProfileDropdown pin", () => {
   afterEach(() => {
     holder.client = null;
@@ -394,7 +405,7 @@ describe("PickerProfileDropdown pin", () => {
     });
 
     const name = checkedName();
-    expect(name).toContain("Waiting for Traycer");
+    expect(name).toContain("Not ready yet");
     expect(name).not.toContain("Signed out");
   });
 
@@ -436,10 +447,10 @@ describe("PickerProfileDropdown pin", () => {
 
     expect(checkedName()).toContain("Signed out");
     expect(checkedName()).not.toContain("Needs a sign-in");
-    expect(checkedName()).not.toContain("Waiting for Traycer");
+    expect(checkedName()).not.toContain("Not ready yet");
   });
 
-  it("a record that is the Terminal login is the null pin and names the computer", () => {
+  it("keeps the Terminal pin separate from a saved row carrying its badge", () => {
     const terminal = row({
       profileId: "work-row",
       label: "Work",
@@ -451,18 +462,23 @@ describe("PickerProfileDropdown pin", () => {
       otherNames: [],
     });
     mount({
-      profiles: [side, terminal],
+      profiles: [ambient, side, terminal],
       activeProfileId: null,
       removed: [],
       computerLabel: "North desk",
     });
 
-    expect(triggerName()).toBe("Codex profile: Work");
-    expect(checkedName()).toContain("Terminal account on North desk");
-    expect(triggerName()).not.toContain("Terminal");
+    expect(triggerName()).toBe("Codex profile: Terminal account, Terminal");
+    expect(checkedName()).toContain("Terminal account");
+    expect(checkedName()).not.toContain("Work");
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(expect.arrayContaining([expect.stringContaining("Side")]));
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Side"),
+        expect.stringContaining("Work"),
+      ]),
+    );
     expect(
       screen
         .getAllByRole("menuitem")
@@ -470,7 +486,7 @@ describe("PickerProfileDropdown pin", () => {
     ).toEqual([]);
   });
 
-  it("a record that is the Terminal login says Terminal account when the computer has no name", () => {
+  it("keeps an explicitly named selection on its saved row", () => {
     const terminal = row({
       profileId: "work-row",
       label: "Work",
@@ -482,13 +498,14 @@ describe("PickerProfileDropdown pin", () => {
       otherNames: [],
     });
     mount({
-      profiles: [side, terminal],
-      activeProfileId: null,
+      profiles: [ambient, side, terminal],
+      activeProfileId: "work-row",
       removed: [],
       computerLabel: null,
     });
 
     expect(triggerName()).toBe("Codex profile: Work");
+    expect(checkedName()).toContain("Work");
     expect(checkedName()).toContain("Terminal account");
     expect(checkedName()).not.toContain("Terminal account on");
   });

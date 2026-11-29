@@ -499,10 +499,7 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
     const flow = useProviderProfileAddFlowStore.getState();
     expect(flow.harnessId).toBe("claude");
     expect(flow.hostId).toBe(HOST_ID);
-    expect(flow.switchSource).toEqual({
-      profileId: PROFILE_ID,
-      label: PROFILE_LABEL,
-    });
+    expect(flow.switchSourceProfileId).toBe(PROFILE_ID);
     flow.onProfileCreated?.(PROFILE_ID);
     expect(harness.selected).toHaveBeenCalledWith(PROFILE_ID);
   });

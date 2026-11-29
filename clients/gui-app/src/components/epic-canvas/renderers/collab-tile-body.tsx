@@ -1,3 +1,4 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { useStore } from "zustand";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -14,6 +15,8 @@ import {
   type ArtifactCommentAction,
   type CollabUser,
 } from "@/editor-core";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import {
@@ -24,6 +27,7 @@ import {
 } from "@/hooks/comments/use-lane-comment-threads";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
@@ -41,6 +45,10 @@ import {
 } from "@/lib/artifacts/node-display";
 import { consumeArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  captureDraftRelativeRange,
+  draftQuoteMatchesBody,
+} from "@/lib/comments/draft-body-projection";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
   useChildIdsOf,
@@ -74,10 +82,13 @@ import {
 } from "@/lib/layout-overrides";
 import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 import type { Editor } from "@tiptap/core";
+import type { Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { EditorContent } from "@tiptap/react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -96,7 +107,10 @@ import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-fi
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
 import { useCollabTileEditor } from "./use-collab-tile-editor";
-import { useRepairCommentHighlights } from "./use-repair-comment-highlights";
+import {
+  useRepairCommentHighlights,
+  type StaleCommentRead,
+} from "./use-repair-comment-highlights";
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactQuotePopover } from "./artifact-quote/artifact-quote-popover";
 import {
@@ -168,6 +182,16 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     props.node.id,
   );
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const epicId = useOpenEpicId();
+  const { tileId, node } = props;
+  useEffect(() => {
+    if (!bodySubscribeAnswered || bodyAvailability !== "unavailable") return;
+    const store = useCommentThreadsStore.getState();
+    const draft = store.draftByEpicId[epicId] ?? null;
+    if (draftRangeOwnedByTile(draft, tileId, node.id) !== null) {
+      store.clearDraft(epicId);
+    }
+  }, [bodyAvailability, bodySubscribeAnswered, epicId, node.id, tileId]);
   const fragmentDoc = fragment?.doc ?? null;
 
   /**
@@ -417,41 +441,82 @@ function useOwnedDraftForBody(args: {
     editor === null || ownedDraft === null
       ? null
       : commentDraftEditorIdentity(editor);
+  const draftId = ownedDraft?.draftId ?? null;
   const needsValidation =
     ownedDraft !== null &&
     (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const store = useCommentThreadsStore.getState();
-    if (commentsUnavailable || (bodyReadOnly && ownedDraft !== null)) {
-      store.clearDraft(epicId);
+    if (draftId === null) return;
+    if (!needsValidation) {
+      if (commentsUnavailable || bodyReadOnly) {
+        store.clearDraft(epicId);
+      }
       return;
     }
-    if (!needsValidation || editor === null || editorIdentity === null) return;
-    if (store.draftByEpicId[epicId] !== ownedDraft) return;
-    const { from, to, quotedText, draftId } = ownedDraft;
-    const body = editor.state.doc;
-    if (
-      from < 0 ||
-      to <= from ||
-      to > body.content.size ||
-      body.textBetween(from, to, " ") !== quotedText
-    ) {
-      store.clearDraft(epicId);
-      return;
-    }
-    store.updateDraft(epicId, draftId, {
-      bodyDoc: doc,
-      bodyEditor: editorIdentity,
+    if (editor === null || editorIdentity === null) return;
+
+    const restoreDraft = () => {
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        current?.draftId !== draftId ||
+        current.bodyEditor === editorIdentity ||
+        commentsUnavailable ||
+        bodyReadOnly ||
+        editor.isDestroyed ||
+        !draftQuoteMatchesBody(editor.state.doc, current)
+      )
+        return;
+
+      store.updateDraft(epicId, current.draftId, {
+        bodyDoc: doc,
+        bodyEditor: editorIdentity,
+        bodyRelativeRange: captureDraftRelativeRange(editor, doc, current),
+      });
+      // This transaction does not focus or scroll the body. The draft
+      // decoration keeps the selection visible while the composer owns focus.
+      editor.commands.setTextSelection({ from: current.from, to: current.to });
+    };
+
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) return;
+      if (transaction.getMeta(ySyncPluginKey) !== undefined) {
+        restoreDraft();
+        return;
+      }
+      if (
+        transaction.getMeta("addToHistory") === false ||
+        transaction.getMeta(AUTOMATIC_BODY_EDIT_META) === true ||
+        transaction.before.eq(transaction.doc)
+      )
+        return;
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        current?.draftId === draftId &&
+        current.bodyEditor !== editorIdentity
+      ) {
+        store.clearDraft(epicId);
+      }
+    };
+
+    // A readable seed can still be an older local copy. Keep the saved
+    // offsets until an incoming projection matches, or the draft is retired.
+    return observeMountedEditorView(editor, () => {
+      editor.on("transaction", onTransaction);
+      restoreDraft();
+      return () => {
+        editor.off("transaction", onTransaction);
+      };
     });
   }, [
     bodyReadOnly,
     commentsUnavailable,
     doc,
+    draftId,
     editor,
     editorIdentity,
     epicId,
     needsValidation,
-    ownedDraft,
   ]);
 
   const from = ownedDraft?.from ?? null;
@@ -495,17 +560,43 @@ function currentThreadsForHighlightRepair(
     readonly bodySyncing: boolean;
     readonly laneDroppedAt: number | null;
     readonly poll: {
+      readonly isSuccess: boolean;
       readonly isStale: boolean;
       readonly isPlaceholderData: boolean;
+      readonly dataUpdatedAt: number;
+      readonly refetch: StaleCommentRead["refetch"];
     };
   },
-): ArtifactCommentThreads["threads"] {
-  if (!commentsSupported || bodySyncing) return null;
-  const current =
-    resolved.source === "state-lane"
-      ? laneDroppedAt === null
-      : !poll.isStale && !poll.isPlaceholderData;
-  return current ? resolved.threads : null;
+): {
+  readonly threads: ArtifactCommentThreads["threads"];
+  readonly ready: boolean;
+  readonly staleRead: StaleCommentRead | null;
+  readonly pollUpdatedAt?: number;
+} {
+  const ready = commentsSupported && !bodySyncing;
+  const waiting = { threads: null, ready, staleRead: null };
+  if (!ready || resolved.threads === null) return waiting;
+  if (resolved.source === "state-lane") {
+    return laneDroppedAt === null
+      ? { ...waiting, threads: resolved.threads }
+      : waiting;
+  }
+  if (poll.isPlaceholderData) return waiting;
+  if (poll.isStale) {
+    return {
+      ...waiting,
+      staleRead: {
+        updatedAt: poll.dataUpdatedAt,
+        refetch: poll.refetch,
+      },
+    };
+  }
+  if (!poll.isSuccess) return waiting;
+  return {
+    ...waiting,
+    threads: resolved.threads,
+    pollUpdatedAt: poll.dataUpdatedAt,
+  };
 }
 
 function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
@@ -578,11 +669,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   // Read BEFORE the query below, which now takes it: the poll has to know
   // whether the lane is still pushing to decide its cadence.
   const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
+  const commentThreadAddress = {
+    epicId,
+    artifactType: commentArtifactKind ?? ("spec" as const),
+    artifactId: node.id,
+  };
   const threadsQuery = useEpicCommentThreadsForClient({
     client: sessionHostClient,
-    epicId,
-    artifactType: commentArtifactKind ?? "spec",
-    artifactId: node.id,
+    ...commentThreadAddress,
     options: { enabled: commentsSupported, laneDroppedAt },
   });
   const clearFlashThread = useCommentThreadsStore((s) => s.clearFlashThread);
@@ -667,16 +761,28 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     commentsUnavailable,
   });
   const bodySyncing = useEpicArtifactBodySyncing(node.id);
+  const viewerUserId = useCloudChatViewerId();
+  const commentThreadReadHash = useHostQueryEntryHash({
+    client: sessionHostClient,
+    method: "epic.listCommentThreads",
+    params: commentThreadAddress,
+    cacheKeyIdentity: [viewerUserId],
+  });
+  const repairReadScope = useMemo(
+    () => ({ sessionHostClient, commentThreadReadHash }),
+    [sessionHostClient, commentThreadReadHash],
+  );
   useRepairCommentHighlights({
     editor,
     fragment,
-    threads: currentThreadsForHighlightRepair(commentThreads, {
+    ...currentThreadsForHighlightRepair(commentThreads, {
       commentsSupported,
       bodySyncing,
       laneDroppedAt,
       poll: threadsQuery,
     }),
     editable,
+    readScope: repairReadScope,
   });
   const artifactImagePaste = useArtifactImagePaste(editor, epicId, node.id);
 
@@ -706,10 +812,12 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     if (editor === null) return;
     if (!isActive || !editable) return;
     if (!isMarkdownArtifactKind(node.type)) return;
-    if (!editor.isEmpty) return;
-    if (!consumeArtifactEditorFocus(node.id, node.instanceId)) return;
-    seedArtifactTitleHeading(editor);
-    editor.commands.focus("start");
+    return observeMountedEditorView(editor, () => {
+      if (!editor.isEmpty) return;
+      if (!consumeArtifactEditorFocus(node.id, node.instanceId)) return;
+      seedArtifactTitleHeading(editor);
+      editor.commands.focus("start");
+    });
   }, [editor, isActive, editable, node.id, node.instanceId, node.type]);
 
   const commentAction = useMemo<ArtifactCommentAction | null>(() => {
@@ -763,7 +871,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     }
 
     const handleBackgroundMouseDown = (event: MouseEvent): void => {
-      if (event.target === null) return;
+      if (event.target === null || editor.isDestroyed) return;
       if (
         !shouldHandleArtifactEditorBackgroundFocus({
           editor,
@@ -810,25 +918,29 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;
-    return registerCommentEditor({
-      epicId,
-      artifactId: node.id,
-      tileId,
-      editor,
-      isActive,
-    });
+    return observeMountedEditorView(editor, () =>
+      registerCommentEditor({
+        epicId,
+        artifactId: node.id,
+        tileId,
+        editor,
+        isActive,
+      }),
+    );
   }, [editor, commentsSupported, epicId, node.id, tileId, isActive]);
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;
-    applyCommentDecorationSnapshot(editor, {
-      activeThreadId,
-      hoverThreadId,
-      flashThreadId: flashThread?.threadId ?? null,
-      resolvedThreadIds,
-      liveThreadIds,
-      draftRange: ownedDraftRange,
-    });
+    return observeMountedEditorView(editor, () =>
+      applyCommentDecorationSnapshot(editor, {
+        activeThreadId,
+        hoverThreadId,
+        flashThreadId: flashThread?.threadId ?? null,
+        resolvedThreadIds,
+        liveThreadIds,
+        draftRange: ownedDraftRange,
+      }),
+    );
   }, [
     editor,
     commentsSupported,

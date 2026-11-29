@@ -68,6 +68,7 @@ export function createArtifactEditorFindAdapter(
   const requestCurrentScroll = (remainingRetries: number): void => {
     currentScrollFrame = window.requestAnimationFrame(() => {
       currentScrollFrame = null;
+      if (editor.isDestroyed) return;
       const currentElement = editor.view.dom.querySelector<HTMLElement>(
         ARTIFACT_FIND_CURRENT_SELECTOR,
       );

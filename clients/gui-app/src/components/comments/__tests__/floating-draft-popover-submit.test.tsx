@@ -1,4 +1,5 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import type { ComputePositionReturn } from "@floating-ui/dom";
 import {
   act,
   cleanup,
@@ -41,6 +42,31 @@ import {
   type Deferred,
 } from "./comment-submit-test-support";
 
+const floatingUiHarness = vi.hoisted(() => ({
+  computePosition: vi.fn<typeof import("@floating-ui/dom").computePosition>(),
+  autoUpdate: vi.fn<typeof import("@floating-ui/dom").autoUpdate>(),
+  restore: (): void => undefined,
+}));
+
+vi.mock("@floating-ui/dom", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@floating-ui/dom")>();
+  const restore = (): void => {
+    floatingUiHarness.computePosition.mockImplementation((...args) =>
+      actual.computePosition(...args),
+    );
+    floatingUiHarness.autoUpdate.mockImplementation((...args) =>
+      actual.autoUpdate(...args),
+    );
+  };
+  floatingUiHarness.restore = restore;
+  restore();
+  return {
+    ...actual,
+    autoUpdate: floatingUiHarness.autoUpdate,
+    computePosition: floatingUiHarness.computePosition,
+  };
+});
+
 /**
  * Two submissions made while the first create is still in flight produced two
  * durable threads, and only the LAST call's per-call `onSuccess` ran - so the
@@ -81,6 +107,9 @@ let creates: RecordedCreate[];
 const onCreated = vi.fn<(threadId: string) => void>();
 
 beforeEach(() => {
+  floatingUiHarness.restore();
+  floatingUiHarness.computePosition.mockClear();
+  floatingUiHarness.autoUpdate.mockClear();
   creates = [];
   onCreated.mockReset();
   useAuthStore
@@ -218,6 +247,35 @@ function paintedAnchors(): ReadonlyArray<{
   return anchors;
 }
 
+function paintedAnchorRanges(): ReadonlyArray<{
+  readonly threadId: string;
+  readonly text: string;
+  readonly from: number;
+  readonly to: number;
+}> {
+  const anchors: Array<{
+    threadId: string;
+    text: string;
+    from: number;
+    to: number;
+  }> = [];
+  artifactEditor.state.doc.descendants((node, from) => {
+    for (const mark of node.marks) {
+      if (mark.type.name !== "threadAnchor") continue;
+      const threadId: unknown = mark.attrs.threadId;
+      if (typeof threadId === "string") {
+        anchors.push({
+          threadId,
+          text: node.text ?? "",
+          from,
+          to: from + node.nodeSize,
+        });
+      }
+    }
+  });
+  return anchors;
+}
+
 function createAt(index: number): RecordedCreate {
   const recorded = creates.at(index);
   if (recorded === undefined) {
@@ -225,6 +283,59 @@ function createAt(index: number): RecordedCreate {
   }
   return recorded;
 }
+
+describe("<FloatingDraftPopover /> positioning lifecycle", () => {
+  it("ignores an old position result after the same artifact editor remounts", async () => {
+    const positions: Deferred<ComputePositionReturn>[] = [];
+    floatingUiHarness.computePosition.mockImplementation(() => {
+      const position = createDeferred<ComputePositionReturn>();
+      positions.push(position);
+      return position.promise;
+    });
+    floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
+
+    await renderPopover();
+    const floating = screen.getByRole("dialog", { name: "New comment" });
+    await waitFor(() => expect(positions).toHaveLength(1));
+
+    act(() => artifactEditor.unmount());
+    act(() => artifactEditor.mount(artifactElement));
+    await waitFor(() => expect(positions).toHaveLength(2));
+    expect(document.querySelector('[data-slot="floating-draft-popover"]')).toBe(
+      floating,
+    );
+
+    const oldPosition = positions.at(0);
+    const currentPosition = positions.at(1);
+    if (oldPosition === undefined || currentPosition === undefined)
+      throw new Error("both editor views must start a position calculation");
+    await act(async () => {
+      currentPosition.resolve({
+        x: 20,
+        y: 30,
+        placement: "bottom-start",
+        strategy: "absolute",
+        middlewareData: {},
+      });
+      await currentPosition.promise;
+    });
+    await waitFor(() => {
+      expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+    });
+
+    await act(async () => {
+      oldPosition.resolve({
+        x: 1,
+        y: 2,
+        placement: "bottom-start",
+        strategy: "absolute",
+        middlewareData: {},
+      });
+      await oldPosition.promise;
+    });
+    expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+  });
+});
 
 describe("<FloatingDraftPopover /> duplicate submit", () => {
   it("sends one createCommentThread for a second submit made while the first is in flight", async () => {
@@ -330,6 +441,7 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     await waitFor(() => {
       expect(creates).toHaveLength(1);
     });
+    expect(createAt(0).request.quotedText).toBe("commentable");
 
     act(() => {
       artifactEditor.commands.insertContentAt(1, "Well, ");
@@ -342,6 +454,38 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(paintedAnchors()).toEqual([
       { threadId: "thread-1", text: "commentable" },
     ]);
+    expect(paintedAnchorRanges()).toEqual([
+      {
+        threadId: "thread-1",
+        text: "commentable",
+        from: DRAFT_FROM + 6,
+        to: DRAFT_TO + 6,
+      },
+    ]);
+  });
+
+  it("keeps the submitted quote frozen and skips anchoring if it changes before the create ack", async () => {
+    await renderPopover();
+    typeIntoEditor(composerEditorAt(0), "looks good");
+
+    fireEvent.click(submitButton());
+    await waitFor(() => {
+      expect(creates).toHaveLength(1);
+    });
+    expect(createAt(0).request.quotedText).toBe("commentable");
+
+    act(() => {
+      artifactEditor.commands.insertContentAt(DRAFT_FROM + 4, "-changed");
+    });
+    createAt(0).answer.resolve({ threadId: "thread-invalidated" });
+
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-invalidated");
+    });
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+    expect(createAt(0).request.quotedText).toBe("commentable");
+    expect(paintedAnchors()).toEqual([]);
+    expect(paintedAnchorRanges()).toEqual([]);
   });
 
   it("finalizes the saved thread without an anchor when the quoted text is deleted while the create is pending", async () => {

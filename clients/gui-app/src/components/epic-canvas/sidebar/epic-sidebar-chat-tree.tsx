@@ -1361,8 +1361,8 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     ],
   );
   // What the live region announces. Counted from the MATCHES, not `listEntries`:
-  // that list holds only local roots (nested matches render recursively beneath
-  // them, so two siblings under one parent would announce as one) and it counts
+  // that list holds only local roots (nested matches are listed beneath them,
+  // so two siblings under one parent would announce as one) and it counts
   // path-only ancestors that matched nothing. Archive-hidden matches are
   // excluded because they are not on screen to be counted.
   const searchResultCount = useMemo(() => {
@@ -1649,7 +1649,7 @@ function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
         <TreeChevronSpacer />
         <AgentSpinningDots
           className="shrink-0"
-          testId={undefined}
+          testId="epic-sidebar-pending-create-spinner"
           variant={undefined}
           tone="muted"
         />
@@ -1662,7 +1662,7 @@ function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
 interface ChatNodeProps {
   epicId: string;
   tabId: string;
-  /** The row's key in the tree's row model: what keeps it mounted while it holds an edit or a dialog. */
+  /** The row's key in the tree's row model: what keeps it mounted while its delete confirmation is open. */
   rowKey: string;
   nodeId: string;
   depth: number;
