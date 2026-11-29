@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TestRouterProvider } from "../../../__tests__/with-test-router";
@@ -70,6 +71,22 @@ vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
   useNotificationIndicators: () => ({ epics: {}, chats: {} }),
 }));
 
+const notificationFeedModeRef = vi.hoisted(() => ({
+  value: "local" as "local" | "cloud",
+}));
+
+vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
+  const actual =
+    await importActual<
+      typeof import("@/lib/notifications/notification-feed-mode")
+    >();
+  return {
+    ...actual,
+    useNotificationFeedMode: () => notificationFeedModeRef.value,
+    useNotificationFeedModeSettling: () => false,
+  };
+});
+
 const SIGNED_IN_PROFILE = {
   userId: "badge-user",
   userName: "Badge User",
@@ -101,6 +118,38 @@ function resetPlanes(): void {
   useNotificationsPopoverStore.getState().setOpen(false);
   useMobileNavStore.setState({ open: false });
   window.localStorage.clear();
+}
+
+/** An unread approval prompt the host holds, made at `updatedAt`. */
+function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
+  return {
+    id,
+    updatedAt,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: id,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    payload: {
+      kind: "approval",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      chatTitle: "Deploy checkout fix",
+      taskTitle: "Checkout notifications",
+      approvalId: id,
+    },
+  };
+}
+
+function applyHostEntries(entries: ReadonlyArray<HostNotificationEntry>): void {
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries, nextCursor: null },
+    recent: { entries, nextCursor: null },
+    summary: { unreadCount: entries.length, attentionCount: entries.length },
+  });
 }
 
 function applyHostSummary(unreadCount: number, attentionCount: number): void {
@@ -185,6 +234,7 @@ describe("useAppIconBadge", () => {
 
   afterEach(() => {
     cleanup();
+    notificationFeedModeRef.value = "local";
     resetPlanes();
     useAuthStore.getState().setSignedOut();
   });
@@ -352,6 +402,42 @@ describe("useAppIconBadge", () => {
         .textContent.trim(),
     ).toBe("99+");
     await expectPublished(counts, ATTENTION_OVER_CAP);
+  });
+
+  it("publishes the cloud count through a cloud-lane reconnect, and a host prompt made after it", async () => {
+    notificationFeedModeRef.value = "cloud";
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "attention",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      // The host's complete projection still holds a prompt from before the
+      // last delivery, which the cloud has since let go.
+      applyHostEntries([hostPrompt("stale-prompt", 1_000)]);
+    });
+    await expectPublished(counts, 0);
+    expect(counts.includes(1)).toBe(false);
+
+    act(() => {
+      applyHostEntries([
+        hostPrompt("stale-prompt", 1_000),
+        hostPrompt("new-prompt", Date.now() + 60_000),
+      ]);
+    });
+    expect(renderedInteger("notifications-attention-count")).toBe(1);
+    await expectPublished(counts, 1);
   });
 
   it("publishes 0 when the session signs out", async () => {

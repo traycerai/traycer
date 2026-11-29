@@ -1664,7 +1664,9 @@ describe("NotificationsPopover", () => {
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
       version: 7,
     });
-    applyHostSnapshot([hostDone("entry-local", 100, null)], {
+    // Made after the last delivery, so the cloud copy cannot hold it and the
+    // host lane lists it.
+    applyHostSnapshot([hostDone("entry-local", Date.now() + 1, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
@@ -1714,18 +1716,15 @@ describe("NotificationsPopover", () => {
   });
 
   it("names retained host rows that Clear all cannot reach", async () => {
-    notificationFeedMode.value = "cloud";
+    // A cloud lane that delivers hides the host's rows, so the host lists
+    // them here; the app-local row is what keeps Clear all live once the
+    // host is gone.
     bindHostClient();
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudDone("entry-cloud-connected", null)],
-      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
-      version: 9,
-    });
-    useCloudNotificationsStore.getState().setConnectionState("connected");
     applyHostSnapshot([hostDone("entry-retained-host", 100, null)], {
       unreadCount: 1,
       attentionCount: 0,
     });
+    seedUnreadAppLocal("local-beside-retained");
     simulateHostDisconnect();
     const captured: TargetCapture = {
       epicId: null,

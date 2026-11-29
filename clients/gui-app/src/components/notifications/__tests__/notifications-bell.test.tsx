@@ -24,10 +24,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import {
-  __resetAppLocalNotificationsStoreForTests,
-  useAppLocalNotificationsStore,
-} from "@/stores/notifications/app-local-notifications-store";
+import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -482,44 +479,13 @@ describe("NotificationsBell", () => {
       useHostNotificationsStore.getState().applySnapshot({
         attention: { entries: [], nextCursor: null },
         recent: { entries: [], nextCursor: null },
-        summary: { unreadCount: 0, attentionCount: 147 },
-      });
-      useAppLocalNotificationsStore.getState().activateIdentity("user-a");
-      useAppLocalNotificationsStore.getState().upsert({
-        id: "a1",
-        updatedAt: 1,
-        readAt: null,
-        kind: "stream.transport.error",
-        sourceRef: "a1",
-        payload: null,
-        message: "failed",
-        detail: null,
-      });
-      useAppLocalNotificationsStore.getState().upsert({
-        id: "a2",
-        updatedAt: 2,
-        readAt: null,
-        kind: "stream.transport.error",
-        sourceRef: "a2",
-        payload: null,
-        message: "failed",
-        detail: null,
-      });
-      useAppLocalNotificationsStore.getState().upsert({
-        id: "a3",
-        updatedAt: 3,
-        readAt: null,
-        kind: "stream.transport.error",
-        sourceRef: "a3",
-        payload: null,
-        message: "failed",
-        detail: null,
+        summary: { unreadCount: 0, attentionCount: 150 },
       });
     });
 
-    // 150 to attend to, the app's own transport failures among them, and no
-    // task waiting on the person: the failures keep their red count, exact
-    // and uncapped; amber would claim a task is waiting.
+    // 150 to attend to and no task waiting on the person: the failures keep
+    // their red count, exact and uncapped; amber would claim a task is
+    // waiting.
     const failures = screen.getByTestId("notifications-attention-badge");
     expect(failures.textContent).toBe("150");
     expect(failures.classList.contains("bg-destructive")).toBe(true);
