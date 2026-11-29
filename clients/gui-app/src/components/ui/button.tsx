@@ -79,8 +79,9 @@ const buttonVariants = cva(
         // `outline`'s border with a translucent fill: a clickable ROW sitting
         // over other rows scrolling underneath it (session import's
         // already-imported task), where `outline`'s opaque `bg-background`
-        // would occlude them.
-        "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
+        // would occlude them. A row naming what is open beside it
+        // (`aria-current`) takes the on state too.
+        "card-row": `border-border bg-background/60 hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE} aria-[current=true]:border-foreground/20 aria-[current=true]:bg-foreground/8 aria-[current=true]:text-foreground dark:aria-[current=true]:bg-foreground/15`,
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 active:press-scrim aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         // Same two weights as `outline` above, and for the same reason: the

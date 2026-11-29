@@ -16,6 +16,9 @@ import {
   useCourierThreadSummary,
   type CourierThreadSummary,
 } from "@/stores/courier/courier-thread-summary-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 
 /**
  * The person's thread opened from one bot message, under its bubble and joined
@@ -46,6 +49,7 @@ export function CourierThreadChip(props: {
     hostId: thread?.hostId ?? null,
     chatId: thread?.id ?? "",
   });
+  const inFront = useThreadInFront(scope.taskId, thread?.id ?? null);
   if (thread === null) return null;
   const count = summary?.count ?? null;
   return (
@@ -60,6 +64,7 @@ export function CourierThreadChip(props: {
         size="card-row"
         className="ml-1.5 w-fit max-w-lg min-w-0 shrink"
         data-testid="courier-thread-chip"
+        aria-current={inFront ? "true" : undefined}
         onClick={() => {
           openThread(scope.taskId, thread.id);
         }}
@@ -95,7 +100,7 @@ function ThreadChipNewest(props: {
   if (newest === null) {
     return props.summary.count === 0 ? (
       <span className="truncate text-ui-xs text-muted-foreground">
-        No replies yet
+        Started by you. No replies yet.
       </span>
     ) : null;
   }
@@ -117,6 +122,23 @@ function ThreadChipNewest(props: {
       )}
     </span>
   );
+}
+
+/** Whether `chatId` is the tab in front in the task's threads pane. */
+function useThreadInFront(taskId: string, chatId: string | null): boolean {
+  return useEpicCanvasStore((s) => {
+    if (chatId === null) return false;
+    const tabId = s.resolveTabIdForEpic(taskId);
+    const canvas = tabId === null ? undefined : s.canvasByTabId[tabId];
+    if (canvas === undefined) return false;
+    const pane = findPaneByRole(canvas.root, "threads");
+    if (pane === null || pane.activeTabId === null) return false;
+    const tile = canvas.tilesByInstanceId[pane.activeTabId];
+    if (tile === undefined) return false;
+    return isPublishedChatTileRef(tile)
+      ? tile.chatId === chatId
+      : tile.type === "chat" && tile.id === chatId;
+  });
 }
 
 function messageCountLabel(count: number): string {

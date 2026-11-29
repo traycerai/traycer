@@ -66,7 +66,6 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
-import { openThread } from "@/lib/bots-in-tasks";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
@@ -755,6 +754,7 @@ export function ChatLowerInteractionSurfaces(
           </div>
           <CourierWorkingSlot
             epicId={props.epicId}
+            viewTabId={props.viewTabId}
             snapshotLoaded={props.runtime.snapshotLoaded}
             selfAgent={stopControls.self}
             agents={activeAgents}
@@ -937,6 +937,7 @@ function dockListsActiveAgents(
  */
 function CourierWorkingSlot(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly agents: ReadonlyArray<AgentRow>;
@@ -961,9 +962,9 @@ function CourierWorkingSlot(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <CourierWorkingLine
         epicId={props.epicId}
+        viewTabId={props.viewTabId}
         chatId={props.selfAgent.id}
         agents={props.agents}
-        onOpenAgentChat={openThread}
       />
     </ComposerSlotShell>
   );
