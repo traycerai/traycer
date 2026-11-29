@@ -59,6 +59,7 @@ import {
   type SelectionAuthorityClient,
   type SelectionAuthoritySnapshot,
   type SelectionChange,
+  type SelectionFinalStopEvidence,
   type SelectionIncompatibility,
   type SelectionSubscription,
   type SelectionTransportKind,
@@ -130,10 +131,7 @@ export interface SelectionEvidenceKernelOptions {
   readonly log: AuthorityLog;
 }
 
-interface KernelSessionRecord {
-  readonly hostId: string;
-  readonly transportKind: SelectionTransportKind;
-}
+type KernelSessionRecord = Omit<LiveSessionAnnouncement, "sessionId">;
 
 /**
  * One window's kernel. Construct one per renderer load; `start()` registers
@@ -151,6 +149,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * survived (decision 8).
    */
   private readonly sessions = new Map<string, KernelSessionRecord>();
+  private readonly pendingFinalStops: SelectionFinalStopEvidence[] = [];
 
   /**
    * Restart tombstones observed while this window had no accepted
@@ -276,8 +275,14 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
-    this.sessions.set(sessionId, { hostId, transportKind });
+    const session = {
+      hostId,
+      transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+    };
+    this.sessions.set(sessionId, session);
     // The host is back, so the restart it announced is over - the same rule
     // the relay applies, and it agrees with the engine by construction, since
     // this very evidence drives `onHostProvedAlive` there. Flushing a stale
@@ -286,10 +291,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     this.retainedRestartIntents.delete(hostId);
     void this.options.client.reportEvidence({
       kind: "session",
-      hostId,
+      ...session,
       sessionId,
       transition: "established",
-      transportKind,
       at: this.options.now(),
     });
   }
@@ -317,8 +321,17 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
-    this.reportDial(hostId, attemptId, transportKind, "success");
+    void this.options.client.reportEvidence({
+      kind: "dial",
+      hostId,
+      attemptId,
+      outcome: "success",
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+      transportKind,
+      at: this.options.now(),
+    });
   }
 
   /** A dial the TRANSPORT terminally refused. */
@@ -432,13 +445,27 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     });
   }
 
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    const report: SelectionFinalStopEvidence = {
+      kind: "final-stop",
+      hostId,
+      hostInstanceId,
+      at: this.options.now(),
+    };
+    if (this.current.attached) {
+      void this.options.client.reportEvidence(report);
+    } else {
+      this.pendingFinalStops.push(report);
+    }
+  }
+
   // ------------------------------------------------------------- internals
 
   private reportDial(
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
-    outcome: "success" | "timeout" | "indeterminate",
+    outcome: "timeout" | "indeterminate",
   ): void {
     void this.options.client.reportEvidence({
       kind: "dial",
@@ -453,11 +480,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   private inventory(): readonly LiveSessionAnnouncement[] {
     const announcements: LiveSessionAnnouncement[] = [];
     for (const [sessionId, session] of this.sessions) {
-      announcements.push({
-        hostId: session.hostId,
-        sessionId,
-        transportKind: session.transportKind,
-      });
+      announcements.push({ ...session, sessionId });
     }
     return announcements;
   }
@@ -497,6 +520,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         // down, so anything that arrives after it should be interpreted
         // against the episode, not ahead of it.
         this.flushRetainedRestartIntents();
+        for (const report of this.pendingFinalStops.splice(0)) {
+          void this.options.client.reportEvidence(report);
+        }
         return result;
       });
   }

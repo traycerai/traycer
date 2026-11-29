@@ -157,7 +157,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     await first.kernel.start();
 
     // A pooled session announces exactly once, here.
-    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
+    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
     await settle();
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
@@ -187,7 +187,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     const release = fixture.relay.bind(first.kernel);
     await first.kernel.start();
 
-    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
+    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
     await settle();
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
@@ -243,7 +243,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     // ...and then, still unbound, the host comes back. The condition the
     // tombstone announced is over, and replaying it would hold a HEALTHY host
     // out of selection for a full episode.
-    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
+    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
 
     const kernel = fixture.newKernel();
     fixture.relay.bind(kernel.kernel);
@@ -329,7 +329,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     fixture.relay.bind(kernel.kernel);
 
     fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
-    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
+    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
 
     await kernel.kernel.start();
     await settle();
@@ -381,14 +381,14 @@ describe("TransportEvidenceRelay - currentSessionIdFor (P5.2 T6-T8)", () => {
     const relay = new TransportEvidenceRelay();
     expect(relay.currentSessionIdFor(HOST_ID)).toBeNull();
 
-    relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
+    relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
     expect(relay.currentSessionIdFor(HOST_ID)).toBe("s1");
     expect(relay.currentSessionIdFor("unknown-host")).toBeNull();
   });
 
   it("T7/P6a: sessionLost clears the name it matches", () => {
     const relay = new TransportEvidenceRelay();
-    relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
+    relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
     expect(relay.currentSessionIdFor(HOST_ID)).toBe("s1");
 
     relay.sessionLost(HOST_ID, "s1", "remote-relay");
@@ -397,8 +397,8 @@ describe("TransportEvidenceRelay - currentSessionIdFor (P5.2 T6-T8)", () => {
 
   it("T8/P6b: a late sessionLost for a REPLACED session must not clear the newer one", () => {
     const relay = new TransportEvidenceRelay();
-    relay.sessionEstablished(HOST_ID, "s1", "remote-relay");
-    relay.sessionEstablished(HOST_ID, "s2", "remote-relay");
+    relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
+    relay.sessionEstablished(HOST_ID, "s2", "remote-relay", undefined);
     expect(relay.currentSessionIdFor(HOST_ID)).toBe("s2");
 
     // s1's teardown arrives after s2 is already up - the ordinary shape of a
@@ -418,8 +418,8 @@ describe("TransportEvidenceRelay - currentSessionIdFor (P5.2 T6-T8)", () => {
     // The probe then read null at the one moment it reads, so every local-host
     // compat verdict was unanchored and both D13 guards were inert.
     const relay = new TransportEvidenceRelay();
-    relay.sessionEstablished(HOST_ID, "stream:s1", "local-ws");
-    relay.sessionEstablished(HOST_ID, "rpc:s7", "local-ws");
+    relay.sessionEstablished(HOST_ID, "stream:s1", "local-ws", undefined);
+    relay.sessionEstablished(HOST_ID, "rpc:s7", "local-ws", undefined);
     expect(relay.currentSessionIdFor(HOST_ID)).toBe("rpc:s7");
 
     relay.sessionLost(HOST_ID, "rpc:s7", "local-ws");

@@ -10,6 +10,7 @@ export type RecordedTransportEvidence =
       readonly hostId: string;
       readonly sessionId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly kind: "sessionLost";
@@ -22,6 +23,7 @@ export type RecordedTransportEvidence =
       readonly hostId: string;
       readonly attemptId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly kind: "dialRefusal";
@@ -50,6 +52,11 @@ export type RecordedTransportEvidence =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
+    }
+  | {
+      readonly kind: "finalStop";
+      readonly hostId: string;
+      readonly hostInstanceId: string;
     };
 
 /** Recording {@link TransportEvidenceReporter} for producer-suite tests. */
@@ -60,12 +67,14 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.events.push({
       kind: "sessionEstablished",
       hostId,
       sessionId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -86,12 +95,14 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.events.push({
       kind: "dialSuccess",
       hostId,
       attemptId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -163,5 +174,9 @@ export class RecordingTransportEvidence implements TransportEvidenceReporter {
       tombstoneId,
       expiresAt,
     });
+  }
+
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    this.events.push({ kind: "finalStop", hostId, hostInstanceId });
   }
 }

@@ -781,12 +781,8 @@ function watchDials(hostId: string): {
 } {
   const lost = milestones();
   const admitted = milestones();
-  const watch = (
-    report:
-      | "reportDialRefusal"
-      | "reportDialIndeterminate"
-      | "reportDialSuccess",
-    milestone: Milestones,
+  const watchLoss = (
+    report: "reportDialRefusal" | "reportDialIndeterminate",
   ): void => {
     const original = transportEvidenceRelay[report].bind(
       transportEvidenceRelay,
@@ -795,15 +791,26 @@ function watchDials(hostId: string): {
       .spyOn(transportEvidenceRelay, report)
       .mockImplementation((reportedHostId, attemptId, transportKind) => {
         original(reportedHostId, attemptId, transportKind);
-        if (reportedHostId === hostId) milestone.reach();
+        if (reportedHostId === hostId) lost.reach();
       });
     onTestFinished(() => {
       spy.mockRestore();
     });
   };
-  watch("reportDialRefusal", lost);
-  watch("reportDialIndeterminate", lost);
-  watch("reportDialSuccess", admitted);
+  watchLoss("reportDialRefusal");
+  watchLoss("reportDialIndeterminate");
+  const reportSuccess = transportEvidenceRelay.reportDialSuccess.bind(
+    transportEvidenceRelay,
+  );
+  const successSpy = vi
+    .spyOn(transportEvidenceRelay, "reportDialSuccess")
+    .mockImplementation((...args) => {
+      reportSuccess(...args);
+      if (args[0] === hostId) admitted.reach();
+    });
+  onTestFinished(() => {
+    successSpy.mockRestore();
+  });
   return { lost, admitted };
 }
 
@@ -1107,6 +1114,7 @@ describe("<WindowHostModalHost />", () => {
             POOL_HOST_ID,
             "pool-session-for-epoch-card",
             "remote-relay",
+            undefined,
           );
           await waitFor(() => {
             expect(authority.engine.snapshot().servingPeer).toEqual({

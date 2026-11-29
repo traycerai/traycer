@@ -376,7 +376,9 @@ export type DialDisposition =
   /** The host is not in the answered fleet. */
   | "dropped-outside-fleet"
   /** This (incarnation, attemptId) was already ingested. */
-  | "dropped-duplicate-attempt";
+  | "dropped-duplicate-attempt"
+  /** A delayed success from a process that already announced its stop. */
+  | "dropped-stopped-instance";
 
 /** Whether a disposition moved the host closer to a death verdict. */
 function dispositionCounts(disposition: DialDisposition): boolean {
@@ -457,6 +459,7 @@ export interface SelectionAuthorityEngineOptions {
 interface LiveSessionRecord {
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
+  readonly hostInstanceId: string | undefined;
 }
 
 /**
@@ -543,6 +546,10 @@ interface HostEvidence {
   compat: CompatRecord | null;
   /** Authority-local deadline of the current tombstone episode, if any. */
   restartEpisodeEndsAt: number | null;
+  latestHostInstanceId: string | undefined;
+  finalStop: boolean;
+  /** Retain terminal IDs through recovery so delayed proof cannot revive them. */
+  readonly stoppedHostInstanceIds: Set<string>;
   /**
    * Whether this host has EVER answered this process - any of the four proof
    * kinds that funnel through {@link
@@ -579,6 +586,9 @@ function emptyHostEvidence(): HostEvidence {
     refusalStreak: 0,
     compat: null,
     restartEpisodeEndsAt: null,
+    latestHostInstanceId: undefined,
+    finalStop: false,
+    stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
     silenceDead: false,
@@ -1139,6 +1149,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       case "restart-intent":
         this.ingestRestartIntent(report);
         break;
+      case "final-stop":
+        this.ingestFinalStop(report);
+        break;
     }
     this.commit("failover");
   }
@@ -1370,6 +1383,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       attachment.sessions.set(announcement.sessionId, {
         hostId: announcement.hostId,
         transportKind: announcement.transportKind,
+        hostInstanceId: announcement.hostInstanceId,
       });
       if (announcement.hostId === POOL_HOST_ID) {
         this.poolRestartHoldUntil = null;
@@ -1380,7 +1394,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         announcement.hostId,
         announcement.sessionId,
       );
-      this.onHostProvedAlive(announcement.hostId);
+      this.onHostProvedAlive(announcement.hostId, announcement.hostInstanceId);
     }
   }
 
@@ -1455,11 +1469,27 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
 
   /** Whether ANY window currently holds a live session for the host. */
   private hasLiveSession(hostId: string): boolean {
+    return this.hasMatchingLiveSession(hostId, undefined);
+  }
+
+  private hasMatchingLiveSession(
+    hostId: string,
+    matchesInstance: ((instanceId: string | undefined) => boolean) | undefined,
+  ): boolean {
+    const stopped = this.evidence.get(hostId)?.stoppedHostInstanceIds;
     for (const record of this.reporters.values()) {
       const attachment = record.attachment;
       if (attachment === null) continue;
       for (const session of attachment.sessions.values()) {
-        if (session.hostId === hostId) return true;
+        if (
+          session.hostId === hostId &&
+          (matchesInstance === undefined ||
+            matchesInstance(session.hostInstanceId)) &&
+          (session.hostInstanceId === undefined ||
+            !stopped?.has(session.hostInstanceId))
+        ) {
+          return true;
+        }
       }
     }
     return false;
@@ -1553,8 +1583,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * the dial this was first written for, and a fleet whose local host is the
    * one announcing is exactly the case the clear exists to serve.
    */
-  private onHostProvedAlive(hostId: string): void {
+  private onHostProvedAlive(
+    hostId: string,
+    hostInstanceId: string | undefined,
+  ): boolean {
     const evidence = this.hostEvidence(hostId);
+    if (hostInstanceId !== undefined) {
+      if (evidence.stoppedHostInstanceIds.has(hostInstanceId)) return false;
+      evidence.latestHostInstanceId = hostInstanceId;
+    }
+    evidence.finalStop = false;
     // The latch, set at the one funnel every proof kind already passes
     // through, so no producer has to remember it separately.
     evidence.provedAliveAtLeastOnce = true;
@@ -1575,7 +1613,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     evidence.effectiveSessionLostAt = null;
     evidence.silenceDead = false;
     evidence.explicitSilenceRetry = false;
-    if (hostId !== this.fleet.localHostId) return;
+    if (hostId !== this.fleet.localHostId) return true;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.
     this.localProofGeneration += 1;
@@ -1584,6 +1622,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // pending need the hold was protecting, and if it dies again the next
     // request should not inherit a wait armed against a lock long released.
     this.localEnsureRetryHoldUntil = null;
+    return true;
   }
 
   private ingestDial(
@@ -1605,8 +1644,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     attachment.seenAttemptIds.add(key);
     if (report.outcome === "success") {
-      this.onHostProvedAlive(hostId);
-      this.recordDialDisposition(report, "cleared-by-success");
+      const accepted = this.onHostProvedAlive(hostId, report.hostInstanceId);
+      this.recordDialDisposition(
+        report,
+        accepted ? "cleared-by-success" : "dropped-stopped-instance",
+      );
       return;
     }
     // `indeterminate` is inert by contract: a liveness-read failure or an
@@ -1700,6 +1742,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.dialStalls.delete(hostId);
       return;
     }
+    if (disposition === "dropped-stopped-instance") return;
     // A success is proof of life and a counted refusal is progress toward a
     // verdict; either way the authority learned something, so the stall ends.
     //
@@ -1753,6 +1796,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     attachment.sessions.set(report.sessionId, {
       hostId: report.hostId,
       transportKind: report.transportKind,
+      hostInstanceId: report.hostInstanceId,
     });
     if (report.hostId === POOL_HOST_ID) {
       // The pool is no host: its session is the serving-peer input and holds
@@ -1762,7 +1806,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     this.observeSession(attachment, report.hostId, report.sessionId);
-    this.onHostProvedAlive(report.hostId);
+    this.onHostProvedAlive(report.hostId, report.hostInstanceId);
   }
 
   private ingestCompat(
@@ -1846,6 +1890,38 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       incompatibility: report.incompatibility,
       rank,
     };
+  }
+
+  private ingestFinalStop(
+    report: Extract<SelectionEvidenceReport, { kind: "final-stop" }>,
+  ): void {
+    const { hostId, hostInstanceId } = report;
+    if (
+      hostId === POOL_HOST_ID ||
+      this.dropsAsOutsideFleet(hostId, report.kind)
+    ) {
+      return;
+    }
+    const evidence = this.hostEvidence(hostId);
+    if (evidence.stoppedHostInstanceIds.has(hostInstanceId)) return;
+    const heldLiveSession = this.hasMatchingLiveSession(
+      hostId,
+      (instanceId) => instanceId === hostInstanceId,
+    );
+    evidence.stoppedHostInstanceIds.add(hostInstanceId);
+    // Untagged live sessions still win lease derivation until they end. An
+    // identified live replacement also prevents latching an outage beneath it.
+    if (
+      (heldLiveSession ||
+        evidence.latestHostInstanceId === undefined ||
+        evidence.latestHostInstanceId === hostInstanceId) &&
+      !this.hasMatchingLiveSession(
+        hostId,
+        (instanceId) => instanceId !== undefined,
+      )
+    ) {
+      evidence.finalStop = true;
+    }
   }
 
   private ingestRestartIntent(
@@ -3126,7 +3202,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // the stale refusal streak would keep the lease `dead` until something
       // happened to dial the host - and while a remote is serving, nothing
       // would.
-      this.onHostProvedAlive(token.hostId);
+      this.onHostProvedAlive(token.hostId, undefined);
       // F5: STABILITY STARTS AT PROOF OF LIFE, not at the request.
       // `trackUsability` refreshes the mark on every transaction while the
       // ensure is in flight, so the last refresh sits at whichever transaction
@@ -3218,7 +3294,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         dead: { reason: "incompatible", detail: compat.incompatibility },
       };
     }
-    if (isLocal && this.localEnsureToken?.hostId === hostId) {
+    if (
+      isLocal &&
+      this.localEnsureToken?.hostId === hostId &&
+      evidence?.finalStop !== true
+    ) {
       // A LIVE SESSION ANSWERS FROM INSIDE THIS ARM, and it answers `ready`.
       // The launch-time ensure fires on every cold boot (never-dialed is
       // trivially true at t=0), and on a machine whose host is already up the
@@ -3278,6 +3358,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     if (this.hasLiveSession(hostId)) {
       return { hostId, status: "ready", dead: null };
+    }
+    if (evidence?.finalStop === true) {
+      return { hostId, status: "dead", dead: { reason: "offline" } };
     }
     if (isLocal && this.localEnsureFailedAt(now)) {
       // "The ensure path is unavailable or has failed" (registry §5), as lease

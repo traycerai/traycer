@@ -11,6 +11,7 @@ import {
   type SelectionChange,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
+  parseSelectionEvidenceReport,
 } from "../selection-authority-contract";
 import {
   ATTACH_HANDOVER_CEILING_MS,
@@ -586,6 +587,144 @@ describe("SelectionAuthorityEngineImpl - SEAM: late attach and handover races", 
 });
 
 describe("SelectionAuthorityEngineImpl - death aggregation", () => {
+  it("a final-stop closes only its host instance, ignores its late proof, and lets a live replacement recover", () => {
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+    });
+    const { engine } = authority;
+    const attachA = engine.attach(
+      "A",
+      attachRequest(engine.allocateAttachSeq("A"), []),
+    );
+    const attachB = engine.attach(
+      "B",
+      attachRequest(engine.allocateAttachSeq("B"), []),
+    );
+    if (!attachA.ok || !attachB.ok)
+      throw new Error("expected both windows to attach");
+
+    const ingest = (
+      windowId: string,
+      incarnationId: string,
+      raw: unknown,
+    ): void => {
+      const report = parseSelectionEvidenceReport(raw);
+      expect(report).toEqual(raw);
+      if (report === null) throw new Error("expected evidence to parse");
+      engine.ingestEvidence(windowId, incarnationId, report);
+    };
+    const oldInstance = "instance-old";
+
+    ingest("A", attachA.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "old-session-a",
+      transition: "established",
+      transportKind: "local-ws",
+      hostInstanceId: oldInstance,
+      at: 1,
+    });
+    ingest("B", attachB.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "old-session-b",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: oldInstance,
+      at: 2,
+    });
+    ingest("B", attachB.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "delayed-old-session",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "instance-delayed-old",
+      at: 2.5,
+    });
+    ingest("B", attachB.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "delayed-old-session",
+      transition: "lost",
+      transportKind: "remote-relay",
+      at: 2.75,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+
+    // A normal socket loss may arrive before the host's final notice. The
+    // notice remains authoritative for every connection owned by this UUID.
+    ingest("A", attachA.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "old-session-a",
+      transition: "lost",
+      transportKind: "local-ws",
+      at: 3,
+    });
+    ingest("A", attachA.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: oldInstance,
+      at: 4,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+
+    // The second old connection can deliver a duplicate notice, and a
+    // delayed ready edge from that same process cannot undo its terminal fact.
+    ingest("B", attachB.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: oldInstance,
+      at: 5,
+    });
+    ingest("B", attachB.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "old-session-late",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: oldInstance,
+      at: 6,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+
+    // A different process instance is fresh proof. Its session wins even if
+    // the first final frame from another old instance arrives afterwards.
+    ingest("A", attachA.incarnationId, {
+      kind: "session",
+      hostId: "H",
+      sessionId: "replacement-session",
+      transition: "established",
+      transportKind: "local-ws",
+      hostInstanceId: "instance-new",
+      at: 7,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+    ingest("B", attachB.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "instance-delayed-old",
+      at: 8,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+    ingest("B", attachB.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: oldInstance,
+      at: 9,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+
+    authority.dispose();
+  });
+
   it("SEAM: two windows contributing one refusal each is the same evidence as one window contributing two", () => {
     const clock = createFakeAuthorityClock(0);
     const twoWindow = createTestAuthority({

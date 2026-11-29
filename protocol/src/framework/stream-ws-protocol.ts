@@ -3,6 +3,7 @@ import {
   connectionManifestSchema,
   schemaVersionSchema,
   fatalErrorDetailsSchema,
+  hostInstanceIdSchema,
   type ConnectionManifest,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
@@ -286,6 +287,7 @@ export type ClientStreamFatalErrorFrame = {
 export type HostStreamOpenAckFrame = {
   readonly kind: "openAck";
   readonly manifest: ConnectionManifest;
+  readonly hostInstanceId?: string;
   /**
    * Optional, additive control-frame capabilities (e.g.
    * `credentialUpdate`). A client only uses a capability it finds here; an
@@ -368,6 +370,7 @@ export const clientStreamFatalErrorFrameSchema = z.object({
 export const hostStreamOpenAckFrameSchema = z.object({
   kind: z.literal("openAck"),
   manifest: connectionManifestSchema,
+  hostInstanceId: hostInstanceIdSchema.optional().catch(undefined),
   // Backward-compat: an older host omits `capabilities`; default to none so a
   // newer client parsing an older host's ack still succeeds and treats every
   // capability as unsupported.
