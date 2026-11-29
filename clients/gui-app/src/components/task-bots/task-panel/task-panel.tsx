@@ -195,6 +195,7 @@ export function TaskPanel(props: {
                 >
                   <TabsTrigger
                     value={tab}
+                    variant="icon"
                     aria-label={TAB_LABELS[tab]}
                     data-testid={`task-panel-tab-${tab}`}
                     // Radix focuses a trigger from script on mouse down, and
