@@ -23,7 +23,8 @@ import {
   markLandingDraftWindowOnly,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { landFactory } from "./factory-landing";
+import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { landFactory, whenSandboxFirstChat } from "./factory-landing";
 import { listedFactoryBadgeColor } from "./new-conversation-actions";
 
 export type IntroDraftKind = "task" | "factory";
@@ -287,8 +288,9 @@ export function useIntroDraftOwner(
 }
 
 /**
- * The task a marked draft was sent as now exists. A factory draft makes it a
- * factory, with the chat its first message opened as the factory's contact.
+ * The task a marked draft was sent as now exists. Its first chat keeps the
+ * greeting above its first message. A factory draft makes it a factory, with
+ * that chat as the factory's contact.
  */
 export function landIntroDraft(input: {
   readonly draftId: string;
@@ -297,7 +299,14 @@ export function landIntroDraft(input: {
   readonly hostId: string;
 }): void {
   const intro = takeIntroDraft(input.draftId);
-  if (intro === null || intro.kind !== "factory") return;
+  if (intro === null) return;
+  recordChatGreeting({
+    chatId: input.chatId,
+    taskId: input.epicId,
+    script: intro.kind,
+    at: intro.openedAt,
+  });
+  if (intro.kind !== "factory") return;
   landFactory({
     hostId: input.hostId,
     epicId: input.epicId,
@@ -308,8 +317,9 @@ export function landIntroDraft(input: {
 
 /**
  * The task a marked draft was sent as now exists with no chat yet: its first
- * agent starts later, on a sandbox. A factory draft makes it a factory at
- * once, so it is one even if it is closed before the agent arrives.
+ * agent starts later, on a sandbox, and that agent's chat keeps the greeting
+ * once the sandbox has it. A factory draft makes it a factory at once, so it
+ * is one even if it is closed before the agent arrives.
  */
 export function landIntroDraftWithoutChat(input: {
   readonly draftId: string | null;
@@ -318,7 +328,17 @@ export function landIntroDraftWithoutChat(input: {
 }): void {
   if (input.draftId === null) return;
   const intro = takeIntroDraft(input.draftId);
-  if (intro === null || intro.kind !== "factory") return;
+  if (intro === null) return;
+  whenSandboxFirstChat(input.epicId, (chatId) => {
+    if (chatId === null) return;
+    recordChatGreeting({
+      chatId,
+      taskId: input.epicId,
+      script: intro.kind,
+      at: intro.openedAt,
+    });
+  });
+  if (intro.kind !== "factory") return;
   landFactory({
     hostId: input.hostId,
     epicId: input.epicId,

@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from "react";
+import { use, useEffect, useMemo, type ReactNode } from "react";
+import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
@@ -11,6 +12,10 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useChatGreeting,
+  type ChatGreetingScript,
+} from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
 import {
@@ -63,6 +68,12 @@ const NEW_BOT_SCRIPT: IntroScript = {
     "Write the docs for this task",
     "Add tests for this task",
   ],
+};
+
+const INTRO_SCRIPTS: Readonly<Record<ChatGreetingScript, IntroScript>> = {
+  task: NEW_TASK_SCRIPT,
+  factory: NEW_FACTORY_SCRIPT,
+  bot: NEW_BOT_SCRIPT,
 };
 
 const SOMETHING_ELSE = "Something else";
@@ -126,8 +137,73 @@ export function NewBotIntro(props: {
   );
 }
 
+/**
+ * Above chat `chatId`'s first message, the greeting this device opened it
+ * with, as its draft drew it without the choices. A chat that was not greeted
+ * here, or has nothing in it yet, keeps `children`' header.
+ */
+export function ChatGreetingHeader(props: {
+  readonly chatId: string;
+  readonly hasMessages: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const outer = use(ChatTimelineHeaderContext);
+  const greeting = useChatGreeting(props.chatId);
+  const script = greeting === null ? null : greeting.script;
+  const at = greeting === null ? null : greeting.at;
+  const header = useMemo(
+    () =>
+      script === null || at === null || !props.hasMessages ? null : (
+        <ChatGreetingIntro script={INTRO_SCRIPTS[script]} at={at} />
+      ),
+    [at, props.hasMessages, script],
+  );
+  return (
+    <ChatTimelineHeaderContext value={header ?? outer}>
+      {props.children}
+    </ChatTimelineHeaderContext>
+  );
+}
+
+/** The kept greeting, in the column the transcript's messages take. */
+function ChatGreetingIntro(props: {
+  readonly script: IntroScript;
+  readonly at: number;
+}): ReactNode {
+  const readingWidth = useReadingWidthStyle();
+  return (
+    <div
+      data-testid="chat-greeting-intro"
+      className={cn(
+        "mx-auto flex w-full flex-col items-start gap-3 px-6 pt-6 pb-2",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      <IntroGreeting at={props.at} script={props.script} />
+    </div>
+  );
+}
+
 function IntroThread(props: {
   readonly composerKey: string;
+  readonly at: number;
+  readonly script: IntroScript;
+}): ReactNode {
+  return (
+    <div className="flex w-full flex-col items-start gap-3">
+      <IntroGreeting at={props.at} script={props.script} />
+      <IntroChoices
+        composerKey={props.composerKey}
+        question={props.script.question}
+        choices={props.script.choices}
+      />
+    </div>
+  );
+}
+
+/** When the bot greeted, and its greeting bubble: items of the caller's column. */
+function IntroGreeting(props: {
   readonly at: number;
   readonly script: IntroScript;
 }): ReactNode {
@@ -136,7 +212,7 @@ function IntroThread(props: {
   const now = useSampledNow();
   const hello = name === null ? "Hey," : `Hey ${name},`;
   return (
-    <div className="flex w-full flex-col items-start gap-3">
+    <>
       <span className="self-center pb-2 text-ui-xs text-muted-foreground tabular-nums">
         {`${courierDayLabel(props.at, now)} ${courierClockLabel(props.at)}`}
       </span>
@@ -152,12 +228,7 @@ function IntroThread(props: {
           {`${hello} ${props.script.greeting}`}
         </p>
       </div>
-      <IntroChoices
-        composerKey={props.composerKey}
-        question={props.script.question}
-        choices={props.script.choices}
-      />
-    </div>
+    </>
   );
 }
 

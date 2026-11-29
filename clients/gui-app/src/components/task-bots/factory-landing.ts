@@ -69,7 +69,14 @@ export function landFactory(input: FactoryLandingInput): void {
         : { kind: "known", chatId: input.contactChatId },
     writtenContactChatId: undefined,
   });
-  if (input.contactChatId === null) watchSandboxFirstChat(input.epicId);
+  if (input.contactChatId === null) {
+    whenSandboxFirstChat(input.epicId, (chatId) => {
+      settleContact(
+        input.epicId,
+        chatId === null ? { kind: "none" } : { kind: "known", chatId },
+      );
+    });
+  }
   void writeFactoryLanding(input.epicId);
 }
 
@@ -165,33 +172,34 @@ function offerFactoryRetry(epicId: string): void {
 }
 
 /**
- * The contact of a factory whose first agent starts on a sandbox: the chat
- * the sandbox accepted for its first message. A message given back, or never
- * delivered, leaves the factory with no contact.
+ * Hand `then` the chat a sandbox accepted for task `epicId`'s first message,
+ * once it has one; `null` when that message was given back or never
+ * delivered.
  */
-function watchSandboxFirstChat(epicId: string): void {
-  const read = (): FactoryContact => {
-    const send = Object.values(
-      usePendingSandboxSendStore.getState().sends,
-    ).find(
-      (candidate) =>
-        candidate.epicId === epicId && candidate.request.kind === "chat",
-    );
-    if (send === undefined) return { kind: "none" };
-    if (send.delivery === null) return { kind: "awaiting" };
-    return { kind: "known", chatId: send.delivery.chatId };
+export function whenSandboxFirstChat(
+  epicId: string,
+  then: (chatId: string | null) => void,
+): void {
+  const settle = (): boolean => {
+    const first = readSandboxFirstChat(epicId);
+    if (first.kind === "awaiting") return false;
+    then(first.kind === "known" ? first.chatId : null);
+    return true;
   };
-  const first = read();
-  if (first.kind !== "awaiting") {
-    settleContact(epicId, first);
-    return;
-  }
+  if (settle()) return;
   const unsubscribe = usePendingSandboxSendStore.subscribe(() => {
-    const contact = read();
-    if (contact.kind === "awaiting") return;
-    unsubscribe();
-    settleContact(epicId, contact);
+    if (settle()) unsubscribe();
   });
+}
+
+function readSandboxFirstChat(epicId: string): FactoryContact {
+  const send = Object.values(usePendingSandboxSendStore.getState().sends).find(
+    (candidate) =>
+      candidate.epicId === epicId && candidate.request.kind === "chat",
+  );
+  if (send === undefined) return { kind: "none" };
+  if (send.delivery === null) return { kind: "awaiting" };
+  return { kind: "known", chatId: send.delivery.chatId };
 }
 
 function delay(ms: number): Promise<void> {
