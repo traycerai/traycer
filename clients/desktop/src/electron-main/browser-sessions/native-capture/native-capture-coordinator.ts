@@ -29,6 +29,11 @@ export interface NativeCaptureStop extends NativeCaptureBinding {
 }
 
 export interface NativeCaptureStreamHandlers {
+  /**
+   * The stream can carry frames. A frame sent before this is dropped by the
+   * transport, and its credit with it, so the producer starts here.
+   */
+  readonly onOpened: () => void;
   readonly onAck: (sequence: number) => void;
   readonly onConfigure: (params: NativeCaptureParams) => void;
   /**
@@ -136,6 +141,9 @@ export class NativeCaptureCoordinator {
     active = { start, producer, stream: null };
     this.activeByTab.set(start.tabId, active);
     const stream = this.deps.openStream(start, {
+      onOpened: () => {
+        if (current()) producer.start();
+      },
       onAck: (sequence) => {
         if (current()) producer.handleAck(sequence);
       },
@@ -159,7 +167,6 @@ export class NativeCaptureCoordinator {
       registrationId: start.registrationId,
       captureGeneration: start.captureGeneration,
     });
-    producer.start();
   }
 
   handleStop(stop: NativeCaptureStop): void {

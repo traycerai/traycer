@@ -106,4 +106,47 @@ describe("BrowserViewNativeCapture input reporting", () => {
     expect(h.takeovers).toEqual(["keyboard"]);
     source.stop();
   });
+
+  it("reports a keyboard interaction and takeover during injected input", async () => {
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+
+    await h.capture.withInjectedInput(h.entry, async () => {
+      h.capture.observeDesktopInput(h.entry, "keyboard");
+    });
+
+    expect(h.interactions).toEqual([h.entry]);
+    expect(h.takeovers).toEqual(["keyboard"]);
+    source.stop();
+  });
+
+  it("reports a keyboard interaction and takeover during the injected-input grace period", async () => {
+    vi.useFakeTimers();
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+
+    await h.capture.withInjectedInput(h.entry, async () => undefined);
+    vi.advanceTimersByTime(149);
+    h.capture.observeDesktopInput(h.entry, "keyboard");
+
+    expect(h.interactions).toEqual([h.entry]);
+    expect(h.takeovers).toEqual(["keyboard"]);
+    source.stop();
+  });
 });

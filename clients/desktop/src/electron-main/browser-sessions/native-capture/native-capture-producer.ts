@@ -151,6 +151,11 @@ export class NativeCaptureProducer {
       this.oversizedFrames += 1;
       return;
     }
+    // The host reads the next frame as the page drawing again.
+    if (this.drawState === "blocked") {
+      this.droppedFrames += 1;
+      return;
+    }
     if (this.pending !== null) this.droppedFrames += 1;
     this.pending = frame;
     this.flushPending();
@@ -204,6 +209,12 @@ export class NativeCaptureProducer {
     this.drawState = state;
     if (state === "blocked") {
       this.blockedEdges += 1;
+      // A picture from before the block, which an ack would otherwise send
+      // after the blocked report, where it reads as drawing again.
+      if (this.pending !== null) {
+        this.pending = null;
+        this.droppedFrames += 1;
+      }
       log.info("[native-capture] drawing blocked", {
         captureGeneration: this.options.captureGeneration,
       });

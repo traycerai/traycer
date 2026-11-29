@@ -163,6 +163,7 @@ function setup() {
   const client = new RecordingClient();
   const events: string[] = [];
   const handlers: NativeCaptureStreamHandlers = {
+    onOpened: () => events.push("opened"),
     onAck: (sequence) => events.push(`ack:${sequence}`),
     onConfigure: (value) => events.push(`configure:${value.quality}`),
     onEnded: (failed) => events.push(`ended:${failed}`),
@@ -189,6 +190,24 @@ function frameHeader() {
 }
 
 describe("openNativeCaptureStream", () => {
+  it("reports the first open exactly once", () => {
+    const h = setup();
+    h.client.session.status("open", null);
+    h.client.session.status("open", null);
+    expect(h.events).toEqual(["opened"]);
+  });
+
+  it("does not report an open after the stream has ended", () => {
+    const h = setup();
+    h.client.session.status("closed", {
+      kind: "fatalError",
+      details: fatalDetails("INTERNAL"),
+      signInVerdict: null,
+    });
+    h.client.session.status("open", null);
+    expect(h.events).toEqual(["ended:true"]);
+  });
+
   it("routes valid ack and configure frames to their handlers", () => {
     const h = setup();
     h.client.session.serverFrame({

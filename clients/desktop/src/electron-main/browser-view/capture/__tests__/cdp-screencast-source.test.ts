@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserViewDebugger } from "../../browser-view-port";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
@@ -65,9 +65,18 @@ const metadata = {
   timestamp: 1,
 };
 
-async function settleCommands(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+async function waitForScreencastStarts(
+  debuggerPort: FakeDebugger,
+  count: number | undefined,
+): Promise<void> {
+  const expectedCount = count ?? 1;
+  await vi.waitFor(() => {
+    expect(
+      debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(expectedCount);
+  });
 }
 
 function setup(options: {
@@ -130,26 +139,37 @@ function setup(options: {
       drawState = state;
       drawListener?.();
     },
+    frame: (timestamp: number) => {
+      debuggerPort.emit(
+        "message",
+        {},
+        "Page.screencastFrame",
+        { sessionId: 12, data: "AQI=", metadata: { ...metadata, timestamp } },
+        undefined,
+      );
+    },
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
   };
 }
 
 describe("CdpScreencastSource", () => {
-  it("starts screencast with the frame rate derived everyNthFrame", async () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("starts screencast with every captured frame requested", async () => {
     const h = setup({});
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     expect(
       h.debuggerPort.commands.find(
         (command) => command.method === "Page.startScreencast",
       )?.params,
-    ).toMatchObject({ everyNthFrame: 2, quality: 71 });
+    ).toMatchObject({ everyNthFrame: 1, quality: 71 });
     h.source.stop();
   });
 
   it("accepts only main-target frames and acknowledges with rounded viewport metadata", async () => {
     const h = setup({});
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     h.debuggerPort.emit(
       "message",
       {},
@@ -174,9 +194,9 @@ describe("CdpScreencastSource", () => {
 
   it("restarts screencast when configured", async () => {
     const h = setup({});
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     h.source.configure({ ...params, maxFramesPerSecond: 20 });
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, 2);
     expect(
       h.debuggerPort.commands.filter(
         (command) => command.method === "Page.startScreencast",
@@ -187,10 +207,10 @@ describe("CdpScreencastSource", () => {
 
   it("restarts screencast when drawing resumes after a blocked state", async () => {
     const h = setup({});
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     h.draw("blocked");
     h.draw("drawing");
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, 2);
     expect(h.states).toEqual(["blocked", "drawing"]);
     expect(
       h.debuggerPort.commands.filter(
@@ -202,7 +222,7 @@ describe("CdpScreencastSource", () => {
 
   it("marks an unrelayed JavaScript dialog as blocked and resumes after it closes", async () => {
     const h = setup({ dialogsUnrelayed: () => true });
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     h.debuggerPort.emit(
       "message",
       {},
@@ -221,9 +241,48 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("does not forward screencast frames while the draw signal is blocked", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.draw("blocked");
+    h.frame(2);
+    expect(h.frames).toEqual([]);
+    h.source.stop();
+  });
+
+  it("does not forward frames captured before drawing resumed", async () => {
+    vi.useFakeTimers();
+    const now = new Date("2026-11-29T00:00:00.000Z");
+    vi.setSystemTime(now);
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.draw("blocked");
+    h.draw("drawing");
+    const resumedAtSeconds = Date.now() / 1_000;
+    h.frame(resumedAtSeconds - 0.001);
+    h.frame(resumedAtSeconds + 0.001);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("does not forward screencast frames behind an unrelayed dialog", async () => {
+    const h = setup({ dialogsUnrelayed: () => true });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.debuggerPort.emit(
+      "message",
+      {},
+      "Page.javascriptDialogOpening",
+      {},
+      undefined,
+    );
+    h.frame(2);
+    expect(h.frames).toEqual([]);
+    h.source.stop();
+  });
+
   it("reports capture_failed when the debugger detaches while the guest remains", async () => {
     const h = setup({});
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     h.debuggerPort.emit("detach");
     expect(h.failures).toEqual(["capture_failed"]);
     h.source.stop();
@@ -232,7 +291,7 @@ describe("CdpScreencastSource", () => {
   it("reports guest_gone when the debugger detaches after guest destruction", async () => {
     let guestGone = false;
     const h = setup({ guestGone: () => guestGone });
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     guestGone = true;
     h.debuggerPort.emit("detach");
     expect(h.failures).toEqual(["guest_gone"]);
@@ -241,7 +300,7 @@ describe("CdpScreencastSource", () => {
 
   it("releases its debugger lease, draw hold, and listeners on stop", async () => {
     const h = setup({});
-    await settleCommands();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
     h.source.stop();
     expect(h.counts()).toEqual({ released: 1, drawReleased: 1 });
     expect(h.debuggerPort.listeners.get("message")?.size).toBe(0);

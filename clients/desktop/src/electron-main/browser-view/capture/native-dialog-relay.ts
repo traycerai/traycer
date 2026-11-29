@@ -22,6 +22,7 @@ export interface DialogEventSource {
   listeners(event: string): RunDialogListener[];
   on(event: string, listener: RunDialogListener): unknown;
   removeListener(event: string, listener: RunDialogListener): unknown;
+  emit(event: string): boolean;
   isDestroyed(): boolean;
 }
 
@@ -35,6 +36,8 @@ export function isDialogEventSource(value: object): value is DialogEventSource {
     typeof value.on === "function" &&
     "removeListener" in value &&
     typeof value.removeListener === "function" &&
+    "emit" in value &&
+    typeof value.emit === "function" &&
     "isDestroyed" in value &&
     typeof value.isDestroyed === "function"
   );
@@ -74,8 +77,15 @@ type DialogStage = "awaiting-owner" | "remote" | "desktop";
 
 interface HeldDialog {
   readonly dialog: RelayedDialog;
+  /** Electron's own `info` for it, for handing it back to Electron's box. */
+  readonly info: unknown;
   readonly answer: (accepted: boolean, userInput: string) => void;
   stage: DialogStage;
+  /**
+   * Electron's own box shows it. A remote answer still wins; the box is then
+   * closed through Electron's own `-cancel-dialogs` path.
+   */
+  electronPresented: boolean;
   timer: NodeJS.Timeout | null;
   presentation: AbortController | null;
 }
@@ -88,8 +98,10 @@ interface HeldDialog {
  * remote owner answers through the host; the desktop owner (by verdict, by
  * timeout, or when the remote owner goes) gets the desktop's own box. A box
  * on screen is closed when a remote answer lands first. Nothing is ever
- * auto-dismissed. Disengaged, Electron's listener is put back once no relayed
- * dialog is open, and an open one moves to the desktop presentation.
+ * auto-dismissed: when the desktop's box cannot be shown, Electron's own
+ * listener presents the dialog instead, and a remote answer closes that box
+ * too. Disengaged, Electron's listener is put back once no relayed dialog is
+ * open, and an open one moves to the desktop presentation.
  *
  * Engaging swaps only when exactly one built-in listener is present - the
  * shape verified for this Electron. Otherwise the relay stays off and the
@@ -102,10 +114,13 @@ export class NativeDialogRelay {
   private builtin: RunDialogListener[] | null = null;
   private engaged = false;
   private readonly held = new Map<string, HeldDialog>();
+  /** This relay is closing Electron's box itself, not the page cancelling. */
+  private closingElectronBox = false;
   private readonly onRunDialog = (...args: unknown[]): void => {
     this.handleRunDialog(args);
   };
   private readonly onCancelDialogs = (): void => {
+    if (this.closingElectronBox) return;
     this.cancelAll();
   };
 
@@ -177,7 +192,9 @@ export class NativeDialogRelay {
   ): boolean {
     const held = this.held.get(dialogId);
     if (held === undefined) return false;
+    const electronBox = held.electronPresented;
     this.settle(held, accept, promptText ?? "", "host");
+    if (electronBox) this.closeElectronBoxes();
     return true;
   }
 
@@ -208,8 +225,10 @@ export class NativeDialogRelay {
     };
     const held: HeldDialog = {
       dialog,
+      info,
       answer,
       stage: "awaiting-owner",
+      electronPresented: false,
       timer: null,
       presentation: null,
     };
@@ -244,8 +263,30 @@ export class NativeDialogRelay {
         log.warn("[native-capture] dialog presentation failed", {
           error: error instanceof Error ? error.name : "unknown",
         });
-        this.settle(held, false, "", "desktop");
+        this.presentWithElectron(held);
       });
+  }
+
+  /**
+   * The desktop's box could not be shown. The page still waits for a person,
+   * so Electron's own listener shows its box, and its answer is the desktop's.
+   * With no listener to hand it to, the dialog stays open: answering for the
+   * person would be worse than a page that waits.
+   */
+  private presentWithElectron(held: HeldDialog): void {
+    if (this.held.get(held.dialog.dialogId) !== held) return;
+    held.presentation = null;
+    const builtin = this.builtin?.[0];
+    if (builtin === undefined || this.source.isDestroyed()) return;
+    held.electronPresented = true;
+    builtin(held.info, (accepted: unknown, userInput: unknown) => {
+      this.settle(
+        held,
+        accepted === true,
+        typeof userInput === "string" ? userInput : "",
+        "desktop",
+      );
+    });
   }
 
   private settle(
@@ -262,6 +303,21 @@ export class NativeDialogRelay {
     if (!this.source.isDestroyed()) held.answer(accepted, userInput);
     this.port.closed(held.dialog.dialogId, accepted, answeredBy);
     this.restoreIfIdle();
+  }
+
+  /**
+   * Aborts the boxes Electron's own listener shows. The page has its answer
+   * already, and a page has one dialog open at a time, so nothing held here
+   * is cancelled with it.
+   */
+  private closeElectronBoxes(): void {
+    if (this.source.isDestroyed()) return;
+    this.closingElectronBox = true;
+    try {
+      this.source.emit(CANCEL_DIALOGS_EVENT);
+    } finally {
+      this.closingElectronBox = false;
+    }
   }
 
   /** Chromium cancelled the page's dialogs: nobody answered them. */

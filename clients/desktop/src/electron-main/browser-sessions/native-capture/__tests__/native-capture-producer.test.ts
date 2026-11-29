@@ -89,6 +89,29 @@ describe("NativeCaptureProducer", () => {
     expect(h.sent[2]?.bytes).toEqual(new Uint8Array([4]));
   });
 
+  it("drops a queued pre-block frame when drawing becomes blocked", () => {
+    vi.useFakeTimers();
+    const h = setup(10);
+    h.frame(1);
+    vi.advanceTimersByTime(17);
+    h.frame(2);
+    h.frame(3);
+    expect(h.sent.map((item) => item.header.sequence)).toEqual([0, 1]);
+
+    h.setDraw("blocked");
+    h.producer.handleAck(0);
+    vi.advanceTimersByTime(17);
+
+    expect(h.sent.map((item) => item.header.sequence)).toEqual([0, 1]);
+  });
+
+  it("drops frames offered while drawing is blocked", () => {
+    const h = setup(10);
+    h.setDraw("blocked");
+    h.frame(1);
+    expect(h.sent).toEqual([]);
+  });
+
   it("ignores acknowledgements for unsent or already acknowledged sequences", () => {
     vi.useFakeTimers();
     const h = setup(10);

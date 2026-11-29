@@ -78,7 +78,14 @@ export function openNativeCaptureStream(
       maxHeight: frame.maxHeight,
     });
   });
+  let opened = false;
   session.onStatusChange((status, reason) => {
+    if (status === "open") {
+      if (ended || opened) return;
+      opened = true;
+      handlers.onOpened();
+      return;
+    }
     if (status === "reconnecting") {
       end(true);
       return;

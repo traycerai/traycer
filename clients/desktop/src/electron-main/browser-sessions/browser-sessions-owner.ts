@@ -1422,14 +1422,15 @@ class BrowserSessionsStream {
         },
       });
     }
-    if (this.openedLocally === true) this.reportDevToolsPort();
   }
 
   /**
-   * Once per local connection, and only while a port is open. The host
-   * ignores a report sent before the lifecycle frame and a new connection may
-   * reach a restarted host, so every connection reports again. The port
-   * cannot change or close within a run, so there is no later report.
+   * Once per local connection, behind this connection's identity attestation
+   * on the same ordered stream: the host takes the report only from a
+   * subscriber it has already attested, and ignores one that arrives first.
+   * A new connection may reach a restarted host, so every connection reports
+   * again. The port cannot change or close within a run, so there is no
+   * later report.
    */
   private reportDevToolsPort(): void {
     const connectionId = this.connectionId;
@@ -1767,6 +1768,7 @@ class BrowserSessionsStream {
           signature: attestation.signature,
           jarEligible: attestation.jarEligible,
         });
+        if (this.openedLocally === true) this.reportDevToolsPort();
       })
       .catch((cause: unknown) => {
         if (this.disposed || generation !== this.generation) return;

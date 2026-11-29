@@ -106,7 +106,9 @@ interface Harness {
 interface NativeCaptureHarness extends Harness {
   readonly sinks: NativeCaptureSourceSink[];
   readonly starts: NativeCaptureStart[];
+  readonly streamHandlers: NativeCaptureStreamHandlers[];
   readonly closes: number[];
+  readonly openCaptureStream: (index: number | undefined) => void;
   readonly emitDialog: (event: BrowserViewNativeDialogEvent) => void;
   readonly emitTakeover: (event: BrowserViewNativeTakeover) => void;
 }
@@ -143,6 +145,7 @@ function setupWithNativeCapture(
   const released: BrowserViewNativeTabCapability[] = [];
   const sinks: NativeCaptureSourceSink[] = [];
   const starts: NativeCaptureStart[] = [];
+  const streamHandlers: NativeCaptureStreamHandlers[] = [];
   const closes: number[] = [];
   const dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
@@ -186,8 +189,9 @@ function setupWithNativeCapture(
     nativeCapture: {
       available,
       port,
-      openStream: (start, _handlers: NativeCaptureStreamHandlers) => {
+      openStream: (start, handlers: NativeCaptureStreamHandlers) => {
         starts.push(start);
+        streamHandlers.push(handlers);
         return {
           sendFrame: () => undefined,
           sendDrawState: () => undefined,
@@ -206,7 +210,11 @@ function setupWithNativeCapture(
     electronTabs,
     sinks,
     starts,
+    streamHandlers,
     closes,
+    openCaptureStream: (index) => {
+      streamHandlers[index ?? streamHandlers.length - 1]?.onOpened();
+    },
     emitDialog: (event) => {
       for (const listener of dialogListeners) listener(event);
     },
@@ -329,6 +337,8 @@ describe("createElectronTabs", () => {
       captureToken: "capture-token-0002",
     });
     expect(h.starts).toHaveLength(1);
+    expect(h.sinks).toHaveLength(0);
+    h.openCaptureStream(undefined);
     expect(h.sinks).toHaveLength(1);
     h.emitTakeover({ key, trigger: "keyboard" });
     expect(h.sent.at(-1)).toEqual({

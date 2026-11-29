@@ -340,7 +340,9 @@ export function registerBrowserViewIpc(
       durableJar: partition === BROWSER_VIEW_PARTITION,
     };
   };
-  const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(powerMonitor);
+  const nativeCaptureDrawSignal = createNativeCaptureDrawSignal(
+    () => powerMonitor,
+  );
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),

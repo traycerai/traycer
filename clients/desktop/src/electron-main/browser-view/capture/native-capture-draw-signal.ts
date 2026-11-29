@@ -19,11 +19,15 @@ type NativeCapturePowerEvent = (typeof POWER_EVENTS)[number];
  * remote viewer sees then is the last frame, and the host refuses its input
  * until a fresh one arrives. Read from the OS, not inferred from silence,
  * because an idle page is just as silent.
+ *
+ * The OS is first read when a capture first asks, not when the signal is
+ * made: nothing else needs the power monitor, and it is read once.
  */
 export function createNativeCaptureDrawSignal(
-  power: NativeCapturePowerPort,
+  power: () => NativeCapturePowerPort,
 ): NativeCaptureDrawSignal {
-  let locked = power.getSystemIdleState(60) === "locked";
+  let watching = false;
+  let locked = false;
   let suspended = false;
   const listeners = new Set<() => void>();
   const set = (next: { locked: boolean; suspended: boolean }): void => {
@@ -38,10 +42,20 @@ export function createNativeCaptureDrawSignal(
     suspend: () => set({ locked, suspended: true }),
     resume: () => set({ locked, suspended: false }),
   };
-  for (const event of POWER_EVENTS) power.on(event, handlers[event]);
+  const watch = (): void => {
+    if (watching) return;
+    watching = true;
+    const monitor = power();
+    locked = monitor.getSystemIdleState(60) === "locked";
+    for (const event of POWER_EVENTS) monitor.on(event, handlers[event]);
+  };
   return {
-    current: () => (locked || suspended ? "blocked" : "drawing"),
+    current: () => {
+      watch();
+      return locked || suspended ? "blocked" : "drawing";
+    },
     subscribe: (listener) => {
+      watch();
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

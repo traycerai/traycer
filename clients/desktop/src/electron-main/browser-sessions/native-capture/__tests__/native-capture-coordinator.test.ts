@@ -39,10 +39,12 @@ function setup() {
   const reported: Array<{ generation: number; reason: string }> = [];
   const frames: number[] = [];
   const drawStates: string[] = [];
+  let sourceStarts = 0;
   const coordinator = new NativeCaptureCoordinator({
     canCapture: () => true,
     createSource: (binding) => ({
       start: (_params, sink) => {
+        sourceStarts += 1;
         sinks.set(Number(binding.registrationId.split("-")[1]), sink);
       },
       configure: () => undefined,
@@ -67,7 +69,16 @@ function setup() {
     maxFrameBytes: 2_000_000,
     now: () => 0,
   });
-  return { coordinator, sinks, handlers, closed, reported, frames, drawStates };
+  return {
+    coordinator,
+    sinks,
+    handlers,
+    closed,
+    reported,
+    frames,
+    drawStates,
+    sourceStarts: () => sourceStarts,
+  };
 }
 
 describe("NativeCaptureCoordinator", () => {
@@ -158,6 +169,7 @@ describe("NativeCaptureCoordinator", () => {
   it("reports a source failure with its failure reason", () => {
     const h = setup();
     h.coordinator.handleStart(start("registration-1", 2));
+    h.handlers.get(2)?.onOpened();
     h.sinks.get(1)?.failed("capture_failed");
     expect(h.reported).toEqual([{ generation: 2, reason: "capture_failed" }]);
   });
@@ -172,6 +184,7 @@ describe("NativeCaptureCoordinator", () => {
   it("drops a frame arriving after its generation ends", () => {
     const h = setup();
     h.coordinator.handleStart(start("registration-1", 1));
+    h.handlers.get(1)?.onOpened();
     h.handlers.get(1)?.onEnded(true);
     h.sinks.get(1)?.frame({
       jpeg: new Uint8Array([1]),
@@ -193,6 +206,7 @@ describe("NativeCaptureCoordinator", () => {
   it("ignores an ack arriving after its generation ends", () => {
     const h = setup();
     h.coordinator.handleStart(start("registration-1", 1));
+    h.handlers.get(1)?.onOpened();
     h.sinks.get(1)?.frame({
       jpeg: new Uint8Array([1]),
       metadata: {
@@ -214,9 +228,38 @@ describe("NativeCaptureCoordinator", () => {
   it("drops a draw-state update arriving after its generation ends", () => {
     const h = setup();
     h.coordinator.handleStart(start("registration-1", 1));
+    h.handlers.get(1)?.onOpened();
     h.handlers.get(1)?.onEnded(true);
     const statesAtEnd = h.drawStates.length;
     h.sinks.get(1)?.drawState("blocked");
     expect(h.drawStates).toHaveLength(statesAtEnd);
+  });
+
+  it("waits for the capture socket to open before starting its source", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+
+    expect(h.sourceStarts()).toBe(0);
+    expect(h.drawStates).toEqual([]);
+    expect(h.frames).toEqual([]);
+
+    h.handlers.get(1)?.onOpened();
+    expect(h.sourceStarts()).toBe(1);
+    expect(h.drawStates).toEqual(["drawing"]);
+
+    h.sinks.get(1)?.frame({
+      jpeg: new Uint8Array([1]),
+      metadata: {
+        offsetTop: 0,
+        pageScaleFactor: 1,
+        deviceWidth: 1,
+        deviceHeight: 1,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        timestamp: 0,
+      },
+      logicalViewport: { width: 1, height: 1, dpr: 1 },
+    });
+    expect(h.frames).toEqual([1]);
   });
 });

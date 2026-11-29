@@ -12,8 +12,6 @@ import type {
   NativeCaptureSourceSink,
 } from "./native-capture-source";
 
-const COMPOSITOR_FRAMES_PER_SECOND = 60;
-
 /** Whether the machine can draw at all right now (screen lock, suspend). */
 export interface NativeCaptureDrawSignal {
   readonly current: () => NativeCaptureDrawState;
@@ -52,6 +50,13 @@ export interface CdpScreencastSourceDeps {
  * screencast always sends the current picture once - which is how a
  * `configure` and a return from `blocked` produce the fresh frame the host
  * re-admits input on.
+ *
+ * Every frame Chromium captures is asked for (no `everyNthFrame`): it skips
+ * by a counter that a start resets, so subsampling can drop that one
+ * guaranteed picture, and the producer enforces the host's rate anyway.
+ * While blocked nothing is forwarded, and after a return to drawing only a
+ * frame captured after the return is: the host reads the next frame as the
+ * page drawing again, so a picture from before the block must not be it.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -63,6 +68,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private unsubscribeDraw: (() => void) | null = null;
   private drawState: NativeCaptureDrawState = "drawing";
   private unrelayedDialogOpen = false;
+  /** Seconds since the epoch: frames captured earlier are from before a block. */
+  private freshFromSeconds = 0;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
@@ -164,7 +171,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.sink?.drawState(next);
     // Drawing again: the picture may have changed while nothing could be
     // read, and an idle page would not send it on its own.
-    if (next === "drawing") this.restartScreencast();
+    if (next === "drawing") {
+      this.freshFromSeconds = Date.now() / 1_000;
+      this.restartScreencast();
+    }
   }
 
   private restartScreencast(): void {
@@ -190,14 +200,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
           quality: params.quality,
           maxWidth: params.maxWidth,
           maxHeight: params.maxHeight,
-          // Chromium paints at up to 60 fps; frames past the host's ceiling
-          // would be encoded only for the producer to drop them.
-          everyNthFrame: Math.max(
-            1,
-            Math.floor(
-              COMPOSITOR_FRAMES_PER_SECOND / params.maxFramesPerSecond,
-            ),
-          ),
+          everyNthFrame: 1,
         },
         undefined,
       )
@@ -235,6 +238,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
       .catch(() => undefined);
     const metadata = readMetadata(params.metadata);
     if (metadata === null) return;
+    if (
+      this.drawState === "blocked" ||
+      metadata.timestamp < this.freshFromSeconds
+    ) {
+      return;
+    }
     const width = Math.round(metadata.deviceWidth);
     const height = Math.round(metadata.deviceHeight);
     if (width < 1 || height < 1) return;

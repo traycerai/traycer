@@ -217,7 +217,10 @@ export class BrowserViewNativeCapture {
     trigger: BrowserViewTakeoverTrigger,
   ): void {
     const state = this.inputFor(entry);
-    if (state.injecting > 0) return;
+    // Chromium reports injected mouse, wheel and touch input to the same
+    // listeners as the person's; injected keys arrive marked and never get
+    // here, so a key the person types during an injection still counts.
+    if (state.injecting > 0 && trigger !== "keyboard") return;
     const now = this.options.now();
     if (
       state.lastInteractionAt !== null &&

@@ -78,6 +78,17 @@ function snapshotFrame(): BrowserSessionsServerFrame {
   return { kind: "snapshot", hasBinaryPayload: false, sessions: [] };
 }
 
+function desktopIdentityChallenge(
+  requestId: string,
+): BrowserSessionsServerFrame {
+  return {
+    kind: "desktopIdentityChallenge",
+    hasBinaryPayload: false,
+    requestId,
+    nonce: "bm9uY2U=",
+  };
+}
+
 function observedProfileFrame(): BrowserSessionsServerFrame {
   return {
     kind: "primaryProfileObserved",
@@ -2590,7 +2601,7 @@ describe("owner-level primary-profile delta carrier election", () => {
 });
 
 describe("desktop DevTools port reports", () => {
-  it("reports a local port after lifecycle readiness and again on a fresh connection", async () => {
+  it("reports a local port only after identity attestation", async () => {
     const harness = createRegistryHarness();
     let reads = 0;
     harness.deps = {
@@ -2604,25 +2615,60 @@ describe("desktop DevTools port reports", () => {
     const session = await openLiveStream(harness, registry, "window-devtools");
     await settle();
 
+    expect(reads).toBe(0);
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    session.emit(desktopIdentityChallenge("challenge-1"), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(1),
+    );
+
     expect(session.framesOfKind("desktopDevToolsPort")).toEqual([
       { kind: "desktopDevToolsPort", hasBinaryPayload: false, port: 9333 },
     ]);
-    expect(
-      session.sentFrames.findIndex(
-        (frame) => frame.kind === "electronTabLifecycleReady",
-      ),
-    ).toBeLessThan(
-      session.sentFrames.findIndex(
-        (frame) => frame.kind === "desktopDevToolsPort",
-      ),
+    const firstAttest = session.sentFrames.findIndex(
+      (frame) => frame.kind === "desktopIdentityAttest",
+    );
+    const firstPort = session.sentFrames.findIndex(
+      (frame) => frame.kind === "desktopDevToolsPort",
+    );
+    expect(firstAttest).toBeGreaterThanOrEqual(0);
+    expect(firstAttest).toBeLessThan(firstPort);
+    registry.dispose();
+  });
+
+  it("reports a local port again after a fresh connection is attested", async () => {
+    const harness = createRegistryHarness();
+    let reads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: async () => {
+        reads += 1;
+        return 9333;
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(harness, registry, "window-reconnect");
+    session.emit(desktopIdentityChallenge("challenge-initial"), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(1),
     );
 
     session.emitStatus("reconnecting");
     session.emitStatus("open");
     session.emit(snapshotFrame(), null);
     await settle();
+    expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(1);
+    session.emit(desktopIdentityChallenge("challenge-2"), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(2),
+    );
     expect(reads).toBe(2);
     expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(2);
+    const sentKinds = session.sentFrames.map((frame) => frame.kind);
+    const secondAttest = sentKinds.lastIndexOf("desktopIdentityAttest");
+    const secondPort = sentKinds.lastIndexOf("desktopDevToolsPort");
+    expect(secondAttest).toBeGreaterThanOrEqual(0);
+    expect(secondAttest).toBeLessThan(secondPort);
     registry.dispose();
   });
 
@@ -2631,8 +2677,32 @@ describe("desktop DevTools port reports", () => {
     harness.deps = { ...harness.deps, readDevToolsPort: async () => null };
     const registry = new BrowserSessionsRegistry(harness.deps);
     const local = await openLiveStream(harness, registry, "window-null-port");
+    local.emit(desktopIdentityChallenge("challenge-null"), null);
     await settle();
     expect(local.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    expect(local.framesOfKind("desktopIdentityAttest")).toHaveLength(1);
+    registry.dispose();
+  });
+
+  it("does not read or report the port when local identity attestation is unavailable", async () => {
+    const harness = createRegistryHarness();
+    let reads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: async () => {
+        reads += 1;
+        return 9333;
+      },
+    };
+    harness.jar.port.attestDesktopIdentity = async () => null;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(harness, registry, "window-no-attest");
+    session.emit(desktopIdentityChallenge("challenge-no-attest"), null);
+    await settle();
+
+    expect(reads).toBe(0);
+    expect(session.framesOfKind("desktopIdentityAttest")).toEqual([]);
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
     registry.dispose();
   });
 
@@ -2664,6 +2734,7 @@ describe("desktop DevTools port reports", () => {
       "window-remote",
       remoteHostId,
     );
+    remote.emit(desktopIdentityChallenge("challenge-remote"), null);
     await settle();
     expect(reads).toBe(0);
     expect(remote.framesOfKind("desktopDevToolsPort")).toEqual([]);
@@ -2690,16 +2761,48 @@ describe("desktop DevTools port reports", () => {
     };
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openLiveStream(harness, registry, "window-replaced");
+    expect(reads).toBe(0);
+    session.emit(desktopIdentityChallenge("challenge-old"), null);
+    await settle();
     expect(reads).toBe(1);
 
     session.emitStatus("reconnecting");
     session.emitStatus("open");
     session.emit(snapshotFrame(), null);
     await settle();
+    session.emit(desktopIdentityChallenge("challenge-new"), null);
+    await settle();
     expect(reads).toBe(2);
     if (oldRead.resolve === null)
       throw new Error("expected the old read to be pending");
     oldRead.resolve(9333);
+    await settle();
+
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("drops a delayed port read when its connection closes", async () => {
+    const harness = createRegistryHarness();
+    const delayed: { resolve: ((port: number | null) => void) | null } = {
+      resolve: null,
+    };
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: () =>
+        new Promise((resolve) => {
+          delayed.resolve = resolve;
+        }),
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(harness, registry, "window-closed");
+    session.emit(desktopIdentityChallenge("challenge-close"), null);
+    await settle();
+
+    session.emitStatus("closed");
+    if (delayed.resolve === null)
+      throw new Error("expected the port read to be pending");
+    delayed.resolve(9333);
     await settle();
 
     expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
