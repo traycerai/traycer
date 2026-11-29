@@ -1305,6 +1305,41 @@ describe("cloud feed projection authority", () => {
       hostFeedId("local-prompt-old"),
     ]);
   });
+
+  it("merges outage hides, MIN-joined copy markers, and host rows into one counted set", () => {
+    const hidden = cloudPrompt("hidden-copy", 10);
+    const patched = cloudPrompt("patched-copy", 10);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [hidden, patched],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+      version: 7,
+    });
+    cloudLaneReconnects();
+    reportCopyVersion(7);
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [hostPrompt("outage-prompt", 20, null)],
+        patches: [{ entryId: "patched-copy", readAt: 5, resolvedAt: 6 }],
+        hiddenIds: ["hidden-copy"],
+        copyVersion: 7,
+      });
+    });
+
+    const { result } = renderCenter();
+    const { result: patchedRow } = renderHook(() =>
+      useMergedNotificationRow(cloudNotificationFeedId("patched-copy")),
+    );
+
+    expect(result.current.ids).toContain(hostFeedId("outage-prompt"));
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("hidden-copy"),
+    );
+    expect(patchedRow.current?.readAt).toBe(5);
+    expect(patchedRow.current?.resolvedAt).toBe(6);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.attention).toEqual([hostFeedId("outage-prompt")]);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
 });
 
 describe("Recent filters leave Attention invariant", () => {

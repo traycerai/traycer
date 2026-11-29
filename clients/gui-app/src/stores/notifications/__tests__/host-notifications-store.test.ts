@@ -933,6 +933,50 @@ describe("host notifications store", () => {
     });
   });
 
+  it("applies copyDelta frames whole with exhausted cursors and clears them on the next snapshot", () => {
+    const existing = promptEntry("opening-row");
+    applySimpleSnapshot({
+      entries: [existing],
+      summary: { unreadCount: 1, attentionCount: 1 },
+      recentCursor: chronologicalCursor(10, existing.id),
+      attentionNext: attentionCursor(10, existing.id),
+    });
+    const client = new MockWsStreamClient();
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-copy-delta",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: null,
+    });
+
+    client.session.emitServerFrame({
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [promptEntry("delta-row")],
+      patches: [{ entryId: "copy-row", readAt: 5, resolvedAt: 6 }],
+      hiddenIds: ["hidden-copy-row"],
+      copyVersion: 4,
+    });
+    const deltaState = useHostNotificationsStore.getState();
+    expect(Object.keys(deltaState.byId)).toEqual(["delta-row"]);
+    expect(deltaState.attentionCursor).toBeNull();
+    expect(deltaState.recentCursor).toBeNull();
+    expect(deltaState.copyDelta?.copyVersion).toBe(4);
+
+    client.session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: EMPTY_SUMMARY,
+    });
+    expect(useHostNotificationsStore.getState().copyDelta).toBeNull();
+    close();
+  });
+
   it("marks summary unknown and requests session reconnect after a malformed server frame", () => {
     const client = new MockWsStreamClient();
     applySimpleSnapshot({
@@ -2148,6 +2192,15 @@ describe("host notifications store", () => {
   });
 });
 
+/** A sent report's `copyVersion`: `undefined` when the frame has none (below
+ * `@1.9`). */
+function reportedCopyVersion(
+  envelope: StreamFrameEnvelope,
+): number | null | undefined {
+  if (!("copyVersion" in envelope)) return undefined;
+  return typeof envelope.copyVersion === "number" ? envelope.copyVersion : null;
+}
+
 describe("openHostNotificationsStream cloud lane presence", () => {
   /** Records every envelope as sent: the base fake's schema parse predates the report. */
   class RawFrameSession extends MockStreamSession {
@@ -2161,6 +2214,19 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       return this.envelopes
         .filter((envelope) => envelope.kind === "cloudLanePresence")
         .map((envelope) => envelope.serving === true);
+    }
+
+    presenceFrames(): ReadonlyArray<{
+      readonly serving: boolean | null;
+      readonly copyVersion: number | null | undefined;
+    }> {
+      return this.envelopes
+        .filter((envelope) => envelope.kind === "cloudLanePresence")
+        .map((envelope) => ({
+          serving:
+            typeof envelope.serving === "boolean" ? envelope.serving : null,
+          copyVersion: reportedCopyVersion(envelope),
+        }));
     }
   }
 
@@ -2185,13 +2251,17 @@ describe("openHostNotificationsStream cloud lane presence", () => {
     }
   }
 
-  function laneOf(initial: boolean) {
+  function laneOf(initial: boolean | null, initialCopyVersion: number | null) {
     let serving = initial;
+    let copyVersion = initialCopyVersion;
     const listeners = new Set<() => void>();
+    const notify = () => {
+      for (const listener of [...listeners]) listener();
+    };
     return {
       lane: {
         serving: () => serving,
-        copyVersion: () => null,
+        copyVersion: () => copyVersion,
         subscribe: (listener: () => void) => {
           listeners.add(listener);
           return () => {
@@ -2199,9 +2269,13 @@ describe("openHostNotificationsStream cloud lane presence", () => {
           };
         },
       },
-      set(next: boolean) {
+      set(next: boolean | null) {
         serving = next;
-        for (const listener of [...listeners]) listener();
+        notify();
+      },
+      setCopyVersion(next: number | null) {
+        copyVersion = next;
+        notify();
       },
       listenerCount: () => listeners.size,
     };
@@ -2228,12 +2302,13 @@ describe("openHostNotificationsStream cloud lane presence", () => {
 
   it("reports the lane on open and again only when serving changes", () => {
     const client = new LaneStreamClient();
-    const lane = laneOf(true);
+    const lane = laneOf(true, null);
     const close = open(client, lane.lane);
     const session = client.rawSessions[0];
 
     session.emitOpen();
     expect(session.reports()).toEqual([true]);
+    expect(useHostNotificationsStore.getState().copyReport).toBeNull();
 
     lane.set(true);
     expect(session.reports()).toEqual([true]);
@@ -2244,15 +2319,72 @@ describe("openHostNotificationsStream cloud lane presence", () => {
     close();
   });
 
+  it("reports copyVersion at @1.9 and re-sends when only the copy version changes", () => {
+    const client = new LaneStreamClient();
+    client.negotiated = { major: 1, minor: 9 };
+    const lane = laneOf(false, 7);
+    const close = open(client, lane.lane);
+    const session = client.rawSessions[0];
+
+    session.emitOpen();
+    expect(session.presenceFrames()).toEqual([
+      { serving: false, copyVersion: 7 },
+    ]);
+    expect(useHostNotificationsStore.getState().copyReport).toBe(7);
+
+    lane.setCopyVersion(8);
+    expect(session.presenceFrames()).toEqual([
+      { serving: false, copyVersion: 7 },
+      { serving: false, copyVersion: 8 },
+    ]);
+    expect(useHostNotificationsStore.getState().copyReport).toBe(8);
+    close();
+  });
+
+  it("reports only serving below @1.9 and keeps copyReport null", () => {
+    const client = new LaneStreamClient();
+    client.negotiated = { major: 1, minor: 8 };
+    const close = open(client, laneOf(false, 7).lane);
+    const session = client.rawSessions[0];
+
+    session.emitOpen();
+
+    expect(session.presenceFrames()).toEqual([
+      { serving: false, copyVersion: undefined },
+    ]);
+    expect(useHostNotificationsStore.getState().copyReport).toBeNull();
+    close();
+  });
+
+  it("omits a null serving report below @1.9 and sends it at @1.9", () => {
+    const oldHost = new LaneStreamClient();
+    oldHost.negotiated = { major: 1, minor: 8 };
+    const closeOld = open(oldHost, laneOf(null, 7).lane);
+    oldHost.rawSessions[0]?.emitOpen();
+    expect(oldHost.rawSessions[0]?.presenceFrames()).toEqual([]);
+    expect(useHostNotificationsStore.getState().copyReport).toBeNull();
+
+    const currentHost = new LaneStreamClient();
+    currentHost.negotiated = { major: 1, minor: 9 };
+    const closeCurrent = open(currentHost, laneOf(null, 7).lane);
+    currentHost.rawSessions[0]?.emitOpen();
+
+    expect(currentHost.rawSessions[0]?.presenceFrames()).toEqual([
+      { serving: null, copyVersion: 7 },
+    ]);
+    closeOld();
+    closeCurrent();
+  });
+
   it("sends nothing below @1.5, while the version is unnegotiated, or with no lane", () => {
     const oldHost = new LaneStreamClient();
     oldHost.negotiated = { major: 1, minor: 4 };
-    const closeOld = open(oldHost, laneOf(true).lane);
+    const closeOld = open(oldHost, laneOf(true, null).lane);
     oldHost.rawSessions[0]?.emitOpen();
 
     const unknown = new LaneStreamClient();
     unknown.negotiated = null;
-    const closeUnknown = open(unknown, laneOf(true).lane);
+    const closeUnknown = open(unknown, laneOf(true, null).lane);
     unknown.rawSessions[0]?.emitOpen();
 
     const noLane = new LaneStreamClient();
@@ -2269,7 +2401,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
 
   it("stops listening to the lane on dispose", () => {
     const client = new LaneStreamClient();
-    const lane = laneOf(true);
+    const lane = laneOf(true, null);
     const close = open(client, lane.lane);
     client.rawSessions[0]?.emitOpen();
     expect(lane.listenerCount()).toBe(1);

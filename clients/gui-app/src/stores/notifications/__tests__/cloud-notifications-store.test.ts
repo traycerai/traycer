@@ -298,6 +298,30 @@ describe("cloud notifications store", () => {
     vi.useRealTimers();
   });
 
+  it("tracks the version of the shown copy through snapshots, replica seeds, revocation, and reset", () => {
+    const store = useCloudNotificationsStore.getState();
+    store.applySnapshot({
+      rows: [cloudRow("snapshot", 1, "host-a")],
+      summary,
+      version: 12,
+    });
+    expect(useCloudNotificationsStore.getState().copyVersion).toBe(12);
+
+    store.reset();
+    store.seedFromReplica({
+      accountId: "user-a",
+      rows: [cloudRow("seed", 2, "host-a")],
+      summary,
+      sourceGeneration: 8,
+    });
+    expect(useCloudNotificationsStore.getState().copyVersion).toBe(8);
+
+    useCloudNotificationsStore.getState().revokeReplicaSeed();
+    expect(useCloudNotificationsStore.getState().copyVersion).toBeNull();
+    useCloudNotificationsStore.getState().reset();
+    expect(useCloudNotificationsStore.getState().copyVersion).toBeNull();
+  });
+
   it("replaces the whole feed on every snapshot - an entry absent from it is gone", () => {
     const first = cloudRow("entry-a", 1, "host-a");
     useCloudNotificationsStore.getState().applySnapshot({

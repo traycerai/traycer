@@ -477,6 +477,63 @@ describe("useAppIconBadge", () => {
     await expectPublished(counts, 1);
   });
 
+  it("drops the icon when a copy-delta patch reads its prompt during an outage", async () => {
+    notificationFeedModeRef.value = "cloud";
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "attention",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+    const done = readCloudRow("copy-prompt", 1_000);
+    const prompt: HostNotificationsCloudFeedRow = {
+      ...done,
+      coalesceKey: "approval.requested:copy-prompt",
+      entry: {
+        ...done.entry,
+        kind: "approval.requested",
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        readAt: null,
+        payload: {
+          kind: "approval",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          chatTitle: "Deploy checkout fix",
+          taskTitle: "Checkout notifications",
+          approvalId: "copy-prompt",
+        },
+      },
+    };
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [prompt],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 4,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      applyHostEntries([hostPrompt("stale-prompt", 500)]);
+      useHostNotificationsStore.setState({ copyReport: 4 });
+    });
+    await expectPublished(counts, 1);
+
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [{ entryId: "copy-prompt", readAt: 5, resolvedAt: 6 }],
+        hiddenIds: [],
+        copyVersion: 4,
+      });
+    });
+    await expectPublished(counts, 0);
+    expectNoBellNumber();
+  });
+
   it("publishes 0 when the session signs out", async () => {
     const counts: number[] = [];
     act(() => {

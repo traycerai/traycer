@@ -3492,3 +3492,81 @@ describe("NotificationsPopover", () => {
     });
   });
 });
+
+describe("listed unread Mark all read gates", () => {
+  function openInvitation(id: string): () => void {
+    return openNotificationsStream(
+      reconnectEngine,
+      (callbacks) => {
+        seedEntries(callbacks, [
+          {
+            id,
+            createdAt: 10,
+            readAt: null,
+            event: {
+              kind: NOTIFICATION_EVENT_TYPES.INVITED,
+              epicId: "epic-invited",
+              actorName: "Alice",
+            },
+          },
+        ]);
+        return { applyUpdate: () => undefined, close: () => undefined };
+      },
+      null,
+    );
+  }
+
+  function renderPopover(): void {
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+  }
+
+  it.each(["local", "cloud"] as const)(
+    "enables Mark all read for only an unread invitation in %s mode",
+    async (mode) => {
+      notificationFeedMode.value = mode;
+      if (mode === "cloud") {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      }
+      const close = openInvitation(`invite-${mode}`);
+      renderPopover();
+
+      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+        "notifications-mark-all-read",
+      );
+      expect(buttons.every((button) => !button.disabled)).toBe(true);
+      close();
+    },
+  );
+
+  it.each(["local", "cloud"] as const)(
+    "enables Mark all read for only an unread app-local row in %s mode",
+    async (mode) => {
+      notificationFeedMode.value = mode;
+      if (mode === "cloud") {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      }
+      seedUnreadAppLocal(`app-local-${mode}`);
+      renderPopover();
+
+      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+        "notifications-mark-all-read",
+      );
+      expect(buttons.every((button) => !button.disabled)).toBe(true);
+    },
+  );
+});
