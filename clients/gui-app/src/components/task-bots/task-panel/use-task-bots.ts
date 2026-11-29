@@ -6,7 +6,7 @@ import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
-import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
+import { useTurnOutcomeRows } from "@/stores/notifications/merged-notifications";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
@@ -46,7 +46,7 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 
 /** {@link stoppedAtByChat} of a task, from the notifications this window holds. */
 export function useTaskStoppedAt(taskId: string): ReadonlyMap<string, number> {
-  const rows = useMergedNotificationRows();
+  const rows = useTurnOutcomeRows();
   return useMemo(() => stoppedAtByChat(rows, taskId), [rows, taskId]);
 }
 

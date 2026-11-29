@@ -3631,6 +3631,216 @@ describe("<SideTabStrip />", () => {
     });
   });
 
+  describe("the desktop task list's selected row", () => {
+    afterEach(() => {
+      coolAllEpics();
+      __resetAgentActivityStoreForTests();
+      __resetHostNotificationsStoreForTests();
+      indicatorState.value = { epics: {}, chats: {} };
+    });
+
+    const BOT = chatProjection("c-bot", {
+      title: "Builder",
+      parentId: null,
+      creatorOrigin: "person",
+    });
+    const AGENT = chatProjection("c-agent", {
+      title: "Helper",
+      parentId: "c-bot",
+      creatorOrigin: "agent",
+    });
+    const OTHER_BOT = chatProjection("c-other", {
+      title: "Other",
+      parentId: null,
+      creatorOrigin: "person",
+    });
+    const ARCHIVED_BOT = { ...BOT, archivedAt: 5 };
+
+    function approvalEntry(
+      approvalId: string,
+      chatId: string,
+    ): HostNotificationEntryV23 {
+      return {
+        id: approvalId,
+        updatedAt: 10,
+        readAt: null,
+        kind: "approval.requested",
+        sourceRef: approvalId,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "e-alpha",
+        chatId,
+        payload: {
+          kind: "approval",
+          epicId: "e-alpha",
+          chatId,
+          chatTitle: "Deploy agent",
+          taskTitle: "Task",
+          approvalId,
+        },
+      };
+    }
+
+    function stoppedEntry(input: {
+      readonly id: string;
+      readonly chatId: string;
+      readonly outcome: "errored" | "completed";
+      readonly updatedAt: number;
+      readonly automaticRecovery: boolean;
+    }): HostNotificationEntryV23 {
+      const { id, chatId, outcome, updatedAt, automaticRecovery } = input;
+      return {
+        id,
+        updatedAt,
+        readAt: automaticRecovery ? updatedAt : null,
+        kind: "agent.stopped",
+        sourceRef: id,
+        severity: outcome === "errored" ? "failure" : "done",
+        outcome,
+        epicId: "e-alpha",
+        chatId,
+        payload: {
+          kind: "chat",
+          epicId: "e-alpha",
+          chatId,
+          agentName: "Chat",
+          taskTitle: "Task",
+          outcome,
+          ...(automaticRecovery ? { automaticRecovery: true } : {}),
+        },
+      };
+    }
+
+    function seedNotifications(
+      entries: ReadonlyArray<HostNotificationEntryV23>,
+    ): void {
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries, nextCursor: null },
+          recent: { entries, nextCursor: null },
+          summary: { unreadCount: entries.length, attentionCount: 0 },
+        });
+      });
+    }
+
+    function failure(
+      chatId: string,
+      updatedAt: number,
+    ): HostNotificationEntryV23 {
+      return stoppedEntry({
+        id: `agent.failed:${chatId}:1`,
+        chatId,
+        outcome: "errored",
+        updatedAt,
+        automaticRecovery: false,
+      });
+    }
+
+    /**
+     * The row's own Stopped mark. The idle line beside it reads
+     * "Stopped · <time>" from the panel's model, so only an exact match is
+     * the mark.
+     */
+    function stoppedMark(row: HTMLElement): HTMLElement | null {
+      return within(row).queryByText("Stopped");
+    }
+
+    async function selectedRow(): Promise<HTMLElement> {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      return screen.getByTestId("tab-epic-e-alpha");
+    }
+
+    it("stops reading Stopped once the bot's next turn, run without the person, completes", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      const failed = failure("c-bot", 10);
+      seedNotifications([failed]);
+      const row = await selectedRow();
+      expect(stoppedMark(row)).not.toBeNull();
+
+      seedNotifications([
+        failed,
+        stoppedEntry({
+          id: "agent.recovered:c-bot",
+          chatId: "c-bot",
+          outcome: "completed",
+          updatedAt: 20,
+          automaticRecovery: true,
+        }),
+      ]);
+
+      expect(stoppedMark(row)).toBeNull();
+    });
+
+    it("counts no request from an agent of an archived bot", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [ARCHIVED_BOT, AGENT, OTHER_BOT]);
+      seedNotifications([approvalEntry("approval-1", "c-agent")]);
+
+      const row = await selectedRow();
+
+      expect(row.textContent).not.toContain("need");
+    });
+
+    it("draws no working dots for an archived bot's agent", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [ARCHIVED_BOT, AGENT, OTHER_BOT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-agent"], turn: ["c-agent"] } },
+        "local",
+        "connected",
+      );
+
+      const row = await selectedRow();
+
+      expect(row.querySelector(".working-dots")).toBeNull();
+    });
+
+    it("does not read Stopped for an archived bot's failed turn", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [ARCHIVED_BOT, OTHER_BOT]);
+      seedNotifications([failure("c-bot", 10)]);
+
+      const row = await selectedRow();
+
+      expect(stoppedMark(row)).toBeNull();
+    });
+
+    it("reads Stopped while one bot's last turn failed, though another bot finished after it", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, OTHER_BOT]);
+      seedNotifications([
+        failure("c-bot", 10),
+        stoppedEntry({
+          id: "agent.stopped:c-other",
+          chatId: "c-other",
+          outcome: "completed",
+          updatedAt: 20,
+          automaticRecovery: false,
+        }),
+      ]);
+
+      const row = await selectedRow();
+
+      expect(stoppedMark(row)).not.toBeNull();
+    });
+
+    it("counts a bot and its waiting agent once before the task's chats load", async () => {
+      openEpicTabs(["Alpha"]);
+      seedNotifications([
+        approvalEntry("approval-1", "c-bot"),
+        approvalEntry("approval-2", "c-agent"),
+      ]);
+      const row = await selectedRow();
+      expect(row.textContent).toContain("1 needs you");
+
+      warmEpic("e-alpha", [BOT, AGENT]);
+
+      expect(row.textContent).toContain("1 needs you");
+    });
+  });
+
   describe("New Task and the collapsed rail (F1, F7)", () => {
     const precedes = (a: HTMLElement, b: HTMLElement): boolean =>
       (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
