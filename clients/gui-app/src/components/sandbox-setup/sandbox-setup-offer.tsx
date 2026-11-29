@@ -77,6 +77,7 @@ function ReadableOffer(props: SetupOfferProps) {
           open(
             `Set up ${repository.owner}/${repository.repo} for this environment.`,
             { ...props.origin, repository },
+            null,
           )
         }
         onDecline={() => decline.mutate({ repository, turnOnCount })}

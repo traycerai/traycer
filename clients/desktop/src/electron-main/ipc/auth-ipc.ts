@@ -540,14 +540,18 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       bearer: unknown,
       environmentId: unknown,
       buildId: unknown,
+      before: unknown,
     ) => {
       assertString(bearer, "readSandboxSetupBuildLog.bearer");
       assertString(environmentId, "readSandboxSetupBuildLog.environmentId");
       assertString(buildId, "readSandboxSetupBuildLog.buildId");
+      if (before !== null)
+        assertString(before, "readSandboxSetupBuildLog.before");
       return sandboxSetupBuildCalls.readSandboxSetupBuildLog(
         bearer,
         environmentId,
         buildId,
+        before,
       );
     },
   );

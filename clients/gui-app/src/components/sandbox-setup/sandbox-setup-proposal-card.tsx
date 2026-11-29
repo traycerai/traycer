@@ -18,6 +18,7 @@ import type {
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
+import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
 import {
   SandboxSetupVersionCard,
   type SandboxSetupVersionPill,
@@ -145,12 +146,28 @@ function ApprovedSandboxSetup(props: {
   );
   const missingBuildPill = isCurrentApproval ? "building" : null;
   const pill = build === undefined ? missingBuildPill : buildPill(build);
+  const failedBuild =
+    build?.state === "failed" &&
+    (build.failureKind === "script" || build.failureKind === "platform")
+      ? build
+      : undefined;
+  const canFix = isCurrentApproval && failedBuild?.failureKind === "script";
   return (
     <SandboxSetupVersionCard
       repositories={repositories}
       version={null}
       pill={pill}
       actions={null}
+      buildControls={
+        failedBuild === undefined ? undefined : (
+          <SandboxSetupBuildControls
+            environmentId={environmentId}
+            build={failedBuild}
+            canFix={canFix}
+            beforeFixOpen={null}
+          />
+        )
+      }
     />
   );
 }

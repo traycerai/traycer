@@ -54,7 +54,7 @@ function TaskProposalTranscriptRow(
   if (gone)
     updateFor = ({ os }) => {
       const start = open(os);
-      return start === null ? undefined : () => start(updatePrompt, null);
+      return start === null ? undefined : () => start(updatePrompt, null, null);
     };
   else if (nextStepActions?.canSend === true)
     updateFor = () => () => {

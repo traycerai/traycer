@@ -917,11 +917,12 @@ export class MobileRunnerHost implements IRunnerHost {
     this.sandboxSetupBuildCalls().listSandboxSetupBuilds(bearer, environmentId);
 
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
-    (bearer, environmentId, buildId) =>
+    (bearer, environmentId, buildId, before) =>
       this.sandboxSetupBuildCalls().readSandboxSetupBuildLog(
         bearer,
         environmentId,
         buildId,
+        before,
       );
 
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (

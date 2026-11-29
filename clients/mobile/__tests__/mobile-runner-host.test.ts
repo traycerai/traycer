@@ -741,7 +741,7 @@ describe("MobileRunnerHost", () => {
     );
     nativeMocks.httpAnswers.push(
       { status: 200, data: { builds: [] } },
-      { status: 200, data: { log: "build log" } },
+      { status: 200, data: { text: "build log", before: null, detail: null } },
       { status: 200, data: { buildId: "build-new" } },
       {
         status: 200,
@@ -768,8 +768,16 @@ describe("MobileRunnerHost", () => {
       value: { builds: [] },
     });
     await expect(
-      host.readSandboxSetupBuildLog("bearer", "env-1", "build-1"),
-    ).resolves.toEqual({ kind: "ok", value: { log: "build log" } });
+      host.readSandboxSetupBuildLog(
+        "bearer",
+        "env-1",
+        "build-1",
+        "page/first+second",
+      ),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { text: "build log", before: null, detail: null },
+    });
     await expect(
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
@@ -798,7 +806,7 @@ describe("MobileRunnerHost", () => {
         data: undefined,
       },
       {
-        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/builds/build-1/log",
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/builds/build-1/log?before=page%2Ffirst%2Bsecond",
         method: "GET",
         data: undefined,
       },

@@ -30,7 +30,9 @@ import type {
   SandboxSetupTarget,
 } from "./sandbox-setup-account";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
+import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
+import { SandboxSetupScriptEditor } from "./sandbox-setup-script-editor";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupWorking,
@@ -46,6 +48,7 @@ interface SetupSettingsProps {
   readonly environmentId: string;
   readonly payerName: string;
   readonly onNewTask: Readonly<Record<SandboxSetupOs, OpenSetupDraft | null>>;
+  readonly beforeFixOpen?: () => void;
 }
 
 type SettingsReviewEntry = SandboxSetupSettings["waiting"][number];
@@ -131,6 +134,8 @@ function SetupSettingsBody(
       <div className="grid min-w-0 items-start gap-3 md:grid-cols-2">
         <SettingsScripts platforms={platforms} />
         <SettingsBuildHistory
+          environmentId={environmentId}
+          beforeFixOpen={props.beforeFixOpen ?? null}
           platforms={platforms}
           payerName={props.payerName}
           now={now}
@@ -173,26 +178,74 @@ function SetupSettingsBody(
 function SettingsScripts(props: {
   readonly platforms: readonly PlatformSetupSettings[];
 }) {
+  const [editing, setEditing] = useState<{
+    readonly target: SandboxSetupTarget;
+    readonly versionId: string;
+    readonly turnOnCount: number;
+    readonly script: string;
+  } | null>(null);
   const scripts = props.platforms.flatMap(({ settings, target }) => {
-    const script = settings.approved?.script;
-    return script === undefined || script === null
+    const { approved, canEdit, setup } = settings;
+    return approved === null || approved.script === null
       ? []
-      : [{ os: target.os, script }];
+      : [
+          {
+            target,
+            script: approved.script,
+            versionId: approved.versionId,
+            turnOnCount: setup.turnOnCount,
+            canEdit,
+          },
+        ];
   });
   if (scripts.length === 0) return null;
+  const singleScript = scripts.length === 1 ? scripts[0] : undefined;
   return (
-    <SettingsCard title="Script" action={null}>
-      {scripts.map(({ os, script }) => (
-        <div key={os} className="grid gap-2">
-          {scripts.length > 1 ? <span>{platformName(os)}</span> : null}
-          <SetupCode>{script}</SetupCode>
+    <SettingsCard
+      title="Script"
+      action={
+        singleScript?.canEdit ? (
+          <EditScriptButton onEdit={() => setEditing(singleScript)} />
+        ) : null
+      }
+    >
+      {scripts.map((entry) => (
+        <div key={entry.target.os} className="grid gap-2">
+          {singleScript === undefined ? (
+            <div className="flex items-center justify-between gap-2">
+              <span>{platformName(entry.target.os)}</span>
+              {entry.canEdit ? (
+                <EditScriptButton onEdit={() => setEditing(entry)} />
+              ) : null}
+            </div>
+          ) : null}
+          <details>
+            <summary className="cursor-pointer text-ui-sm">Full script</summary>
+            <SetupCode>{entry.script}</SetupCode>
+          </details>
         </div>
       ))}
+      {editing === null ? null : (
+        <SandboxSetupScriptEditor
+          {...editing}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </SettingsCard>
   );
 }
 
+function EditScriptButton(props: { readonly onEdit: () => void }) {
+  return (
+    <Button type="button" size="sm" variant="outline" onClick={props.onEdit}>
+      Edit
+    </Button>
+  );
+}
+
 function SettingsBuildHistory(props: {
+  readonly environmentId: string;
+  readonly beforeFixOpen: (() => void) | null;
   readonly platforms: readonly PlatformSetupSettings[];
   readonly now: number;
   readonly payerName: string;
@@ -236,6 +289,23 @@ function SettingsBuildHistory(props: {
             }
             pending={props.useBuildPending}
             working={props.usingBuildId === build.buildId}
+            controls={
+              <>
+                {build.failureKind === "replaced" ? (
+                  <SandboxSetupVersionBadge pill="replaced" />
+                ) : null}
+                <SandboxSetupBuildControls
+                  environmentId={props.environmentId}
+                  build={build}
+                  canFix={
+                    build.failureKind === "script" &&
+                    build.versionId === settings.approved?.versionId &&
+                    build.turnOnCount === settings.setup.turnOnCount
+                  }
+                  beforeFixOpen={props.beforeFixOpen}
+                />
+              </>
+            }
           />
         ))}
       </ul>
@@ -492,6 +562,7 @@ function BuildHistoryRow(props: {
   readonly working: boolean;
   readonly showPlatform: boolean;
   readonly useBuild: (() => void) | null;
+  readonly controls: ReactNode;
 }) {
   const { build, history } = props;
   const approval = history.find((row) => row.versionId === build.versionId);
@@ -526,6 +597,7 @@ function BuildHistoryRow(props: {
         </span>
       </div>
       {props.inUse ? <Badge variant="success">In use</Badge> : null}
+      {props.controls}
       {props.canEdit &&
       build.state === "built" &&
       !props.inUse &&

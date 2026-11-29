@@ -60,6 +60,14 @@ const buildSchema = z.discriminatedUnion("state", [
 
 export type SandboxSetupBuild = z.infer<typeof buildSchema>;
 export type SandboxSetupApproval = z.infer<typeof sandboxSetupApprovalSchema>;
+const sandboxSetupBuildLogPageSchema = z.strictObject({
+  text: z.string(),
+  before: z.string().min(1).nullable(),
+  detail: z.string().nullable(),
+});
+export type SandboxSetupBuildLogPage = z.infer<
+  typeof sandboxSetupBuildLogPageSchema
+>;
 
 type SandboxSetupServerFailure =
   | { readonly kind: "route-missing" }
@@ -86,7 +94,8 @@ export interface SandboxSetupBuildCalls {
     bearer: string,
     environmentId: string,
     buildId: string,
-  ): Promise<SandboxSetupServerResult<{ log: string }>>;
+    before: string | null,
+  ): Promise<SandboxSetupServerResult<SandboxSetupBuildLogPage>>;
   rebuildSandboxSetup(
     bearer: string,
     environmentId: string,
@@ -117,6 +126,7 @@ export function createSandboxSetupBuildCalls(
     segments: readonly string[],
     body: unknown,
     schema: z.ZodType<T>,
+    before: string | null,
   ): Promise<SandboxSetupServerResult<T>> {
     if (
       ![environmentId, ...segments].every((segment) =>
@@ -140,9 +150,11 @@ export function createSandboxSetupBuildCalls(
         environmentId,
         ...segments,
       ].join("/");
+      const url = new URL(path, base);
+      if (before !== null) url.searchParams.set("before", before);
       const answer = await untilAborted(
         transport({
-          url: new URL(path, base).toString(),
+          url: url.toString(),
           method: body === null ? "GET" : "POST",
           headers,
           body,
@@ -182,14 +194,16 @@ export function createSandboxSetupBuildCalls(
         ["builds"],
         null,
         z.object({ builds: z.array(buildSchema) }),
+        null,
       ),
-    readSandboxSetupBuildLog: (bearer, environmentId, buildId) =>
+    readSandboxSetupBuildLog: (bearer, environmentId, buildId, before) =>
       request(
         bearer,
         environmentId,
         ["builds", buildId, "log"],
         null,
-        z.object({ log: z.string() }),
+        sandboxSetupBuildLogPageSchema,
+        before,
       ),
     rebuildSandboxSetup: (bearer, environmentId, approval) =>
       request(
@@ -198,6 +212,7 @@ export function createSandboxSetupBuildCalls(
         ["rebuild"],
         approval,
         z.object({ buildId: idSchema }),
+        null,
       ),
     useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
       request(
@@ -206,6 +221,7 @@ export function createSandboxSetupBuildCalls(
         ["builds", buildId, "use"],
         { turnOnCount },
         sandboxSetupApprovalSchema.extend({ versionId: idSchema }),
+        null,
       ),
   };
 }
