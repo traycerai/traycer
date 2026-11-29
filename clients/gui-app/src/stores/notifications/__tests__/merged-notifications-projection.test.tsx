@@ -1476,24 +1476,31 @@ describe("useNotificationBellState", () => {
     expect(result.current).toEqual({ kind: "attention", count: 150 });
   });
 
-  it("counts an unread task invitation as attention until it is read", () => {
+  it("lists an unread task invitation without counting it on the bell", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
-    seedGlobal([
-      invitedEntry("invite", 20, null),
-      globalEntry("comment", 10, null),
-    ]);
+    seedGlobal([invitedEntry("invite", 20, null)]);
 
-    const { result } = renderHook(() => useNotificationBellState());
-    expect(result.current).toEqual({ kind: "attention", count: 1 });
+    const { result } = renderHook(() => ({
+      bell: useNotificationBellState(),
+      unreadCount: useMergedNotificationUnreadCount(),
+      attention: useAttentionNotificationIds(),
+    }));
+    expect(result.current.attention).toEqual([globalFeedId("invite")]);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    expect(result.current.unreadCount).toBe(0);
 
     act(() => {
-      useNotificationsStore.getState().markAsRead("invite");
+      seedGlobal([
+        invitedEntry("invite", 20, null),
+        globalEntry("comment", 10, null),
+      ]);
     });
-    // The comment is still unread: activity, not attention.
-    expect(result.current).toEqual({ kind: "quietDot" });
+    // The comment is counted: activity, not attention.
+    expect(result.current.bell).toEqual({ kind: "quietDot" });
+    expect(result.current.unreadCount).toBe(1);
   });
 
-  it("adds an unread task invitation to the cloud's attention in cloud mode", () => {
+  it("leaves an unread task invitation out of the cloud's attention in cloud mode", () => {
     notificationFeedModeRef.value = "cloud";
     try {
       useCloudNotificationsStore.getState().applySnapshot({
@@ -1504,7 +1511,7 @@ describe("useNotificationBellState", () => {
       seedGlobal([invitedEntry("invite", 20, null)]);
 
       const { result } = renderHook(() => useNotificationBellState());
-      expect(result.current).toEqual({ kind: "attention", count: 2 });
+      expect(result.current).toEqual({ kind: "attention", count: 1 });
     } finally {
       notificationFeedModeRef.value = "local";
       useCloudNotificationsStore.getState().reset();

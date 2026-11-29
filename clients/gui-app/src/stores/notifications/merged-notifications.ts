@@ -692,20 +692,44 @@ function useCloudModeContribution(): NotificationContribution {
   );
 }
 
-/** The unread host rows a cloud-mode list shows: the Mark-all gate's host
- * leg. */
-export function useCloudModeHostNotificationUnreadCount(): number {
-  const plane = useNotificationHostPlane();
-  return useMemo(
-    () =>
-      entriesContribution(
-        Object.values(plane.hostById),
-        (entry) =>
-          isShownHostEntry(entry) &&
-          hostEntryInMergedSet(plane.reading, plane.copyRows, entry),
-      ).unread,
-    [plane],
-  );
+/** Unread rows the list shows, by source. */
+export interface ListedNotificationUnreadCounts {
+  readonly cloud: number;
+  readonly host: number;
+  readonly appLocal: number;
+  readonly global: number;
+}
+
+/**
+ * The unread rows the merged list shows, by source: what Mark all can act
+ * on. Not a count - it takes every listed unread row, invitations and
+ * app-local rows included, which the count gate leaves out
+ * (`notificationCountsTowardUnread`), so Mark all stays enabled beside any
+ * unread row.
+ */
+export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCounts {
+  const rows = useMergedNotificationRows();
+  return useMemo(() => {
+    const counts = { cloud: 0, host: 0, appLocal: 0, global: 0 };
+    for (const row of rows) {
+      if (row.readAt !== null) continue;
+      switch (row.source) {
+        case "cloud":
+          counts.cloud += 1;
+          break;
+        case "host":
+          counts.host += 1;
+          break;
+        case "app-local":
+          counts.appLocal += 1;
+          break;
+        case "global":
+          counts.global += 1;
+          break;
+      }
+    }
+    return counts;
+  }, [rows]);
 }
 
 /** What the host summary counts for held rows the merged list drops. */
@@ -844,10 +868,10 @@ export type NotificationBellState =
  *
  * Attention is the count of what needs the person: the serving feed's
  * summary (in cloud mode, the cloud copy and the host plane as one row set,
- * `cloudModeContribution`) and the Notifications room's unread
- * invitations (`severityForGlobalEvent`) - a task shared with them that
- * nothing else announces. App-local rows are listed but not counted. Every
- * other collaboration row is unread activity, the quiet dot.
+ * `cloudModeContribution`) and the Notifications room's counted attention.
+ * Invitations and app-local rows are listed but not counted
+ * (`notificationCountsTowardUnread`). Every other collaboration row is
+ * unread activity, the quiet dot.
  *
  * `unknown` RENDERS DISTINGUISHABLY from `clear` - `s5-parity-gaps` gap 3,
  * and `s5-status-truthfulness`'s class rule.
