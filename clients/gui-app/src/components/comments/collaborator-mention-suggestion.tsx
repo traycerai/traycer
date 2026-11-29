@@ -1,3 +1,6 @@
+import type { Editor } from "@tiptap/core";
+import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import { usePanePortalContainer } from "@/components/epic-tabs/pane-visibility-context";
 import {
   FrameCommentPortalContext,
   FrameFullscreenContext,
@@ -10,7 +13,6 @@ import {
   useState,
   type Ref,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   autoUpdate,
   computePosition,
@@ -21,7 +23,6 @@ import {
 import type { MentionCollaborator } from "@/hooks/comments/use-mention-collaborators";
 import { PersonAvatar } from "@/components/bots/bot-avatars";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
-import { usePanePortalContainer } from "@/components/epic-tabs/pane-visibility-context";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 
@@ -44,9 +45,31 @@ export interface MentionSuggestionListProps {
   readonly ref?: Ref<MentionSuggestionListHandle>;
 }
 
+export function CommentMentionPortal({
+  editor,
+  ...list
+}: MentionSuggestionListProps & { readonly editor: Editor | null }) {
+  const paneContainer = usePanePortalContainer();
+  const commentContainer = useContext(FrameCommentPortalContext);
+  const fullscreenContainer = useContext(FrameFullscreenContext);
+  if (typeof document === "undefined") return null;
+  return (
+    <EditorOverlayPortal
+      editor={editor}
+      container={
+        commentContainer ??
+        fullscreenContainer ??
+        paneContainer ??
+        document.body
+      }
+    >
+      <MentionSuggestionList {...list} />
+    </EditorOverlayPortal>
+  );
+}
+
 /**
- * Floating list rendered into `document.body` while a `@` mention query is
- * active inside the comment composer. The list itself is a thin presentation
+ * Floating list for an active `@` query in the comment composer. The list itself is a thin presentation
  * layer - the composer owns lifetime, the suggestion plugin owns input
  * dispatch.
  *
@@ -84,15 +107,6 @@ function MentionSuggestionListContent({
   const resolveIdentity = usePersonIdentityResolver();
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  // Render into the pane's portal host (not `document.body`), so a mention
-  // list opened inside a background split pane's comment composer is hidden +
-  // inert with that pane instead of escaping over the focused partner.
-  const paneContainer = usePanePortalContainer();
-  const commentContainer = useContext(FrameCommentPortalContext);
-  const fullscreenContainer = useContext(FrameFullscreenContext);
-  const portalContainer =
-    commentContainer ?? fullscreenContainer ?? paneContainer;
-
   useImperativeHandle(
     ref,
     () => ({
@@ -135,11 +149,14 @@ function MentionSuggestionListContent({
         return rect;
       },
     };
+    let active = true;
     const reposition = () => {
+      if (getReferenceClientRect() === null) return;
       void computePosition(virtualReference, floating, {
         placement: "bottom-start",
         middleware: [offset(6), flip(), shift({ padding: 8 })],
       }).then(({ x, y }) => {
+        if (!active || getReferenceClientRect() === null) return;
         floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(
           y,
         )}px, 0)`;
@@ -147,10 +164,11 @@ function MentionSuggestionListContent({
     };
     reposition();
     const cleanup = autoUpdate(virtualReference, floating, reposition);
-    return cleanup;
-    // `portalContainer` dep: the portal remounts into the live node once the host
-    // ref settles, so re-bind `autoUpdate` to it rather than the first node.
-  }, [getReferenceClientRect, items.length, portalContainer]);
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, [getReferenceClientRect, items.length]);
 
   useLayoutEffect(() => {
     if (items.length === 0) return;
@@ -159,9 +177,7 @@ function MentionSuggestionListContent({
     node.scrollIntoView({ block: "nearest" });
   }, [items.length, selectedIndex]);
 
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
+  return (
     <div
       ref={floatingRef}
       role="listbox"
@@ -230,8 +246,7 @@ function MentionSuggestionListContent({
           );
         })
       )}
-    </div>,
-    portalContainer ?? document.body,
+    </div>
   );
 }
 
