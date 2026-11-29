@@ -177,6 +177,7 @@ export function TaskListTabItem(props: {
                     title,
                     onOpen: activate,
                     servingHostId: tab.hostId ?? props.listHostId,
+                    tabId: tab.id,
                   }}
                 />
               ) : null

@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRight, Maximize2, Plus } from "lucide-react";
 import { useStore } from "zustand";
+import { TaskCardStatus } from "./task-card-status";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
@@ -68,11 +69,14 @@ interface TaskCardTask {
    * card reads from; `null` for the one the app is on.
    */
   readonly servingHostId: string | null;
+  /** The open tab the card is for, whose session its status foot reads. */
+  readonly tabId: string;
 }
 
 /**
- * The card beside a task row: the task's bots and their states. An open task
- * reads its own store; any other task reads its chat records when hovered.
+ * The card beside a task row: the task's bots and their states, and at its
+ * foot the task's sync status and status actions. An open task reads its own
+ * store; any other task reads its chat records when hovered.
  */
 export function TaskHoverCard(props: {
   readonly task: TaskCardTask;
@@ -432,6 +436,7 @@ function TaskCardView(props: {
           }}
         />
       ) : null}
+      <TaskCardStatus epicId={task.id} tabId={task.tabId} />
     </div>
   );
 }

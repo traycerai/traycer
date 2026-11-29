@@ -95,6 +95,41 @@ function EpicWriteCommandsMenuItemBody(props: {
   );
 }
 
+/**
+ * {@link EpicWriteCommandsEntryPoint} as a labelled button, present on the
+ * same terms. It opens `EpicWriteCommandsDialog`, which its caller mounts
+ * where it outlives the surface the button is on.
+ */
+export function EpicWriteCommandsLabelledButton(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="write commands button">
+      <EpicWriteCommandsLabelledButtonBody onSelect={props.onSelect} />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicWriteCommandsLabelledButtonBody(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  const commands = useEpicWriteCommands();
+  if (commands.length === 0) return null;
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-haspopup="dialog"
+      data-testid="epic-write-commands-labelled-button"
+      onClick={props.onSelect}
+    >
+      <FileClock data-icon="inline-start" />
+      {pendingChangesLabel(commands.length)}
+    </Button>
+  );
+}
+
 function pendingChangesLabel(count: number): string {
   return count === 1 ? "1 pending change" : `${count} pending changes`;
 }
