@@ -79,14 +79,21 @@ import {
 } from "@/lib/notifications/notification-feed-mode";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
-  useNotificationAttentionCount,
   useNotificationEntries,
   useNotificationEntryById,
   useNotificationEntryIds,
   useNotificationUnreadCount,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
-import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
+import {
+  isUnreadGlobalAttention,
+  severityForGlobalEvent,
+} from "@/lib/notifications/global-notification-severity";
+import {
+  EVERY_SEVERITY_COUNTED,
+  useCountedNotificationSeverities,
+  type CountedNotificationSeverities,
+} from "@/stores/notifications/counted-notification-severities-store";
 import {
   formatHostNotificationPresentation,
   isBotConversationAttention,
@@ -99,9 +106,9 @@ import {
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsCloudFeedRowV18,
+  type HostNotificationsCloudFeedSummary,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
-  type HostNotificationsSummary,
   HOST_NOTIFICATIONS_HOME_ORDER,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
@@ -664,58 +671,123 @@ function useCloudModeHostEntryFilter(): (
   );
 }
 
-/** What the shown host entries `keep` admits add to a count. */
+interface NotificationCounts {
+  readonly unread: number;
+  readonly attention: number;
+}
+
+const HOST_NOTIFICATION_SEVERITIES: ReadonlyArray<HostNotificationSeverity> = [
+  "needs_action",
+  "failure",
+  "done",
+  "info",
+];
+
+/** Whether a kind of notification is switched off on this device. */
+function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
+  return HOST_NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
+}
+
+/** What the shown host entries `keep` admits add to a count, among the kinds
+ * `counted` admits. */
 function listedHostContribution(
   hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
   keep: (entry: HostNotificationFeedEntry) => boolean,
-): { readonly unread: number; readonly attention: number } {
+  counted: CountedNotificationSeverities,
+): NotificationCounts {
   let unread = 0;
   let attention = 0;
   for (const entry of Object.values(hostById)) {
     if (!isShownHostEntry(entry) || !keep(entry)) continue;
-    const counted = notificationSummaryContribution(entry);
-    unread += counted.unread;
-    attention += counted.attention;
+    if (!counted[entry.severity]) continue;
+    const contribution = notificationSummaryContribution(entry);
+    unread += contribution.unread;
+    attention += contribution.attention;
   }
   return { unread, attention };
 }
 
 /**
  * What the host plane adds to a cloud-mode count: the shown entries
- * `useCloudModeHostEntryFilter` keeps, counted from the entries themselves so
- * the count is the list. The host summary covers the whole origin projection,
- * and a disconnect nulls it while the rows stay listed.
+ * `useCloudModeHostEntryFilter` keeps whose kind `counted` admits, counted
+ * from the entries themselves so the count is the list. The host summary
+ * covers the whole origin projection, and a disconnect nulls it while the rows
+ * stay listed.
  */
-function useCloudModeHostContribution(): {
-  readonly unread: number;
-  readonly attention: number;
-} {
+function useCloudModeHostContribution(
+  counted: CountedNotificationSeverities,
+): NotificationCounts {
   const keep = useCloudModeHostEntryFilter();
   const hostById = useHostNotificationsStore((state) => state.byId);
   return useMemo(
-    () => listedHostContribution(hostById, keep),
-    [hostById, keep],
+    () => listedHostContribution(hostById, keep, counted),
+    [hostById, keep, counted],
   );
 }
 
 /** The unread host rows a cloud-mode list shows: the Mark-all gate's host leg. */
 export function useCloudModeHostNotificationUnreadCount(): number {
-  return useCloudModeHostContribution().unread;
+  return useCloudModeHostContribution(EVERY_SEVERITY_COUNTED).unread;
 }
 
-/** What the host summary counts for held rows the merged list drops. */
+/** What the host summary counts for held rows the merged list drops, among
+ * the kinds `counted` admits. */
 function droppedHostSummaryContribution(
   hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
-): { readonly unread: number; readonly attention: number } {
+  counted: CountedNotificationSeverities,
+): NotificationCounts {
   let unread = 0;
   let attention = 0;
   for (const entry of Object.values(hostById)) {
     if (!isDroppedNotification(entry, null)) continue;
-    const counted = notificationSummaryContribution(entry);
-    unread += counted.unread;
-    attention += counted.attention;
+    if (!counted[entry.severity]) continue;
+    const contribution = notificationSummaryContribution(entry);
+    unread += contribution.unread;
+    attention += contribution.attention;
   }
   return { unread, attention };
+}
+
+/**
+ * The cloud summary less the held rows whose kind `counted` leaves out. The
+ * summary also counts unread entries this client keeps no row for (kinds it
+ * cannot render); having no severity to read, they stay counted.
+ */
+function countedCloudSummary(
+  summary: HostNotificationsCloudFeedSummary,
+  rows: CloudNotificationsState["rows"],
+  counted: CountedNotificationSeverities,
+): NotificationCounts {
+  let unread = summary.unreadCount;
+  let attention = summary.attentionCount;
+  if (narrowsSeverities(counted)) {
+    for (const row of Object.values(rows)) {
+      if (row === undefined || counted[row.entry.severity]) continue;
+      const contribution = notificationSummaryContribution(row.entry);
+      unread -= contribution.unread;
+      attention -= contribution.attention;
+    }
+  }
+  return { unread: Math.max(0, unread), attention: Math.max(0, attention) };
+}
+
+/** The Notifications room's unread rows whose kind `counted` admits, and the
+ * invitations among them. */
+function useCountedGlobalContribution(
+  counted: CountedNotificationSeverities,
+): NotificationCounts {
+  const entries = useNotificationEntries();
+  return useMemo(() => {
+    let unread = 0;
+    let attention = 0;
+    for (const entry of entries) {
+      if (entry.readAt !== null) continue;
+      if (!counted[severityForGlobalEvent(entry.event)]) continue;
+      unread += 1;
+      if (isUnreadGlobalAttention(entry)) attention += 1;
+    }
+    return { unread, attention };
+  }, [entries, counted]);
 }
 
 /** A successful non-human turn advances terminal glyph chronology but is not
@@ -772,50 +844,77 @@ export function useMergedNotificationRow(
  * host whose protocol hides those kinds already leaves them out of its
  * summary, so nothing is subtracted there; this is the fallback for an older
  * host.
+ *
+ * With a kind switched off, it is the summary's counts for the kinds
+ * `counted` admits. A host too old to count by kind gives its totals, every
+ * kind included.
  */
-function useShownHostNotificationSummary(): HostNotificationsSummary | null {
+function useShownHostNotificationSummary(
+  counted: CountedNotificationSeverities,
+): NotificationCounts | null {
   const rawHostSummary = useHostNotificationsStore(
     selectHostNotificationSummary,
   );
   const hostById = useHostNotificationsStore((state) => state.byId);
   return useMemo(() => {
     if (rawHostSummary === null) return null;
-    const dropped = droppedHostSummaryContribution(hostById);
+    const bySeverity = rawHostSummary.bySeverity;
+    if (bySeverity === undefined || !narrowsSeverities(counted)) {
+      const dropped = droppedHostSummaryContribution(
+        hostById,
+        EVERY_SEVERITY_COUNTED,
+      );
+      return {
+        unread: Math.max(0, rawHostSummary.unreadCount - dropped.unread),
+        attention: Math.max(
+          0,
+          rawHostSummary.attentionCount - dropped.attention,
+        ),
+      };
+    }
+    let unread = 0;
+    let attention = 0;
+    for (const severity of HOST_NOTIFICATION_SEVERITIES) {
+      if (!counted[severity]) continue;
+      unread += bySeverity[severity].unread;
+      attention += bySeverity[severity].attention;
+    }
+    const dropped = droppedHostSummaryContribution(hostById, counted);
     return {
-      ...rawHostSummary,
-      unreadCount: Math.max(0, rawHostSummary.unreadCount - dropped.unread),
-      attentionCount: Math.max(
-        0,
-        rawHostSummary.attentionCount - dropped.attention,
-      ),
+      unread: Math.max(0, unread - dropped.unread),
+      attention: Math.max(0, attention - dropped.attention),
     };
-  }, [rawHostSummary, hostById]);
+  }, [rawHostSummary, hostById, counted]);
 }
 
 /**
  * The unread count every surface shows. App-local rows are listed but never
  * counted: they are one device's own state, which no other device and no
  * closed-phone count can see, and the count is the same number everywhere.
+ * Every kind counts here, whatever Settings → Alerts switches off: this is
+ * the list's count, behind Mark all read.
  */
 export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
-  const hostSummary = useShownHostNotificationSummary();
+  const hostSummary = useShownHostNotificationSummary(EVERY_SEVERITY_COUNTED);
   const hostById = useHostNotificationsStore((state) => state.byId);
-  const cloudHost = useCloudModeHostContribution();
+  const cloudHost = useCloudModeHostContribution(EVERY_SEVERITY_COUNTED);
   const globalUnread = useNotificationUnreadCount();
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
   // Every count is the rows listed: with nothing from the cloud painted the
   // filter keeps every shown host row, and a disconnect that nulls the host
   // summary leaves its rows listed, so they are counted from the entries.
   const listedHostUnread = useMemo(
-    () => listedHostContribution(hostById, () => true).unread,
+    () =>
+      listedHostContribution(hostById, () => true, EVERY_SEVERITY_COUNTED)
+        .unread,
     [hostById],
   );
   if (feedMode === "cloud") {
     return (cloudSummary?.unreadCount ?? 0) + cloudHost.unread + globalUnread;
   }
   if (feedMode === "upgrade-required") return 0;
-  return (hostSummary?.unreadCount ?? listedHostUnread) + globalUnread;
+  return (hostSummary?.unread ?? listedHostUnread) + globalUnread;
 }
 
 export type NotificationBellState =
@@ -853,31 +952,37 @@ export type NotificationBellState =
  * The confusion objection is answered where it actually belongs - in the
  * indicator's own affordance (a muted outline dot with an explanatory label)
  * rather than by suppressing the state.
+ *
+ * Only the kinds switched on in Settings → Alerts on this device count
+ * (`useCountedNotificationSeverities`), in every contribution; a row of a kind
+ * that is off is still listed, unread, and lights nothing. A bot's answer
+ * follows the switch of its own severity.
  */
 export function useNotificationBellState(): NotificationBellState {
   const feedMode = useNotificationFeedMode();
+  const counted = useCountedNotificationSeverities();
   // The cloud store's summary already leaves the dropped kinds out.
-  const hostSummary = useShownHostNotificationSummary();
-  const cloudHost = useCloudModeHostContribution();
-  const globalUnread = useNotificationUnreadCount();
-  const globalAttention = useNotificationAttentionCount();
+  const hostSummary = useShownHostNotificationSummary(counted);
+  const cloudHost = useCloudModeHostContribution(counted);
+  const global = useCountedGlobalContribution(counted);
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
+  const cloudRows = useCloudNotificationsStore((state) => state.rows);
   if (feedMode === "cloud") {
     if (cloudSummary === null) return { kind: "unknown" };
-    const attention =
-      cloudSummary.attentionCount + cloudHost.attention + globalAttention;
+    const cloud = countedCloudSummary(cloudSummary, cloudRows, counted);
+    const attention = cloud.attention + cloudHost.attention + global.attention;
     if (attention > 0) {
       return { kind: "attention", count: attention };
     }
-    return cloudSummary.unreadCount + cloudHost.unread + globalUnread > 0
+    return cloud.unread + cloudHost.unread + global.unread > 0
       ? { kind: "quietDot" }
       : { kind: "clear" };
   }
   if (feedMode === "upgrade-required") return { kind: "clear" };
   if (hostSummary === null) return { kind: "unknown" };
-  const attention = hostSummary.attentionCount + globalAttention;
+  const attention = hostSummary.attention + global.attention;
   if (attention > 0) return { kind: "attention", count: attention };
-  return hostSummary.unreadCount + globalUnread > 0
+  return hostSummary.unread + global.unread > 0
     ? { kind: "quietDot" }
     : { kind: "clear" };
 }

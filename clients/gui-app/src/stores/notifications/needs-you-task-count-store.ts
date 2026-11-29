@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
 
 /**
  * How many tasks need the person, counted as the window's tab strip sections
@@ -9,7 +10,10 @@ export const useNeedsYouTaskCountStore = create<{ readonly count: number }>(
   () => ({ count: 0 }),
 );
 
-/** The notification surfaces' "needs you" count: the tasks alone. */
+/** The notification surfaces' "needs you" count: the tasks alone, and none
+ * while Needs action is switched off on this device. */
 export function useNotificationsNeedsYouCount(): number {
-  return useNeedsYouTaskCountStore((state) => state.count);
+  const counted = useCountedNotificationSeverities().needs_action;
+  const count = useNeedsYouTaskCountStore((state) => state.count);
+  return counted ? count : 0;
 }

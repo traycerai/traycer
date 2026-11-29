@@ -11,12 +11,12 @@ import {
   hostNotificationsFeedSubscribeV15,
   hostNotificationsSubscribeClientFrameSchema,
   hostNotificationsSubscribeClientFrameSchemaV15,
-  hostNotificationsSubscribeServerFrameSchemaV18,
+  hostNotificationsSubscribeServerFrameSchemaV19,
   type HostNotificationCloudEntryV28,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsSubscribeServerFrameV18,
-  type HostNotificationsSummary,
+  type HostNotificationsSubscribeServerFrameV19,
+  type HostNotificationsSummaryV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -43,20 +43,21 @@ export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
 export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
 
 /**
- * The feed parses against the NEWEST frame union (`@1.7`), not a released one.
+ * The feed parses against the NEWEST frame union (`@1.9`), not a released one.
  * Stream versions negotiate to `min(client, host)` per method, so a GUI built
- * from this protocol tree lands on `@1.7` against a host built from it too -
+ * from this protocol tree lands on `@1.9` against a host built from it too -
  * and parsing those frames with an older schema would reject any row of a
  * kind that union added (hook removals at `@1.7`, environments at `@1.6`, secrets at
  * `@1.4`), which this store treats as connection corruption and answers with
- * a reconnect into a snapshot carrying the same row. Against an older host the
- * negotiated version drops back, and every older minor's frames are strict
- * subsets of this union and still parse.
+ * a reconnect into a snapshot carrying the same row, and would strip the
+ * summary's per-kind counts (`@1.9`). Against an older host the negotiated
+ * version drops back, and every older minor's frames are strict subsets of
+ * this union and still parse.
  */
 export type HostNotificationFeedEntry = HostNotificationCloudEntryV28;
 
 export type HostNotificationsFeedFrame = Extract<
-  HostNotificationsSubscribeServerFrameV18,
+  HostNotificationsSubscribeServerFrameV19,
   | { readonly kind: "snapshot" }
   | { readonly kind: "partitionSnapshot" }
   | { readonly kind: "upserted" }
@@ -83,7 +84,7 @@ interface HostNotificationsState {
   readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
   /** `null` means the exact host contribution is unknown: never derive a
    * composite count from `byId`, which is only ever a partial window. */
-  readonly summary: HostNotificationsSummary | null;
+  readonly summary: HostNotificationsSummaryV19 | null;
   readonly attentionCursor: HostNotificationsAttentionCursor | null;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly unreadRecentCursor: HostNotificationsChronologicalCursor | null;
@@ -112,12 +113,12 @@ interface HostNotificationsState {
       readonly entries: ReadonlyArray<HostNotificationFeedEntry>;
       readonly nextCursor: HostNotificationsChronologicalCursor | null;
     };
-    readonly summary: HostNotificationsSummary;
+    readonly summary: HostNotificationsSummaryV19;
   }) => void;
   applyUpsertFrame: (
     entry: HostNotificationFeedEntry,
     removedIds: ReadonlyArray<string>,
-    summary: HostNotificationsSummary,
+    summary: HostNotificationsSummaryV19,
   ) => void;
   applyReadStateFrame: (
     ids: ReadonlyArray<string>,
@@ -125,12 +126,12 @@ interface HostNotificationsState {
       readonly readAt: number | null;
       readonly resolvedAt: number | null;
       readonly removedIds: ReadonlyArray<string>;
-      readonly summary: HostNotificationsSummary;
+      readonly summary: HostNotificationsSummaryV19;
     },
   ) => void;
   applyRemovalFrame: (
     removedIds: ReadonlyArray<string>,
-    summary: HostNotificationsSummary,
+    summary: HostNotificationsSummaryV19,
   ) => void;
   markReadLocally: (
     ids: ReadonlyArray<string>,
@@ -648,14 +649,15 @@ export function openHostNotificationsStream(
         reconnect();
         return;
       }
-      // The `@1.7` union, deliberately: zod STRIPS unknown keys and rejects
-      // unknown discriminants, so parsing through `@1.4` would reject the
+      // The `@1.9` union, deliberately: zod STRIPS unknown keys and rejects
+      // unknown discriminants, so parsing through `@1.8` would drop the
+      // summary's `bySeverity`, through `@1.4` would reject the
       // environments rows this client negotiates for, through `@1.3` the
       // secrets rows, and through `@1.2` the
       // `partitionSnapshot` frame too. The superset parses every minor the
       // client can be served.
       const parsed =
-        hostNotificationsSubscribeServerFrameSchemaV18.safeParse(envelope);
+        hostNotificationsSubscribeServerFrameSchemaV19.safeParse(envelope);
       if (!parsed.success) {
         reconnect();
         return;
@@ -807,7 +809,7 @@ export function selectHostNotificationUnreadRecentHasLoadedOnce(
  * `summary` field doc. Never derive this from `byId`. */
 export function selectHostNotificationSummary(
   state: HostNotificationsState,
-): HostNotificationsSummary | null {
+): HostNotificationsSummaryV19 | null {
   return state.summary;
 }
 
