@@ -22,8 +22,10 @@ export interface TaskSkillEntry {
 }
 
 /**
- * The task's artifacts, newest first, without its skills. A bot is named
- * when the artifact sits under one of the task's chats.
+ * The task's artifacts, newest first, without what Skills lists: each skill's
+ * folder. A file under `skills/` in a folder with no SKILL.md has no Skills
+ * row, so it is listed here. A bot is named when the artifact sits under one
+ * of the task's chats.
  */
 export function taskArtifactEntries(input: {
   readonly artifacts: ArtifactsSlice;
@@ -33,12 +35,15 @@ export function taskArtifactEntries(input: {
 }): ReadonlyArray<TaskArtifactEntry> {
   const chatsById = new Map(input.chats.map((chat) => [chat.id, chat]));
   const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot.chat]));
+  const skills = new Set(
+    taskSkillEntries(input.artifacts).map((skill) => skill.name),
+  );
   const entries: TaskArtifactEntry[] = [];
   for (const id of input.artifacts.allIds) {
     if (!Object.hasOwn(input.artifacts.byId, id)) continue;
     const artifact = input.artifacts.byId[id];
-    const path = artifactTreePath(input.artifacts, id);
-    if (path !== null && path.startsWith(SKILLS_PREFIX)) continue;
+    const folder = skillFolderOf(artifactTreePath(input.artifacts, id));
+    if (folder !== null && skills.has(folder)) continue;
     const threads = Object.hasOwn(input.comments.byArtifactId, id)
       ? input.comments.byArtifactId[id]
       : [];
@@ -81,13 +86,18 @@ export function taskSkillRowId(
   id: string,
 ): string | null {
   if (!Object.hasOwn(artifacts.byId, id)) return null;
-  const path = artifactTreePath(artifacts, id);
-  if (path === null || !path.startsWith(SKILLS_PREFIX)) return null;
-  const folder = path.slice(SKILLS_PREFIX.length).split("/")[0];
+  const folder = skillFolderOf(artifactTreePath(artifacts, id));
+  if (folder === null) return null;
   return (
     taskSkillEntries(artifacts).find((skill) => skill.name === folder)?.artifact
       .id ?? null
   );
+}
+
+/** The first folder under `skills/` that holds `path`; null outside it. */
+function skillFolderOf(path: string | null): string | null {
+  if (path === null || !path.startsWith(SKILLS_PREFIX)) return null;
+  return path.slice(SKILLS_PREFIX.length).split("/")[0];
 }
 
 function skillNameOf(artifacts: ArtifactsSlice, id: string): string | null {
