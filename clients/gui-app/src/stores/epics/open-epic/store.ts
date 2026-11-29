@@ -2031,6 +2031,9 @@ export function createOpenEpicStore(
     }
     reconcileResidentBodies();
     retryBodiesWhoseRoomBecameReady();
+    if (projected.artifactRooms !== undefined) {
+      for (const retry of retryBodyCarryByArtifact.values()) retry(false);
+    }
   }
 
   /**
@@ -2232,24 +2235,17 @@ export function createOpenEpicStore(
     bodyCarryBarrier = barrier;
   }
 
-  function prepareBodyCarry(
+  function stageBodyCarries(
     artifactId: string,
-    docGuid: string,
-    freshDoc: Y.Doc,
-  ): (() => void) | undefined {
-    const carries = incomingBodyCarries.get(artifactId);
-    if (carries === undefined) return undefined;
-    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(freshDoc));
+    doc: Y.Doc,
+    carries: readonly OpenEpicBodyCarryPlacement[],
+  ) {
+    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
     const updates: Uint8Array[] = [];
     const placedCarries: OpenEpicBodyCarryPlacement[] = [];
     const unplacedCarries: OpenEpicBodyCarryPlacement[] = [];
     for (const carry of carries) {
-      const placed = stageArtifactBodyReplay(
-        artifactId,
-        freshDoc,
-        carry.source,
-        [],
-      );
+      const placed = stageArtifactBodyReplay(artifactId, doc, carry.source, []);
       if (placed.kind === "unplaced") {
         unplacedCarries.push(carry);
         continue;
@@ -2257,31 +2253,105 @@ export function createOpenEpicStore(
       placedCarries.push(carry);
       if (placed.update !== null) updates.push(placed.update);
     }
-    if (placedCarries.length === 0) return undefined;
-    const update = updates.length === 0 ? null : Y.mergeUpdates(updates);
-    return () => {
+    return {
+      seedSnapshot,
+      update: updates.length === 0 ? null : Y.mergeUpdates(updates),
+      placedCarries,
+      unplacedCarries,
+    };
+  }
+
+  const retryBodyCarryByArtifact = new Map<
+    string,
+    (authorityAdvanced: boolean) => void
+  >();
+
+  function prepareBodyCarry(
+    artifactId: string,
+    docGuid: string,
+    freshDoc: Y.Doc,
+  ): (() => void) | undefined {
+    const carries = incomingBodyCarries.get(artifactId);
+    if (carries === undefined) return undefined;
+    let placement = stageBodyCarries(artifactId, freshDoc, carries);
+    let attemptedGeneration: number | null = null;
+    let sending = false;
+    let authorityAdvancedWhileSending = false;
+
+    function isCurrent(): boolean {
+      return (
+        sessionEndedReason === null &&
+        bodyDocs.isResidentDoc(artifactId, freshDoc) &&
+        incomingBodyCarries.get(artifactId) === carries
+      );
+    }
+
+    function retry(authorityAdvanced: boolean): void {
+      if (!isCurrent()) return;
+      if (sending) {
+        authorityAdvancedWhileSending ||= authorityAdvanced;
+        return;
+      }
+      const rooms = storeApi?.getState().artifactRooms;
+      const generation = rooms?.bodyGenerationByArtifactId?.[artifactId];
+      if (
+        generation === undefined ||
+        rooms?.docGuidByArtifactId?.[artifactId] !== docGuid ||
+        rooms.reconnectingByArtifactId?.[artifactId] === true ||
+        rooms.readOnlyByArtifactId?.[artifactId] === true
+      ) {
+        return;
+      }
+      if (generation === attemptedGeneration && !authorityAdvanced) return;
+
+      // Only retry semantic placement while no update was staged on this doc.
+      // An already staged update is retried by its Yjs identity, so a same-GUID
+      // reattachment cannot author it a second time.
+      if (attemptedGeneration !== null && placement.update === null) {
+        const seed = new Y.Doc();
+        try {
+          Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));
+          placement = stageBodyCarries(artifactId, seed, carries);
+        } finally {
+          seed.destroy();
+        }
+        if (placement.update !== null) {
+          bodyDocs.applyRemote(artifactId, placement.update);
+        }
+      }
+      attemptedGeneration = generation;
+      if (placement.placedCarries.length === 0) return;
+      sending = true;
       void callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
-          { artifactId, docGuid, update, seedSnapshot },
+          {
+            artifactId,
+            docGuid,
+            generation,
+            update: placement.update,
+            seedSnapshot: placement.seedSnapshot,
+          },
           NO_TRANSFER,
         ),
       )
         .then((answer) => {
           if (
             answer?.covered !== true ||
-            !bodyDocs.isResidentDoc(artifactId, freshDoc) ||
-            incomingBodyCarries.get(artifactId) !== carries ||
-            sessionEndedReason !== null
+            !isCurrent() ||
+            storeApi?.getState().artifactRooms.bodyGenerationByArtifactId?.[
+              artifactId
+            ] !== generation
           ) {
             return;
           }
-          if (unplacedCarries.length === 0) {
+          retryBodyCarryByArtifact.delete(artifactId);
+          if (placement.unplacedCarries.length === 0) {
             incomingBodyCarries.delete(artifactId);
           } else {
-            incomingBodyCarries.set(artifactId, unplacedCarries);
+            incomingBodyCarries.set(artifactId, placement.unplacedCarries);
           }
-          for (const carry of placedCarries) carry.covered();
+          for (const carry of placement.placedCarries) carry.covered();
         })
         .catch((cause: unknown) => {
           appLogger.error(
@@ -2289,7 +2359,20 @@ export function createOpenEpicStore(
             { artifactId },
             cause,
           );
+        })
+        .finally(() => {
+          sending = false;
+          const advanced = authorityAdvancedWhileSending;
+          authorityAdvancedWhileSending = false;
+          // Only changes delivered while the call was in flight can re-drive
+          // it here. A negative answer does not schedule another attempt.
+          retry(advanced);
         });
+    }
+
+    return () => {
+      retryBodyCarryByArtifact.set(artifactId, retry);
+      retry(false);
     };
   }
 
@@ -2412,6 +2495,7 @@ export function createOpenEpicStore(
       // by the worker's demote, or after an authoritative replacement/drop.
       // Either way main is no longer the sole holder of the refused edit, so
       // this doc-local latch has reached its proof-based clearing point.
+      retryBodyCarryByArtifact.delete(docKey);
       bodyLeases.retireLocalEdits(docKey);
       retireBodyDoc(docKey);
     },
@@ -3418,6 +3502,7 @@ export function createOpenEpicStore(
       applyDocUpdate: (docKey, update, docGuid) => {
         if (bodyDocs.docGuid(docKey) === docGuid) {
           bodyDocs.applyRemote(docKey, update);
+          retryBodyCarryByArtifact.get(docKey)?.(true);
         } else if (docGuid === readProjectedBodyDocGuid(docKey)) {
           // A newer authority edit is an independent retry stimulus. A
           // rejected materialize callback never schedules its own repeat.

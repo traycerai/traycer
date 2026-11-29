@@ -1171,6 +1171,21 @@ export interface RuntimeWorkerCallMap {
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
     };
   };
+  /** Place or prove a carry on the named body lane's current seed. */
+  readonly "body/accept-carry": {
+    readonly request: {
+      readonly artifactId: string;
+      readonly docGuid: string;
+      readonly generation: number;
+      readonly update: Uint8Array | null;
+      readonly seedSnapshot: Uint8Array;
+    };
+    readonly response: { readonly covered: boolean };
+  };
+  readonly "body/read-carry": {
+    readonly request: Record<string, never>;
+    readonly response: ArtifactBodyCarryManifest;
+  };
   /**
    * A local edit leaving the main-thread `Y.Doc` for the body lane.
    *
@@ -1188,19 +1203,6 @@ export interface RuntimeWorkerCallMap {
    * on the lane - but the correlation is what lets a `dropped` name which edit
    * went nowhere.
    */
-  readonly "body/accept-carry": {
-    readonly request: {
-      readonly artifactId: string;
-      readonly docGuid: string;
-      readonly update: Uint8Array | null;
-      readonly seedSnapshot: Uint8Array;
-    };
-    readonly response: { readonly covered: boolean };
-  };
-  readonly "body/read-carry": {
-    readonly request: Record<string, never>;
-    readonly response: ArtifactBodyCarryManifest;
-  };
   readonly "body/update": {
     readonly request: {
       readonly docKey: string;

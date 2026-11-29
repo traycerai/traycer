@@ -1936,6 +1936,12 @@ export function createArtifactRoomTier(
             Y.equalSnapshots(Y.snapshot(covered), Y.decodeSnapshot(seedSnapshot)),
         );
       }
+      if (
+        target.coveredDoc !== null &&
+        Y.snapshotContainsUpdate(Y.snapshot(target.coveredDoc), update)
+      ) {
+        return Promise.resolve(true);
+      }
       return new Promise((resolve, reject) => {
         target.carryWaiters.set(resolve, update);
         try {

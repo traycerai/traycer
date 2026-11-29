@@ -188,6 +188,8 @@ export function createEpicRoomsReplica(
   const bodySyncingByRoom = new Set<string>();
   const readOnlyByRoom = new Set<string>();
   const reconnectingByRoom = new Set<string>();
+  const bodyGenerationByRoom = new Map<string, number>();
+  let nextBodyGeneration = 1;
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
@@ -202,11 +204,14 @@ export function createEpicRoomsReplica(
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
     const docGuidByArtifactId: Record<string, string> = {};
+    const bodyGenerationByArtifactId: Record<string, number> = {};
     for (const [artifactRoomId, availability] of availabilityByRoom) {
       const docGuid = tier.statedDocGuid(artifactRoomId);
+      const generation = bodyGenerationByRoom.get(artifactRoomId);
       for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
         stateByArtifactId[artifactId] = availability;
         if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
+        if (generation !== undefined) bodyGenerationByArtifactId[artifactId] = generation;
       }
     }
     const bodySyncingByArtifactId: Record<string, true> = {};
@@ -234,6 +239,7 @@ export function createEpicRoomsReplica(
         ? { readOnlyByArtifactId }
         : {}),
       docGuidByArtifactId,
+      bodyGenerationByArtifactId,
       reconnectingByArtifactId,
     };
   }
@@ -259,6 +265,10 @@ export function createEpicRoomsReplica(
       sameRecord(
         held.docGuidByArtifactId ?? {},
         next.docGuidByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.bodyGenerationByArtifactId ?? {},
+        next.bodyGenerationByArtifactId ?? {},
       ) &&
       sameRecord(
         held.reconnectingByArtifactId ?? {},
@@ -306,6 +316,7 @@ export function createEpicRoomsReplica(
     bodySyncingByRoom.clear();
     readOnlyByRoom.clear();
     reconnectingByRoom.clear();
+    bodyGenerationByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
@@ -335,6 +346,10 @@ export function createEpicRoomsReplica(
     // this replica knows or should: the arm states what its wire states, and
     // the tier applies the rule. That is what lets one rooms replica serve
     // both heads.
+    if (event.docGuid !== null) {
+      bodyGenerationByRoom.set(event.artifactRoomId, nextBodyGeneration);
+      nextBodyGeneration += 1;
+    }
     const outcome: RoomSnapshotOutcome = tier.applySnapshot({
       artifactRoomId: event.artifactRoomId,
       snapshotBytes: event.update,
@@ -388,6 +403,7 @@ export function createEpicRoomsReplica(
       // The sync state describes a served body; there is none now.
       bodySyncingByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);
+      bodyGenerationByRoom.delete(artifactRoomId);
     }
     // No publish at all when nothing moved. The closure returned the previous
     // state object from its updater here, which zustand reads as "no change"
@@ -408,6 +424,7 @@ export function createEpicRoomsReplica(
   ): void {
     const { artifactRoomId, state } = event;
     if (state === "reset" || state === "released") {
+      bodyGenerationByRoom.delete(artifactRoomId);
       tier.abandonPendingReceipt(artifactRoomId);
     }
     if (state === "pending" || state === "reset") {
@@ -560,6 +577,7 @@ export function createEpicRoomsReplica(
       bodySyncingByRoom.clear();
       readOnlyByRoom.clear();
       reconnectingByRoom.clear();
+      bodyGenerationByRoom.clear();
       if (!hadRoomState) return false;
       invalidateBindings();
       sink.publish({
