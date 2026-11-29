@@ -792,8 +792,8 @@ describe("sandbox setup task transcript projection", () => {
       const queryClient = makeQueryClient();
       const readWindowMs = 60_000;
       const routerStepMs = 10;
-      // The clock is fake before mount, so a timer the mount registers is
-      // inside the window advanced below.
+      // The clock is fake before mount, and the whole window runs after the
+      // transcript mounts: the reads' longest wait is their 60 s backoff cap.
       vi.useFakeTimers();
       onTestFinished(() => {
         vi.useRealTimers();
@@ -814,7 +814,7 @@ describe("sandbox setup task transcript projection", () => {
         await act(() => vi.advanceTimersByTimeAsync(routerStepMs));
         elapsedMs += routerStepMs;
       }
-      await act(() => vi.advanceTimersByTimeAsync(readWindowMs - elapsedMs));
+      await act(() => vi.advanceTimersByTimeAsync(readWindowMs));
 
       expect(state.openRequests).toEqual([]);
       expect(state.setupAccountReads).toEqual([]);
