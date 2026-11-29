@@ -23,6 +23,7 @@ import {
   type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { EpicDurabilityRemediesMenuItem } from "@/components/epic-canvas/panels/epic-durability-remedies";
 import {
   EpicSweepMenuFlow,
   EpicSweepMenuItem,
@@ -31,10 +32,14 @@ import {
   EpicUsageMenuDialog,
   EpicUsageMenuItem,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
+import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
+import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
+import { DropLine } from "@/components/ui/drop-line";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -190,15 +195,15 @@ export function TaskPanel(props: {
                 >
                   <TabsTrigger
                     value={tab}
-                    variant="pill"
+                    variant="icon"
                     aria-label={TAB_LABELS[tab]}
                     data-testid={`task-panel-tab-${tab}`}
                     // Radix focuses a trigger from script on mouse down, and
                     // Chromium shows script focus as keyboard focus: every
-                    // click drew the focus ring over the fill. A click still
-                    // lands focus on the tab, so the arrow keys carry on from
-                    // it, but without the ring: the ring is the keyboard's
-                    // alone and the fill the one active mark.
+                    // click drew the focus ring over the underline. A click
+                    // still lands focus on the tab, so the arrow keys carry
+                    // on from it, but without the ring: the ring is the
+                    // keyboard's alone and the underline the one active mark.
                     onMouseDown={(event) => {
                       if (event.button !== 0 || event.ctrlKey) return;
                       event.preventDefault();
@@ -207,6 +212,14 @@ export function TaskPanel(props: {
                     }}
                   >
                     <Icon />
+                    {view === tab ? (
+                      <DropLine
+                        orientation="horizontal"
+                        glow={false}
+                        className={LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS}
+                        testId={undefined}
+                      />
+                    ) : null}
                   </TabsTrigger>
                 </TooltipWrapper>
               );
@@ -351,14 +364,15 @@ function TaskPanelHeader(props: {
 }
 
 /** A dialog the More menu opens, which outlives the menu closing. */
-type TaskPanelDialog = "usage" | "sweep";
+type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
- * The task's views beyond the six tabs, and the task's own upkeep: how its
- * changes are syncing, first and read rather than pressed, then Usage,
- * worktree cleanup and the music. Outstanding changes and the paused export
- * are offered where the sync status is, on the task's sidebar card. A status
- * that wants a person to look marks the button too.
+ * The task's views beyond the six tabs, and the task's own upkeep, in the
+ * panel menu board's order: how its changes are syncing, first and read
+ * rather than pressed, with outstanding changes and the paused export under it
+ * while either applies; then Files, Comments, Sharing and the factory; then
+ * Usage, worktree cleanup and archived bots; then the music. A status that
+ * wants a person to look marks the button too.
  */
 function TaskPanelMoreMenu(props: {
   readonly epicId: string;
@@ -456,6 +470,10 @@ function TaskPanelMoreMenuBody(props: {
           }}
         >
           <EpicConnectionStatusLine status={status} />
+          <EpicWriteCommandsMenuItem
+            onSelect={() => setDialog("write-commands")}
+          />
+          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
           <DropdownMenuSeparator />
           {MORE_VIEW_ORDER.map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
@@ -472,7 +490,6 @@ function TaskPanelMoreMenuBody(props: {
               </DropdownMenuItem>
             );
           })}
-          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
           <FactoryMenuItem />
           {snapshotLoaded ? (
             <>
@@ -485,6 +502,7 @@ function TaskPanelMoreMenuBody(props: {
               />
             </>
           ) : null}
+          <ShowArchivedBotsItem epicId={epicId} tabId={tabId} />
           <SoundtrackMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -506,6 +524,10 @@ function TaskPanelMoreMenuBody(props: {
           />
         </>
       ) : null}
+      <EpicWriteCommandsDialog
+        open={dialog === "write-commands"}
+        onOpenChange={closeDialog}
+      />
     </>
   );
 }
