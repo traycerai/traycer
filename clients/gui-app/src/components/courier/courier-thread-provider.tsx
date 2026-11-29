@@ -8,10 +8,8 @@ import {
 } from "@/components/courier/courier-thread-context";
 import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
-import { makePrDetailTile } from "@/lib/pr/pr-detail-tile";
 import { useSampledNow } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
@@ -54,31 +52,9 @@ export function CourierThreadProvider(props: {
     ownerKind: "chat",
     enabled: hostId !== null,
   });
-  const { openTile } = useEpicTileNavigation();
-  const open = useCallback(
-    (pr: PrLightItem) => {
-      if (hostId === null || pr.base === null || pr.githubHost === null) {
-        return;
-      }
-      openTile(
-        tileIntent(
-          makePrDetailTile({
-            hostId,
-            githubHost: pr.githubHost,
-            owner: pr.base.owner,
-            repo: pr.base.repo,
-            prNumber: pr.base.prNumber,
-            name: `${pr.base.repo} #${pr.base.prNumber}`,
-          }),
-          { epicId },
-          "explicit",
-          "direct_ui",
-        ),
-        "user",
-      );
-    },
-    [epicId, hostId, openTile],
-  );
+  const open = useCallback(() => {
+    showTaskPanel(epicId, "changes", null);
+  }, [epicId]);
   const byMessageId = useMemo(
     () => pullRequestAnchors(sourceRows, rows, pullRequests),
     [sourceRows, rows, pullRequests],

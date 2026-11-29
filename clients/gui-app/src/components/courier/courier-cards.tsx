@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, GitPullRequest, X } from "lucide-react";
+import { Check, FileText, X } from "lucide-react";
 import type {
   PrChecksRollup,
   PrLightItem,
@@ -130,7 +130,7 @@ export function CourierSettledApprovalCard(props: {
             <X className="size-4 text-destructive" aria-hidden />
           )
         }
-        title={settledApprovalTitle(segment, command !== null)}
+        title={settledApprovalTitle(segment, command !== null, approved)}
         detail={approved ? "Allowed once" : "Denied"}
         action={null}
       />
@@ -144,24 +144,26 @@ export function CourierSettledApprovalCard(props: {
 function settledApprovalTitle(
   segment: ApprovalSegment,
   isCommand: boolean,
+  approved: boolean,
 ): string {
-  // What was asked, as the waiting card named it: allowing a command does not
-  // say how running it went.
-  if (isCommand) return "Run a command";
+  if (isCommand) return approved ? "Ran a command" : "Didn't run a command";
   return segment.description ?? segment.toolName ?? "A tool call";
 }
 
-/** A pull request this chat opened, under the turn that opened it. */
+/**
+ * A pull request this chat opened, under the turn that opened it. Open shows
+ * the task's changes.
+ */
 export function CourierPullRequestCard(props: {
   readonly pr: PrLightItem;
-  readonly onOpen: (pr: PrLightItem) => void;
+  readonly onOpen: () => void;
 }) {
   const { pr } = props;
   const number = pr.base === null ? null : `#${pr.base.prNumber}`;
   return (
     <CourierCard tone="plain" testId="courier-pull-request">
       <CourierCardRow
-        icon={<GitPullRequest className="size-4" aria-hidden />}
+        icon={<FileText className="size-4" aria-hidden />}
         title={pr.title ?? number ?? "Pull request"}
         detail={pullRequestDetail(pr)}
         action={
@@ -169,10 +171,7 @@ export function CourierPullRequestCard(props: {
             type="button"
             variant="outline"
             size="xs"
-            disabled={pr.base === null || pr.githubHost === null}
-            onClick={() => {
-              props.onOpen(pr);
-            }}
+            onClick={props.onOpen}
           >
             Open
           </Button>
