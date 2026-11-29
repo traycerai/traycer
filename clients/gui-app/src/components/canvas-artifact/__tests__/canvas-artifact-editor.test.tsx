@@ -1840,6 +1840,41 @@ describe("CanvasArtifactEditor wheel settling", () => {
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
+  it("hands React Flow a queued pan when the settle comes before any animation frame", () => {
+    // A hidden window or a compositor waiting on the GPU delivers no frame
+    // while timers keep running.
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const { sourceForBoard } = mountWheelEditor();
+
+    fireEvent.wheel(stageElement(), { deltaX: 4000, deltaY: 0 });
+    expect(flow.setViewport).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // One capped tick pans 80px; the settle picks live boards for that same
+    // viewport, so the canvas must be showing it.
+    expect(flow.setViewport).toHaveBeenCalledOnce();
+    expect(flow.setViewport).toHaveBeenCalledWith({
+      x: -20,
+      y: 100,
+      zoom: 0.6,
+    });
+    expect(sourceForBoard).toHaveBeenCalledWith(FAR);
+  });
+
+  it("does not hand React Flow a pan again when the settle follows its frame", () => {
+    mountWheelEditor();
+
+    fireEvent.wheel(stageElement(), { deltaX: 40, deltaY: 0 });
+    applyWheelFrame();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(flow.setViewport).toHaveBeenCalledOnce();
+  });
+
   it("cancels the pending settle when the zoom menu is used mid-gesture", () => {
     const { sourceForBoard } = mountWheelEditor();
     const stage = stageElement();

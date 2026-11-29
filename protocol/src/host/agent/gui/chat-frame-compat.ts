@@ -2040,33 +2040,6 @@ function projectProviderSelectionFrame(
   return { ...frame, snapshot };
 }
 
-const CHAT_SUBSCRIBE_ACCOUNT_WAIT_MINOR = 46;
-
-function projectAccountWaitFrame(
-  frame: ProjectedChatSubscribeServerFrame,
-  negotiated: SchemaVersion | null,
-): ProjectedChatSubscribeServerFrame {
-  if (
-    negotiated !== null &&
-    negotiated.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_ACCOUNT_WAIT_MINOR
-  )
-    return frame;
-  if (frame.kind === "turnStateChanged" && "accountWait" in frame) {
-    const { accountWait: _accountWait, ...rest } = frame;
-    return rest;
-  }
-  if (
-    frame.kind === "snapshot" &&
-    isRecord(frame.snapshot) &&
-    "accountWait" in frame.snapshot
-  ) {
-    const { accountWait: _accountWait, ...snapshot } = frame.snapshot;
-    return { ...frame, snapshot };
-  }
-  return frame;
-}
-
 /**
  * The first minor whose queued prompt item carries its own `worktreeIntent`
  * (on the snapshot's queue and on `queueChanged`) and whose `queueEdit` may
@@ -2121,11 +2094,8 @@ export function projectChatServerFrameForVersion(
   const projected = projectChatServerFrameBeforeUltracode(
     projectDeliveryWorktreeIntent(
       projectFeedbackDraftFrame(
-        projectAccountWaitFrame(
-          projectProviderSelectionFrame(
-            projectQueuedWorktreeIntentFrame(frame, negotiated),
-            negotiated,
-          ),
+        projectProviderSelectionFrame(
+          projectQueuedWorktreeIntentFrame(frame, negotiated),
           negotiated,
         ),
         negotiated,
