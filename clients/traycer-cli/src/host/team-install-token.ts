@@ -84,12 +84,9 @@ async function stageTeamInstallToken(
       force: true,
     }).catch(() => undefined);
     if (
-      (await readAttemptRecord(path)) !==
-      attemptKey(tokenHash, environmentId)
+      (await readAttemptRecord(path)) !== attemptKey(tokenHash, environmentId)
     )
-      await rm(attemptRecordPath(path), { force: true }).catch(
-        () => undefined,
-      );
+      await rm(attemptRecordPath(path), { force: true }).catch(() => undefined);
   } finally {
     await lock.release();
   }
