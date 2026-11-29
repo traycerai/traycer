@@ -22,6 +22,7 @@ function deviceKey(leaf: string): string {
 const SETTINGS_KEY = deviceKey("settings");
 const HISTORY_KEY = deviceKey("history-search");
 const LAYOUT_KEY = deviceKey("layout");
+const LEFT_PANEL_KEY = deviceKey("left-panel");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
 
 // The export declares no parameters. A member store calls it with the key and value.
@@ -173,6 +174,18 @@ function recordVersion(value: unknown): number | null {
     return null;
   }
   return typeof recordValue.version === "number" ? recordValue.version : null;
+}
+
+function envelope(state: PreferenceRecordValue): PreferenceRecordValue {
+  return { state, version: 1 };
+}
+
+async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
+  for (let step = 0; step < 20; step += 1) {
+    if (hasHydrated()) return;
+    await Promise.resolve();
+  }
+  throw new Error("the store did not hydrate");
 }
 
 describe("preference storage ordering", () => {
@@ -358,18 +371,40 @@ describe("preference storage ordering", () => {
     expect(bridge.marks).toEqual([SEEN_KEY]);
   });
 
-  it("reads a missing layout record as version 0 and writes nothing for that read", async () => {
+  it("hydrates a missing layout record as version 0, then reads null once that record is removed", async () => {
     const bridge = new ScriptedBridge(
-      snapshotFor({ [LAYOUT_KEY]: record(null, 4) }, 4),
+      snapshotFor(
+        {
+          [SETTINGS_KEY]: record(envelope({ homeTabEnabled: false }), 4),
+          [LEFT_PANEL_KEY]: record(envelope({}), 4),
+          [LAYOUT_KEY]: record(null, 4),
+        },
+        4,
+      ),
     );
     await openDesktopPreferences(bridge);
     const layout = await import("@/stores/layout/layout-store");
-    preferenceStorage.removeItem(LAYOUT_KEY);
+    await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
+    const hydrated = layout.useLayoutStore.getState();
+    // Version 0 with the legacy records is the earlier arrangement. A missing
+    // read that skipped migrate would still be the shipped defaults.
+    expect(hydrated.overrides).toEqual({
+      railFileTree: { shown: "shown" },
+    });
+    expect(hydrated.arrangement.tabStripPlacement).toBe("top");
+    expect(hydrated.arrangement.sidebarSide).toBe("left");
     const writes = bridge.setItems.length;
+    preferenceStorage.removeItem(LAYOUT_KEY);
     const storage = layout.useLayoutStore.persist.getOptions().storage;
     if (storage === undefined) throw new Error("layout store has no storage");
     const read: unknown = await Promise.resolve(storage.getItem(LAYOUT_KEY));
-    expect(recordVersion(read)).toBe(0);
+    expect(read).toBeNull();
+    expect(recordVersion(read)).toBeNull();
+    await Promise.resolve();
+    const afterAnswer: unknown = await Promise.resolve(
+      storage.getItem(LAYOUT_KEY),
+    );
+    expect(afterAnswer).toBeNull();
     expect(bridge.setItems.length).toBe(writes);
   });
 });

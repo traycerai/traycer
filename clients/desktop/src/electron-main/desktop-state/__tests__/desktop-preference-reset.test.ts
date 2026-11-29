@@ -1,0 +1,620 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
+import type { ThemeDefinition } from "@/lib/themes/theme-definition";
+import type {
+  DesktopPreferenceBridge,
+  PreferenceChange,
+  PreferenceJson,
+  PreferenceRecord,
+  PreferenceRecordValue,
+} from "@/lib/persist/preference-storage";
+import type { DesktopStateChange } from "../../../ipc-contracts/desktop-state-types";
+import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
+import type { JsonValue } from "../../../ipc-contracts/window-types";
+import { isRecord } from "../../browser-view/guards";
+import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
+import {
+  DesktopStateService,
+  type DesktopStateClock,
+  type DesktopStateFs,
+  type DesktopStateLogger,
+  type DesktopStateTimer,
+} from "../desktop-state-service";
+
+const DIRECTORY = "/virtual/desktop-state";
+const KEPT_THEME = "kept-theme";
+const LATER_THEME = "later-theme";
+const CUSTOM_CHORD = "mod+shift+k";
+const SIDEBAR_ACTION = "app.sidebar.toggle";
+
+function deviceKey(leaf: string): string {
+  const key = `traycer-gui-app:${leaf}`;
+  if (!DEVICE_PREFERENCE_KEYS.includes(key)) {
+    throw new Error(`missing device preference key ${key}`);
+  }
+  return key;
+}
+
+const SETTINGS_KEY = deviceKey("settings");
+const LEFT_PANEL_KEY = deviceKey("left-panel");
+const LAYOUT_KEY = deviceKey("layout");
+const THEME_KEY = deviceKey("theme-library");
+const KEYBINDING_KEY = deviceKey("keybindings");
+
+function enoent(path: string): Error {
+  const error = new Error(`ENOENT: ${path}`);
+  Object.defineProperty(error, "code", { value: "ENOENT" });
+  return error;
+}
+
+class MemoryFs implements DesktopStateFs {
+  private readonly files = new Map<string, string>();
+  private readonly dirs = new Set<string>([DIRECTORY]);
+
+  async mkdir(path: string): Promise<void> {
+    this.dirs.add(path);
+  }
+
+  async readdir(path: string): Promise<readonly string[]> {
+    if (!this.dirs.has(path)) throw enoent(path);
+    const prefix = path.endsWith("/") ? path : `${path}/`;
+    const names: string[] = [];
+    for (const file of this.files.keys()) {
+      if (!file.startsWith(prefix)) continue;
+      const rest = file.slice(prefix.length);
+      if (!rest.includes("/")) names.push(rest);
+    }
+    return names;
+  }
+
+  async readFile(path: string): Promise<string> {
+    const data = this.files.get(path);
+    if (data === undefined) throw enoent(path);
+    return data;
+  }
+
+  async writeFile(path: string, data: string): Promise<void> {
+    this.files.set(path, data);
+  }
+
+  async rename(from: string, to: string): Promise<void> {
+    const data = this.files.get(from);
+    if (data === undefined) throw enoent(from);
+    this.files.delete(from);
+    this.files.set(to, data);
+  }
+
+  async syncDirectory(): Promise<void> {
+    return undefined;
+  }
+
+  async unlink(path: string): Promise<void> {
+    if (!this.files.delete(path)) throw enoent(path);
+  }
+
+  hasFile(name: string): boolean {
+    return this.files.has(`${DIRECTORY}/${name}`);
+  }
+}
+
+interface ScheduledTimer {
+  readonly id: number;
+  readonly at: number;
+  readonly callback: () => void;
+}
+
+class FakeClock implements DesktopStateClock {
+  private nowMs = 1_735_689_600_000;
+  private nextId = 1;
+  private readonly timers = new Map<number, ScheduledTimer>();
+
+  now(): number {
+    return this.nowMs;
+  }
+
+  schedule(delayMs: number, callback: () => void): DesktopStateTimer {
+    const id = this.nextId;
+    this.nextId += 1;
+    this.timers.set(id, { id, at: this.nowMs + delayMs, callback });
+    return {
+      cancel: () => {
+        this.timers.delete(id);
+      },
+    };
+  }
+
+  advance(ms: number): void {
+    const target = this.nowMs + ms;
+    let next = this.nextTimer(target);
+    while (next !== null) {
+      this.timers.delete(next.id);
+      this.nowMs = next.at;
+      next.callback();
+      next = this.nextTimer(target);
+    }
+    this.nowMs = target;
+  }
+
+  private nextTimer(target: number): ScheduledTimer | null {
+    let best: ScheduledTimer | null = null;
+    for (const timer of this.timers.values()) {
+      if (timer.at > target) continue;
+      if (best === null || timer.at < best.at) best = timer;
+    }
+    return best;
+  }
+}
+
+const SILENT_LOGGER: DesktopStateLogger = {
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
+
+function createService(fs: MemoryFs, clock: FakeClock): DesktopStateService {
+  return new DesktopStateService({
+    directory: DIRECTORY,
+    routes: DESKTOP_STATE_ROUTES,
+    fs,
+    clock,
+    logger: SILENT_LOGGER,
+  });
+}
+
+class LocalReads {
+  blocked = false;
+  private readonly restoreStorage: () => void;
+
+  constructor() {
+    const storage = window.localStorage;
+    const real = storage.getItem.bind(storage);
+    const readKey = (key: string): string | null => {
+      if (this.blocked && DEVICE_PREFERENCE_KEYS.includes(key)) {
+        throw new Error("local storage scan failed");
+      }
+      return real(key);
+    };
+    const wrapped = new Proxy(storage, {
+      get(target, prop, receiver) {
+        if (prop === "getItem") return readKey;
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value === "function") return value.bind(target);
+        return value;
+      },
+    });
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: wrapped,
+    });
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: wrapped,
+    });
+    this.restoreStorage = () => {
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        value: storage,
+      });
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: storage,
+      });
+    };
+  }
+
+  stop(): void {
+    this.restoreStorage();
+  }
+}
+
+class HeldSave {
+  value: PreferenceRecordValue | null = null;
+  private armed = false;
+  private resume: (() => void) | null = null;
+
+  arm(): void {
+    this.armed = true;
+    this.value = null;
+    this.resume = null;
+  }
+
+  hold(value: PreferenceRecordValue): Promise<void> {
+    if (!this.armed) return Promise.resolve();
+    this.value = value;
+    return new Promise((resolve) => {
+      this.resume = resolve;
+    });
+  }
+
+  release(): void {
+    const resume = this.resume;
+    this.armed = false;
+    this.resume = null;
+    if (resume === null) throw new Error("no save is held");
+    resume();
+  }
+}
+
+function noHold(): Promise<void> {
+  return Promise.resolve();
+}
+
+function isJsonObject(
+  value: JsonValue | undefined,
+): value is { readonly [key: string]: JsonValue } {
+  return (
+    value !== undefined &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  );
+}
+
+function recordBody(value: PreferenceRecordValue): {
+  readonly [key: string]: JsonValue;
+} {
+  const parsed = parseJsonValue(value);
+  if (!isJsonObject(parsed)) {
+    throw new Error("preference record is not a JSON object");
+  }
+  return parsed;
+}
+
+function preferenceValue(value: unknown): PreferenceJson {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value))
+      throw new Error("preference value is not JSON");
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => preferenceValue(entry));
+  }
+  if (typeof value === "object") {
+    const out: { [key: string]: PreferenceJson } = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = preferenceValue(entry);
+    }
+    return out;
+  }
+  throw new Error("preference value is not JSON");
+}
+
+function toPreferenceRecord(record: {
+  readonly value: unknown;
+  readonly revision: number;
+}): PreferenceRecord {
+  if (record.value === null) {
+    return { value: null, revision: record.revision };
+  }
+  return { value: preferenceValue(record.value), revision: record.revision };
+}
+
+function forwardChange(
+  change: DesktopStateChange,
+  handler: (next: PreferenceChange) => void,
+): void {
+  if (change.kind === "record") {
+    handler({
+      kind: "record",
+      requestId: change.requestId,
+      id: { key: change.id.key, accountId: change.id.accountId },
+      record: toPreferenceRecord(change.record),
+    });
+    return;
+  }
+  if (change.kind === "cleared") {
+    handler({
+      kind: "cleared",
+      requestId: change.requestId,
+      revision: change.revision,
+    });
+  }
+}
+
+class ServiceBridge implements DesktopPreferenceBridge {
+  constructor(
+    private readonly service: DesktopStateService,
+    private readonly holdSave: (value: PreferenceRecordValue) => Promise<void>,
+  ) {}
+
+  open: DesktopPreferenceBridge["open"] = async (request) => {
+    const snapshot = await this.service.open(request);
+    const records: Record<string, PreferenceRecord> = {};
+    for (const [key, entry] of Object.entries(snapshot.records)) {
+      records[key] = toPreferenceRecord(entry);
+    }
+    return {
+      requestId: snapshot.requestId,
+      revision: snapshot.revision,
+      records,
+      localStorageKeys: snapshot.localStorageKeys,
+      retiredKeys: snapshot.retiredKeys,
+    };
+  };
+
+  setItem: DesktopPreferenceBridge["setItem"] = async (request) => {
+    const result = await Promise.resolve(
+      this.service.setItem({
+        requestId: request.requestId,
+        id: { key: request.id.key, accountId: request.id.accountId },
+        value: recordBody(request.value),
+      }),
+    );
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  removeItem: DesktopPreferenceBridge["removeItem"] = async (request) => {
+    const result = await this.service.removeItem({
+      requestId: request.requestId,
+      id: { key: request.id.key, accountId: request.id.accountId },
+    });
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+      removeLocalStorage: result.removeLocalStorage,
+    };
+  };
+
+  saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = async (request) => {
+    await this.holdSave(request.value);
+    const result = await this.service.saveConfirmed({
+      requestId: request.requestId,
+      id: { key: request.id.key, accountId: request.id.accountId },
+      value: recordBody(request.value),
+      baseRevision: request.baseRevision,
+    });
+    return {
+      requestId: result.requestId,
+      saved: result.saved,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  setClearTime: DesktopPreferenceBridge["setClearTime"] = async (request) => {
+    const result = await Promise.resolve(
+      this.service.setClearTime({
+        requestId: request.requestId,
+        id: { key: request.id.key, accountId: request.id.accountId },
+        version: request.version,
+        scopeKey: request.scopeKey,
+        clearedAt: request.clearedAt,
+      }),
+    );
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  markSeen: DesktopPreferenceBridge["markSeen"] = async (request) => {
+    const result = await Promise.resolve(
+      this.service.markSeen({
+        requestId: request.requestId,
+        id: { key: request.id.key, accountId: request.id.accountId },
+        version: request.version,
+        markKey: request.markKey,
+        seenAt: request.seenAt,
+      }),
+    );
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
+    const unsubscribe = this.service.onChange((change) => {
+      forwardChange(change, handler);
+    });
+    return { dispose: unsubscribe };
+  };
+}
+
+function theme(id: string): ThemeDefinition {
+  return {
+    version: 1,
+    id,
+    name: id,
+    appearance: "dark",
+    base: "neutral",
+    colors: { primary: "#123456ff" },
+    syntax: null,
+  };
+}
+
+function libraryHasTheme(value: PreferenceRecordValue, id: string): boolean {
+  const themes = value.themes;
+  if (!Array.isArray(themes)) return false;
+  for (const entry of themes) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      continue;
+    }
+    if (entry.id === id) return true;
+  }
+  return false;
+}
+
+function textField(value: unknown, key: string): string | null {
+  if (!isRecord(value)) return null;
+  const field = value[key];
+  return typeof field === "string" ? field : null;
+}
+
+function fileTreeShown(overrides: unknown): string | null {
+  if (!isRecord(overrides)) return null;
+  return textField(overrides.railFileTree, "shown");
+}
+
+function persistRecord(state: PreferenceRecordValue): string {
+  return JSON.stringify({ state, version: 1 });
+}
+
+async function flush(): Promise<void> {
+  for (let step = 0; step < 30; step += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
+  for (let step = 0; step < 30; step += 1) {
+    if (hasHydrated()) return;
+    await Promise.resolve();
+  }
+  throw new Error("the store did not hydrate");
+}
+
+async function openWindow(
+  service: DesktopStateService,
+  holdSave: (value: PreferenceRecordValue) => Promise<void>,
+): Promise<void> {
+  const preferences = await import("@/lib/persist/preference-storage");
+  await preferences.openDesktopPreferences(
+    new ServiceBridge(service, holdSave),
+  );
+}
+
+async function untilHeld(gate: HeldSave): Promise<void> {
+  for (let step = 0; step < 30; step += 1) {
+    if (gate.value !== null) return;
+    await Promise.resolve();
+  }
+  throw new Error("the save was not held");
+}
+
+describe("desktop preference reset", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.resetModules();
+  });
+
+  it("drops a migrated layout on clear and hydrates the defaults after reload", async () => {
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      persistRecord({ homeTabEnabled: false }),
+    );
+    window.localStorage.setItem(LEFT_PANEL_KEY, persistRecord({}));
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    await openWindow(service, noHold);
+    const layout = await import("@/stores/layout/layout-store");
+    await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
+    await flush();
+    const migrated = layout.useLayoutStore.getState();
+    expect(textField(migrated.arrangement, "tabStripPlacement")).toBe("top");
+    expect(textField(migrated.arrangement, "sidebarSide")).toBe("left");
+    expect(textField(migrated.arrangement, "sideStripView")).toBe("layered");
+    expect(fileTreeShown(migrated.overrides)).toBe("shown");
+    clock.advance(100);
+    await flush();
+    expect(fs.hasFile("layout.json")).toBe(true);
+
+    await service.clear({ requestId: "clear" });
+    await flush();
+    const cleared = layout.useLayoutStore.getState();
+    expect(textField(cleared.arrangement, "tabStripPlacement")).toBe("left");
+    expect(textField(cleared.arrangement, "sidebarSide")).toBe("right");
+    expect(textField(cleared.arrangement, "sideStripView")).toBe("activity");
+    expect(fileTreeShown(cleared.overrides)).toBeNull();
+    clock.advance(100);
+    await flush();
+    expect(fs.hasFile("layout.json")).toBe(false);
+
+    vi.resetModules();
+    await openWindow(service, noHold);
+    const reloaded = await import("@/stores/layout/layout-store");
+    await untilHydrated(() => reloaded.useLayoutStore.persist.hasHydrated());
+    const again = reloaded.useLayoutStore.getState();
+    expect(textField(again.arrangement, "tabStripPlacement")).toBe("left");
+    expect(textField(again.arrangement, "sidebarSide")).toBe("right");
+    expect(textField(again.arrangement, "sideStripView")).toBe("activity");
+    expect(fileTreeShown(again.overrides)).toBeNull();
+  });
+
+  it("answers false for a theme save whose result arrives after a clear", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const gate = new HeldSave();
+    await openWindow(service, gate.hold.bind(gate));
+    vi.resetModules();
+    await openWindow(service, gate.hold.bind(gate));
+    const themes = await import("@/stores/settings/theme-library-store");
+    await flush();
+    const kept = await themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(KEPT_THEME));
+    expect(kept).toBe(true);
+    expect(
+      themes.useThemeLibraryStore.getState().themes.map((item) => item.id),
+    ).toContain(KEPT_THEME);
+
+    gate.arm();
+    const pending = themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(LATER_THEME));
+    await untilHeld(gate);
+    const held = gate.value;
+    if (held === null) throw new Error("no save is held");
+    expect(libraryHasTheme(held, LATER_THEME)).toBe(true);
+    expect(libraryHasTheme(held, KEPT_THEME)).toBe(true);
+
+    await service.clear({ requestId: "clear" });
+    await flush();
+    expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
+    gate.release();
+    expect(await pending).toBe(false);
+    expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
+    clock.advance(100);
+    await flush();
+    expect(fs.hasFile("theme-library.json")).toBe(false);
+    expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
+  });
+
+  it("resets keybindings served from local storage when a clear arrives", async () => {
+    window.localStorage.setItem(
+      KEYBINDING_KEY,
+      JSON.stringify({
+        state: { bindings: { [SIDEBAR_ACTION]: CUSTOM_CHORD } },
+        version: 1,
+      }),
+    );
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const reads = new LocalReads();
+    try {
+      reads.blocked = true;
+      await openWindow(service, noHold);
+      reads.blocked = false;
+      const keybindings = await import("@/stores/settings/keybinding-store");
+      await untilHydrated(() =>
+        keybindings.useKeybindingStore.persist.hasHydrated(),
+      );
+      expect(
+        keybindings.useKeybindingStore.getState().bindings[SIDEBAR_ACTION],
+      ).toBe(CUSTOM_CHORD);
+
+      await service.clear({ requestId: "clear" });
+      await flush();
+      expect(
+        keybindings.useKeybindingStore.getState().bindings[SIDEBAR_ACTION],
+      ).toBe("mod+b");
+      clock.advance(100);
+      await flush();
+      expect(fs.hasFile("keybindings.json")).toBe(false);
+    } finally {
+      reads.stop();
+    }
+  });
+});
