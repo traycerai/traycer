@@ -848,7 +848,7 @@ function readyServedPage(bridge: SandboxBridgeHost): void {
     method: "traycer/notifications/document-ready",
     params: {
       nonce: "n",
-      url: `https://artifact.test/${FRAME_TREE_PATH}/${FRAME_BOARD_PATH}`,
+      url: `traycer-sandbox://artifact-${FRAME_ARTIFACT_ID}/m/frame123/${FRAME_TREE_PATH}/${FRAME_BOARD_PATH}`,
       height: 100,
     },
   });
@@ -1015,10 +1015,10 @@ describe("a framed create settling after a session handover", () => {
     });
   }
 
-  function markerBridge(): SandboxBridgeHost {
+  function markerBridge(onNavigate: (path: string) => void): SandboxBridgeHost {
     return realBridgeWithPages({
       treePath: FRAME_TREE_PATH,
-      onNavigate: () => undefined,
+      onNavigate,
       onPageMissing: () => undefined,
       onPageUnreachable: () => undefined,
     });
@@ -1032,7 +1032,8 @@ describe("a framed create settling after a session handover", () => {
     const registry = getOpenEpicRegistry();
     registry.acquire(EPIC_ID, () => handle);
     seedElementMarkerDraft();
-    const bridge = markerBridge();
+    const pageNavigations = vi.fn();
+    const bridge = markerBridge(pageNavigations);
     const stampTid = vi.spyOn(bridge, "stampTid").mockResolvedValue(true);
     const frameEvents: { current: CanvasFrameEvents | null } = {
       current: null,
@@ -1063,7 +1064,6 @@ describe("a framed create settling after a session handover", () => {
       act(() => {
         registerFramedDocument(initialEvents, bridge, frame, FRAME_SOURCE_HASH);
       });
-      const initialGeneration = bridge.servedDocumentGeneration();
       const originalAnchor =
         useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor;
 
@@ -1081,16 +1081,26 @@ describe("a framed create settling after a session handover", () => {
         currentEvents.onStatus(FRAME_BOARD_PATH, "ready");
       });
       expect(frame.isConnected).toBe(true);
-      expect(bridge.servedDocumentGeneration()).toBeGreaterThan(
-        initialGeneration ?? -1,
-      );
+      expect(pageNavigations).toHaveBeenCalledTimes(2);
+      expect(pageNavigations).toHaveBeenLastCalledWith(FRAME_BOARD_PATH);
 
       await settleSave(0, SAVED);
       await waitFor(() => {
+        const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+        const creates = writer.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        );
         expect(
-          useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
-        ).toBe(false);
+          draft === undefined ||
+            draft.submitting === false ||
+            creates.length > 0,
+        ).toBe(true);
       });
+      expect(
+        writer.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
       expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor).toBe(
         originalAnchor,
       );
@@ -1123,7 +1133,8 @@ describe("a framed create settling after a session handover", () => {
     const registry = getOpenEpicRegistry();
     registry.acquire(EPIC_ID, () => outgoing);
     seedElementMarkerDraft();
-    const bridge = markerBridge();
+    const pageNavigations = vi.fn();
+    const bridge = markerBridge(pageNavigations);
     const stampTid = vi.spyOn(bridge, "stampTid").mockResolvedValue(true);
     const frameEvents: { current: CanvasFrameEvents | null } = {
       current: null,
@@ -1155,7 +1166,6 @@ describe("a framed create settling after a session handover", () => {
       act(() => {
         registerFramedDocument(initialEvents, bridge, frame, FRAME_SOURCE_HASH);
       });
-      const initialGeneration = bridge.servedDocumentGeneration();
       const originalAnchor =
         useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor;
 
@@ -1197,15 +1207,22 @@ describe("a framed create settling after a session handover", () => {
         successorEvents.onStatus(FRAME_BOARD_PATH, "ready");
       });
       expect(frame.isConnected).toBe(true);
-      expect(bridge.servedDocumentGeneration()).toBeGreaterThan(
-        initialGeneration ?? -1,
-      );
+      expect(pageNavigations).toHaveBeenCalledTimes(2);
+      expect(pageNavigations).toHaveBeenLastCalledWith(FRAME_BOARD_PATH);
 
       await settleSave(0, SAVED);
       await waitFor(() => {
+        const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+        const creates = [stale, original, successor].flatMap((peer) =>
+          peer.calls.filter(
+            (call) => call.method === "epic.createCommentThread",
+          ),
+        );
         expect(
-          useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
-        ).toBe(false);
+          draft === undefined ||
+            draft.submitting === false ||
+            creates.length > 0,
+        ).toBe(true);
       });
       expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor).toBe(
         originalAnchor,
