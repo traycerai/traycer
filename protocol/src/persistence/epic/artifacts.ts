@@ -479,11 +479,25 @@ export const deletedEpicArtifactSchemaPreHtml = lazySchema(() =>
     deletedReviewArtifactSchema.omit({ [MARKDOWN_BODY_FIELD]: true }),
   ]),
 );
+/**
+ * A rich artifact's tombstone keeps where the entry sat (`layout`,
+ * `relativePath`) and its content pointer (`head` for HTML and canvas, `object`
+ * for a file), each object with its upload status as it stood at the delete.
+ * All optional: a tombstone written before these keys, or by a slim fallback,
+ * names no bytes, and its artifact cannot be brought back.
+ */
+const deletedRichArtifactPlacementFields = {
+  layout: lazySchema(() => z.enum(["folder", "file"]).optional()),
+  relativePath: lazySchema(() => artifactManifestPathSchema.optional()),
+} as const;
+
 export const deletedHtmlArtifactSchema = lazySchema(() =>
   z.object({
     kind: z.literal("html"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    head: artifactHeadSchema.optional(),
   }),
 );
 export type DeletedHtmlArtifact = z.infer<typeof deletedHtmlArtifactSchema>;
@@ -492,6 +506,8 @@ export const deletedCanvasArtifactSchema = lazySchema(() =>
     kind: z.literal("canvas"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    head: artifactHeadSchema.optional(),
   }),
 );
 export type DeletedCanvasArtifact = z.infer<typeof deletedCanvasArtifactSchema>;
@@ -500,6 +516,8 @@ export const deletedFileArtifactSchema = lazySchema(() =>
     kind: z.literal("file"),
     ...baseDeletedEpicArtifactFields,
     deletionUnderstood: z.boolean().default(false),
+    ...deletedRichArtifactPlacementFields,
+    object: artifactObjectRefSchema.optional(),
   }),
 );
 export type DeletedFileArtifact = z.infer<typeof deletedFileArtifactSchema>;
@@ -549,13 +567,44 @@ export function buildDeletedEpicArtifact(
         ? artifact.status
         : null,
   };
+  // The host's storage and subtree deletes pass the entry as stored, not
+  // parsed. A placement or pointer value that its own schema refuses is left
+  // out, never written as an undefined-valued key, so the tombstone parses and
+  // the delete succeeds; without a pointer the artifact cannot be restored.
+  const rich = () => {
+    const relativePath = artifactManifestPathSchema.safeParse(
+      artifact.relativePath,
+    );
+    return {
+      ...common,
+      // A legacy host can write a tombstone before its unsupported-kind
+      // delete throws. Only this constructor acknowledges a deletion that
+      // understood it.
+      deletionUnderstood: true,
+      ...(relativePath.success ? { relativePath: relativePath.data } : {}),
+    };
+  };
   switch (artifact.kind) {
     case "html":
-    case "canvas":
-    case "file":
-      // A legacy host can write a tombstone before its unsupported-kind delete
-      // throws. Only this constructor acknowledges a deletion that understood it.
-      return { ...common, kind: artifact.kind, deletionUnderstood: true };
+    case "canvas": {
+      const head = artifactHeadSchema.safeParse(artifact.head);
+      return {
+        ...rich(),
+        kind: artifact.kind,
+        // An entry stored without a layout reads as the schema's default.
+        layout: artifact.layout === "file" ? "file" : "folder",
+        ...(head.success ? { head: head.data } : {}),
+      };
+    }
+    case "file": {
+      const object = artifactObjectRefSchema.safeParse(artifact.object);
+      return {
+        ...rich(),
+        kind: artifact.kind,
+        layout: "file",
+        ...(object.success ? { object: object.data } : {}),
+      };
+    }
     case "spec":
     case "ticket":
     case "story":

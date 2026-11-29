@@ -6,7 +6,9 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { HtmlArtifactDownloadMenuItem } from "@/components/html-artifact/html-artifact-download-button";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
+import { FileArtifactVersionPicker } from "./file-artifact-version-picker";
 import { useEpicHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-version";
+import { useEpicFileArtifactVersion } from "@/hooks/epic/use-epic-file-artifact-version";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import {
   HtmlArtifactCommentSurface,
@@ -44,6 +46,11 @@ export function ObjectArtifactTile(props: {
     runnerHost !== null && resolveDesktopPlatform(runnerHost) !== null;
   const artifact = useArtifactById(props.node.id);
   const version = useEpicHtmlArtifactVersion({
+    epicId: props.epicId,
+    node: props.node,
+    artifact,
+  });
+  const fileVersion = useEpicFileArtifactVersion({
     epicId: props.epicId,
     node: props.node,
     artifact,
@@ -98,15 +105,16 @@ export function ObjectArtifactTile(props: {
     return (
       <div className="p-4 text-muted-foreground">Artifact unavailable.</div>
     );
-  if (artifact.kind === "file" && artifact.object !== undefined) {
+  if (artifact.kind === "file" && fileVersion.object !== null) {
     return (
       <FileArtifactViewer
-        key={`${artifact.id}:${artifact.object.sha256}`}
+        key={`${artifact.id}:${fileVersion.object.sha256}`}
         epicId={props.epicId}
         hostId={hostId}
         name={artifact.folderName}
-        object={artifact.object}
+        object={fileVersion.object}
         readSpan={readSpan}
+        toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
       />
     );
   }

@@ -750,12 +750,22 @@ export function createEpicRecordsReplica(
     sendAwareness(encodeAwarenessUpdate(awareness, touched));
   };
 
+  function publishLaneCommentThreads(): void {
+    const { commentThreads } = laneSlices;
+    if (sink.read().commentThreads !== commentThreads) {
+      publish({ commentThreads });
+    }
+  }
+
   /** Bind the lane head over whatever `laneSlices` currently holds. */
   function attachLaneSources(): void {
-    projector.attachLaneSources(
-      () => laneRawProjectionSources(laneSlices),
-      projectorSink,
-    );
+    sink.transact(() => {
+      publishLaneCommentThreads();
+      projector.attachLaneSources(
+        () => laneRawProjectionSources(laneSlices),
+        projectorSink,
+      );
+    });
   }
 
   function bindCurrentReplica(): void {
@@ -1585,8 +1595,12 @@ export function createEpicRecordsReplica(
 
     applyLaneState(slices): void {
       if (isDisposed()) return;
-      laneSlices = slices;
-      projector.projectFull();
+      sink.transact(() => {
+        laneSlices = slices;
+        // The general projector can skip a frame whose only change is comments.
+        publishLaneCommentThreads();
+        projector.projectFull();
+      });
     },
 
     applyChatRecords(records, issuedAtSeq): void {
@@ -1793,7 +1807,11 @@ export function createEpicRecordsReplica(
       // fully constructed - otherwise the publication from `attach` would race
       // with the persist middleware's hydration write.
       attachedHead = "doc";
-      projector.attach(doc, projectorSink);
+      laneSlices = EMPTY_LANE_STATE_SLICES;
+      sink.transact(() => {
+        publishLaneCommentThreads();
+        projector.attach(doc, projectorSink);
+      });
     },
 
     unsyncedQueueSize: () => unsynced.size(),

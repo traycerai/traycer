@@ -487,10 +487,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         laneDroppedAt,
         pollThreads:
           threadsQuery.data === undefined ? null : threadsQuery.data.threads,
-        pollUpdatedAt:
-          threadsQuery.dataUpdatedAt === 0 ? null : threadsQuery.dataUpdatedAt,
+        pollRequestedAt: threadsQuery.data?.requestedAt ?? null,
       }),
-    [laneDroppedAt, laneThreads, threadsQuery.data, threadsQuery.dataUpdatedAt],
+    [laneDroppedAt, laneThreads, threadsQuery.data],
   );
   const resolvedThreadIds = useMemo(
     () =>
