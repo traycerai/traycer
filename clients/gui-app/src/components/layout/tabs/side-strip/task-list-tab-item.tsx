@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import * as m from "motion/react-m";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
@@ -89,6 +90,11 @@ export function TaskListTabItem(props: {
     props.handlers,
   );
   const { rootRef, ...item } = useStripTabItem(input);
+  // Any drag, of a tab or from the canvas, keeps every row's card shut: a card
+  // opens with no wait, so each row the pointer crosses would show one.
+  const dragging = useEpicDndStore(
+    (state) => state.activeHeaderTab !== null || state.activeSource !== null,
+  );
   const [rowNode, setRowNode] = useState<HTMLDivElement | null>(null);
   const bindRow = useCallback(
     (node: HTMLDivElement | null) => {
@@ -188,7 +194,9 @@ export function TaskListTabItem(props: {
                 />
               ) : null
             }
-            cardEnabled={tab.kind === "epic" && !item.rename.isEditing}
+            cardEnabled={
+              tab.kind === "epic" && !item.rename.isEditing && !dragging
+            }
           />
         </div>
       </StripTabContextMenu>

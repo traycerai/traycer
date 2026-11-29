@@ -2,7 +2,10 @@ import { useState, type ReactElement, type ReactNode } from "react";
 import { LayoutList, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { HoverCard } from "@/components/ui/hover-card";
+import {
+  HoverCard,
+  type HoverCardOpenReason,
+} from "@/components/ui/hover-card";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
@@ -86,9 +89,16 @@ export function TaskListRow(props: {
   );
   const toggle = props.selected ? props.onTogglePanel : null;
   const [cardOpen, setCardOpen] = useState(false);
+  // A press on the row shuts its card until the pointer leaves the row. The
+  // card opens with no wait, so the next move of a pointer still on the row
+  // would otherwise bring it back after a click, or as a drag begins.
+  const [pressShut, setPressShut] = useState(false);
   const body = (
     <div
       {...props.shell}
+      onPointerLeave={() => {
+        setPressShut(false);
+      }}
       data-task-list-row={props.row.id}
       data-selected={props.selected ? true : undefined}
       className={cn(
@@ -145,16 +155,25 @@ export function TaskListRow(props: {
       <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
     </div>
   );
-  // The card stays shut on a row a drag is from or over.
+  // The card stays shut on a row a drag is from or over, or one just pressed.
   const cardEnabled =
-    props.cardEnabled && !props.dragSource && props.dropIndicator === null;
+    props.cardEnabled &&
+    !props.dragSource &&
+    props.dropIndicator === null &&
+    !pressShut;
   return (
     <TaskRowHoverCard
       trigger={body}
       card={props.card}
       enabled={cardEnabled}
       open={cardOpen}
-      onOpenChange={setCardOpen}
+      onOpenChange={(open, reason) => {
+        if (reason === "press") setPressShut(true);
+        setCardOpen(open);
+      }}
+      onClose={() => {
+        setCardOpen(false);
+      }}
     />
   );
 }
@@ -218,10 +237,11 @@ function TaskRowHoverCard(props: {
   readonly card: ReactNode;
   readonly enabled: boolean;
   readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
+  readonly onOpenChange: (open: boolean, reason: HoverCardOpenReason) => void;
+  readonly onClose: () => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("row");
-  const { onOpenChange } = props;
+  const { onClose } = props;
   return (
     <HoverCard
       trigger={props.trigger}
@@ -231,7 +251,7 @@ function TaskRowHoverCard(props: {
           role="presentation"
           className="contents"
           onClick={() => {
-            onOpenChange(false);
+            onClose();
           }}
         >
           {props.card}
@@ -244,7 +264,7 @@ function TaskRowHoverCard(props: {
       sideOffset={8}
       enabled={props.enabled}
       open={props.open}
-      onOpenChange={onOpenChange}
+      onOpenChange={props.onOpenChange}
       testId="task-row-hover-card"
       className="w-[min(90vw,21rem)] p-0"
     />

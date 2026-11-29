@@ -110,9 +110,10 @@ export function SideTabStrip(props: {
   );
   return (
     <ColumnEdgeContext.Provider value={edge}>
-      {/* One clock for every row's and tile's card, the home row's included:
-          the first waits, the next one along opens at once. */}
-      <HoverCardGroup>
+      {/* One clock for every row's and tile's card, the home row's included.
+          A task's card opens as soon as the pointer is on its row, and the
+          next one along replaces it. */}
+      <HoverCardGroup openDelayMs={0}>
         <nav
           ref={bindStrip}
           aria-label={mobileForm === null ? "Tasks" : "Tabs"}

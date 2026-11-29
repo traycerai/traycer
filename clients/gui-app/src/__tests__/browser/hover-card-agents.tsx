@@ -18,7 +18,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { HoverCard, HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCard,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -295,7 +299,7 @@ export function Fixture(): ReactNode {
         data-fixture-panel
         className="flex w-72 shrink-0 flex-col gap-0.5 border-r border-border bg-background p-2"
       >
-        <HoverCardGroup>
+        <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
           {AGENTS.map((node, index) => (
             <Row key={node.id} node={node} withOwner={index < OWNER_ROWS} />
           ))}
