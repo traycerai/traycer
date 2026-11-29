@@ -254,9 +254,19 @@ export function notificationHostMock(): {
 
 /** A host's client names the host, so a read answers as the host it went to. */
 export function hostClientForHostIdMock(): {
-  useHostClientForHostId: (hostId: string | null) => { hostId: string | null };
+  useHostClientForHostId: (hostId: string | null) => {
+    hostId: string | null;
+    getActiveHostId: () => string | null;
+    onChange: () => () => undefined;
+  };
 } {
-  return { useHostClientForHostId: (hostId) => ({ hostId }) };
+  return {
+    useHostClientForHostId: (hostId) => ({
+      hostId,
+      getActiveHostId: () => hostId,
+      onChange: () => () => undefined,
+    }),
+  };
 }
 
 /**
