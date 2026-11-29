@@ -1456,9 +1456,6 @@ describe("NotificationEmissionController", () => {
         });
       });
       const mutedKey = runnerQueryKeys.pushMutedSeverities("user-1");
-      // Mounting this second observer should not initiate another read; the
-      // phone's onChange below is the event that starts the failing reread.
-      queryClient.setQueryDefaults(mutedKey, { refetchOnMount: false });
       const wrapper = ({ children }: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={runnerHost}>
