@@ -10,6 +10,7 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
+import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -411,6 +412,7 @@ const mocks = vi.hoisted(() => ({
     hostId: string;
     request: PutFileBlobVariables["request"];
   }>,
+  rejectFilePut: false,
   readSetupLog:
     vi.fn<
       (
@@ -494,7 +496,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<{ readonly ok: true }>;
+        ) => Promise<DraftsPutBlobResponseV12>;
       }
     >(),
 );
@@ -514,7 +516,14 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
         params: { readonly sha256: string } | PutFileBlobVariables["request"],
       ) => {
         mocks.wire.push(`${method}:${params.sha256}`);
-        if ("kind" in params) mocks.filePuts.push({ hostId, request: params });
+        if ("kind" in params) {
+          mocks.filePuts.push({ hostId, request: params });
+          if (mocks.rejectFilePut)
+            return Promise.resolve({
+              ok: false,
+              reason: "digest-mismatch",
+            } as const);
+        }
         return Promise.resolve({ ok: true as const });
       },
     };
@@ -1554,6 +1563,7 @@ beforeEach(() => {
   mocks.refetchSandboxes.mockResolvedValue(undefined);
   mocks.wire.length = 0;
   mocks.filePuts.length = 0;
+  mocks.rejectFilePut = false;
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.modelsByHost.clear();
