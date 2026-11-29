@@ -452,15 +452,16 @@ export const ChatTimeline = memo(function ChatTimeline({
           part={item.part}
         />
       );
-      if (setupRows === null) return row;
-      const updates = setupRows.beforeRows.get(item.key);
+      // One shape with or without setup rows: the row keeps its slot, so setup
+      // rows appearing or going never remount it and lose its local state.
+      const updates = setupRows?.beforeRows.get(item.key);
       return (
         <>
           {updates === undefined ? null : (
             <SandboxSetupSwitchRows switches={updates} />
           )}
           {row}
-          {setupRows.afterWorktree?.rowKey === item.key
+          {setupRows?.afterWorktree?.rowKey === item.key
             ? setupRows.afterWorktree.content
             : null}
         </>

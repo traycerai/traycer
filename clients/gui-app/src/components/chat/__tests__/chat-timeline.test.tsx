@@ -1613,6 +1613,33 @@ describe("ChatTimeline setup transcript rows", () => {
     expect(screen.queryByText("Tools updated")).toBeNull();
   });
 
+  it("keeps mounted rows mounted while setup rows appear and go", async () => {
+    const rows = [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)];
+    const { rerender } = render(timeline(rows, null));
+    await settleLegendList();
+    // A remount replaces a row's DOM, and with it any document the row holds,
+    // such as a fullscreen MCP App's.
+    const worktreeRow = rowOf("message-1");
+    const laterRow = rowOf("message-2");
+
+    act(() => {
+      rerender(timeline(rows, transcript));
+    });
+    await settleLegendList();
+    expect(screen.getAllByText("Tools updated")).toHaveLength(1);
+    expect(screen.getAllByTestId(SETUP_CARDS_TEST_ID)).toHaveLength(1);
+    expect(rowOf("message-1")).toBe(worktreeRow);
+    expect(rowOf("message-2")).toBe(laterRow);
+
+    act(() => {
+      rerender(timeline(rows, null));
+    });
+    await settleLegendList();
+    expect(screen.queryByText("Tools updated")).toBeNull();
+    expect(rowOf("message-1")).toBe(worktreeRow);
+    expect(rowOf("message-2")).toBe(laterRow);
+  });
+
   it("keeps the setup cards out of the header while their worktree row is a placeholder", async () => {
     const { rerender } = render(
       timeline(
