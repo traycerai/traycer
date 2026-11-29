@@ -1454,6 +1454,241 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
       "offline-edit",
     );
   });
+
+  it("sends three queued edits together after the real in-flight receipt", () => {
+    const harness = createHarness();
+    trackTierDisposal(harness.tier);
+    const artifactRoomId = "room-coalesced-ack";
+    const docGuid = "guid-coalesced-ack";
+    const seed = makeSnapshotBytes("hello");
+    harness.tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    harness.tier.acquireSync(artifactRoomId);
+    const entry = requireHotEntry(harness.tier, artifactRoomId);
+    const authority = new Y.Doc();
+    Y.applyUpdate(authority, seed.bytes);
+
+    entry.doc.getMap("body").set("edit-1", "one");
+    const firstBatch = shippedUpdates(harness).at(0);
+    if (firstBatch === undefined) {
+      throw new Error("expected the first body update to be accepted");
+    }
+    Y.applyUpdate(authority, firstBatch);
+
+    entry.doc.getMap("body").set("edit-2", "two");
+    entry.doc.getMap("body").set("edit-3", "three");
+    entry.doc.getMap("body").set("edit-4", "four");
+    expect(shippedUpdates(harness)).toHaveLength(1);
+
+    // The receiver applies the actual first batch before reporting its
+    // coverage vector; the three later edits are not in that ACK.
+    harness.tier.applyCoverage(
+      artifactRoomId,
+      encodeDocStateVectorBase64(authority),
+      docGuid,
+    );
+    const acceptedAfterFirstAck = shippedUpdates(harness);
+    expect(acceptedAfterFirstAck).toHaveLength(2);
+    const coalescedBatch = acceptedAfterFirstAck.at(1);
+    if (coalescedBatch === undefined) {
+      throw new Error("expected one coalesced follow-up body update");
+    }
+    Y.applyUpdate(authority, coalescedBatch);
+
+    // The first receipt covers only edit-1. The next delivery must carry every
+    // later edit so one matching coverage ACK can retire them together.
+    const authorityBody = authority.getMap("body");
+    expect(authorityBody.get("edit-2"), "the batch carries edit-2").toBe("two");
+    expect(authorityBody.get("edit-3"), "the batch carries edit-3").toBe(
+      "three",
+    );
+    expect(authorityBody.get("edit-4"), "the batch carries edit-4").toBe(
+      "four",
+    );
+
+    harness.tier.applyCoverage(
+      artifactRoomId,
+      encodeDocStateVectorBase64(authority),
+      docGuid,
+    );
+    expect(shippedUpdates(harness)).toHaveLength(2);
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(harness.tier.hasDivergence()).toBe(false);
+    authority.destroy();
+  });
+
+  it("retires a delete-only receipt with explicit unchanged-vector coverage", () => {
+    const harness = createHarness();
+    trackTierDisposal(harness.tier);
+    const artifactRoomId = "room-delete-only-ack";
+    const docGuid = "guid-delete-only-ack";
+    const seedDoc = new Y.Doc();
+    seedDoc.getMap("body").set("delete-me", "present");
+    const seedBytes = Y.encodeStateAsUpdate(seedDoc);
+    const seedVector = encodeDocStateVectorBase64(seedDoc);
+    harness.tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: seedBytes,
+      hostStateVectorBase64: seedVector,
+      seed: "full",
+      docGuid,
+    });
+    harness.tier.acquireSync(artifactRoomId);
+    const entry = requireHotEntry(harness.tier, artifactRoomId);
+    const authority = new Y.Doc();
+    Y.applyUpdate(authority, seedBytes);
+    const beforeDeleteVector = encodeDocStateVectorBase64(entry.doc);
+
+    entry.doc.getMap("body").delete("delete-me");
+    expect(encodeDocStateVectorBase64(entry.doc)).toBe(beforeDeleteVector);
+    const deleteOnlyBatch = shippedUpdates(harness).at(0);
+    if (deleteOnlyBatch === undefined) {
+      throw new Error("expected the delete-only body update to be accepted");
+    }
+    Y.applyUpdate(authority, deleteOnlyBatch);
+    expect(authority.getMap("body").has("delete-me")).toBe(false);
+    expect(encodeDocStateVectorBase64(authority)).toBe(beforeDeleteVector);
+
+    harness.tier.applyCoverage(
+      artifactRoomId,
+      encodeDocStateVectorBase64(authority),
+      docGuid,
+    );
+
+    expect(entry.inFlightUpdate).toBeNull();
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(harness.tier.hasDivergence()).toBe(false);
+    expect(shippedUpdates(harness)).toHaveLength(1);
+    seedDoc.destroy();
+    authority.destroy();
+  });
+});
+
+describe("settleColdState's no-op shadow stays stable", () => {
+  const GUID = "guid-no-op-settle";
+  const ROOM = "room-no-op-settle";
+
+  function seedRoom(tier: ArtifactRoomTier): {
+    entry: ArtifactRoomReplicaEntry;
+    release: () => void;
+  } {
+    const seed = makeSnapshotBytes("cache survives settle");
+    tier.applySnapshot({
+      artifactRoomId: ROOM,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: GUID,
+    });
+    const grant = tier.acquireSync(ROOM);
+    return {
+      entry: requireHotEntry(tier, ROOM),
+      release: () => leaseOf(grant).release(),
+    };
+  }
+
+  it("preserves the named shadow when identical held bytes settle", () => {
+    const { tier } = createHarness();
+    trackTierDisposal(tier);
+    const { entry, release } = seedRoom(tier);
+    const coveredBeforeSettle = entry.coveredDoc;
+
+    const sameHeldUpdate = Y.encodeStateAsUpdate(entry.doc);
+    const settlement = tier.settleColdState(ROOM, sameHeldUpdate, GUID);
+    expect(settlement.accepted).toBe(true);
+
+    // Settlement must preserve the covered cut already named by this entry.
+    expect(entry.coveredDoc).toBe(coveredBeforeSettle);
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+
+    release();
+    tier.demoteIdle();
+    expect(tier.peek(ROOM)).toBeNull();
+    const rematerialized = tier.acquireSync(ROOM);
+    expect(rematerialized.kind).toBe("granted");
+    expect(requireHotEntry(tier, ROOM).doc.getText("body").toJSON()).toBe(
+      "cache survives settle",
+    );
+  });
+
+  it("preserves an existing no-op shadow without dirtying or changing cached bytes", () => {
+    const { tier } = createHarness();
+    trackTierDisposal(tier);
+    const { entry, release } = seedRoom(tier);
+    entry.doc.transact(() => undefined);
+    const priorShadow = entry.coveredDoc;
+    if (priorShadow === null) {
+      throw new Error("expected the no-op transaction to capture a shadow");
+    }
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+
+    const settlement = tier.settleColdState(
+      ROOM,
+      Y.encodeStateAsUpdate(entry.doc),
+      GUID,
+    );
+    expect(settlement.accepted).toBe(true);
+    expect(entry.coveredDoc).toBe(priorShadow);
+    expect(entry.dirtyWatermarkStateVectorBase64).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+
+    release();
+    tier.demoteIdle();
+    expect(tier.peek(ROOM)).toBeNull();
+    tier.acquireSync(ROOM);
+    expect(requireHotEntry(tier, ROOM).doc.getText("body").toJSON()).toBe(
+      "cache survives settle",
+    );
+  });
+});
+
+describe("dispose clears archived source docs", () => {
+  it("releases replay state archived under an old document GUID", () => {
+    const { tier } = createHarness();
+    trackTierDisposal(tier);
+    const artifactRoomId = "room-dispose-replay-archive";
+    const oldGuid = "guid-before-archive";
+    const newGuid = "guid-after-archive";
+    const oldSeed = makeSnapshotBytes("old body");
+    tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: oldSeed.bytes,
+      hostStateVectorBase64: oldSeed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: oldGuid,
+    });
+    tier.acquireSync(artifactRoomId);
+    const oldEntry = requireHotEntry(tier, artifactRoomId);
+    oldEntry.doc.getText("body").insert(0, "local ");
+
+    const newSeed = makeSnapshotBytes("new body");
+    tier.applySnapshot({
+      artifactRoomId,
+      snapshotBytes: newSeed.bytes,
+      hostStateVectorBase64: newSeed.hostStateVectorBase64,
+      seed: "full",
+      docGuid: newGuid,
+    });
+    expect(tier.readReplaySource(artifactRoomId, oldGuid)).not.toBeNull();
+
+    tier.dispose();
+
+    // Archived replay state only survives a live replacement. Terminal
+    // disposal ends that owner, including the old-generation local cut.
+    expect(
+      tier.readReplaySource(artifactRoomId, oldGuid) === null,
+      "dispose removes the archived old-GUID replay source",
+    ).toBe(true);
+    expect(tier.statedDocGuid(artifactRoomId)).toBeNull();
+    expect(tier.hasDivergence()).toBe(false);
+  });
 });
 
 describe("hot-growth accounting survives a transport that TRANSFERS the update", () => {

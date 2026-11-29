@@ -34,6 +34,11 @@ import type {
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  RuntimeWorkerCallKind,
+  RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
@@ -287,18 +292,30 @@ interface BodyWrite {
   readonly update: Uint8Array;
 }
 
+interface MaterializeReplyHold {
+  readonly held: Promise<void>;
+  release(): void;
+}
+
 interface GuidReplacementRig {
   readonly handle: OpenedStoreForTest;
   announceEpoch(): Promise<void>;
   seed(authority: Y.Doc, docGuid: string): Promise<void>;
   disconnect(): Promise<void>;
+  disconnectBodyOnly(): Promise<void>;
   recoverRecords(): Promise<void>;
   recoverBodyTransport(): Promise<void>;
+  holdMaterializeReply(docGuid: string): MaterializeReplyHold;
+  settle(): Promise<void>;
   writes(): readonly BodyWrite[];
   bodyCallbacks(): ArtifactStreamCallbacks;
   subscribeCount(): number;
   applyAndAcknowledgeLatest(authority: Y.Doc): Promise<void>;
-  deliverPeerEdit(authority: Y.Doc, docGuid: string): Promise<void>;
+  deliverPeerEdit(
+    authority: Y.Doc,
+    docGuid: string,
+    text: string,
+  ): Promise<void>;
 }
 
 function createGuidReplacementRig(): GuidReplacementRig {
@@ -398,6 +415,12 @@ function createGuidReplacementRig(): GuidReplacementRig {
         await settle();
       });
     },
+    async disconnectBodyOnly(): Promise<void> {
+      await act(async () => {
+        liveBody().onConnectionStatus("reconnecting", null, null, null);
+        await settle();
+      });
+    },
     async recoverRecords(): Promise<void> {
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
@@ -410,6 +433,51 @@ function createGuidReplacementRig(): GuidReplacementRig {
     async recoverBodyTransport(): Promise<void> {
       await act(async () => {
         liveBody().onConnectionStatus("open", null, null, null);
+        await settle();
+      });
+    },
+    holdMaterializeReply(docGuid: string): MaterializeReplyHold {
+      const originalCall = handle.workerPort.call.bind(handle.workerPort);
+      let notifyHeld: () => void = () => undefined;
+      let releaseGate: () => void = () => undefined;
+      let intercepted = false;
+      let released = false;
+      const held = new Promise<void>((resolve) => {
+        notifyHeld = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      handle.workerPort.call = async <K extends RuntimeWorkerCallKind>(
+        kind: K,
+        request: RuntimeWorkerCallRequest<K>,
+        transfer: readonly ArrayBuffer[],
+      ): Promise<RuntimeWorkerCallResponse<K>> => {
+        const response = await originalCall(kind, request, transfer);
+        if (
+          !intercepted &&
+          kind === "body/materialize" &&
+          (response as RuntimeWorkerCallResponse<"body/materialize">)
+            .docGuid === docGuid
+        ) {
+          intercepted = true;
+          notifyHeld();
+          await gate;
+        }
+        return response;
+      };
+      return {
+        held,
+        release(): void {
+          if (released) return;
+          released = true;
+          handle.workerPort.call = originalCall;
+          releaseGate();
+        },
+      };
+    },
+    async settle(): Promise<void> {
+      await act(async () => {
         await settle();
       });
     },
@@ -438,7 +506,11 @@ function createGuidReplacementRig(): GuidReplacementRig {
         await settle();
       });
     },
-    async deliverPeerEdit(authority: Y.Doc, docGuid: string): Promise<void> {
+    async deliverPeerEdit(
+      authority: Y.Doc,
+      docGuid: string,
+      textToInsert: string,
+    ): Promise<void> {
       const fragment = authority.getXmlFragment(
         artifactBodyFragmentName(ARTIFACT),
       );
@@ -450,7 +522,7 @@ function createGuidReplacementRig(): GuidReplacementRig {
       const text = paragraph.get(0);
       if (!(text instanceof Y.XmlText))
         throw new Error("expected paragraph text");
-      text.insert(text.length, " peer edit");
+      text.insert(text.length, textToInsert);
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "docUpdate",
         hasBinaryPayload: true,
@@ -653,7 +725,7 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
     expect(currentEditor().getText()).toBe(activeText);
     expect(rig.writes()).toHaveLength(writeCountBeforeSeed + 1);
 
-    await rig.deliverPeerEdit(replacementAuthority, "guid-2");
+    await rig.deliverPeerEdit(replacementAuthority, "guid-2", " peer edit");
     await waitFor(() =>
       expect(currentEditor().getText()).toContain("peer edit"),
     );
@@ -661,6 +733,108 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
     expect(currentEditor().getText()).toContain("typed while reconnecting");
     expect(screen.getByTestId("editor-content")).toBeTruthy();
   });
+});
+
+describe("body-only reconnect with a mounted editor", () => {
+  const opened: OpenedStoreForTest[] = [];
+
+  afterEach(() => {
+    cleanup();
+    editorObserved.mockClear();
+    for (const handle of opened.splice(0)) handle.dispose();
+  });
+
+  it.each([
+    "seed before transport opens",
+    "transport opens before seed",
+  ] as const)(
+    "keeps typing writable and deduplicates a peer-covered edit (%s)",
+    async (recoveryOrder) => {
+      const rig = createGuidReplacementRig();
+      opened.push(rig.handle);
+      await rig.announceEpoch();
+      render(canvasTileElement(rig.handle));
+      await act(async () => {
+        await rig.handle.flush();
+        await rig.handle.flush();
+      });
+
+      await rig.seed(makeAuthority("base"), "guid-1");
+      await waitFor(() => expect(currentEditor().getText()).toBe("base"));
+      const firstEditor = currentEditor();
+
+      await rig.disconnectBodyOnly();
+      expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+        "reconnecting",
+      );
+      await act(async () => {
+        firstEditor.commands.setTextSelection(
+          firstEditor.state.doc.content.size,
+        );
+        firstEditor.commands.insertContent(" typed while reconnecting");
+        await rig.handle.flush();
+        await rig.handle.flush();
+      });
+      expect(firstEditor.getText()).toBe("base typed while reconnecting");
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+        "reconnecting",
+      );
+
+      const writesBeforeFreshBody = rig.writes().length;
+      const replacementAuthority = makeAuthority("base");
+      const replyHold = rig.holdMaterializeReply("guid-2");
+      try {
+        if (recoveryOrder === "transport opens before seed") {
+          await rig.recoverBodyTransport();
+          expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+            "reconnecting",
+          );
+        }
+
+        await rig.seed(replacementAuthority, "guid-2");
+        await replyHold.held;
+
+        // The worker has encoded guid-2 and attached its observer, while main
+        // is still waiting to install that materialize reply. A peer independently
+        // makes the same edit in this GUID during that gap.
+        await rig.deliverPeerEdit(
+          replacementAuthority,
+          "guid-2",
+          " typed while reconnecting",
+        );
+        replyHold.release();
+        await rig.settle();
+
+        await waitFor(() =>
+          expect(currentEditor().getText()).toBe(
+            "base typed while reconnecting",
+          ),
+        );
+        expect(currentEditor()).not.toBe(firstEditor);
+        expect(screen.getByTestId("editor-content").dataset.editorText).toBe(
+          "base typed while reconnecting",
+        );
+        // The peer's guid-2 update already covers the local edit, so installing
+        // the staged reply must not send duplicate replay bytes.
+        expect(rig.writes().slice(writesBeforeFreshBody)).toEqual([]);
+
+        if (recoveryOrder === "seed before transport opens") {
+          expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+            "reconnecting",
+          );
+          await rig.recoverBodyTransport();
+        }
+        await waitFor(() =>
+          expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+            "connected",
+          ),
+        );
+      } finally {
+        replyHold.release();
+      }
+    },
+  );
 });
 
 describe("Reload through renderTile body demand", () => {

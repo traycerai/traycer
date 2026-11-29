@@ -2008,7 +2008,7 @@ export function createOpenEpicStore(
     const docGuid = bodyDocs.docGuid(docKey);
     const localSequence = nextBodyLocalSequence;
     nextBodyLocalSequence += 1;
-    bodyLeases.noteRefreshLocalEdit(docKey, docGuid, localSequence, update);
+    bodyLeases.noteLocalEdit(docKey, docGuid, localSequence, update);
     const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
     // Latched BEFORE the call, synchronously - see
     // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
@@ -2030,7 +2030,10 @@ export function createOpenEpicStore(
         NO_TRANSFER,
       )
       .then((answer) => {
-        if (answer.outcome.kind !== "dropped") return;
+        if (answer.outcome.kind !== "dropped") {
+          bodyLeases.confirmLocalEdit(docKey, localSequence);
+          return;
+        }
         markBodyUpdateRefused(docKey, dispatchedGeneration);
         appLogger.error(
           "[open-epic] body update refused by the runtime worker",
@@ -2101,6 +2104,7 @@ export function createOpenEpicStore(
       // by the worker's demote, or after an authoritative replacement/drop.
       // Either way main is no longer the sole holder of the refused edit, so
       // this doc-local latch has reached its proof-based clearing point.
+      bodyLeases.retireLocalEdits(docKey);
       retireBodyDoc(docKey);
     },
     onLocalDocUpdate: (docKey, update) =>
@@ -2145,18 +2149,6 @@ export function createOpenEpicStore(
       });
     },
   });
-
-  function applyBodyReturnTraffic(
-    docKey: string,
-    docGuid: string | null,
-    apply: () => void,
-  ): void {
-    if (bodyDocs.docGuid(docKey) === docGuid) {
-      apply();
-    } else if (docGuid !== null) {
-      bodyLeases.deferRefreshTraffic(docKey, docGuid, apply);
-    }
-  }
 
   const store = create<OpenEpicState>()(
     persist(
@@ -2742,6 +2734,7 @@ export function createOpenEpicStore(
               kind: "retry-artifact-body",
               payload: { artifactId },
             });
+            bodyLeases.refreshBody(artifactId, readProjectedBodyDocGuid);
           },
           isArtifactBodyReconnecting: (artifactId) => {
             const state = get();
@@ -2922,14 +2915,27 @@ export function createOpenEpicStore(
     hostId,
     body: {
       applyDocUpdate: (docKey, update, docGuid) => {
-        applyBodyReturnTraffic(docKey, docGuid, () => {
+        if (bodyDocs.docGuid(docKey) === docGuid) {
           bodyDocs.applyRemote(docKey, update);
-        });
+        } else if (docGuid === readProjectedBodyDocGuid(docKey)) {
+          // A newer authority edit is an independent retry stimulus. A
+          // rejected materialize callback never schedules its own repeat.
+          bodyLeases.refreshBody(docKey, readProjectedBodyDocGuid);
+          bodyLeases.deferRefreshTraffic(docKey, docGuid, {
+            kind: "update",
+            bytes: update,
+          });
+        }
       },
       applyAwareness: (docKey, frame, docGuid) => {
-        applyBodyReturnTraffic(docKey, docGuid, () => {
+        if (bodyDocs.docGuid(docKey) === docGuid) {
           bodyDocs.applyRemoteAwareness(docKey, frame);
-        });
+        } else if (docGuid !== null) {
+          bodyLeases.deferRefreshTraffic(docKey, docGuid, {
+            kind: "awareness",
+            bytes: frame,
+          });
+        }
       },
     },
     projection: {
