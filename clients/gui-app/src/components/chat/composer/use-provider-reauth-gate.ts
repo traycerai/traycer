@@ -119,19 +119,8 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
 // (exactly what painted the "This chat's Codex profile is no longer
 // available" flash on a tab switch / fresh chat).
 //
-// `profile_unauthenticated` is different: it only fires once `matchedProfile`
-// is non-null, i.e. the profile genuinely EXISTS on this host (prong 2's seed
-// validation - `useComposerToolbarStore`'s `client`/`seedIsAuthoritative` -
-// has already nulled out any non-existent fallback pin before it ever
-// reaches this gate, so a non-authoritative selection that still resolves to
-// a real row is a CONFIRMED-EXISTING profile, not a guess). A confirmed
-// profile whose own probe is definitively `unauthenticated` cannot flash
-// spuriously (a transient `unknown` never trips this) and will not self-
-// correct away (the fallback stays the seed until the user acts) - so
-// suppressing it here would silently un-block send on a signed-out profile:
-// the turn would dispatch, fail host-side mid-send, and only THEN show the
-// banner once the chat's own settings became authoritative. Always surface
-// it instead, authoritative or not.
+// A signed-out profile can still be selected in an existing chat. Its
+// banner offers sign-in while the host decides what to do with a send.
 //
 // `provider_unauthenticated` (the ambient/host-wide probe, keyed on
 // `profileId === null`, never a per-chat pin) is unaffected by
@@ -319,8 +308,7 @@ export function useProviderReauthGate(
   // phantom-fires, and deactivating the composer (`state` -> null) can't either.
   //
   // Scoped to `provider_unauthenticated` only (the ambient case this toast copy
-  // was written for) - the profile-specific reasons block send via the banner
-  // without this connection-level toast.
+  // was written for). Profile-specific reasons appear in the banner.
   const providerUnauthenticated = reason === "provider_unauthenticated";
   // Reconnect edge reads the same two-source ambient verdict the sign-out edge
   // now does (`isProviderAmbientAuthenticated`), not a bare provider-level

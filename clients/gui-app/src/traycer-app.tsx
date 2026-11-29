@@ -15,6 +15,7 @@ import { SessionImportProgressToastBridge } from "@/components/layout/bridges/se
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
 import { RootErrorBoundary } from "@/components/errors/root-error-boundary";
+import { DoorClearStatusRead } from "@/components/host/door-clear-status-read";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -243,6 +244,10 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                     remoteFetcher={props.remoteFetcher}
                     fallback={hostRuntimeFallback}
                   >
+                    {/* Above the error boundary and the router: an admission
+                        that clears a refusal is heard while the error screen
+                        is up, for as long as the runtime lives. */}
+                    <DoorClearStatusRead />
                     <HostCompatibilityProvider>
                       <HostReadinessControllerProvider
                         onConfigureShell={configureShell}

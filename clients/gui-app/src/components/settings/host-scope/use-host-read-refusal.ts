@@ -2,9 +2,8 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { readDoorReason } from "@traycer/protocol/framework/door-reason";
 import {
-  HOST_DOOR_STATE_POLICY,
+  doorStateRefusesForGood,
   hostRefusalOf,
-  type HostDoorState,
 } from "@traycer-clients/shared/host-transport/host-door-state";
 import type {
   HostRpcError,
@@ -12,14 +11,15 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
-import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
+import { retryHostStatusRead } from "@/components/host/retry-host-status-read";
+import { useHostBinding } from "@/lib/host";
 
 export interface HostReadRefusal {
   /**
-   * The host's door raised a state nothing retries, or its
-   * `environment.status` read settled on an error that ends waiting.
+   * The host's door raised a blocking state whose cover offers no Retry, or
+   * its `environment.status` read settled on an error that ends waiting.
    */
   readonly refused: boolean;
   /**
@@ -27,23 +27,28 @@ export interface HostReadRefusal {
    * update clears it, so reading it again cannot.
    */
   readonly outdated: boolean;
-  /** Reads the host's status again by its own key. */
+  /**
+   * A press makes sure an attempt is under way now: it starts one unless one
+   * is already in flight; while the computer is not attached to the relay the
+   * attempt waits for it to attach. It wakes the host's waiting session and
+   * starts its status read, enabled or not.
+   */
   readonly retryStatus: () => void;
 }
 
 /**
  * Whether this app's read of `hostId` has conclusively failed: its door raised
- * a state nothing retries, or its `environment.status` read settled on an
- * error, prior data or not, on a host whose handshake has not ruled the
- * method out (a host without it is read on the legacy path, as the Settings
- * entry does). Still waiting: a read in flight, a refusal the
- * host marked retryable, and a first `not_admitted`, since token recovery
- * tries one fresh token and only the door's terminal state says that one was
- * refused too.
+ * a blocking state whose cover offers no Retry, or its `environment.status`
+ * read settled on an error, prior data or not, on a host whose handshake has
+ * not ruled the method out (a host without it is read on the legacy path, as
+ * the Settings entry does). Still waiting: a read in flight, a status error
+ * the host marked retryable that raised no such state, and a first
+ * `not_admitted`, since token recovery tries one fresh token and only the
+ * door's terminal state says that one was refused too.
  */
 export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
   const door = useHostDoorState(hostId);
-  const doorRefused = door !== null && doorStateRefusesForGood(door);
+  const doorRefused = door !== null && doorStateRefusesForGood(door.kind);
   const queryClient = useQueryClient();
   const subscribe = useCallback(
     (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
@@ -60,11 +65,11 @@ export function useHostReadRefusal(hostId: string | null): HostReadRefusal {
   const statusAbsent = hostId !== null && versions.get(hostId) === false;
   const statusFailed =
     useSyncExternalStore(subscribe, readStatusFailed) && !statusAbsent;
+  const binding = useHostBinding();
   const retryStatus = useCallback(() => {
     if (hostId === null) return;
-    redialHostForRetry(hostId);
-    void queryClient.refetchQueries({ queryKey: statusQueryKey(hostId) });
-  }, [queryClient, hostId]);
+    retryHostStatusRead(queryClient, binding, hostId);
+  }, [queryClient, hostId, binding]);
   return {
     refused: doorRefused || statusFailed,
     outdated: door?.kind === "older-host",
@@ -87,11 +92,6 @@ export function useHostStatusReading(hostId: string | null): boolean {
     [queryClient, hostId],
   );
   return useSyncExternalStore(subscribe, readFetching);
-}
-
-function doorStateRefusesForGood(state: HostDoorState): boolean {
-  const policy = HOST_DOOR_STATE_POLICY[state.kind];
-  return policy.blocks && policy.retry === "none";
 }
 
 function statusQueryKey(hostId: string) {
