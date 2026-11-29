@@ -87,6 +87,8 @@ export interface DeletedArtifactProjection {
   readonly kind: EpicArtifactKind;
   readonly title: string;
   readonly deletedAt: string;
+  readonly createdAt?: number;
+  readonly parentId?: string | null;
   /** Last known status (0=Todo, 1=InProgress, 2=Done). Null for spec/review. */
   readonly status: number | null;
 }

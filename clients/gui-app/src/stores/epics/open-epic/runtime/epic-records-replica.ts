@@ -1892,6 +1892,7 @@ export function createEpicRecordsReplica(
 
     clearLocalWritePaths(): void {
       overlay.interruptWriteSend();
+      overlay.invalidateDeleteAssociations();
       unsynced.clear();
       // Access revoked. A client with no role cannot claim the host holds
       // anything for it, so coverage goes and divergence is asserted clean

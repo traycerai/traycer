@@ -424,7 +424,7 @@ export function createEpicSessionHandle(
             commandId,
             narrowed,
           );
-          return { ok: true, hostId: sent.hostId };
+          return { ok: true, ...sent };
         } catch (cause: unknown) {
           return {
             ok: false,
