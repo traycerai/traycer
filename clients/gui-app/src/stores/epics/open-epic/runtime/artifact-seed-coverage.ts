@@ -58,7 +58,6 @@ export function compareArtifactSeedCoverage(
     : "insufficient";
 }
 
-
 export type ArtifactSeedRequirement = NonNullable<
   ArtifactBodyCarryManifest["seedRequirements"]
 >[number];

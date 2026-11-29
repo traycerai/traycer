@@ -1,4 +1,7 @@
-import { artifactSeedCoverageSchema, type ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSeedCoverageSchema,
+  type ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The main-thread <-> runtime-worker message contract.
  *
@@ -2030,11 +2033,14 @@ export const CALL_RESPONSE_PARSERS: {
     };
     if (value.seedRequirements === undefined) return manifest;
     if (!Array.isArray(value.seedRequirements)) return null;
-    const seedRequirements: NonNullable<ArtifactBodyCarryManifest["seedRequirements"]>[number][] = [];
+    const seedRequirements: NonNullable<
+      ArtifactBodyCarryManifest["seedRequirements"]
+    >[number][] = [];
     for (const cut of value.seedRequirements) {
       if (!isRecord(cut) || typeof cut.artifactId !== "string") return null;
       const { artifactId, sourceDocGuid, coveredUpdate } = cut;
-      if (sourceDocGuid !== null && typeof sourceDocGuid !== "string") return null;
+      if (sourceDocGuid !== null && typeof sourceDocGuid !== "string")
+        return null;
       if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
       const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
       seedRequirements.push({

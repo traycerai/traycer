@@ -1718,7 +1718,10 @@ export class OpenEpicSessionRegistry {
     this.warnOnceIfRetentionGrowthLooksWrong();
   }
 
-  heldArtifactBody(epicId: string, artifactId: string): HeldArtifactBody | null {
+  heldArtifactBody(
+    epicId: string,
+    artifactId: string,
+  ): HeldArtifactBody | null {
     return this.heldBodiesByEpic.get(epicId)?.get(artifactId) ?? null;
   }
 

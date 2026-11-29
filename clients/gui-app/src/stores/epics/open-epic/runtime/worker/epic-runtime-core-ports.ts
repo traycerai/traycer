@@ -488,7 +488,10 @@ export function buildEpicRuntimeCorePorts(
       acceptCarry: (input) =>
         source.acceptBodyCarry?.(input) ?? Promise.resolve(false),
       readCarryManifest: (input) =>
-        source.readBodyCarryManifest?.(input) ?? { bodies: [], complete: false },
+        source.readBodyCarryManifest?.(input) ?? {
+          bodies: [],
+          complete: false,
+        },
       materialize: (artifactId, sourceDocGuid) => {
         // LEASE FIRST. Everything below reads state that only exists because
         // of it - see `acquireBodyLease`.

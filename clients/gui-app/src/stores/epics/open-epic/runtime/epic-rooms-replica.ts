@@ -197,10 +197,13 @@ export function createEpicRoomsReplica(
   const reconnectingByRoom = new Set<string>();
   const bodyGenerationByRoom = new Map<string, number>();
   let nextBodyGeneration = 1;
-  const takeoverSeeds = new Map<string, {
-    latest: ArtifactBodyTakeoverSeed | null;
-    resolve: ((seed: ArtifactBodyTakeoverSeed | null) => void) | null;
-  }>();
+  const takeoverSeeds = new Map<
+    string,
+    {
+      latest: ArtifactBodyTakeoverSeed | null;
+      resolve: ((seed: ArtifactBodyTakeoverSeed | null) => void) | null;
+    }
+  >();
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
@@ -401,9 +404,10 @@ export function createEpicRoomsReplica(
     if (watch !== undefined && event.docGuid !== null) {
       // A continuation includes the offered base. Read the authority-only
       // doc at this frame, before later updates can change its rendered body.
-      const update = event.seed === "full"
-        ? event.update
-        : tier.encodeCoveredBody(event.artifactRoomId);
+      const update =
+        event.seed === "full"
+          ? event.update
+          : tier.encodeCoveredBody(event.artifactRoomId);
       const generation = bodyGenerationByRoom.get(event.artifactRoomId);
       if (update !== null && generation !== undefined) {
         const seed = {

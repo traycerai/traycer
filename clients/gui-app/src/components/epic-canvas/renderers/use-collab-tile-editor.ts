@@ -97,8 +97,10 @@ export function useCollabTileEditor(
                   return [
                     new Plugin({
                       filterTransaction(transaction) {
-                        if (!transaction.docChanged || !isWriteSealed()) return true;
-                        const sync: unknown = transaction.getMeta(ySyncPluginKey);
+                        if (!transaction.docChanged || !isWriteSealed())
+                          return true;
+                        const sync: unknown =
+                          transaction.getMeta(ySyncPluginKey);
                         return (
                           typeof sync === "object" &&
                           sync !== null &&
