@@ -152,6 +152,7 @@ import {
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import {
   introDraftAdmission,
+  introDraftNames,
   introDraftPinsOwner,
   isIntroDraft,
   landIntroDraft,
@@ -883,19 +884,25 @@ export function useLandingComposerActions(
         clientActionId,
         createdAt: now,
       });
-      // Stored untitled; the displayed label is derived at render via
-      // `epicDisplayTitle`.
-      const epicTitle = "";
+      // A new task or factory sent with one of its greeting's choices is
+      // named after it, and so is its first bot. Anything else is stored
+      // untitled; the displayed label is derived at render via
+      // `epicDisplayTitle`. The host generates a title only for an untitled
+      // epic or chat, so a name given here is never replaced.
+      const { task: epicTitle, bot: chatTitle } = introDraftNames(
+        attempt.draftId,
+        text,
+      );
       const tabId = uuidv4();
       // Spinner anchor is the pre-generation title (empty here); it clears once
       // a non-empty title is projected or the backstop fires.
       if (initialMessage !== null) {
         // Anchor the chat-title spinner on the empty store (mirrors the epic
-        // spinner above and `dispatchTerminalAgent`): the chat is created with
-        // an empty title, so the expected pre-generation value is `""`. The
-        // spinner shows while the projected title is still empty and clears once
-        // a non-empty AI title is projected (or the 30s backstop fires).
-        useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
+        // spinner above and `dispatchTerminalAgent`): an untitled chat's
+        // expected pre-generation value is `""`. The spinner shows while the
+        // projected title is still empty and clears once a non-empty AI title
+        // is projected (or the 30s backstop fires).
+        markUntitledChatTitlePending(chatId, chatTitle);
       }
 
       if (!runtime.markCreateStarted(attempt)) {
@@ -997,9 +1004,9 @@ export function useLandingComposerActions(
           chatId,
           parentId: null,
           hostId: activeHostId,
-          // Stored untitled; the "Untitled agent" / first-message fallback is a
-          // render concern, never baked into the stored title.
-          title: "",
+          // Untitled unless named above; the "Untitled agent" / first-message
+          // fallback is a render concern, never baked into the stored title.
+          title: chatTitle,
           workspaceMode: workspaceContext.workspaceMode,
           worktreeIntent: workspaceContext.worktreeIntent,
           initialMessage,
@@ -1839,6 +1846,8 @@ export function useLandingComposerActions(
       // The sign-in taken at the press.
       const operation = takeOperation === null ? null : takeOperation();
       const tabId = uuidv4();
+      // Named after its greeting's choice when it was sent with one.
+      const epicTitle = introDraftNames(args.draftId, args.text).task;
       // The task opens at once, with no agent yet: its first one is created
       // on the sandbox once the agent the person asked for is ready there.
       // The task itself lives on this placement, as an in-task agent on
@@ -1847,7 +1856,7 @@ export function useLandingComposerActions(
       openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
-        epicTitle: "",
+        epicTitle,
         draftId: args.draftId,
       });
       // The sign-in, not only its account: signing in again ends it.
@@ -1901,7 +1910,7 @@ export function useLandingComposerActions(
       void createLandingEpic({
         epicId,
         hostId,
-        title: "",
+        title: epicTitle,
         initialUserPrompt: args.text,
         // The sandbox starts empty: the agent's first turn fetches the code.
         workspaceFolders: [],
@@ -2146,9 +2155,7 @@ function placeCreatedDraftEpic(input: {
     epicTabId: input.tabId,
     epicName: input.epicTitle,
   });
-  useEpicCanvasStore
-    .getState()
-    .markEpicTitlePending(input.epicId, input.epicTitle);
+  markUntitledEpicTitlePending(input.epicId, input.epicTitle);
   scheduleLandingImageReconcile();
 
   if (replaced === null) {
@@ -2169,10 +2176,22 @@ function placeCreatedDraftEpic(input: {
 }
 
 function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
-  useEpicCanvasStore.getState().markEpicTitlePending(epicId, epicTitle);
+  markUntitledEpicTitlePending(epicId, epicTitle);
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Epic created in the background.");
+}
+
+/** A title is generated only for a task created untitled, so only it waits for one. */
+function markUntitledEpicTitlePending(epicId: string, epicTitle: string): void {
+  if (epicTitle.length > 0) return;
+  useEpicCanvasStore.getState().markEpicTitlePending(epicId, epicTitle);
+}
+
+/** As {@link markUntitledEpicTitlePending}, for the task's first chat. */
+function markUntitledChatTitlePending(chatId: string, chatTitle: string): void {
+  if (chatTitle.length > 0) return;
+  useEpicCanvasStore.getState().markChatTitlePending(chatId, chatTitle);
 }
 
 function placementOwnedFocusedRoute(

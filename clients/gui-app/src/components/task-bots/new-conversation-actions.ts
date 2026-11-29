@@ -42,9 +42,15 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
   };
 }
 
-/** Open the person's new task: a draft whose bot speaks first. */
-export function startNewTask(): void {
-  currentActions()?.startNewTask();
+/**
+ * Open the person's new task: a draft whose bot speaks first. Answers whether
+ * the task list was there to open it.
+ */
+export function startNewTask(): boolean {
+  const actions = currentActions();
+  if (actions === null) return false;
+  actions.startNewTask();
+  return true;
 }
 
 /** Open the person's new factory: a draft whose bot asks what it should keep doing. */

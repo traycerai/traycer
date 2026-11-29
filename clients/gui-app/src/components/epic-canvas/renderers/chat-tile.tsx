@@ -8,7 +8,10 @@ import {
   ChatGreetingHeader,
   NewBotIntro,
 } from "@/components/task-bots/intro-conversation";
-import { useLoadingNewBotGreeting } from "@/components/task-bots/new-bot-conversation";
+import {
+  useLoadingNewBotGreeting,
+  useNewBotStillGreeting,
+} from "@/components/task-bots/new-bot-conversation";
 import {
   CourierJudgingApprovalsContext,
   CourierSkinContext,
@@ -4440,11 +4443,12 @@ function useChatTileSessionViewModel(
   // the chat session's `worktreeBinding` (populated from
   // `chat.subscribe`) and the cascading menu drives create / import /
   // re-bind through the existing modals.
+  const greetsAsNewBot = useNewBotStillGreeting(node.id, state);
   const hostWorkspaceSelector = useMemo(() => {
     if (isCopy) return null;
     return (
       <HostWorkspaceSelector
-        disabled={false}
+        disabled={greetsAsNewBot}
         surface={{
           kind: "chat",
           hostId: activeHostId,
@@ -4485,6 +4489,7 @@ function useChatTileSessionViewModel(
     );
   }, [
     isCopy,
+    greetsAsNewBot,
     activeHostId,
     currentEpicId,
     node.id,
