@@ -65,7 +65,7 @@ export function CourierCardCommand(props: { readonly command: string }) {
  * the person's side clearly stronger and with none.
  */
 export const COURIER_BOT_FILL = "border border-border bg-foreground/3";
-export const COURIER_PERSON_FILL = "bg-foreground/8";
+export const COURIER_PERSON_FILL = "bg-foreground/12";
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a
