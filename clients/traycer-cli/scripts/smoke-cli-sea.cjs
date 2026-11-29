@@ -282,17 +282,31 @@ function probeWindowsBytesOnlyInstall(env, home, hostHome) {
 
 function snapshotTree(root) {
   return fs
-    .readdirSync(root)
-    .sort()
-    .map((name) => {
+    .readdirSync(root, { withFileTypes: true })
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map((dirent) => {
+      const { name } = dirent;
       const entry = path.join(root, name);
-      const stat = fs.lstatSync(entry);
-      const contents = stat.isDirectory()
-        ? snapshotTree(entry)
-        : stat.isSymbolicLink()
-          ? fs.readlinkSync(entry)
-          : createHash("sha256").update(fs.readFileSync(entry)).digest("hex");
-      return [name, stat.mode, stat.size, stat.mtimeMs, contents];
+      if (dirent.isDirectory() || dirent.isSymbolicLink()) {
+        const contents = dirent.isDirectory()
+          ? snapshotTree(entry)
+          : fs.readlinkSync(entry);
+        const stat = fs.lstatSync(entry);
+        return [name, stat.mode, stat.size, stat.mtimeMs, contents];
+      }
+      const fd = fs.openSync(entry, "r");
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile()) {
+          throw new Error(`Unexpected file type in smoke fixture: ${entry}`);
+        }
+        const contents = createHash("sha256")
+          .update(fs.readFileSync(fd))
+          .digest("hex");
+        return [name, stat.mode, stat.size, stat.mtimeMs, contents];
+      } finally {
+        fs.closeSync(fd);
+      }
     });
 }
 
