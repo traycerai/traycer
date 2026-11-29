@@ -37,9 +37,12 @@ const SANDBOX_SETUP_BACKOFF_CAP_MS = 60_000;
  * failure: a delay that doubles from 5 s up to 60 s for as long as it keeps
  * failing, so every failure recovers on its own within a minute of the
  * service answering again; with no answer ever the streak is the error
- * count, and with a held answer it is half the time since that answer. A
- * success resets it. Otherwise every 5 s while `stillWantsReading` says so.
- * Mount and window focus read again in every case.
+ * count, and with a held answer it is half the time since that answer, so
+ * the gaps grow about ×1.5 when it began failing while polling, and the
+ * first is the full 60 s after a long quiet answer. A success resets it.
+ * Otherwise every 5 s while `stillWantsReading` says so. Mount and window
+ * focus read again in every case. The reads take no query retry: the
+ * backoff is their retry, so one fetch is one request.
  */
 function sandboxSetupReadInterval<Answer>(
   query: {
@@ -104,6 +107,7 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
           isSandboxSetupOn,
         ),
       refetchOnWindowFocus: true,
+      retry: false,
     }),
   );
 }
@@ -139,6 +143,7 @@ export function useSandboxSetupBuilds(
           () => enabled,
         ),
       refetchOnWindowFocus: true,
+      retry: false,
     }),
   );
 }
@@ -228,6 +233,7 @@ export function useSandboxSetupVersion(
             (read.version.state === "ready" || read.version.state === "sent"),
         ),
       refetchOnWindowFocus: true,
+      retry: false,
     }),
   );
 }
@@ -269,6 +275,7 @@ export function useSandboxSetupDecline(
           () => false,
         ),
       refetchOnWindowFocus: true,
+      retry: false,
     }),
   );
 }
