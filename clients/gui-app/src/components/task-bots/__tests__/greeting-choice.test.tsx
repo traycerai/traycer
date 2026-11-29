@@ -520,4 +520,20 @@ describe("a new bot's greeting choice", () => {
     expect(greeting.sent()).toEqual([CHOICE]);
     greeting.unmount();
   });
+
+  it("a choice is sent even when the rename never answers", async () => {
+    const modules = await loadModules();
+    const greeting = await mountGreeting({
+      modules,
+      renameAnswer: "never",
+      modelResolved: true,
+    });
+
+    await greeting.clickChoice();
+    await passTime(10_000);
+
+    expect(greeting.renameRequests()).toHaveLength(1);
+    expect(greeting.sent()).toEqual([CHOICE]);
+    greeting.unmount();
+  });
 });

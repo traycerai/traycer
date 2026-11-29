@@ -70,6 +70,20 @@ export function IntroDraftHero(props: {
   );
 }
 
+/** How long a chosen first message waits for its bot's name before it is sent without it. */
+const NAMING_WAIT_MS = 5_000;
+
+/** Resolves once `named` settles, or after `NAMING_WAIT_MS` should it not. */
+function namedOrTimedOut(named: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, NAMING_WAIT_MS);
+    void named.finally(() => {
+      window.clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 /**
  * A new top-level bot's greeting, in its empty chat: at the top of the tile,
  * in the column its message box takes.
@@ -82,11 +96,12 @@ export function NewBotIntro(props: {
   const nameBot = useNameNewBot(composerKey);
   const naming = useRef(false);
   // The bot is named after the choice before the choice is sent, so the host
-  // never titles it from the message.
+  // does not title it from the message. A name that does not arrive holds the
+  // message back only so long: the name is the bot's, the message the person's.
   const choose = (choice: IntroChoice): void => {
     if (naming.current) return;
     naming.current = true;
-    void nameBot(choice).finally(() => {
+    void namedOrTimedOut(nameBot(choice)).then(() => {
       naming.current = false;
       chooseIntroChoice(composerKey, choice.label);
     });
