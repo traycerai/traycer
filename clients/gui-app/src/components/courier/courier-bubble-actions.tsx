@@ -12,6 +12,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   createBotThread,
   viewersThreadAt,
@@ -52,11 +53,14 @@ export function CourierBubbleLine(props: {
   readonly actionsShown: boolean;
 }): ReactNode {
   const { time, actions } = props;
+  // A phone's actions are a finger's size, and the line keeps their height.
+  const phone = useIsMobileViewport();
   return (
     <div
       data-testid="courier-bubble-line"
       className={cn(
-        "mt-0.5 flex h-6 max-w-full min-w-0 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground tabular-nums",
+        "mt-0.5 flex max-w-full min-w-0 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground tabular-nums",
+        phone && actions !== null ? "h-8" : "h-6",
         props.side === "person" ? "flex-row-reverse self-end" : "self-start",
       )}
     >
@@ -94,6 +98,7 @@ export function CourierBubbleActions(props: {
   readonly moreItems: ReactNode;
 }): ReactNode {
   const { scope, anchor } = props;
+  const size = useIsMobileViewport() ? "icon" : "icon-xs";
   const { copy } = useClipboardCopy({
     resetMs: COPIED_RESET_MS,
     onSuccess: null,
@@ -107,6 +112,7 @@ export function CourierBubbleActions(props: {
     <>
       <BubbleActionButton
         label="Reply"
+        size={size}
         onClick={() => {
           setCourierReply(
             { hostId: scope.hostId, chatId: scope.chatId },
@@ -120,6 +126,7 @@ export function CourierBubbleActions(props: {
       {scope.canCreateThread ? (
         <BubbleActionButton
           label={hasThread ? "Open thread" : "Create thread"}
+          size={size}
           onClick={() => {
             createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
@@ -135,12 +142,7 @@ export function CourierBubbleActions(props: {
           align={undefined}
         >
           <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="More"
-            >
+            <Button type="button" variant="ghost" size={size} aria-label="More">
               <MoreHorizontal className="size-3.5" aria-hidden />
             </Button>
           </DropdownMenuTrigger>
@@ -163,6 +165,7 @@ export function CourierBubbleActions(props: {
 
 function BubbleActionButton(props: {
   readonly label: string;
+  readonly size: "icon" | "icon-xs";
   readonly onClick: () => void;
   readonly children: ReactNode;
 }): ReactNode {
@@ -176,7 +179,7 @@ function BubbleActionButton(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        size={props.size}
         aria-label={props.label}
         onMouseDown={(event) => {
           event.preventDefault();
