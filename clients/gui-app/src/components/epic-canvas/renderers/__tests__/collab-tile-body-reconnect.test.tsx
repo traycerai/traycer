@@ -347,6 +347,7 @@ interface BodyRig {
   bodyAdapterOpenCount(artifactId: string): number;
   bodyAdapterCloseCount(artifactId: string): number;
   replayOutboundWrites(artifactId: string, startIndex: number): string;
+  applyAndAcknowledgeFirstWrite(artifactId: string): Promise<void>;
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(permissionRole: "editor" | "viewer" | "owner"): Promise<void>;
   holdTransport(): Promise<void>;
@@ -548,6 +549,47 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
     });
   }
 
+  async function applyAndAcknowledgeFirstWrite(
+    artifactId: string,
+  ): Promise<void> {
+    const write = outboundWrites.find(
+      (candidate) => candidate.artifactId === artifactId,
+    );
+    if (write === undefined) throw new Error("no body write to acknowledge");
+    const seed = hostSeeds.get(artifactId);
+    if (seed === undefined) throw new Error("the body must have a host seed");
+    if (seed.docGuid !== write.docGuid) {
+      throw new Error("the body write must match the host seed GUID");
+    }
+    const authority = new Y.Doc();
+    try {
+      Y.applyUpdate(authority, seed.update);
+      Y.applyUpdate(authority, write.update);
+      hostSeeds.set(artifactId, {
+        docGuid: write.docGuid,
+        update: Y.encodeStateAsUpdate(authority),
+        stateVectorBase64: encodeDocStateVectorBase64(authority),
+      });
+      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+        kind: "docAck",
+        hasBinaryPayload: false,
+        authorityEpoch: EPOCH,
+        artifactId,
+        docGuid: write.docGuid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
+      });
+      if (parsed.kind !== "docAck") {
+        throw new Error("expected a docAck frame");
+      }
+      await act(async () => {
+        liveBody(artifactId).onDocAck(parsed);
+        await settle();
+      });
+    } finally {
+      authority.destroy();
+    }
+  }
+
   return {
     handle,
     outboundWrites,
@@ -572,6 +614,7 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
       replay.destroy();
       return bodyJson;
     },
+    applyAndAcknowledgeFirstWrite,
     async announceEpoch(permissionRole): Promise<void> {
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
@@ -1397,7 +1440,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     localParagraph.insert(0, [new Y.XmlText("local edit")]);
     body.insert(body.length, [localParagraph]);
     await settleLeaseAttach(rig.handle);
-    expect(rig.outboundWrites.length).toBeGreaterThan(0);
+    expect(rig.outboundWrites).toHaveLength(1);
+    await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+    expect(
+      rig.replayOutboundWrites(NODE_A.id, rig.outboundWrites.length),
+    ).toContain("local edit");
 
     const writesBeforeMarkedSeed = rig.outboundWrites.length;
     await rig.seedDoc(NODE_A.id, "guid-1", true);
@@ -1427,6 +1474,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     );
     expect(reconciledBody).toContain("local edit");
     expect(reconciledBody).toContain("queued edit");
+    expect(reconciledBody.match(/local edit/g)).toHaveLength(1);
+    expect(reconciledBody.match(/queued edit/g)).toHaveLength(1);
   });
 
   it("holds an edit made before a reattached body's first marked seed on the same materialized replica", async () => {

@@ -16,6 +16,7 @@ import {
 import { Editor } from "@tiptap/core";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type {
   ArtifactStreamClientFactory,
@@ -37,6 +38,7 @@ import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
+import { createAppQueryClient } from "@/lib/query-client";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -508,33 +510,43 @@ function SyncPillStateProbe(): ReactElement {
   );
 }
 
-function canvasTileElement(handle: OpenedStoreForTest): ReactElement {
+function canvasTileElement(
+  handle: OpenedStoreForTest,
+  queryClient: QueryClient,
+): ReactElement {
   return (
-    <EpicSessionContext.Provider value={handle}>
-      <SyncPillStateProbe />
-      <div data-testid="sibling-tile">sibling remains mounted</div>
-      {renderTile({
-        node: NODE,
-        viewTabId: "view-1",
-        tileId: "tile-1",
-        epicId: handle.epicId,
-        isActive: true,
-      })}
-    </EpicSessionContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <SyncPillStateProbe />
+        <div data-testid="sibling-tile">sibling remains mounted</div>
+        {renderTile({
+          node: NODE,
+          viewTabId: "view-1",
+          tileId: "tile-1",
+          epicId: handle.epicId,
+          isActive: true,
+        })}
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
   );
 }
 
-function tileElement(handle: OpenedStoreForTest): ReactElement {
+function tileElement(
+  handle: OpenedStoreForTest,
+  queryClient: QueryClient,
+): ReactElement {
   return (
-    <EpicSessionContext.Provider value={handle}>
-      <CollabTileBody
-        node={NODE}
-        viewTabId="view-1"
-        tileId="tile-1"
-        isActive
-        testId={TEST_ID}
-      />
-    </EpicSessionContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-1"
+          tileId="tile-1"
+          isActive
+          testId={TEST_ID}
+        />
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
   );
 }
 
@@ -560,7 +572,8 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
     const rig = createGuidReplacementRig();
     opened.push(rig.handle);
     await rig.announceEpoch();
-    render(tileElement(rig.handle));
+    const queryClient = createAppQueryClient();
+    render(tileElement(rig.handle, queryClient));
     await act(async () => {
       await rig.handle.flush();
       await rig.handle.flush();
@@ -682,7 +695,8 @@ describe("Reload through renderTile body demand", () => {
   it("keeps a transport-recovered body reconnecting through Reload until a seed", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch();
-    const view = render(canvasTileElement(rig.handle));
+    const queryClient = createAppQueryClient();
+    const view = render(canvasTileElement(rig.handle, queryClient));
     await act(async () => {
       await rig.handle.flush();
       await rig.handle.flush();
@@ -697,7 +711,7 @@ describe("Reload through renderTile body demand", () => {
     const initialSubscribeCount = rig.subscribeCount();
     await rig.disconnect();
     popoverCrash.enabled = true;
-    view.rerender(canvasTileElement(rig.handle));
+    view.rerender(canvasTileElement(rig.handle, queryClient));
     expect(screen.getByRole("alert")).toBeTruthy();
     expect(screen.getByTestId("sibling-tile").textContent).toContain(
       "sibling remains mounted",
@@ -732,7 +746,8 @@ describe("Reload through renderTile body demand", () => {
   it("reuses a healthy lingering attachment on Reload", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch();
-    const view = render(canvasTileElement(rig.handle));
+    const queryClient = createAppQueryClient();
+    const view = render(canvasTileElement(rig.handle, queryClient));
     await act(async () => {
       await rig.handle.flush();
       await rig.handle.flush();
@@ -746,7 +761,7 @@ describe("Reload through renderTile body demand", () => {
     const healthyCallbacks = rig.bodyCallbacks();
     const healthySubscribeCount = rig.subscribeCount();
     popoverCrash.enabled = true;
-    view.rerender(canvasTileElement(rig.handle));
+    view.rerender(canvasTileElement(rig.handle, queryClient));
     expect(screen.getByRole("alert")).toBeTruthy();
     popoverCrash.enabled = false;
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
