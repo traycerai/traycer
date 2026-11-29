@@ -836,6 +836,61 @@ describe("desktop preference import", () => {
     }
   });
 
+  it("hands a failed scan's key to main when another window's scan finds nothing", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const reads = new LocalReads();
+    try {
+      reads.blocked = true;
+      const bridge = await openWindow(service, new SaveGate());
+      reads.blocked = false;
+      const preferences = await import("@/lib/persist/preference-storage");
+      const settings = await import("@/stores/settings/settings-store");
+      expect(
+        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+      ).toBe(true);
+
+      const settledByScan: DesktopStateChange[] = [];
+      service.onChange((change) => {
+        if (change.kind === "record" && change.id.key === SETTINGS_KEY) {
+          settledByScan.push(change);
+        }
+      });
+      await service.open({
+        requestId: "window-b",
+        importReport: { kind: "complete", values: {} },
+      });
+      expect(
+        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+      ).toBe(false);
+      expect(settledByScan).toHaveLength(1);
+      await service.open({
+        requestId: "window-c",
+        importReport: { kind: "complete", values: {} },
+      });
+      expect(settledByScan).toHaveLength(1);
+
+      const written = fs.nextRename(`${DIRECTORY}/settings.json`);
+      settings.useSettingsStore.getState().setTheme("light");
+      const settled = bridge.writeSettled.at(-1);
+      if (settled === undefined)
+        throw new Error("the settings edit was not sent");
+      await settled;
+      clock.advance(100);
+      await written;
+      expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+
+      vi.resetModules();
+      await openWindow(createService(fs, clock), new SaveGate());
+      const reopened = await import("@/stores/settings/settings-store");
+      await reopened.useSettingsStore.persist.rehydrate();
+      expect(reopened.useSettingsStore.getState().theme).toBe("light");
+    } finally {
+      reads.stop();
+    }
+  });
+
   it("serves filed records when a later scan fails", async () => {
     await seedInstall();
     const fs = new MemoryFs();
