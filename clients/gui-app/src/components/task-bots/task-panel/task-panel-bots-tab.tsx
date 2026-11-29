@@ -52,7 +52,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
-import { useArchivedTaskBots } from "./use-task-bots";
+import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
@@ -460,6 +460,7 @@ function TaskThreadRow(props: {
     bot: props.bot,
     sessionHostId: props.sessionHostId,
   });
+  const inFront = useInFrontOnCanvas(thread.chat.id);
   return (
     <button
       type="button"
@@ -470,6 +471,7 @@ function TaskThreadRow(props: {
         // at the bot's row, each later one runs on from the thread above.
         "before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]",
         props.unread ? "font-semibold text-foreground" : "text-foreground/75",
+        inFront && "bg-foreground/6",
       )}
       onClick={() => {
         openThread(props.epicId, thread.chat.id);

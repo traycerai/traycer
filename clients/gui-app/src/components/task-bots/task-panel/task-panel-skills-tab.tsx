@@ -18,6 +18,7 @@ import {
   PanelRow,
 } from "./task-panel-parts";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useInFrontOnCanvas } from "./use-task-bots";
 
 const ADD_SKILL_PROMPT = "Add a skill to this task: ";
 /** What the add control does: it starts a request to a bot, not an editor. */
@@ -100,6 +101,7 @@ function TaskSkillRow(props: {
 }): ReactNode {
   const { skill } = props;
   const object = skill.artifact.object;
+  const inFront = useInFrontOnCanvas(skill.artifact.id);
   return (
     <PanelRow
       testId="task-panel-skill-row"
@@ -117,7 +119,7 @@ function TaskSkillRow(props: {
         )
       }
       right={null}
-      active={false}
+      active={inFront}
       onClick={() => {
         openTaskArtifact(props.epicId, skill.artifact, props.sessionHostId);
       }}

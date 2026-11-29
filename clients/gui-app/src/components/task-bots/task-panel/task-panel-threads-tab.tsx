@@ -27,6 +27,7 @@ import {
   unreadFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useInFrontOnCanvas } from "./use-task-bots";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
@@ -144,6 +145,7 @@ function ThreadRow(props: {
       hostId: thread.chat.hostId ?? sessionHostId,
       chatId: thread.chat.id,
     })?.newest ?? null;
+  const inFront = useInFrontOnCanvas(thread.chat.id);
   return (
     <PanelRow
       testId="task-panel-threads-row"
@@ -159,7 +161,7 @@ function ThreadRow(props: {
           <span>{props.time}</span>
         </>
       }
-      active={false}
+      active={inFront}
       onClick={() => {
         openThread(props.epicId, thread.chat.id);
       }}

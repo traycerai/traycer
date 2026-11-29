@@ -57,7 +57,7 @@ import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { openTaskArtifact } from "./task-panel-open";
 import { panelTimeLabel } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
-import { useOpenTaskChatRows } from "./use-task-bots";
+import { useInFrontOnCanvas, useOpenTaskChatRows } from "./use-task-bots";
 
 /** What the bots made in the task, newest first. */
 export function TaskPanelArtifactsTab(props: {
@@ -309,6 +309,7 @@ function TaskArtifactRowView(props: {
     }),
   );
   const kindLabel = EPIC_NODE_LABELS[artifact.kind];
+  const inFront = useInFrontOnCanvas(artifact.id);
   return (
     <PanelRow
       testId="task-panel-artifact-row"
@@ -347,7 +348,7 @@ function TaskArtifactRowView(props: {
           <span>{panelTimeLabel(artifact.updatedAt, now)}</span>
         </span>
       }
-      active={false}
+      active={inFront}
       onClick={() => {
         openTaskArtifact(epicId, artifact, props.sessionHostId);
       }}

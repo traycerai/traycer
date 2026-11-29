@@ -1,9 +1,11 @@
 import { useEffect, useMemo } from "react";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
 import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -100,6 +102,26 @@ export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
       }),
     [artifacts, deletedArtifacts, rows, terminalAgentIds],
   );
+}
+
+/**
+ * Whether `nodeId` is the tab in front of one of the task canvas's panes, as
+ * the bots pane's front tab is for its bot. A chat shown as its published copy
+ * counts as that chat.
+ */
+export function useInFrontOnCanvas(nodeId: string): boolean {
+  const tabId = useEpicViewTabId();
+  return useEpicCanvasStore((state) => {
+    if (tabId === null) return false;
+    const canvas = state.canvasByTabId[tabId];
+    if (canvas === undefined) return false;
+    return collectPanes(canvas.root).some((pane) => {
+      if (pane.activeTabId === null) return false;
+      const tile = canvas.tilesByInstanceId[pane.activeTabId];
+      if (tile === undefined) return false;
+      return (isPublishedChatTileRef(tile) ? tile.chatId : tile.id) === nodeId;
+    });
+  });
 }
 
 /** The chat whose tab is showing in the task's bots pane, if any. */
