@@ -25,6 +25,8 @@ export interface BodyChangePlacement {
 
 type Change = UnplacedBodyChange & {
   readonly markup?: ProseMirrorNode;
+  readonly block?: true;
+  readonly unmatched?: true;
 };
 
 interface BlockUnit {
@@ -53,7 +55,7 @@ interface ChangeGroup {
   to: number;
   readonly local: Change[];
   readonly seed: Change[];
-  readonly ancestor?: boolean;
+  readonly appendOnly?: true;
 }
 
 type MapPosition = (position: number, association: -1 | 1) => number;
@@ -62,6 +64,10 @@ const wordSegmenter = new Intl.Segmenter("und", { granularity: "word" });
 
 /**
  * Plan content replay onto a fresh body from the same ProseMirror schema.
+ * Seed content can be replaced only against a uniquely matched base block.
+ * An unmatched edited block is placed beside the seed at its anchored gap.
+ * A unique slot already showing the local inline edit can be consumed without
+ * a match because coverage leaves all seed content untouched.
  * Apply steps in order. Unplaced changes use coordinates in the covered base.
  */
 export function placeUncoveredBodyChanges(
@@ -85,18 +91,27 @@ export function placeUncoveredBodyChanges(
   const localChanges: Change[] = [];
   const seedChanges: Change[] = [];
   collectChanges(base, local, 0, localChanges);
-  collectChanges(base, seed, 0, seedChanges);
-  const localMap = changeMap(localChanges);
+  collectSeedChanges(base, seed, 0, { local: localChanges, seed: seedChanges });
+  const source: ReplaySource = {
+    base,
+    local,
+    seed,
+    localMap: changeMap(localChanges),
+  };
   const seedMap = changeMap(seedChanges);
-
-  const source: ReplaySource = { base, local, localMap };
   let groups = groupChanges(localChanges, seedChanges);
   for (;;) {
-    const plan = replayGroups(source, seed, groups, seedMap);
+    const plan = replayGroups(source, groups, seedMap);
     if (plan.failed === undefined) return { steps: plan.steps, unplaced: [] };
-    const expanded = expandGroup(base, groups, plan.failed);
+
+    const expanded = expandInsertion(base, groups, plan.failed);
     if (expanded === undefined) {
-      return { steps: [], unplaced: [wholeBody] };
+      const unplaced = localChanges.some(
+        (change) => change.markup !== undefined,
+      )
+        ? [wholeBody]
+        : localChanges.map(({ from, to, slice }) => ({ from, to, slice }));
+      return { steps: [], unplaced };
     }
     groups = expanded;
   }
@@ -105,6 +120,7 @@ export function placeUncoveredBodyChanges(
 interface ReplaySource {
   readonly base: ProseMirrorNode;
   readonly local: ProseMirrorNode;
+  readonly seed: ProseMirrorNode;
   readonly localMap: MapPosition;
 }
 
@@ -115,10 +131,10 @@ interface ReplayPlan {
 
 function replayGroups(
   source: ReplaySource,
-  seed: ProseMirrorNode,
   groups: readonly ChangeGroup[],
   seedMap: MapPosition,
 ): ReplayPlan {
+  const { seed } = source;
   const steps: Step[] = [];
   let doc = seed;
 
@@ -130,7 +146,7 @@ function replayGroups(
     const seedRange = mapGroup(group, group.seed, seedMap);
     const markup = group.local.at(0)?.markup;
     if (
-      !group.ancestor &&
+      !group.appendOnly &&
       markup !== undefined &&
       group.to === group.from + 1
     ) {
@@ -243,12 +259,16 @@ function mergeTextblockMarkup(
   return local.type.create(attrs, null, marks);
 }
 
-function expandGroup(
+function expandInsertion(
   base: ProseMirrorNode,
   groups: readonly ChangeGroup[],
   failed: ChangeGroup,
 ): ChangeGroup[] | undefined {
-  if (failed.from === 0 && failed.to === base.content.size && failed.ancestor) {
+  if (
+    failed.from === 0 &&
+    failed.to === base.content.size &&
+    failed.appendOnly
+  ) {
     return undefined;
   }
 
@@ -267,8 +287,8 @@ function expandGroup(
     }
   }
 
-  // Take the smallest enclosing replacement that can carry the later save.
-  // Replay from seed so previously accepted disjoint steps are retained.
+  // Retry insertion from the nearest encompassing block boundary.
+  // Widening must never turn an incompatible edit into a seed replacement.
   const covered = groups.filter(
     (group) =>
       group === failed ||
@@ -282,7 +302,7 @@ function expandGroup(
     to: Math.max(ancestor.to, last.to),
     local: covered.flatMap((group) => group.local),
     seed: covered.flatMap((group) => group.seed),
-    ancestor: true,
+    appendOnly: true,
   };
   const coveredGroups = new Set(covered);
   return groups.flatMap((group) => {
@@ -298,6 +318,265 @@ interface DiffCollection {
   readonly changes: Change[];
 }
 
+interface SeedDiff {
+  readonly local: readonly Change[];
+  readonly seed: Change[];
+}
+
+function collectSeedChanges(
+  base: ProseMirrorNode,
+  seed: ProseMirrorNode,
+  start: number,
+  edits: SeedDiff,
+): void {
+  if (base.inlineContent) {
+    collectChanges(base, seed, start, edits.seed);
+    return;
+  }
+  collectAnchoredChildren(
+    { base, target: seed, start, changes: edits.seed },
+    edits,
+  );
+}
+
+type BlockSide = "local" | SeedDiff;
+
+interface SiblingRun {
+  readonly before: BlockUnit[];
+  readonly after: BlockUnit[];
+  readonly side: BlockSide;
+}
+
+function collectAnchoredChildren(
+  collection: DiffCollection,
+  side: BlockSide,
+): void {
+  const before = blockUnits(collection.base);
+  const after = blockUnits(collection.target);
+  const run: SiblingRun = { before, after, side };
+  let left = 0;
+  let right = 0;
+  for (const anchor of orderedExactAnchors(before, after)) {
+    const block = before[anchor.before];
+    const from = collection.start + block.offset;
+    if (
+      side !== "local" &&
+      touchesBlock(side.local, from, from + block.node.nodeSize)
+    ) {
+      // An anchor the replay itself can change would disappear on repeat.
+      continue;
+    }
+    collectAnchoredGap(collection, run, {
+      from: { from: left, to: anchor.before },
+      to: { from: right, to: anchor.after },
+    });
+    if (side !== "local")
+      collectSeedPair(collection, block, after[anchor.after], side);
+    left = anchor.before + 1;
+    right = anchor.after + 1;
+  }
+  collectAnchoredGap(collection, run, {
+    from: { from: left, to: before.length },
+    to: { from: right, to: after.length },
+  });
+}
+
+function touchesBlock(
+  changes: readonly Change[],
+  from: number,
+  to: number,
+): boolean {
+  let left = 0;
+  let right = changes.length;
+  while (left < right) {
+    const center = Math.floor((left + right) / 2);
+    if (changes[center].to <= from) left = center + 1;
+    else right = center;
+  }
+  const change = changes.at(left);
+  return change !== undefined && change.from < to;
+}
+
+interface BlockAnchor {
+  readonly before: number;
+  readonly after: number;
+}
+
+function orderedExactAnchors(
+  before: BlockUnit[],
+  after: BlockUnit[],
+): BlockAnchor[] {
+  const leftKeys = before.map(({ node }) => JSON.stringify(node.toJSON()));
+  const rightKeys = after.map(({ node }) => JSON.stringify(node.toJSON()));
+  const left = uniquePositions(leftKeys.map((key) => [key]));
+  const right = uniquePositions(rightKeys.map((key) => [key]));
+  const candidates = leftKeys.flatMap((key, index) => {
+    const match = right.get(key);
+    return left.get(key) === index &&
+      match !== undefined &&
+      match >= 0 &&
+      before[index].node.eq(after[match].node)
+      ? [{ before: index, after: match }]
+      : [];
+  });
+
+  // Crossing equalities are moves, not evidence that those positions still
+  // identify the same base blocks.
+  const increasing: BlockAnchor[] = [];
+  let greatest = -1;
+  for (const candidate of candidates) {
+    if (candidate.after > greatest) increasing.push(candidate);
+    greatest = Math.max(candidate.after, greatest);
+  }
+  const ordered: BlockAnchor[] = [];
+  let least = after.length;
+  const increasingSet = new Set(increasing);
+  for (const candidate of candidates.toReversed()) {
+    if (candidate.after < least && increasingSet.has(candidate))
+      ordered.push(candidate);
+    least = Math.min(least, candidate.after);
+  }
+  return ordered.reverse();
+}
+
+function uniquePositions(
+  keys: readonly (readonly string[])[],
+): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const [index, values] of keys.entries()) {
+    for (const value of values)
+      positions.set(value, positions.has(value) ? -1 : index);
+  }
+  return positions;
+}
+
+function collectAnchoredGap(
+  collection: DiffCollection,
+  run: SiblingRun,
+  indices: { readonly from: Range; readonly to: Range },
+): void {
+  const { before, after, side } = run;
+  const removed = before.slice(indices.from.from, indices.from.to);
+  const added = after.slice(indices.to.from, indices.to.to);
+  if (removed.length === 0 && added.length === 0) return;
+
+  if (removed.length === added.length) {
+    if (side === "local") {
+      for (const [index, block] of removed.entries()) {
+        collectBlockPair(collection, block, added[index]);
+      }
+      return;
+    }
+    if (matchSeedRun(removed, added)) {
+      for (const [index, block] of removed.entries()) {
+        collectSeedPair(collection, block, added[index], side);
+      }
+      return;
+    }
+  }
+
+  const left = blockRange(before, indices.from, collection.base.content.size);
+  const right = blockRange(after, indices.to, collection.target.content.size);
+  if (side !== "local") {
+    // Keep an unmatched run together. Its suffix is the only place an
+    // earlier additive restoration can be recognised.
+    recordChange(collection, left, right, "unmatched");
+    return;
+  }
+
+  // Exact duplicates can align local additions and deletions here. Their
+  // position never grants permission to remove anything from the seed.
+  visitDiff(removed, added, {
+    equal: (before, after) => before.node.eq(after.node),
+    changed: (before, after, removed, added) =>
+      collectBlockChanges(collection, before, after, { removed, added }),
+    matched: undefined,
+    beforeEnd: left.to,
+    afterEnd: right.to,
+  });
+}
+
+function blockRange(units: BlockUnit[], indices: Range, size: number): Range {
+  return {
+    from: units.at(indices.from)?.offset ?? size,
+    to: units.at(indices.to)?.offset ?? size,
+  };
+}
+
+function matchSeedRun(before: BlockUnit[], after: BlockUnit[]): boolean {
+  if (before.length === 1) {
+    const original = before[0].node;
+    const seeded = after[0].node;
+    if (original.eq(seeded)) return true;
+    if (!original.isTextblock || !seeded.isTextblock) {
+      return !original.isLeaf && original.sameMarkup(seeded);
+    }
+    const originalWords = matchingWords(original);
+    const seededWords = new Set(matchingWords(seeded));
+    const common = originalWords.filter((word) => seededWords.has(word)).length;
+    // A lone common word cannot anchor an otherwise rewritten paragraph.
+    return (
+      common > 0 &&
+      common * 2 >= Math.max(originalWords.length, seededWords.size)
+    );
+  }
+
+  // For a run of changed siblings, exact correspondence is the only stable
+  // evidence. Fuzzy anchors could disappear once the first replay edits them.
+  return (
+    before.every(({ node }, index) => node.eq(after[index].node)) &&
+    hasUniqueTextPairs(before, after)
+  );
+}
+
+function hasUniqueTextPairs(before: BlockUnit[], after: BlockUnit[]): boolean {
+  const left = before.map(({ node }) => matchingWords(node));
+  const right = after.map(({ node }) => matchingWords(node));
+  const leftPositions = uniquePositions(left);
+  const rightPositions = uniquePositions(right);
+  return before.every(({ node }, index) => {
+    const target = after[index].node;
+    if (
+      node.isLeaf ||
+      !(node.sameMarkup(target) || (node.isTextblock && target.isTextblock))
+    ) {
+      return false;
+    }
+    const common = left[index].filter((word) => rightPositions.has(word));
+    return (
+      common.length > 0 &&
+      common.every(
+        (word) =>
+          leftPositions.get(word) === index &&
+          rightPositions.get(word) === index,
+      ) &&
+      right[index].every(
+        (word) => !leftPositions.has(word) || leftPositions.get(word) === index,
+      )
+    );
+  });
+}
+
+function matchingWords(node: ProseMirrorNode): string[] {
+  return [...new Set(node.textContent.match(/[\p{L}\p{N}]{3,}/gu))];
+}
+
+function collectSeedPair(
+  collection: DiffCollection,
+  before: BlockUnit,
+  after: BlockUnit,
+  edits: SeedDiff,
+): void {
+  if (before.node.isLeaf) return;
+  recordMarkup(collection, before, after);
+  collectSeedChanges(
+    before.node,
+    after.node,
+    collection.start + before.offset + 1,
+    edits,
+  );
+}
+
 function collectChanges(
   base: ProseMirrorNode,
   target: ProseMirrorNode,
@@ -310,7 +589,7 @@ function collectChanges(
   if (base.inlineContent) {
     visitDiff(inlineUnits(base.content), inlineUnits(target.content), {
       equal: sameInlineUnit,
-      changed: (left, right) => recordChange(collection, left, right),
+      changed: (left, right) => recordChange(collection, left, right, "inline"),
       matched: (left, right) => collectMarkChanges(collection, left, right),
       beforeEnd: base.content.size,
       afterEnd: target.content.size,
@@ -318,14 +597,7 @@ function collectChanges(
     return;
   }
 
-  visitDiff(blockUnits(base), blockUnits(target), {
-    equal: (left, right) => left.node.eq(right.node),
-    changed: (left, right, removed, added) =>
-      collectBlockChanges(collection, left, right, { removed, added }),
-    matched: undefined,
-    beforeEnd: base.content.size,
-    afterEnd: target.content.size,
-  });
+  collectAnchoredChildren(collection, "local");
 }
 
 function collectBlockChanges(
@@ -343,6 +615,7 @@ function collectBlockChanges(
         collection,
         { from: unit.offset, to: unit.offset + unit.node.nodeSize },
         right,
+        "block",
       );
     }
     return;
@@ -361,7 +634,7 @@ function collectBlockChanges(
       }
       return;
     }
-    recordChange(collection, before, after);
+    recordChange(collection, before, after, "block");
   };
 
   if (removed.length <= 1 && added.length <= 1) {
@@ -396,16 +669,7 @@ function collectBlockPair(
   const sameMarkup = before.node.sameMarkup(after.node);
   const textblocks = before.node.isTextblock && after.node.isTextblock;
   if ((!before.node.isLeaf && sameMarkup) || textblocks) {
-    if (!sameMarkup) {
-      // The opening token changes independently of the inline content.
-      const from = collection.start + before.offset;
-      collection.changes.push({
-        from,
-        to: from + 1,
-        slice: Slice.empty,
-        markup: after.node,
-      });
-    }
+    recordMarkup(collection, before, after);
     return collectChanges(
       before.node,
       after.node,
@@ -417,7 +681,24 @@ function collectBlockPair(
     collection,
     { from: before.offset, to: before.offset + before.node.nodeSize },
     { from: after.offset, to: after.offset + after.node.nodeSize },
+    "block",
   );
+}
+
+function recordMarkup(
+  collection: DiffCollection,
+  before: BlockUnit,
+  after: BlockUnit,
+): void {
+  if (before.node.sameMarkup(after.node)) return;
+  // The opening token changes independently of inline content and position.
+  const from = collection.start + before.offset;
+  collection.changes.push({
+    from,
+    to: from + 1,
+    slice: Slice.empty,
+    markup: after.node,
+  });
 }
 
 function resembles(before: ProseMirrorNode, after: ProseMirrorNode): boolean {
@@ -502,6 +783,7 @@ function collectMarkChanges(
         collection,
         { from: left.from + offset, to: left.from + end },
         { from: right.from + offset, to: right.from + end },
+        "inline",
       );
     }
     if (end === before.size) break;
@@ -569,33 +851,65 @@ function recordChange(
   collection: DiffCollection,
   before: Range,
   after: Range,
+  kind: "inline" | "block" | "unmatched",
 ): void {
   const { base, target, start, changes } = collection;
   const content = target.content.cut(after.from, after.to);
-  if (base.content.cut(before.from, before.to).eq(content)) return;
+  if (
+    kind !== "unmatched" &&
+    base.content.cut(before.from, before.to).eq(content)
+  )
+    return;
   changes.push({
     from: start + before.from,
     to: start + before.to,
     slice: new Slice(content, 0, 0),
+    ...(kind === "block" ? { block: true } : {}),
+    ...(kind === "unmatched" ? { unmatched: true } : {}),
   });
 }
 
 function changeMap(changes: readonly Change[]): MapPosition {
-  const replacements: number[] = [];
-  const insertions: number[] = [];
-  for (const { from, to, slice, markup } of changes) {
-    if (markup !== undefined) continue;
-    const ranges = from === to ? insertions : replacements;
-    ranges.push(from, to - from, slice.size);
+  const replacements: Change[] = [];
+  const insertions: Change[] = [];
+  for (const change of changes) {
+    if (change.markup !== undefined) continue;
+    if (change.from === change.to) insertions.push(change);
+    else replacements.push(change);
   }
-  const replaced = new StepMap(replacements);
-  const inserted = new StepMap(insertions);
-  // StepMap stops at the first range touching a position. Map insertions
-  // separately so an insertion at the end of a replacement keeps its bias.
+
+  // Keeping these maps separate preserves affinity at a shared boundary.
+  const replaced = indexedStepMap(replacements);
+  const inserted = indexedStepMap(insertions);
   return (position, association) =>
-    replaced.map(position, association) +
-    inserted.map(position, association) -
+    replaced(position, association) +
+    inserted(position, association) -
     position;
+}
+
+function indexedStepMap(changes: readonly Change[]): MapPosition {
+  let offset = 0;
+  const ranges = changes.map(({ from, to, slice }) => {
+    const range = {
+      from,
+      offset,
+      map: new StepMap([from, to - from, slice.size]),
+    };
+    offset += slice.size - (to - from);
+    return range;
+  });
+  return (position, association) => {
+    let left = 0;
+    let right = ranges.length;
+    while (left < right) {
+      const center = Math.floor((left + right) / 2);
+      if (ranges[center].from <= position) left = center + 1;
+      else right = center;
+    }
+    if (left === 0) return position;
+    const range = ranges[left - 1];
+    return range.map.map(position, association) + range.offset;
+  };
 }
 
 function groupChanges(
@@ -664,80 +978,262 @@ function* replacementSteps(
   localRange: Range,
   seedRange: Range,
 ): Iterable<ReplaceStep> {
-  const { base, local, localMap } = source;
-  const [deletion] = group.seed;
-  if (
-    !group.ancestor &&
-    group.seed.length === 1 &&
-    deletion.from === group.from &&
-    deletion.to === group.to
-  ) {
-    const removed = base.nodeAt(group.from);
-    if (
-      removed &&
-      !removed.isTextblock &&
-      removed.nodeSize === group.to - group.from &&
-      deletion.slice.content.firstChild?.type !== removed.type
-    ) {
-      const edited = editedTextblocks(base, local, group, localMap);
-      if (edited !== undefined) {
-        if (replacementContainsEdits(deletion.slice.content, edited)) {
-          yield new ReplaceStep(seedRange.from, seedRange.to, deletion.slice);
-          return;
-        }
-        // Recover the edited descendants at the removed wrapper's location.
-        // A different node inserted there by the seed keeps its content.
-        const at = seedRange.to;
-        const restored = restoreWrapper(local, localRange.from, edited);
-        if (restored !== null) {
-          const slice = new Slice(Fragment.from(restored), 0, 0);
-          yield new ReplaceStep(at, at, slice);
-        }
-        const slice = new Slice(Fragment.fromArray([...edited.values()]), 0, 0);
-        yield new ReplaceStep(at, at, slice);
-      }
-    }
+  if (group.appendOnly || group.seed.some((change) => change.unmatched)) {
+    yield* unmatchedPlacements(source, group, localRange, seedRange);
+    return;
   }
+
   yield new ReplaceStep(
     seedRange.from,
     seedRange.to,
-    local.slice(localRange.from, localRange.to),
+    source.local.slice(localRange.from, localRange.to),
   );
 }
 
-function replacementContainsEdits(
-  replacement: Fragment,
+function* unmatchedPlacements(
+  source: ReplaySource,
+  group: ChangeGroup,
+  localRange: Range,
+  seedRange: Range,
+): Iterable<ReplaceStep> {
+  const at = seedRange.to;
+  const untouched = new ReplaceStep(at, at, Slice.empty);
+  const seedBlocks = source.seed.slice(seedRange.from, seedRange.to).content;
+  if (alreadyCoveredInline(source, group, seedBlocks)) {
+    yield untouched;
+    return;
+  }
+
+  const selected = editedBlocks(source, group);
+  const localBlocks = source.local.slice(
+    localRange.from,
+    localRange.to,
+  ).content;
+  consumeExactSlots(
+    source.base,
+    { group, localBlocks, seedBlocks, localRange },
+    selected,
+  );
+  if (coveredInRestructuredSlot(source.base, group, seedBlocks, selected)) {
+    yield untouched;
+    return;
+  }
+
+  const edited: ProseMirrorNode[] = [];
+  localBlocks.forEach((node, offset) => {
+    const block = retainEditedBlocks(node, localRange.from + offset, selected);
+    if (block !== null) edited.push(block);
+  });
+
+  if (containsSelections(edited, selected)) {
+    yield insertUncoveredBlocks(at, seedBlocks, edited);
+  }
+  const flattened = [...selected.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([, node]) => node);
+  if (!Fragment.fromArray(flattened).eq(Fragment.fromArray(edited))) {
+    yield insertUncoveredBlocks(at, seedBlocks, flattened);
+  }
+}
+
+interface ExactSlotRun {
+  readonly group: ChangeGroup;
+  readonly localBlocks: Fragment;
+  readonly seedBlocks: Fragment;
+  readonly localRange: Range;
+}
+
+function consumeExactSlots(
+  base: ProseMirrorNode,
+  run: ExactSlotRun,
+  selected: Map<number, ProseMirrorNode>,
+): void {
+  const { group, localBlocks, seedBlocks, localRange } = run;
+  const baseBlocks = base.slice(group.from, group.to);
+  if (
+    baseBlocks.openStart !== 0 ||
+    baseBlocks.openEnd !== 0 ||
+    group.local.some((change) => change.block) ||
+    baseBlocks.content.childCount !== localBlocks.childCount ||
+    localBlocks.childCount !== seedBlocks.childCount
+  )
+    return;
+
+  // An earlier in-place replay can consume the exact anchor it used.
+  // Only an equal node at the same slot accounts for that change.
+  localBlocks.forEach((node, offset, index) => {
+    if (node.eq(seedBlocks.child(index)))
+      selected.delete(localRange.from + offset);
+  });
+}
+
+function insertUncoveredBlocks(
+  at: number,
+  seed: Fragment,
+  blocks: readonly ProseMirrorNode[],
+): ReplaceStep {
+  const covered = coveredRestorationPrefix(seed, blocks);
+  return new ReplaceStep(
+    at,
+    at,
+    new Slice(Fragment.fromArray(blocks.slice(covered)), 0, 0),
+  );
+}
+
+function containsSelections(
+  edited: readonly ProseMirrorNode[],
+  selected: ReadonlyMap<number, ProseMirrorNode>,
+): boolean {
+  const unseen = new Set(selected.values());
+  for (const node of edited) {
+    unseen.delete(node);
+    node.descendants((child) => {
+      unseen.delete(child);
+    });
+  }
+  return unseen.size === 0;
+}
+
+function alreadyCoveredInline(
+  source: ReplaySource,
+  group: ChangeGroup,
+  seedBlocks: Fragment,
+): boolean {
+  const base = source.base.nodeAt(group.from);
+  const seed = seedBlocks.firstChild;
+  if (
+    !base?.isTextblock ||
+    !seed?.isTextblock ||
+    seedBlocks.childCount !== 1 ||
+    base.nodeSize !== group.to - group.from ||
+    group.local.some((change) => change.block)
+  ) {
+    return false;
+  }
+
+  const edits: Change[] = [];
+  collectBlockPair(
+    {
+      base: source.base,
+      target: source.seed,
+      start: group.from,
+      changes: edits,
+    },
+    { node: base, offset: 0 },
+    { node: seed, offset: 0 },
+  );
+  return groupChanges(group.local, edits).every((change) => {
+    if (change.local.length === 0 || insertionAlreadyPresent(change))
+      return true;
+    const local = change.local.at(0);
+    const seeded = change.seed.at(0);
+    return (
+      local !== undefined &&
+      seeded !== undefined &&
+      change.local.length === 1 &&
+      change.seed.length === 1 &&
+      local.from === seeded.from &&
+      local.to === seeded.to &&
+      local.slice.eq(seeded.slice) &&
+      (local.markup === undefined ||
+        (seeded.markup !== undefined && local.markup.sameMarkup(seeded.markup)))
+    );
+  });
+}
+
+function coveredRestorationPrefix(
+  seed: Fragment,
+  edited: readonly ProseMirrorNode[],
+): number {
+  const limit = Math.min(seed.childCount, edited.length);
+  if (limit === 0) return 0;
+
+  // Prefix fallback lengths avoid a quadratic scan when many identical
+  // blocks share an anchored restoration gap.
+  const prefix = new Uint32Array(limit);
+  let matched = 0;
+  for (let index = 1; index < limit; index++) {
+    matched = matchRestorationNode(edited[index], edited, prefix, matched);
+    prefix[index] = matched;
+  }
+  matched = 0;
+  for (let index = seed.childCount - limit; index < seed.childCount; index++) {
+    matched = matchRestorationNode(seed.child(index), edited, prefix, matched);
+  }
+  return matched;
+}
+
+function matchRestorationNode(
+  node: ProseMirrorNode,
+  edited: readonly ProseMirrorNode[],
+  prefix: Uint32Array,
+  matched: number,
+): number {
+  while (matched > 0 && !node.eq(edited[matched])) {
+    matched = prefix[matched - 1];
+  }
+  return node.eq(edited[matched]) ? matched + 1 : matched;
+}
+
+function editedBlocks(
+  source: ReplaySource,
+  group: ChangeGroup,
+): Map<number, ProseMirrorNode> {
+  const { base, local, localMap } = source;
+  const selected = new Map<number, ProseMirrorNode>();
+  for (const change of group.local) {
+    if (change.block) {
+      const start = localMap(change.from, -1);
+      change.slice.content.forEach((node, offset) => {
+        selected.set(start + offset, node);
+      });
+      continue;
+    }
+    const position = base.resolve(change.from);
+    const start = localMap(
+      change.markup === undefined && position.parent.isTextblock
+        ? position.before()
+        : change.from,
+      1,
+    );
+    const node = local.nodeAt(start);
+    if (node !== null) selected.set(start, node);
+  }
+  return selected;
+}
+
+function coveredInRestructuredSlot(
+  base: ProseMirrorNode,
+  group: ChangeGroup,
+  seed: Fragment,
   edited: ReadonlyMap<number, ProseMirrorNode>,
 ): boolean {
-  const textblocks: ProseMirrorNode[] = [];
-  replacement.descendants((node) => {
-    if (node.isTextblock) textblocks.push(node);
-  });
+  const removed = base.nodeAt(group.from);
+  if (
+    !removed ||
+    removed.isTextblock ||
+    removed.nodeSize !== group.to - group.from ||
+    seed.childCount !== 1 ||
+    edited.size !== 1 ||
+    group.local.some((change) => change.block || change.markup !== undefined)
+  )
+    return false;
+  const baseText = textblocksIn(Fragment.from(removed));
+  const seedText = textblocksIn(seed);
+  const [changed] = edited.values();
   return (
-    textblocks.length === edited.size &&
-    [...edited.values()].every((node, index) =>
-      node.content.eq(textblocks[index].content),
-    )
+    baseText.length === 1 &&
+    seedText.length === 1 &&
+    changed.content.eq(seedText[0].content)
   );
 }
 
-function editedTextblocks(
-  base: ProseMirrorNode,
-  local: ProseMirrorNode,
-  group: ChangeGroup,
-  localMap: MapPosition,
-): Map<number, ProseMirrorNode> | undefined {
-  const edited = new Map<number, ProseMirrorNode>();
-  for (const change of group.local) {
-    const position = base.resolve(change.from);
-    if (!position.parent.isTextblock || change.to > position.end())
-      return undefined;
-    const start = localMap(position.before(), 1);
-    const block = local.nodeAt(start);
-    if (block === null) return undefined;
-    edited.set(start, block);
-  }
-  return edited;
+function textblocksIn(content: Fragment): ProseMirrorNode[] {
+  const nodes: ProseMirrorNode[] = [];
+  content.descendants((node) => {
+    if (node.isTextblock) nodes.push(node);
+  });
+  return nodes;
 }
 
 function retainEditedBlocks(
@@ -756,21 +1252,4 @@ function retainEditedBlocks(
   });
   if (children.length === 0) return null;
   return node.type.createAndFill(node.attrs, children, node.marks);
-}
-
-function restoreWrapper(
-  local: ProseMirrorNode,
-  position: number,
-  edited: ReadonlyMap<number, ProseMirrorNode>,
-): ProseMirrorNode | null {
-  const wrapper = local.nodeAt(position);
-  if (wrapper === null) return null;
-  const restored = retainEditedBlocks(wrapper, position, edited);
-  if (restored === null) return null;
-
-  const blocks = new Set(edited.values());
-  restored.descendants((child) => {
-    blocks.delete(child);
-  });
-  return blocks.size === 0 ? restored : null;
 }
