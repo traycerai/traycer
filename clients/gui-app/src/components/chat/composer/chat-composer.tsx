@@ -1,5 +1,3 @@
-import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
-import { useFallbackPolicyForClient } from "@/hooks/providers/use-fallback-policy-query";
 import { useChatAccountWait } from "@/components/chat/fallback/use-chat-account-wait";
 import { AccountWaitSurface } from "@/components/chat/fallback/account-wait-card";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -20,7 +18,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useStore } from "zustand";
@@ -154,7 +151,6 @@ import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
 import {
   SIGNED_OUT_SEND_HINT,
   continueOnTerminalOffered,
-  providerReauthBlocksSend,
   useProviderReauthGate,
   type ProviderReauthGate,
   type ProviderReauthReason,
@@ -845,13 +841,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     focused && !resting,
     seedSource.kind,
   );
-  const signedOutBlocksSend = useSignedOutSendBlock({
-    gate: reauthGate,
-    epicId: currentEpicId,
-    chatId: taskId,
-    hostId: tabHostId,
-    client: runHostClient,
-  });
   const profileEligibility = useProfileEligibilityGate(
     runHostClient,
     harnessId,
@@ -882,7 +871,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   });
   const { sendBlocked, sendBlockedHint } = resolveSendBlock({
     workspaceDisabledHint: workspaceAvailability.disabledHint,
-    signedOut: signedOutBlocksSend,
+    profileMissing: reauthGate.reason === "profile_missing",
     packPreparingHint: agentRunGate.hint,
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
@@ -1430,38 +1419,6 @@ function focusedProviderRefreshInputs(
 
 export const ChatComposer = memo(ChatComposerImpl);
 
-const subscribeWithoutChatSession = (): (() => void) => () => undefined;
-
-function useSignedOutSendBlock(input: {
-  readonly gate: ProviderReauthGate;
-  readonly epicId: string | null;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly client: HostClient<HostRpcRegistry> | null;
-}): boolean {
-  const { gate, epicId, chatId, hostId, client } = input;
-  const chatSession = useExistingChatSessionHandle(
-    epicId ?? "",
-    chatId,
-    hostId,
-  );
-  const routing = useSyncExternalStore(
-    chatSession?.store.subscribe ?? subscribeWithoutChatSession,
-    () => chatSession?.store.getState().chat?.routing ?? "policy",
-  );
-  const fallback = useFallbackPolicyForClient(
-    client,
-    gate.signedOut && gate.reason !== "profile_missing" && routing === "policy",
-  );
-  return (
-    gate.signedOut &&
-    providerReauthBlocksSend(
-      gate,
-      routing === "policy" && fallback.data?.policy.enabled === true,
-    )
-  );
-}
-
 // Narrowed props for `ProviderReauthBanner`, resolved once so neither the
 // `topBannerKind` derivation nor the JSX re-derives the same three-way
 // `signedOut && providerId !== null && reason !== null` check.
@@ -1506,7 +1463,7 @@ interface CanSubmitDraftArgs {
  */
 function resolveSendBlock(args: {
   readonly workspaceDisabledHint: string | null;
-  readonly signedOut: boolean;
+  readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
@@ -1520,21 +1477,16 @@ function resolveSendBlock(args: {
     sendBlocked:
       args.sendDisabled === true ||
       args.profileDisabled ||
-      args.signedOut ||
+      args.profileMissing ||
       args.packBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
   };
 }
 
-/**
- * Priority mirrors severity: the workspace gate (can't run anywhere), then the
- * signed-out gate (the reauth banner has the full story), then the managed-pack
- * gate (self-resolving — it says so, and ranks below the two the user must act
- * on), then the caller's reason (connection loss / view-only access).
- */
+/** Show workspace and profile refusals before pack or caller hints. */
 function resolveSendBlockedHint(args: {
   readonly workspaceDisabledHint: string | null;
-  readonly signedOut: boolean;
+  readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
   readonly packPreparingHint: string | null;
   readonly sendDisabled: boolean | undefined;
@@ -1544,7 +1496,7 @@ function resolveSendBlockedHint(args: {
   if (args.profileDisabled) {
     return "Profile disabled — enable it or choose another profile";
   }
-  if (args.signedOut) return SIGNED_OUT_SEND_HINT;
+  if (args.profileMissing) return SIGNED_OUT_SEND_HINT;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
   return null;

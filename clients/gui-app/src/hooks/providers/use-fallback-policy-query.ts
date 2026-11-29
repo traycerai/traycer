@@ -1,8 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ProvidersFallbackPolicyGetResponse } from "@traycer/protocol/host/fallback-policy";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { useHostClient } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 
 // Stable params identity so the host-scoped query key stays referentially
@@ -40,19 +39,13 @@ export function useFallbackPolicyQuery(): UseQueryResult<
   ProvidersFallbackPolicyGetResponse,
   HostRpcError
 > {
-  return useFallbackPolicyForClient(useHostClient(), true);
-}
-
-export function useFallbackPolicyForClient(
-  client: HostClient<HostRpcRegistry> | null,
-  enabled: boolean,
-): UseQueryResult<ProvidersFallbackPolicyGetResponse, HostRpcError> {
+  const client = useHostClient();
   return useHostQuery({
     cacheKeyIdentity: undefined,
     client,
     method: "providers.fallbackPolicy.get",
     params: FALLBACK_POLICY_PARAMS,
-    // This takes the app-wide defaults - which include
+    // No options, so this takes the app-wide defaults - which include
     // `refetchOnWindowFocus: false` and `refetchOnReconnect: false`
     // (`lib/query-client.ts`) - and no `poll: true`, so the table's fixed
     // cadence for this method is NOT this query's. It belongs to
@@ -80,6 +73,6 @@ export function useFallbackPolicyForClient(
     // those failed" - it keeps the editor mounted through ANY failed fetch once
     // there is a policy to edit and reports the failure in place, rather than
     // replacing the page - see `FallbackSettingsPanelBody`.
-    options: { enabled },
+    options: null,
   });
 }
