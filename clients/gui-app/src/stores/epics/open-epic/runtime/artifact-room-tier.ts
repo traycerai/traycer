@@ -1676,7 +1676,11 @@ export function createArtifactRoomTier(
     cold.delete(artifactRoomId);
     // `BIN_STREAM_ORIGIN` so the replay does not read as a local edit and get
     // echoed back to the host as an outbound update.
-    applyAuthorityUpdate(artifactRoomId, entry, Y.mergeUpdates(coldEntry.updates));
+    applyAuthorityUpdate(
+      artifactRoomId,
+      entry,
+      Y.mergeUpdates(coldEntry.updates),
+    );
     entry.latestHostStateVectorBase64 = coldEntry.latestHostStateVectorBase64;
     // Replay presence that arrived while the room was cold, so a peer already
     // in the body is visible immediately rather than after their next renewal.
@@ -1765,10 +1769,9 @@ export function createArtifactRoomTier(
     const reconcile = entry.pendingReconcileUpdate;
     const pending = takePendingRoomUpdates(entry);
     if (reconcile !== null) pending.unshift(reconcile);
-    const first = pending[0];
-    if (first === undefined) return;
+    if (pending.length === 0) return;
     entry.pendingReconcileUpdate = null;
-    const batch = pending.length === 1 ? first : Y.mergeUpdates(pending);
+    const batch = pending.length === 1 ? pending[0] : Y.mergeUpdates(pending);
     // Retain ownership across an offered send: the transport can transfer
     // its copy even when the body attachment has stopped being writable.
     if (sendRoomUpdate(entry, artifactRoomId, batch.slice()).kind !== "sent") {
@@ -2024,7 +2027,7 @@ export function createArtifactRoomTier(
           }
         } catch (cause: unknown) {
           target.carryWaiters.delete(resolve);
-          reject(cause);
+          reject(new Error("Could not apply the carried artifact edit", { cause }));
         }
       });
     },
