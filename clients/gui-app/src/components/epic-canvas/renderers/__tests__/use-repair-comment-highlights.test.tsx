@@ -1,0 +1,1118 @@
+import { Editor } from "@tiptap/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { Awareness } from "y-protocols/awareness";
+import { createStore } from "zustand/vanilla";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { CommentThreadCard } from "@/components/comments/comment-thread-card";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
+import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
+import {
+  useAnchorPositionsStore,
+  useArtifactAnchorPositions,
+} from "@/stores/comments/anchor-positions-store";
+import { useCollabTileEditor } from "../use-collab-tile-editor";
+import { useRepairCommentHighlights } from "../use-repair-comment-highlights";
+import { CollabTileBody } from "../collab-tile-body";
+import {
+  createOpenEpicStore,
+  type EpicRuntimeBinding,
+  type OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
+import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
+import { appLogger } from "@/lib/logger";
+import { seedArtifactTitleHeading } from "../artifact-editor-seed";
+
+interface BodyStoreState {
+  readonly artifactRooms: {
+    readonly readOnlyByArtifactId: Readonly<Record<string, boolean>>;
+  };
+}
+
+const bodyFixture = vi.hoisted(() => ({
+  fragment: null as import("yjs").XmlFragment | null,
+  awareness: null as import("y-protocols/awareness").Awareness | null,
+  threads: null as CommentThreadWire[] | null,
+  store: null as import("zustand/vanilla").StoreApi<BodyStoreState> | null,
+  editor: null as import("@tiptap/core").Editor | null,
+  residentStore: null as OpenEpicStoreHandle | null,
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
+  return {
+    ...actual,
+    useChildIdsOf: () => [],
+    useEpicArtifactBodyAvailability: () => "ready",
+    useEpicArtifactBodyAwareness: () => bodyFixture.awareness,
+    useEpicArtifactBodySubscribeAnswered: () => true,
+    useEpicArtifactBodySyncing: () => false,
+    useEpicArtifactFragment: () => bodyFixture.fragment,
+    useEpicCommentsHaveNoUsableRoom: () => false,
+    useEpicPermissionRole: () => "owner",
+    useEpicSnapshotLoaded: () => true,
+    useOpenEpicId: () => EPIC_ID,
+  };
+});
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useOpenEpicHandle: () => ({
+    store: bodyFixture.residentStore?.store ?? bodyFixture.store,
+    epicId: EPIC_ID,
+  }),
+}));
+vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
+  resolveArtifactCommentThreads: () => ({
+    threads: bodyFixture.threads,
+    source: "state-lane",
+  }),
+  useEpicLaneCommentThreads: () => bodyFixture.threads,
+  useEpicLaneCommentThreadsDroppedAt: () => null,
+}));
+vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
+  useEpicCommentThreadsForClient: () => ({
+    data: undefined,
+    dataUpdatedAt: 0,
+    isStale: true,
+    isPlaceholderData: true,
+  }),
+}));
+vi.mock("@/components/comments", () => ({
+  FloatingDraftPopover: () => null,
+  ThreadAnchorHoverPopover: () => null,
+}));
+vi.mock("@/components/layout/shell/mobile-drawer-history-gate", () => ({
+  MobileDrawerVisibleTilePaintReporter: () => null,
+}));
+vi.mock("@/components/sync/syncing-sweep-bar", () => ({
+  SyncingSweepBar: () => null,
+}));
+vi.mock("@/editor-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/editor-core")>();
+  return {
+    ...actual,
+    applyCommentDecorationSnapshot: () => undefined,
+    ArtifactLinkPopover: () => null,
+    ArtifactToolbar: () => null,
+    updateArtifactToolbarPosition: () => undefined,
+  };
+});
+vi.mock("@/components/epic-canvas/renderers/artifact-child-index", () => ({
+  ArtifactChildIndex: () => null,
+}));
+vi.mock("@/hooks/host/use-load-deadline", () => ({
+  useLoadDeadline: () => false,
+}));
+vi.mock("@/lib/layout-overrides", () => ({
+  useArrangementValue: () => undefined,
+  useReadingWidthStyle: () => ({ className: "", maxWidth: "100%" }),
+  useRegionShown: () => false,
+}));
+vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
+  useArtifactAttachmentScopeValue: () => null,
+}));
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "host-1",
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => false,
+}));
+vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
+  useNativeDivScrollRestoration: () => ({
+    scrollContainerRef: () => undefined,
+    onScroll: () => undefined,
+  }),
+}));
+vi.mock("@/lib/comments/comment-editor-registry", () => ({
+  registerCommentEditor: ({
+    editor,
+  }: {
+    readonly editor: import("@tiptap/core").Editor;
+  }) => {
+    bodyFixture.editor = editor;
+    return () => {
+      bodyFixture.editor = null;
+    };
+  },
+}));
+vi.mock("@/lib/comments/start-comment-draft", () => ({
+  startCommentDraft: () => ({ started: false }),
+}));
+vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
+  useActivateCommentThread: () => () => undefined,
+}));
+vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
+  useRegisterTileFindAdapter: () => undefined,
+}));
+vi.mock("../use-artifact-doc-title-follow", () => ({
+  useArtifactDocTitleFollow: () => undefined,
+}));
+vi.mock("../use-artifact-link-opener", () => ({
+  useArtifactLinkOpener: () => ({ openLink: () => undefined }),
+}));
+vi.mock("../artifact-quote/artifact-quote-popover", () => ({
+  ArtifactQuotePopover: () => null,
+}));
+vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
+  useArtifactQuoteSurface: () => ({
+    isOpen: false,
+    snapshot: null,
+    action: null,
+    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
+    dismiss: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
+  useArtifactImagePaste: () => ({ supported: false, paste: {} }),
+}));
+
+vi.mock("@/hooks/comments/use-comment-thread-mutations", () => ({
+  useDeleteCommentForClient: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
+  }),
+  useDeleteCommentThreadForClient: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
+  }),
+  useEditCommentForClient: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
+  }),
+  useReplyToCommentThreadForClient: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
+  }),
+  useSetCommentThreadResolvedForClient: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
+  }),
+}));
+
+const EPIC_ID = "epic-repair-highlight";
+const ARTIFACT_ID = "artifact-repair-highlight";
+const USER = deriveCollabUser({
+  userName: "Tester",
+  email: "tester@example.invalid",
+});
+const QUOTE = "a saved comment quote with enough length";
+const NODE: EpicNodeRef = {
+  id: ARTIFACT_ID,
+  instanceId: "instance-repair-highlight",
+  type: "spec",
+  name: "Spec",
+  hostId: "host-repair-highlight",
+};
+
+interface CollaborationDocument {
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+}
+
+function makeDocument(paragraphs: readonly string[]): CollaborationDocument {
+  return makeDocumentWithFragment(paragraphs, "default");
+}
+
+function makeDocumentWithFragment(
+  paragraphs: readonly string[],
+  fragmentName: string,
+): CollaborationDocument {
+  const doc = new Y.Doc();
+  const awareness = new Awareness(doc);
+  const fragment = doc.getXmlFragment(fragmentName);
+  const seeder = new Editor({
+    extensions: buildArtifactExtensions({
+      doc,
+      fragment,
+      awareness,
+      user: USER,
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  seeder.commands.setContent({
+    type: "doc",
+    content: paragraphs.map((text) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    })),
+  });
+  seeder.destroy();
+  return { doc, awareness };
+}
+
+function makeMermaidDocument(quote: string): CollaborationDocument {
+  const doc = new Y.Doc();
+  const awareness = new Awareness(doc);
+  const fragment = doc.getXmlFragment("default");
+  const seeder = new Editor({
+    extensions: buildArtifactExtensions({
+      doc,
+      fragment,
+      awareness,
+      user: USER,
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  seeder.commands.setContent({
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: quote }] },
+      { type: "mermaidBlock", attrs: { code: "" } },
+    ],
+  });
+  seeder.destroy();
+  return { doc, awareness };
+}
+
+function seedThreadAnchor(
+  collaboration: CollaborationDocument,
+  threadId: string,
+  from: number,
+  to: number,
+): void {
+  const fragment = collaboration.doc.getXmlFragment("default");
+  const seeder = new Editor({
+    extensions: buildArtifactExtensions({
+      doc: collaboration.doc,
+      fragment,
+      awareness: collaboration.awareness,
+      user: USER,
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  seeder.view.dispatch(
+    seeder.state.tr.addMark(
+      from,
+      to,
+      seeder.schema.marks.threadAnchor.create({ threadId }),
+    ),
+  );
+  seeder.destroy();
+}
+
+function appendUserText(editor: Editor, text: string): void {
+  editor.commands.insertContentAt(editor.state.doc.content.size - 1, text);
+}
+
+function makeRemoteTextUpdate(collaboration: CollaborationDocument): {
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+  readonly update: Uint8Array;
+} {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(collaboration.doc));
+  const awareness = new Awareness(doc);
+  const fragment = doc.getXmlFragment("default");
+  const editor = new Editor({
+    extensions: buildArtifactExtensions({
+      doc,
+      fragment,
+      awareness,
+      user: USER,
+      onCommentShortcut: null,
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    }),
+  });
+  appendUserText(editor, " remote");
+  editor.destroy();
+  return { doc, awareness, update: Y.encodeStateAsUpdate(doc) };
+}
+
+interface ResidentStoreFixture {
+  readonly handle: OpenEpicStoreHandle;
+  readonly fragment: Y.XmlFragment;
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+  readonly pendingBodyUpdateCallIds: number[];
+  respondBodyUpdateDropped(): void;
+  dispose(): void;
+}
+
+async function openResidentStore(
+  initialUpdate: Uint8Array,
+): Promise<ResidentStoreFixture> {
+  const pair = createFakeBridgePair("sync");
+  const pendingBodyUpdateCallIds: number[] = [];
+  const unsubscribe = pair.worker.subscribe((message) => {
+    if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
+    const { callId, call } = message;
+    if (call.kind === "body/materialize") {
+      pair.worker.post(
+        {
+          frame: "result",
+          callId,
+          result: {
+            outcome: "ok",
+            value: {
+              docKey: call.request.artifactId,
+              update: initialUpdate,
+              docGuid: `guid-${call.request.artifactId}`,
+              seedMode: "full",
+              hostStateVector: null,
+              awarenessFrames: [],
+            },
+          },
+        },
+        [],
+      );
+    } else if (call.kind === "body/update") {
+      pendingBodyUpdateCallIds.push(callId);
+    }
+  });
+  const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+  const binding: EpicRuntimeBinding = {
+    port: main,
+    command: () => undefined,
+    awarenessOut: () => undefined,
+    currentUser: () => undefined,
+    detach: () => undefined,
+    dispose: () => undefined,
+  };
+  const handle = createOpenEpicStore({
+    epicId: EPIC_ID,
+    userId: null,
+    hostId: "test-host",
+    onWakeTransport: () => undefined,
+    runtime: binding,
+    accounting: createProcessBackedAccountingPort({
+      hostId: "test-host",
+      epicId: EPIC_ID,
+      environment: createRendererRuntimeEnvironment(),
+    }),
+  });
+  handle.projection.apply({ installedArm: "lanes" }, 1);
+  const lease = handle.store
+    .getState()
+    .acquireResidentArtifactBodyLease(ARTIFACT_ID, "linger");
+  await lease.resident;
+  const fragment = handle.store.getState().getArtifactFragment(ARTIFACT_ID);
+  if (fragment === null || fragment.doc === null) {
+    throw new Error("resident artifact body did not become available");
+  }
+  const doc = fragment.doc;
+  const awareness = new Awareness(doc);
+
+  return {
+    handle,
+    fragment,
+    doc,
+    awareness,
+    pendingBodyUpdateCallIds,
+    respondBodyUpdateDropped(): void {
+      const callId = pendingBodyUpdateCallIds.shift();
+      if (callId === undefined)
+        throw new Error("no body/update call is pending");
+      pair.worker.post(
+        {
+          frame: "result",
+          callId,
+          result: {
+            outcome: "ok",
+            value: { outcome: { kind: "dropped", reason: "not applied" } },
+          },
+        },
+        [],
+      );
+    },
+    dispose(): void {
+      awareness.destroy();
+      lease.release();
+      handle.dispose();
+      main.dispose();
+      unsubscribe();
+    },
+  };
+}
+
+function thread(
+  quotedText: string,
+  resolved: boolean,
+  threadId: string,
+): CommentThreadWire {
+  return {
+    threadId,
+    resolved,
+    createdAt: 1,
+    comments: [],
+    data: { createdByUserId: "user-placeholder", quotedText },
+  };
+}
+
+function mountEditor(
+  collaboration: CollaborationDocument,
+  editable: boolean,
+  threads: readonly CommentThreadWire[] | null,
+  repair: boolean,
+) {
+  return renderHook(() => {
+    const editor = useCollabTileEditor({
+      ...collaboration,
+      fragment: collaboration.doc.getXmlFragment("default"),
+      editable,
+      user: USER,
+      onCommentShortcut: null,
+      anchorScope: { epicId: EPIC_ID, artifactId: ARTIFACT_ID },
+      placeholderText: "Write here",
+      titlePlaceholderText: "Untitled",
+    });
+    useRepairCommentHighlights({
+      editor,
+      fragment: collaboration.doc.getXmlFragment("default"),
+      threads: repair ? threads : null,
+      editable,
+    });
+    return editor;
+  });
+}
+
+function StoredThreadCard({ item }: { readonly item: CommentThreadWire }) {
+  const anchors = useArtifactAnchorPositions(EPIC_ID, ARTIFACT_ID);
+  return (
+    <CommentThreadCard
+      epicId={EPIC_ID}
+      hostClient={null}
+      artifactType="spec"
+      artifactId={ARTIFACT_ID}
+      thread={item}
+      currentUserId={null}
+      canModerate={false}
+      isExpanded={false}
+      hasAnchor={anchors.positions.has(item.threadId)}
+      onExpandedChange={() => undefined}
+      onActivateAnchor={() => undefined}
+    />
+  );
+}
+
+function markedRanges(
+  editor: Editor,
+  threadId: string,
+): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  editor.state.doc.descendants((node, position) => {
+    if (
+      node.isText &&
+      node.marks.some(
+        (mark) =>
+          mark.type.name === "threadAnchor" && mark.attrs.threadId === threadId,
+      )
+    ) {
+      ranges.push([position, position + node.nodeSize]);
+    }
+  });
+  return ranges;
+}
+
+function mermaidCode(editor: Editor): string | undefined {
+  let code: string | undefined;
+  editor.state.doc.descendants((node) => {
+    if (
+      node.type.name === "mermaidBlock" &&
+      typeof node.attrs.code === "string"
+    ) {
+      code = node.attrs.code;
+    }
+  });
+  return code;
+}
+
+afterEach(() => {
+  cleanup();
+  useAnchorPositionsStore.getState().clearForArtifact(EPIC_ID, ARTIFACT_ID);
+});
+
+describe("repairing saved comment highlights", () => {
+  it("repairs only after an own text edit, then leaves the mark through undo", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([`before ${QUOTE} after`]);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    let unmountBody: (() => void) | undefined;
+
+    try {
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      const body = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-repair-highlight"
+          tileId="tile-repair-highlight"
+          isActive
+          testId="collab-repair-highlight"
+        />,
+      );
+      unmountBody = body.unmount;
+
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => {
+        editor.commands.setTextSelection({ from: 1, to: 2 });
+      });
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => {
+        editor.view.dispatch(
+          editor.state.tr
+            .insertText(" ignored", editor.state.doc.content.size - 1)
+            .setMeta("addToHistory", false),
+        );
+      });
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => {
+        editor.view.dispatch(
+          editor.state.tr
+            .insertText(" automatic", editor.state.doc.content.size - 1)
+            .setMeta(AUTOMATIC_BODY_EDIT_META, true),
+        );
+      });
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      const remote = makeRemoteTextUpdate(collaboration);
+      try {
+        act(() => Y.applyUpdate(collaboration.doc, remote.update));
+        await waitFor(() => expect(editor.getText()).toContain("remote"));
+      } finally {
+        remote.awareness.destroy();
+        remote.doc.destroy();
+      }
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => appendUserText(editor, "!"));
+      await waitFor(() => {
+        expect(screen.queryByText("Anchor missing")).toBeNull();
+      });
+      expect(
+        useAnchorPositionsStore
+          .getState()
+          .mapByKey[`${EPIC_ID}::${ARTIFACT_ID}`]?.positions.get(item.threadId),
+      ).toBe(8);
+      act(() => {
+        expect(editor.commands.undo()).toBe(true);
+      });
+      expect(screen.queryByText("Anchor missing")).toBeNull();
+      expect(editor.getText()).not.toContain("!");
+      expect(markedRanges(editor, item.threadId)).toHaveLength(1);
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("ignores empty Mermaid initialization until a person edits the body", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeMermaidDocument(QUOTE);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    const queryClient = new QueryClient();
+    let unmountBody: (() => void) | undefined;
+    vi.useFakeTimers();
+
+    try {
+      const body = render(
+        <QueryClientProvider client={queryClient}>
+          <CollabTileBody
+            node={NODE}
+            viewTabId="view-mermaid-auto-edit"
+            tileId="tile-mermaid-auto-edit"
+            isActive
+            testId="collab-mermaid-auto-edit"
+          />
+        </QueryClientProvider>,
+      );
+      unmountBody = body.unmount;
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(mermaidCode(editor)).toBe("graph TD\n  A --> B");
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      act(() => {
+        editor.commands.insertContentAt(1 + QUOTE.length, "!");
+      });
+      expect(screen.queryByText("Anchor missing")).toBeNull();
+      expect(markedRanges(editor, item.threadId)).toHaveLength(1);
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      queryClient.clear();
+      vi.useRealTimers();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("waits for late lane threads after a cold editor opens with an empty list", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([`before ${QUOTE} after`]);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [];
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    let unmountBody: (() => void) | undefined;
+
+    try {
+      const body = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-cold-repair-highlight"
+          tileId="tile-cold-repair-highlight"
+          isActive
+          testId="collab-cold-repair-highlight"
+        />,
+      );
+      unmountBody = body.unmount;
+      expect(screen.getByTestId("collab-cold-repair-highlight")).toBeTruthy();
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, " before-threads"));
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      bodyFixture.threads = [item];
+      body.rerender(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-cold-repair-highlight"
+          tileId="tile-cold-repair-highlight"
+          isActive
+          testId="collab-cold-repair-highlight"
+        />,
+      );
+
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      act(() => appendUserText(editor, " after-threads"));
+      await waitFor(() =>
+        expect(screen.queryByText("Anchor missing")).toBeNull(),
+      );
+      expect(
+        useAnchorPositionsStore
+          .getState()
+          .mapByKey[`${EPIC_ID}::${ARTIFACT_ID}`]?.positions.get(item.threadId),
+      ).toBe(8);
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("does not spend the repair pass on title seeding, then repairs user text", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const doc = new Y.Doc();
+    const awareness = new Awareness(doc);
+    bodyFixture.fragment = doc.getXmlFragment("default");
+    bodyFixture.awareness = awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    let unmountBody: (() => void) | undefined;
+
+    try {
+      const body = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-title-seed-repair"
+          tileId="tile-title-seed-repair"
+          isActive
+          testId="collab-title-seed-repair"
+        />,
+      );
+      unmountBody = body.unmount;
+      await waitFor(() => expect(bodyFixture.editor).not.toBeNull());
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+
+      expect(seedArtifactTitleHeading(editor)).toBe(true);
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      act(() => appendUserText(editor, QUOTE));
+      await waitFor(() =>
+        expect(screen.queryByText("Anchor missing")).toBeNull(),
+      );
+      expect(markedRanges(editor, item.threadId)).toHaveLength(1);
+
+      act(() => appendUserText(editor, "!"));
+      act(() => {
+        expect(editor.commands.undo()).toBe(true);
+      });
+      expect(markedRanges(editor, item.threadId)).toHaveLength(1);
+      expect(editor.state.doc.firstChild?.type.name).toBe("heading");
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      awareness.destroy();
+      doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
+  it("keeps a resident body clean on idle close and dirties it on an ordinary edit", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocumentWithFragment(
+      [`before ${QUOTE} after`],
+      artifactBodyFragmentName(ARTIFACT_ID),
+    );
+    const resident = await openResidentStore(
+      Y.encodeStateAsUpdate(collaboration.doc),
+    );
+    collaboration.awareness.destroy();
+    collaboration.doc.destroy();
+    bodyFixture.fragment = resident.fragment;
+    bodyFixture.awareness = resident.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.store = null;
+    bodyFixture.residentStore = resident.handle;
+    const updates: Uint8Array[] = [];
+    const recordUpdate = (update: Uint8Array) => updates.push(update);
+    resident.doc.on("update", recordUpdate);
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    const card = render(<StoredThreadCard item={item} />);
+    let unmountBody: (() => void) | undefined;
+
+    try {
+      expect(resident.handle.store.getState().isDirty).toBe(false);
+      const body = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-clean-close-repair"
+          tileId="tile-clean-close-repair"
+          isActive
+          testId="collab-clean-close-repair"
+        />,
+      );
+      unmountBody = body.unmount;
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      expect(bodyFixture.editor).not.toBeNull();
+      expect(updates).toHaveLength(0);
+      expect(resident.pendingBodyUpdateCallIds).toHaveLength(0);
+      expect(resident.handle.store.getState().isDirty).toBe(false);
+
+      unmountBody();
+      unmountBody = undefined;
+      expect(updates).toHaveLength(0);
+      expect(resident.pendingBodyUpdateCallIds).toHaveLength(0);
+      expect(resident.handle.store.getState().isDirty).toBe(false);
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+
+      const reopened = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-clean-close-control"
+          tileId="tile-clean-close-control"
+          isActive
+          testId="collab-clean-close-control"
+        />,
+      );
+      unmountBody = reopened.unmount;
+      await waitFor(() => expect(bodyFixture.editor).not.toBeNull());
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, "!"));
+      await waitFor(() =>
+        expect(screen.queryByText("Anchor missing")).toBeNull(),
+      );
+      expect(updates.length).toBeGreaterThan(0);
+      expect(resident.pendingBodyUpdateCallIds.length).toBeGreaterThan(0);
+
+      while (resident.pendingBodyUpdateCallIds.length > 0) {
+        resident.respondBodyUpdateDropped();
+      }
+      await waitFor(() => {
+        expect(resident.handle.store.getState().isDirty).toBe(true);
+      });
+    } finally {
+      unmountBody?.();
+      card.unmount();
+      resident.doc.off("update", recordUpdate);
+      resident.dispose();
+      errorSpy.mockRestore();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+      bodyFixture.residentStore = null;
+    }
+  });
+
+  it("does not retry after a nonempty thread attempt on the same fragment", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([QUOTE]);
+    const mounted = mountEditor(collaboration, true, [item], true);
+
+    try {
+      await waitFor(() => expect(mounted.result.current).not.toBeNull());
+      const editor = mounted.result.current;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+
+      act(() => appendUserText(editor, "!"));
+      expect(markedRanges(editor, item.threadId)).toHaveLength(1);
+
+      act(() => {
+        editor.view.dispatch(
+          editor.state.tr.removeMark(
+            1,
+            1 + QUOTE.length,
+            editor.schema.marks.threadAnchor,
+          ),
+        );
+      });
+      expect(markedRanges(editor, item.threadId)).toHaveLength(0);
+
+      act(() => appendUserText(editor, "!"));
+      mounted.rerender();
+      expect(markedRanges(editor, item.threadId)).toHaveLength(0);
+    } finally {
+      mounted.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+    }
+  });
+
+  it("keeps an existing mark on different words instead of adding the quote", async () => {
+    const existingWords = "existing words";
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([`${QUOTE} ${existingWords}`]);
+    const from = QUOTE.length + 2;
+    seedThreadAnchor(
+      collaboration,
+      item.threadId,
+      from,
+      from + existingWords.length,
+    );
+    const mounted = mountEditor(collaboration, true, [item], true);
+
+    try {
+      await waitFor(() => expect(mounted.result.current).not.toBeNull());
+      const editor = mounted.result.current;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, "!"));
+      expect(markedRanges(editor, item.threadId)).toEqual([
+        [from, from + existingWords.length],
+      ]);
+    } finally {
+      mounted.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+    }
+  });
+
+  it.each([
+    {
+      label: "two overlapping occurrences",
+      paragraphs: ["a".repeat(17)],
+      quote: "a".repeat(16),
+      resolved: false,
+      editable: true,
+    },
+    {
+      label: "two separate occurrences",
+      paragraphs: [`${QUOTE} between ${QUOTE}`],
+      quote: QUOTE,
+      resolved: false,
+      editable: true,
+    },
+    {
+      label: "a quote shorter than sixteen characters",
+      paragraphs: ["short quote 123"],
+      quote: "short quote 123",
+      resolved: false,
+      editable: true,
+    },
+    {
+      label: "text changed since the comment was saved",
+      paragraphs: ["the old sentence was replaced by this new one"],
+      quote: QUOTE,
+      resolved: false,
+      editable: true,
+    },
+    {
+      label: "a resolved thread",
+      paragraphs: [QUOTE],
+      quote: QUOTE,
+      resolved: true,
+      editable: true,
+    },
+    {
+      label: "a read-only editor",
+      paragraphs: [QUOTE],
+      quote: QUOTE,
+      resolved: false,
+      editable: false,
+    },
+    {
+      label: "a quote split across paragraphs",
+      paragraphs: ["a saved comment", "quote with enough length"],
+      quote: "a saved comment quote with enough length",
+      resolved: false,
+      editable: true,
+    },
+  ])("does not repair $label", async (scenario) => {
+    const item = thread(scenario.quote, scenario.resolved, "thread-repair");
+    const collaboration = makeDocument(scenario.paragraphs);
+    const mounted = mountEditor(collaboration, scenario.editable, [item], true);
+
+    try {
+      await waitFor(() => expect(mounted.result.current).not.toBeNull());
+      const editor = mounted.result.current;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      if (scenario.editable) {
+        act(() => appendUserText(editor, "!"));
+      } else {
+        act(() =>
+          editor.view.dispatch(
+            editor.state.tr.insertText("!", editor.state.doc.content.size - 1),
+          ),
+        );
+      }
+      expect(
+        scanThreadAnchorsFromDoc(editor.state.doc).positions.has(item.threadId),
+      ).toBe(false);
+    } finally {
+      mounted.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+    }
+  });
+
+  it("converges simultaneous repairs from two Yjs peers to one anchor", async () => {
+    const seeded = makeDocument([`before ${QUOTE} after`]);
+    const update = Y.encodeStateAsUpdate(seeded.doc);
+    const leftDoc = new Y.Doc();
+    const rightDoc = new Y.Doc();
+    Y.applyUpdate(leftDoc, update);
+    Y.applyUpdate(rightDoc, update);
+    seeded.awareness.destroy();
+    seeded.doc.destroy();
+    const left = { doc: leftDoc, awareness: new Awareness(leftDoc) };
+    const right = { doc: rightDoc, awareness: new Awareness(rightDoc) };
+    const item = thread(QUOTE, false, "thread-repair");
+    const leftEditor = mountEditor(left, true, [item], true);
+    const rightEditor = mountEditor(right, true, [item], true);
+
+    try {
+      await waitFor(() => {
+        expect(leftEditor.result.current).not.toBeNull();
+        expect(rightEditor.result.current).not.toBeNull();
+      });
+      const leftInstance = leftEditor.result.current;
+      const rightInstance = rightEditor.result.current;
+      if (leftInstance === null || rightInstance === null) {
+        throw new Error("both collaboration editors must mount");
+      }
+      act(() => {
+        appendUserText(leftInstance, " left");
+        appendUserText(rightInstance, " right");
+      });
+      await waitFor(() => {
+        expect(markedRanges(leftInstance, item.threadId)).toHaveLength(1);
+        expect(markedRanges(rightInstance, item.threadId)).toHaveLength(1);
+      });
+
+      const leftUpdate = Y.encodeStateAsUpdate(left.doc);
+      const rightUpdate = Y.encodeStateAsUpdate(right.doc);
+      act(() => {
+        Y.applyUpdate(left.doc, rightUpdate);
+        Y.applyUpdate(right.doc, leftUpdate);
+      });
+
+      await waitFor(() => {
+        expect(markedRanges(leftInstance, item.threadId)).toHaveLength(1);
+        expect(markedRanges(rightInstance, item.threadId)).toHaveLength(1);
+        expect(
+          scanThreadAnchorsFromDoc(leftInstance.state.doc).positions.get(
+            item.threadId,
+          ),
+        ).toBe(
+          scanThreadAnchorsFromDoc(rightInstance.state.doc).positions.get(
+            item.threadId,
+          ),
+        );
+      });
+    } finally {
+      leftEditor.unmount();
+      rightEditor.unmount();
+      left.awareness.destroy();
+      right.awareness.destroy();
+      left.doc.destroy();
+      right.doc.destroy();
+    }
+  });
+});
