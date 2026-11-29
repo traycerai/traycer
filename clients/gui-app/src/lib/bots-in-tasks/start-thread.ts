@@ -197,6 +197,11 @@ export function createBotThread(
  */
 const freshBots = new Set<string>();
 
+/** Whether this window added the bot `chatId`. */
+export function isFreshBot(chatId: string): boolean {
+  return freshBots.has(chatId);
+}
+
 /**
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
  * computer, opened as a tab in its bots pane. Its empty chat greets the

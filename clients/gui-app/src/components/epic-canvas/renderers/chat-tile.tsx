@@ -3,7 +3,11 @@ import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/i
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
-import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
+import {
+  ChatGreetingHeader,
+  NewBotIntro,
+} from "@/components/task-bots/intro-conversation";
+import { useLoadingNewBotGreeting } from "@/components/task-bots/new-bot-conversation";
 import {
   CourierJudgingApprovalsContext,
   CourierSkinContext,
@@ -5123,6 +5127,7 @@ export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
   const courierSkin = useCourierSkin();
+  const loadingNewBot = useLoadingNewBotGreeting(props.node.id);
   const workingRow = props.messages.findLast(
     (message) => message.role === "assistant" && message.runState !== null,
   );
@@ -5142,7 +5147,7 @@ export function ChatSessionMessagesSurface(
     // A published copy's state is synthesized loaded, so it never gets here:
     // it has no wait to narrate and no host session to retry.
     if (props.preContent === null) return null;
-    return (
+    const preContent = (
       <ChatTilePreContent
         testId={`chat-tile-pre-content-${props.node.id}`}
         frame={props.preContent}
@@ -5154,6 +5159,18 @@ export function ChatSessionMessagesSurface(
           onRetry: props.onRetry,
         }}
       />
+    );
+    if (loadingNewBot === null) return preContent;
+    // A bot this window just added is known to be empty: it greets at once,
+    // where its empty chat will, and the wait stays under it, where the
+    // message box will come.
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1">
+          <NewBotIntro greeting={loadingNewBot} />
+        </div>
+        <div className="shrink-0">{preContent}</div>
+      </div>
     );
   }
   const messagesView = (

@@ -1189,6 +1189,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     key: taskId,
     editorRef,
     canSubmit,
+    editorReadyTick,
     sendGate: introSendGate,
     submit: handleSubmitFromButton,
   });
