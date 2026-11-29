@@ -106,6 +106,8 @@ const state = vi.hoisted(() => ({
   onFirstActionStarted: null as (() => void) | null,
   /** `IRunnerHost.sandboxControlUnavailableReason` as the setup reads see it. */
   unavailableReason: null as string | null,
+  /** Run after every recorded account, build-list or build-select call. */
+  callListeners: new Set<() => void>(),
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -254,6 +256,10 @@ function responseFor(
   return { status: 200, body: { code: "setup_request_unavailable" } };
 }
 
+function notifyCallListeners(): void {
+  for (const listener of state.callListeners) listener();
+}
+
 function makeCloud(): EnvironmentCloud {
   return {
     authnBaseUrl: "https://auth.example.test",
@@ -266,6 +272,7 @@ function makeCloud(): EnvironmentCloud {
         method: request.method,
         body: request.body,
       });
+      notifyCallListeners();
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
       if (state.heldOperations.has(operation)) return new Promise(() => {});
@@ -307,6 +314,7 @@ function makeAuth(cloud: EnvironmentCloud) {
     environmentCloud: () => cloud,
     listSandboxSetupBuilds: (environmentId: string) => {
       state.buildListCalls.push(environmentId);
+      notifyCallListeners();
       if (state.buildsReply === "hung")
         return createSandboxSetupBuildCalls(
           "https://server.example.invalid",
@@ -360,6 +368,7 @@ function makeAuth(cloud: EnvironmentCloud) {
       turnOnCount: number,
     ) => {
       state.selectedBuilds.push({ environmentId, buildId, turnOnCount });
+      notifyCallListeners();
       return Promise.resolve({ kind: state.writeReply });
     },
   };
@@ -452,21 +461,60 @@ function renderSettings(client: QueryClient) {
 }
 
 /**
- * Refetches and renders the result. TanStack Query hands an observer its new
- * state on its notify scheduler, a zero-delay timer by default; running that
- * scheduler inline makes the render part of the refetch, so a negative
- * assertion after it sees what React rendered for the failure.
+ * TanStack Query hands an observer its new state on its notify scheduler, a
+ * zero-delay timer by default; running that scheduler inline for the rest of
+ * the test makes the render part of the cache update that caused it.
+ */
+function notifyInline(): void {
+  notifyManager.setScheduler((callback) => callback());
+  onTestFinished(() => {
+    notifyManager.setScheduler(defaultScheduler);
+  });
+}
+
+/**
+ * Refetches and renders the result, so a negative assertion after it sees
+ * what React rendered for the failure.
  */
 async function refetchAndRender(
   client: QueryClient,
   filters: RefetchQueryFilters,
 ): Promise<void> {
-  notifyManager.setScheduler((callback) => callback());
-  onTestFinished(() => {
-    notifyManager.setScheduler(defaultScheduler);
-  });
+  notifyInline();
   await act(async () => {
     await client.refetchQueries(filters);
+  });
+}
+
+/**
+ * Resolves once `done` holds, checked at once and after every call the fakes
+ * record, so a wait on a request needs no timer. Register it before the action.
+ */
+function callsReach(done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!done()) return;
+      state.callListeners.delete(check);
+      resolve();
+    };
+    state.callListeners.add(check);
+    check();
+  });
+}
+
+/**
+ * Resolves once `done` holds, checked at once and on every event of the
+ * client's query cache, so a wait on a read's state needs no timer.
+ */
+function cacheReaches(client: QueryClient, done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!done()) return;
+      unsubscribe();
+      resolve();
+    };
+    const unsubscribe = client.getQueryCache().subscribe(check);
+    check();
   });
 }
 
@@ -699,6 +747,7 @@ beforeEach(() => {
   state.heldActionResolvers.length = 0;
   state.onFirstActionStarted = null;
   state.unavailableReason = null;
+  state.callListeners.clear();
   state.auth = makeAuth(makeCloud());
 });
 
@@ -962,15 +1011,14 @@ describe("sandbox setup Settings boundary", () => {
       ).toBeTruthy();
 
       state.accountResponses.set("read-decline", offerReply(5, false));
+      const secondRead = callsReach(
+        () =>
+          state.accountCalls.filter((call) => call.operation === "read-decline")
+            .length === 2,
+      );
       offer.showGeneration(5);
 
-      await waitFor(() =>
-        expect(
-          state.accountCalls.filter(
-            (call) => call.operation === "read-decline",
-          ),
-        ).toHaveLength(2),
-      );
+      await act(() => secondRead);
       expect(
         await screen.findByRole("button", { name: "Not now" }),
       ).toBeTruthy();
@@ -1202,10 +1250,12 @@ describe("sandbox setup Settings boundary", () => {
     ] as const)("draws the tool row when %s", async (_label, response) => {
       state.accountResponses.set("version", response);
       const client = queryClient();
-      renderAssistantTool(client, stampedProposeTool);
-      await waitFor(() =>
-        expect(client.getQueryState(versionKey())?.status).toBe("success"),
+      const answered = cacheReaches(
+        client,
+        () => client.getQueryState(versionKey())?.status === "success",
       );
+      renderAssistantTool(client, stampedProposeTool);
+      await act(() => answered);
       await refetchAndRender(client, { queryKey: versionKey(), exact: true });
 
       expect(stampedDrawing()).toBe("tool row");
@@ -1215,12 +1265,12 @@ describe("sandbox setup Settings boundary", () => {
     it("draws the tool row while the setup check has no answer yet", async () => {
       state.heldOperations.add("version");
       const client = queryClient();
+      const requested = callsReach(() => state.accountCalls.length > 0);
       renderAssistantTool(client, stampedProposeTool);
-      await waitFor(() =>
-        expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
-          "version",
-        ]),
-      );
+      await act(() => requested);
+      expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
+        "version",
+      ]);
 
       expect(client.getQueryState(versionKey())?.fetchStatus).toBe("fetching");
       expect(stampedDrawing()).toBe("tool row");
@@ -1337,8 +1387,10 @@ describe("sandbox setup Settings boundary", () => {
       });
       state.buildsReply = "route-missing";
       const client = queryClient();
+      const listed = callsReach(() => state.buildListCalls.length > 0);
       renderAssistantTool(client, stampedProposeTool);
-      await waitFor(() => expect(state.buildListCalls).toHaveLength(1));
+      await act(() => listed);
+      expect(state.buildListCalls).toHaveLength(1);
       await refetchAndRender(client, {
         queryKey: sandboxSetupQueryKeys.builds(
           state.auth,
@@ -1417,15 +1469,17 @@ describe("sandbox setup Settings boundary", () => {
       };
       failChecks();
       const client = queryClient();
-      renderSettings(client);
       const linuxSettings = sandboxSetupQueryKeys.settings(
         state.auth,
         "setup-user",
         { environmentId, os: "linux" },
       );
-      await waitFor(() =>
-        expect(client.getQueryState(linuxSettings)?.status).toBe("error"),
+      const failed = cacheReaches(
+        client,
+        () => client.getQueryState(linuxSettings)?.status === "error",
       );
+      renderSettings(client);
+      await act(() => failed);
       const environment = {
         queryKey: sandboxSetupQueryKeys.environment(
           "setup-user",
@@ -1457,16 +1511,18 @@ describe("sandbox setup Settings boundary", () => {
       body: { statusCode: 500 },
     });
     const client = queryClient();
-    renderAssistantTool(client, stampedProposeTool);
     const versionKey = sandboxSetupQueryKeys.version(
       state.auth,
       "setup-user",
       sandboxSetupProposalStamp.environmentId,
       sandboxSetupProposalStamp.versionId,
     );
-    await waitFor(() =>
-      expect(client.getQueryState(versionKey)?.status).toBe("error"),
+    const failed = cacheReaches(
+      client,
+      () => client.getQueryState(versionKey)?.status === "error",
     );
+    renderAssistantTool(client, stampedProposeTool);
+    await act(() => failed);
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
 
     expect(stampedDrawing()).toBe("tool row");
@@ -1679,17 +1735,21 @@ describe("sandbox setup Settings boundary", () => {
       body: disabledSetup,
     });
     const client = queryClient();
-    renderSettings(client);
     const settingsKeys = (["linux", "windows"] as const).map((os) =>
       sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
         environmentId,
         os,
       }),
     );
+    const answered = cacheReaches(client, () =>
+      settingsKeys.every(
+        (key) => client.getQueryState(key)?.status === "success",
+      ),
+    );
+    renderSettings(client);
+    await act(() => answered);
     for (const key of settingsKeys)
-      await waitFor(() =>
-        expect(client.getQueryData(key)).toEqual(disabledSetup),
-      );
+      expect(client.getQueryData(key)).toEqual(disabledSetup);
 
     state.accountResponses.set("settings", {
       status: 500,
@@ -1753,18 +1813,23 @@ describe("sandbox setup Settings boundary", () => {
     };
     state.accountResponses.set("version", { status: 200, body: switchedOff });
     const client = queryClient();
-    renderStampedProposal(client);
     const versionKey = sandboxSetupQueryKeys.version(
       state.auth,
       "setup-user",
       sandboxSetupProposalStamp.environmentId,
       sandboxSetupProposalStamp.versionId,
     );
-    await waitFor(() =>
-      expect(client.getQueryData(versionKey)).toMatchObject({
-        setup: { enabled: false },
-      }),
+    const answered = cacheReaches(
+      client,
+      () => client.getQueryState(versionKey)?.status === "success",
     );
+    notifyInline();
+    renderAssistantTool(client, stampedProposeTool);
+    await act(() => answered);
+    expect(client.getQueryData(versionKey)).toMatchObject({
+      setup: { enabled: false },
+    });
+    expect(stampedDrawing()).toBe("tool row");
 
     state.accountResponses.set("version", {
       status: 500,
@@ -1773,6 +1838,7 @@ describe("sandbox setup Settings boundary", () => {
     await refetchAndRender(client, { queryKey: versionKey, exact: true });
 
     expect(client.getQueryState(versionKey)?.status).toBe("error");
+    expect(stampedDrawing()).toBe("tool row");
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     client.clear();
@@ -1789,15 +1855,20 @@ describe("sandbox setup Settings boundary", () => {
     };
     state.accountResponses.set("settings", { status: 200, body: switchedOff });
     const client = queryClient();
-    renderStampedProposal(client);
     const settingsKey = sandboxSetupQueryKeys.settings(
       state.auth,
       "setup-user",
       { environmentId: sandboxSetupProposalStamp.environmentId, os: "linux" },
     );
-    await waitFor(() =>
-      expect(client.getQueryData(settingsKey)).toEqual(switchedOff),
+    const answered = cacheReaches(
+      client,
+      () => client.getQueryState(settingsKey)?.status === "success",
     );
+    notifyInline();
+    renderAssistantTool(client, stampedProposeTool);
+    await act(() => answered);
+    expect(client.getQueryData(settingsKey)).toEqual(switchedOff);
+    expect(stampedDrawing()).toBe("tool row");
 
     state.accountResponses.set("settings", {
       status: 500,
@@ -1806,6 +1877,7 @@ describe("sandbox setup Settings boundary", () => {
     await refetchAndRender(client, { queryKey: settingsKey, exact: true });
 
     expect(client.getQueryState(settingsKey)?.status).toBe("error");
+    expect(stampedDrawing()).toBe("tool row");
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     client.clear();
@@ -1909,19 +1981,21 @@ describe("sandbox setup Settings boundary", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText("Setup for private/content-only")).toBeNull();
+    const discarded = callsReach(() =>
+      state.accountCalls.some((call) => call.operation === "discard"),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
 
-    await waitFor(() => {
-      expect(state.accountCalls).toContainEqual({
-        operation: "discard",
-        method: "POST",
-        body: {
-          environmentId: sandboxSetupProposalStamp.environmentId,
-          versionId,
-          turnOnCount: 4,
-          expectedState: "sent",
-        },
-      });
+    await act(() => discarded);
+    expect(state.accountCalls).toContainEqual({
+      operation: "discard",
+      method: "POST",
+      body: {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        versionId,
+        turnOnCount: 4,
+        expectedState: "sent",
+      },
     });
   });
 
@@ -1941,19 +2015,21 @@ describe("sandbox setup Settings boundary", () => {
     renderStampedProposal(queryClient());
 
     expect(await screen.findByRole("button", { name: "Send" })).toBeTruthy();
+    const sent = callsReach(() =>
+      state.accountCalls.some((call) => call.operation === "send"),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    await waitFor(() => {
-      expect(state.accountCalls).toContainEqual({
-        operation: "send",
-        method: "POST",
-        body: {
-          environmentId: sandboxSetupProposalStamp.environmentId,
-          versionId,
-          turnOnCount: 4,
-          expectedState: "ready",
-        },
-      });
+    await act(() => sent);
+    expect(state.accountCalls).toContainEqual({
+      operation: "send",
+      method: "POST",
+      body: {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        versionId,
+        turnOnCount: 4,
+        expectedState: "ready",
+      },
     });
   });
 
@@ -2021,9 +2097,9 @@ describe("sandbox setup Settings boundary", () => {
     );
     await waitFor(() => {
       expect(screen.getAllByText("Image ready")).toHaveLength(1);
-      expect(secondClient.getQueryData(secondVersionKey)).toMatchObject({
-        version: { state: "approved" },
-      });
+    });
+    expect(secondClient.getQueryData(secondVersionKey)).toMatchObject({
+      version: { state: "approved" },
     });
     expect(firstClient.getQueryData(secondVersionKey)).toMatchObject({
       version: { state: "ready" },
@@ -2071,9 +2147,9 @@ describe("sandbox setup Settings boundary", () => {
     await waitFor(() => {
       expect(screen.getAllByText("Image ready")).toHaveLength(2);
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-      expect(firstClient.getQueryData(secondVersionKey)).toMatchObject({
-        version: { state: "approved" },
-      });
+    });
+    expect(firstClient.getQueryData(secondVersionKey)).toMatchObject({
+      version: { state: "approved" },
     });
     firstClient.clear();
     secondClient.clear();
@@ -2474,14 +2550,16 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderSettings(queryClient());
 
+    const versionRead = callsReach(() =>
+      state.accountCalls.some((call) => call.operation === "version"),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Review" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
-    await waitFor(() => {
-      expect(state.accountCalls).toContainEqual({
-        operation: "version",
-        method: "POST",
-        body: { environmentId, versionId },
-      });
+    await act(() => versionRead);
+    expect(state.accountCalls).toContainEqual({
+      operation: "version",
+      method: "POST",
+      body: { environmentId, versionId },
     });
     expect(
       await screen.findByText("Setup for org/private-project"),
@@ -2632,13 +2710,13 @@ describe("sandbox setup Settings boundary", () => {
     );
     if (linuxOld === undefined)
       throw new Error("expected the older Linux build action");
+    const selected = callsReach(() => state.selectedBuilds.length > 0);
     fireEvent.click(linuxOld);
 
-    await waitFor(() => {
-      expect(state.selectedBuilds).toEqual([
-        { environmentId, buildId: "linux-old", turnOnCount: 4 },
-      ]);
-    });
+    await act(() => selected);
+    expect(state.selectedBuilds).toEqual([
+      { environmentId, buildId: "linux-old", turnOnCount: 4 },
+    ]);
   });
 });
 
@@ -3657,15 +3735,30 @@ describe("sandbox setup Settings through failed checks", () => {
     });
     state.writeReply = "route-missing";
     renderSettings(queryClient());
+    // Both platforms offer Rebuild; the press and the check stay on Linux's.
+    const linuxRebuild = () => {
+      const buttons = screen
+        .getAllByRole<HTMLButtonElement>("button", { name: "Rebuild" })
+        .filter((button) => {
+          const header = button.parentElement?.parentElement;
+          return (
+            header !== null &&
+            header !== undefined &&
+            within(header).queryByText("Linux") !== null
+          );
+        });
+      expect(buttons).toHaveLength(1);
+      return buttons[0];
+    };
 
-    const [rebuild] = await screen.findAllByRole("button", { name: "Rebuild" });
-    fireEvent.click(rebuild);
+    expect(
+      await screen.findAllByRole("button", { name: "Rebuild" }),
+    ).toHaveLength(2);
+    fireEvent.click(linuxRebuild());
 
     expect(await screen.findByText("Could not save setup.")).toBeTruthy();
     expect(state.rebuilds).toHaveLength(1);
-    expect(
-      screen.getAllByRole("button", { name: "Rebuild" }).length,
-    ).toBeGreaterThan(0);
+    expect(linuxRebuild().disabled).toBe(false);
   });
 
   it("keeps Use this after a use answered with a missing route", async () => {
