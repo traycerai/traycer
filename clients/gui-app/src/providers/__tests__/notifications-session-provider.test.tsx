@@ -484,6 +484,12 @@ import {
 } from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { OtherOriginCopyDeltaStreams } from "@/providers/other-origin-copy-delta-streams";
+import { __resetOriginStreamNotServedForTests } from "@/stores/notifications/origin-stream-not-served";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 
 function NotificationsSessionProvider(props: {
@@ -605,41 +611,6 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
 
   /** Every version a subscribe PINNED, in order; `null` for a plain one. */
   readonly subscribedVersions: Array<SchemaVersion | null> = [];
-
-  /** What this client's `feed.subscribe` negotiation reads; `undefined`
-   * asks the real client, which has negotiated nothing. */
-  private feedVersion: SchemaVersion | null | undefined = undefined;
-  private readonly feedNegotiationListeners = new Set<() => void>();
-
-  override getMethodSchemaVersion<
-    Method extends keyof HostStreamRpcRegistry & string,
-  >(method: Method): SchemaVersion | null {
-    if (
-      this.feedVersion !== undefined &&
-      method === "host.notifications.feed.subscribe"
-    ) {
-      return this.feedVersion;
-    }
-    return super.getMethodSchemaVersion(method);
-  }
-
-  override subscribeMethodSupport(listener: () => void): () => void {
-    this.feedNegotiationListeners.add(listener);
-    const release = super.subscribeMethodSupport(listener);
-    return () => {
-      this.feedNegotiationListeners.delete(listener);
-      release();
-    };
-  }
-
-  /** The `feed.subscribe` negotiation reading `version`, notified as a
-   * handshake, a reconnect or a session's removal notifies it. */
-  renegotiateFeed(version: SchemaVersion | null): void {
-    this.feedVersion = version;
-    for (const listener of Array.from(this.feedNegotiationListeners)) {
-      listener();
-    }
-  }
 
   override subscribe<Method extends keyof HostStreamRpcRegistry & string>(
     method: Method,
@@ -864,6 +835,47 @@ function cloudRow(
       },
     },
     presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
+  };
+}
+
+/** Cloud mode with a copy shown and the lane down, and `entries` in the
+ * directory: the outage other-origin streams open for. */
+function beginHostBOutage(entries: ReadonlyArray<HostDirectoryEntry>): void {
+  otherOriginTestState.enabled = true;
+  otherOriginTestState.entries = entries;
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows: [],
+    summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+    version: 7,
+  });
+  useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+}
+
+/** What a handshake with host-b records for `feed.subscribe`. */
+function recordHostBFeedVersion(version: SchemaVersion): void {
+  recordNegotiatedStreamMethodVersions(
+    "host-b",
+    new Map([["host.notifications.feed.subscribe", version]]),
+  );
+}
+
+/** host-b as a remote computer, whose transport identity names its key. */
+function remoteHostB(publicKey: string): RemoteHostDirectoryEntry {
+  return {
+    ...mockRemoteHostEntry,
+    hostId: "host-b",
+    owner: null,
+    remoteStatus: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: null,
+      lastSeenAt: null,
+    },
+    publicKey,
+    relayFuseGrace: false,
+    sandbox: null,
   };
 }
 
@@ -1399,30 +1411,19 @@ describe("<NotificationsSessionProvider />", () => {
     expect(otherOriginTestState.version).toEqual({ major: 1, minor: 9 });
   });
 
-  it("asks a host that does not serve the origin stream once, through a later outage", async () => {
-    otherOriginTestState.enabled = true;
-    otherOriginTestState.entries = [
-      { ...mockRemoteHostEntry, hostId: "host-b" },
-    ];
-    const streamClient = new MockWsStreamClient();
-    streamClient.renegotiateFeed({ major: 1, minor: 9 });
-    streamState.client = streamClient;
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [],
-      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-      version: 7,
-    });
-    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+  it("asks a host that does not serve the origin stream once, through a later outage on a new client", async () => {
+    beginHostBOutage([{ ...mockRemoteHostEntry, hostId: "host-b" }]);
+    const first = new MockWsStreamClient();
+    streamState.client = first;
 
     const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     await waitFor(() => {
-      expect(streamClient.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
+      expect(first.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
     });
-
     vi.useFakeTimers();
     try {
       act(() => {
-        streamClient
+        first
           .sessionFor("host.notifications.feed.subscribe")
           .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
       });
@@ -1432,49 +1433,48 @@ describe("<NotificationsSessionProvider />", () => {
             2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS,
         );
       });
-      expect(streamClient.subscribedVersions).toHaveLength(1);
-
-      // The outage ends and another begins: the host is not asked again.
-      act(() => {
-        useCloudNotificationsStore.getState().setConnectionState("connected");
-      });
-      view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
-      act(() => {
-        useCloudNotificationsStore
-          .getState()
-          .setConnectionState("reconnecting");
-      });
-      view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
-      act(() => {
-        vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
-      });
     } finally {
       vi.useRealTimers();
     }
+    expect(first.subscribedVersions).toHaveLength(1);
 
-    expect(streamClient.subscribedVersions).toHaveLength(1);
+    // The outage ends, which releases the host's client. The next one binds
+    // a new client for the same identity, as the client cache does after an
+    // eviction.
+    act(() => {
+      useCloudNotificationsStore.getState().setConnectionState("connected");
+    });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    const second = new MockWsStreamClient();
+    streamState.client = second;
+    act(() => {
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    expect(second.subscribedVersions).toEqual([]);
+    expect(first.subscribedVersions).toHaveLength(1);
     expect(
       useHostNotificationsStore.getState().otherOrigins["host-b"],
     ).toBeUndefined();
     expect(
       useHostNotificationsStore.getState().deltaOriginIds,
     ).not.toHaveProperty("host-b");
+
+    // The refusal came before any handshake recorded a version for host-b.
+    // The first handshake that records one is a new answer.
+    recordHostBFeedVersion({ major: 1, minor: 9 });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    await waitFor(() => {
+      expect(second.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
+    });
   });
 
-  it("asks a host that did not serve the origin stream again once its client learns its methods again, or on a new client", async () => {
-    otherOriginTestState.enabled = true;
-    otherOriginTestState.entries = [
-      { ...mockRemoteHostEntry, hostId: "host-b" },
-    ];
+  it("asks a host that did not serve the origin stream again once a handshake records another version", async () => {
+    recordHostBFeedVersion({ major: 1, minor: 9 });
+    beginHostBOutage([{ ...mockRemoteHostEntry, hostId: "host-b" }]);
     const streamClient = new MockWsStreamClient();
-    streamClient.renegotiateFeed({ major: 1, minor: 9 });
     streamState.client = streamClient;
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: [],
-      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-      version: 7,
-    });
-    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
 
     const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     await waitFor(() => {
@@ -1486,20 +1486,14 @@ describe("<NotificationsSessionProvider />", () => {
         .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
     });
 
-    // The refused session's removal notifies with the version unchanged,
-    // and a reconnect first withdraws it: neither is a new answer.
-    act(() => {
-      streamClient.renegotiateFeed({ major: 1, minor: 9 });
-    });
-    act(() => {
-      streamClient.renegotiateFeed(null);
-    });
+    // A handshake that records the same version is not a new answer.
+    recordHostBFeedVersion({ major: 1, minor: 9 });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     expect(streamClient.subscribedVersions).toHaveLength(1);
 
-    // The reconnect's handshake learns the methods again.
-    act(() => {
-      streamClient.renegotiateFeed({ major: 1, minor: 9 });
-    });
+    // A handshake that records another version is.
+    recordHostBFeedVersion({ major: 1, minor: 10 });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     await waitFor(() => {
       expect(streamClient.subscribedVersions).toHaveLength(2);
     });
@@ -1508,16 +1502,36 @@ describe("<NotificationsSessionProvider />", () => {
         .sessionFor("host.notifications.feed.subscribe")
         .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
     });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     expect(streamClient.subscribedVersions).toHaveLength(2);
+  });
 
-    // A changed identity binds a new client, which has no record.
+  it("asks a host that did not serve the origin stream again under another transport identity", async () => {
+    beginHostBOutage([remoteHostB("host-b-key-1")]);
+    const first = new MockWsStreamClient();
+    streamState.client = first;
+
+    const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    await waitFor(() => {
+      expect(first.subscribedVersions).toHaveLength(1);
+    });
+    act(() => {
+      first
+        .sessionFor("host.notifications.feed.subscribe")
+        .emitClosed(fatalClose("STREAM_METHOD_NOT_FOUND"));
+    });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+    expect(first.subscribedVersions).toHaveLength(1);
+
+    // Another key for the host is another transport identity.
+    otherOriginTestState.entries = [remoteHostB("host-b-key-2")];
     const replacement = new MockWsStreamClient();
     streamState.client = replacement;
     view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
     await waitFor(() => {
       expect(replacement.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
     });
-    expect(streamClient.subscribedVersions).toHaveLength(2);
+    expect(first.subscribedVersions).toHaveLength(1);
   });
 
   it("runs the directory that names a bot's arrivals alongside the feeds", async () => {
@@ -1565,6 +1579,8 @@ describe("<NotificationsSessionProvider />", () => {
     __resetNotificationsStoreForTests();
     __resetAgentActivityStoreForTests();
     __resetHostNotificationsStoreForTests();
+    __resetOriginStreamNotServedForTests();
+    resetNegotiatedStreamVersions();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -1591,6 +1607,9 @@ describe("<NotificationsSessionProvider />", () => {
     // `stageNotificationPartitionFloors()` from leaking a "host-a"/"host-b"
     // manifest into an unrelated test file.
     resetNegotiatedManifests();
+    // The same holds for the stream versions and refusals recorded here.
+    resetNegotiatedStreamVersions();
+    __resetOriginStreamNotServedForTests();
   });
 
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {
