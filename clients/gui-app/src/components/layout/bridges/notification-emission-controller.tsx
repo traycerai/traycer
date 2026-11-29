@@ -190,15 +190,20 @@ export function NotificationEmissionController(): ReactNode {
  */
 function PushMuteReads(): null {
   const push = usePushSeveritySwitches();
+  // A set cached before this read, for this account or across a sign-in, is
+  // not yet known: every kind counts until the read lands.
+  const known = push.known;
   const needsAction = push.delivers("needs_action");
   const failure = push.delivers("failure");
   const done = push.delivers("done");
   const info = push.delivers("info");
   useEffect(() => {
     usePushCountedSeveritiesStore.setState({
-      delivers: { needs_action: needsAction, failure, done, info },
+      delivers: known
+        ? { needs_action: needsAction, failure, done, info }
+        : null,
     });
-  }, [needsAction, failure, done, info]);
+  }, [known, needsAction, failure, done, info]);
   useEffect(
     () => () => {
       usePushCountedSeveritiesStore.setState({ delivers: null });

@@ -26,7 +26,10 @@ import {
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
+import type {
+  HostNotificationEntryV23,
+  HostNotificationsSummaryV19,
+} from "@traycer/protocol/host/notifications/contracts";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -57,9 +60,12 @@ import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notification
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
+  type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
 import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -148,6 +154,9 @@ function renderHarness(tree: ReactNode): void {
 }
 
 function resetSharedState(): void {
+  useSettingsStore.setState({
+    notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+  });
   __resetTabNavigationControllerForTesting();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -203,6 +212,27 @@ function approvalEntry(
       chatTitle: "Deploy checkout fix",
       taskTitle: "Deploy checkout fix",
       approvalId: id,
+    },
+  };
+}
+
+function roleChangedEntry(id: string): HostNotificationFeedEntry {
+  return {
+    id,
+    updatedAt: 10,
+    readAt: null,
+    kind: "team.role.changed",
+    sourceRef: id,
+    severity: "info",
+    outcome: "completed",
+    epicId: null,
+    chatId: null,
+    payload: {
+      kind: "team_role_changed",
+      environmentId: "env-1",
+      teamName: "Acme",
+      from: "editor",
+      to: "admin",
     },
   };
 }
@@ -341,7 +371,7 @@ describe("SideStripNavRows", () => {
     expect(pill.dataset.variant).toBe("muted");
     expect(
       screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
-    ).toBe("Notifications, 2 need attention, 5 unread");
+    ).toBe("Notifications, 2 need attention");
   });
 
   it("Activity view: with no task waiting, the pill is the attention count in the same neutral badge, as in the Layered view", async () => {
@@ -448,7 +478,73 @@ describe("SideStripNavRows", () => {
     ).toBeNull();
     expect(
       screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
-    ).toBe("Notifications, 2 need you, 2 unread, status unavailable");
+    ).toBe("Notifications, 2 need you, status unavailable");
+  });
+
+  it("does not label an unread Needs action row when that kind is switched off", async () => {
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    const entry = approvalEntry("muted-approval", 10);
+    act(() => {
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [entry], nextCursor: null },
+        recent: { entries: [entry], nextCursor: null },
+        summary: {
+          unreadCount: 1,
+          attentionCount: 1,
+          bySeverity: {
+            info: { unread: 0, attention: 0 },
+            needs_action: { unread: 1, attention: 1 },
+            failure: { unread: 0, attention: 0 },
+            done: { unread: 0, attention: 0 },
+          },
+        } satisfies HostNotificationsSummaryV19,
+      });
+    });
+    renderStrip("left");
+    await screen.findByTestId("side-tab-strip");
+
+    expect(screen.queryByTestId("side-strip-inbox-count")).toBeNull();
+    expect(screen.queryByTestId("side-strip-inbox-quiet-dot")).toBeNull();
+    expect(screen.queryByTestId("side-strip-inbox-attention-badge")).toBeNull();
+    expect(
+      screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
+    ).toBe("Notifications");
+  });
+
+  it("labels an enabled Info row as unread activity without using the unread total", async () => {
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
+    const entry = roleChangedEntry("info-role-change");
+    act(() => {
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [entry], nextCursor: null },
+        summary: {
+          unreadCount: 1,
+          attentionCount: 0,
+          bySeverity: {
+            info: { unread: 1, attention: 0 },
+            needs_action: { unread: 0, attention: 0 },
+            failure: { unread: 0, attention: 0 },
+            done: { unread: 0, attention: 0 },
+          },
+        } satisfies HostNotificationsSummaryV19,
+      });
+    });
+    renderStrip("left");
+    await screen.findByTestId("side-tab-strip");
+
+    expect(screen.queryByTestId("side-strip-inbox-count")).toBeNull();
+    expect(screen.getByTestId("side-strip-inbox-quiet-dot")).toBeTruthy();
+    expect(
+      screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
+    ).toBe("Notifications, unread activity");
   });
 
   it("hides the unavailable indicator once the host summary is known and clear", async () => {

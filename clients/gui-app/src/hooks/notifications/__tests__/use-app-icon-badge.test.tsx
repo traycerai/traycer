@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsSummaryV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
@@ -152,6 +153,32 @@ function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
   };
 }
 
+function hostFailure(
+  id: string,
+  updatedAt: number,
+  readAt: number | null,
+): HostNotificationEntry {
+  return {
+    id,
+    updatedAt,
+    readAt,
+    kind: "agent.stopped",
+    sourceRef: id,
+    severity: "failure",
+    outcome: "errored",
+    epicId: "epic-1",
+    chatId: "chat-1",
+    payload: {
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      agentName: "Agent",
+      taskTitle: "Task",
+      outcome: "errored",
+    },
+  };
+}
+
 /** A read completion the cloud copy holds, made at `updatedAt`. */
 function readCloudRow(
   entryId: string,
@@ -195,6 +222,25 @@ function applyHostSummary(unreadCount: number, attentionCount: number): void {
     attention: { entries: [], nextCursor: null },
     recent: { entries: [], nextCursor: null },
     summary: { unreadCount, attentionCount },
+  });
+}
+
+function applyFailureFeed(): void {
+  const failure = hostFailure("failure-for-badge", 10, null);
+  const summary = {
+    unreadCount: 1,
+    attentionCount: 1,
+    bySeverity: {
+      info: { unread: 0, attention: 0 },
+      needs_action: { unread: 0, attention: 0 },
+      failure: { unread: 1, attention: 1 },
+      done: { unread: 0, attention: 0 },
+    },
+  } satisfies HostNotificationsSummaryV19;
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [failure], nextCursor: null },
+    recent: { entries: [failure], nextCursor: null },
+    summary,
   });
 }
 
@@ -267,9 +313,6 @@ function expectNoRowNumber(): void {
 describe("useAppIconBadge", () => {
   beforeEach(() => {
     resetPlanes();
-    useSettingsStore.setState({
-      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
-    });
     signIn();
   });
 
@@ -365,6 +408,50 @@ describe("useAppIconBadge", () => {
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
     await expectPublished(counts, 0);
   });
+
+  it.each([
+    { countSource: "bell" as const, drawer: false },
+    { countSource: "attention" as const, drawer: true },
+  ])(
+    "publishes only enabled Failure counts for the $countSource app-icon source",
+    async ({ countSource, drawer }) => {
+      const counts: number[] = [];
+      if (drawer) useMobileNavStore.setState({ open: true });
+      await renderPublisher({
+        countSource,
+        drawer,
+        setCount: (count) => {
+          counts.push(count);
+          return Promise.resolve();
+        },
+      });
+      act(() => applyFailureFeed());
+      expect(
+        useHostNotificationsStore.getState().byId["failure-for-badge"]?.readAt,
+      ).toBeNull();
+      await expectPublished(counts, 1);
+
+      act(() => {
+        useSettingsStore.setState({
+          notificationNotify: {
+            ...DEFAULT_NOTIFICATION_NOTIFY,
+            failure: false,
+          },
+        });
+      });
+      await expectPublished(counts, 0);
+
+      act(() => {
+        useSettingsStore.setState({
+          notificationNotify: {
+            ...DEFAULT_NOTIFICATION_NOTIFY,
+            failure: true,
+          },
+        });
+      });
+      await expectPublished(counts, 1);
+    },
+  );
 
   it("publishes the phone row's attention count and ignores needs-you", async () => {
     const counts: number[] = [];

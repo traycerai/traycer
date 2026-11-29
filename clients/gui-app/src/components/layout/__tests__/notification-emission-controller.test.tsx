@@ -1241,6 +1241,8 @@ describe("NotificationEmissionController", () => {
       readonly muted: ReadonlyArray<"failure" | "info">;
       /** Holds the muted-set read unanswered, as before it first lands. */
       readonly readsHeld: boolean;
+      /** Preloads an old account answer before the controller mounts. */
+      readonly cachedMuted: ReadonlyArray<"failure" | "info"> | null;
     }): Promise<PhoneRig> {
       const push = doubleFor(options.permission);
       push.setStoredMuted(options.muted);
@@ -1254,6 +1256,12 @@ describe("NotificationEmissionController", () => {
         notifications: { ...base.notifications, show },
       });
       const queryClient = new QueryClient();
+      if (options.cachedMuted !== null) {
+        queryClient.setQueryData(
+          runnerQueryKeys.pushMutedSeverities("user-1"),
+          options.cachedMuted,
+        );
+      }
       render(
         <QueryClientProvider client={queryClient}>
           <RunnerHostProvider runnerHost={runnerHost}>
@@ -1292,6 +1300,7 @@ describe("NotificationEmissionController", () => {
         permission: "granted",
         muted: ["failure"],
         readsHeld: false,
+        cachedMuted: null,
       });
 
       arrive("muted");
@@ -1312,6 +1321,7 @@ describe("NotificationEmissionController", () => {
         permission: "denied",
         muted: ["failure"],
         readsHeld: false,
+        cachedMuted: null,
       });
 
       arrive("denied");
@@ -1328,6 +1338,7 @@ describe("NotificationEmissionController", () => {
         permission: "granted",
         muted: ["failure"],
         readsHeld: true,
+        cachedMuted: null,
       });
 
       arrive("unread-set");
@@ -1339,51 +1350,64 @@ describe("NotificationEmissionController", () => {
       expect(toastCalls).toHaveLength(1);
     });
 
-    it("counts every kind until the phone's real Push mute read lands", async () => {
-      const { queryClient, runnerHost, push } = await renderPhone({
-        permission: "granted",
-        muted: ["failure"],
-        readsHeld: true,
-      });
-      act(() => {
-        useHostNotificationsStore.getState().applySnapshot({
-          attention: { entries: [], nextCursor: null },
-          recent: { entries: [], nextCursor: null },
-          summary: {
-            unreadCount: 1,
-            attentionCount: 1,
-            bySeverity: {
-              info: { unread: 0, attention: 0 },
-              needs_action: { unread: 0, attention: 0 },
-              failure: { unread: 1, attention: 1 },
-              done: { unread: 0, attention: 0 },
+    it.each([
+      {
+        freshMuted: [] as const,
+        expected: { kind: "attention", count: 1 } as const,
+      },
+      {
+        freshMuted: ["failure"] as const,
+        expected: { kind: "clear" } as const,
+      },
+    ])(
+      "ignores a cached account mute until its fresh Push read lands ($freshMuted)",
+      async ({ freshMuted, expected }) => {
+        const { queryClient, runnerHost, push } = await renderPhone({
+          permission: "granted",
+          muted: freshMuted,
+          readsHeld: true,
+          cachedMuted: ["failure"],
+        });
+        act(() => {
+          useHostNotificationsStore.getState().applySnapshot({
+            attention: { entries: [], nextCursor: null },
+            recent: { entries: [], nextCursor: null },
+            summary: {
+              unreadCount: 1,
+              attentionCount: 1,
+              bySeverity: {
+                info: { unread: 0, attention: 0 },
+                needs_action: { unread: 0, attention: 0 },
+                failure: { unread: 1, attention: 1 },
+                done: { unread: 0, attention: 0 },
+              },
             },
-          },
+          });
         });
-      });
-      const wrapper = ({ children }: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>
-          <RunnerHostProvider runnerHost={runnerHost}>
-            {children}
-          </RunnerHostProvider>
-        </QueryClientProvider>
-      );
-      const { result } = renderHook(() => useNotificationBellState(), {
-        wrapper,
-      });
-      expect(result.current).toEqual({ kind: "attention", count: 1 });
+        const wrapper = ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <RunnerHostProvider runnerHost={runnerHost}>
+              {children}
+            </RunnerHostProvider>
+          </QueryClientProvider>
+        );
+        const { result } = renderHook(() => useNotificationBellState(), {
+          wrapper,
+        });
+        expect(result.current).toEqual({ kind: "attention", count: 1 });
 
-      await act(async () => {
-        push.releaseReads();
-        await waitFor(() => {
-          expect(
-            queryClient.getQueryData(
-              runnerQueryKeys.pushMutedSeverities("user-1"),
-            ),
-          ).toEqual(["failure"]);
+        await act(async () => {
+          push.releaseReads();
+          await waitFor(() => {
+            expect(
+              queryClient.getQueryData(
+                runnerQueryKeys.pushMutedSeverities("user-1"),
+              ),
+            ).toEqual(freshMuted);
+          });
         });
-      });
-      expect(result.current).toEqual({ kind: "clear" });
-    });
+        expect(result.current).toEqual(expected);
+      },
+    );
   });
 });

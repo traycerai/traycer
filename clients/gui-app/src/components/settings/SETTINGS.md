@@ -2016,7 +2016,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   leave it out: a kind that is off lights neither the bell's dot nor its
   number, nor the app icon's (`useCountedNotificationSeverities` behind
   `useNotificationBellState`; the amber Needs-you count is zero while Needs
-  action is off). An app-local row reaches another window only
+  action is off). A host whose summary has no per-kind counts (`bySeverity`)
+  still adds its totals, every kind included. An app-local row reaches
+  another window only
   through the desktop's foreground relay, so a refused one is still sent,
   marked `inboxOnly`: main relays it to a focused window, raises no OS
   notification with none focused, and the receiving window merges the row
