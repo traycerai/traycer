@@ -1104,37 +1104,25 @@ describe("desktop preference import", () => {
 
       vi.resetModules();
       const bridgeB = await openWindow(service, new SaveGate());
-      const settingsB = await import("@/stores/settings/settings-store");
-      await settingsB.useSettingsStore.persist.rehydrate();
-      expect(settingsB.useSettingsStore.getState().theme).toBe("dark");
 
       preferencesA.preferenceStorage.removeItem(SETTINGS_KEY);
-      const hydrated = new Promise<void>((resolve) => {
-        const stop = settingsB.useSettingsStore.persist.onFinishHydration(
-          () => {
-            stop();
-            resolve();
-          },
-        );
-      });
-      const sawDefault = whenTrue(
-        (listener) => settingsB.useSettingsStore.subscribe(listener),
-        () => settingsB.useSettingsStore.getState().theme === "system",
-      );
-      dispatchStorage(SETTINGS_KEY);
-      await Promise.race([sawDefault, hydrated]);
-      expect(settingsB.useSettingsStore.getState().theme).toBe("system");
-      // The reset's own write of the defaults is dropped, so the removed
-      // record stays gone until B's next edit.
+      // The key stays in Local Storage: nothing is sent or retired, and the
+      // browser copy is gone at once, for other windows' storage events.
+      expect(
+        preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+      ).toBe(true);
+      expect(bridgeA.removedKeys).toEqual([]);
+      expect(bridgeB.removedKeys).toEqual([]);
       expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
-      settingsB.useSettingsStore.getState().setTheme("light");
-      expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
 
+      settingsA.useSettingsStore.getState().setTheme("light");
+      expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+      expect(fs.hasFile("settings.json")).toBe(false);
+
+      // Not retired, so a fresh launch imports what Local Storage holds now.
       vi.resetModules();
       await openWindow(createService(fs, new FakeClock()), new SaveGate());
       expect(await rehydratedTheme()).toBe("light");
-      expect(bridgeA.removedKeys).toEqual([]);
-      expect(bridgeB.removedKeys).toEqual([]);
     } finally {
       reads.stop();
     }
