@@ -15,6 +15,7 @@
 import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 // ─── Records ──────────────────────────────────────────────────────────────
 
@@ -319,6 +320,7 @@ export interface DocSnapshotEvent {
   readonly update: Uint8Array;
   /** The authority's state vector at snapshot time, for the reconcile diff. */
   readonly hostStateVectorBase64: string | null;
+  readonly seedCoverage?: ArtifactSeedCoverage;
   readonly seed: DocSeedMode;
 }
 
