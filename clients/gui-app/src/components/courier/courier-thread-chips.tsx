@@ -107,9 +107,11 @@ function ThreadChipNewest(props: {
       <span className="min-w-0 flex-1 truncate">
         {threadTitleFromText(newest.text)}
       </span>
-      <span className="shrink-0 tabular-nums">
-        {courierClockLabel(newest.at)}
-      </span>
+      {newest.at === null ? null : (
+        <span className="shrink-0 tabular-nums">
+          {courierClockLabel(newest.at)}
+        </span>
+      )}
     </span>
   );
 }
