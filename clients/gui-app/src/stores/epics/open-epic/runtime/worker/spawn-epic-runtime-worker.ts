@@ -143,8 +143,16 @@ export interface RuntimeWorkerLogRelay {
  * named contract rather than an inline shape.
  */
 export interface EpicRuntimeBodyReturnTarget {
-  applyDocUpdate(docKey: string, update: Uint8Array): void;
-  applyAwareness(docKey: string, frame: Uint8Array): void;
+  applyDocUpdate(
+    docKey: string,
+    update: Uint8Array,
+    docGuid: string | null,
+  ): void;
+  applyAwareness(
+    docKey: string,
+    frame: Uint8Array,
+    docGuid: string | null,
+  ): void;
 }
 
 export interface SpawnEpicRuntimeWorkerOptions<TProjection> {
@@ -278,7 +286,12 @@ export interface EpicRuntimeWorkerHandle {
    * per-keystroke-rate channel through a vocabulary whose members are user
    * gestures and record pushes.
    */
-  awarenessOut(docKey: string, frame: Uint8Array, localClientId: number): void;
+  awarenessOut(
+    docKey: string,
+    frame: Uint8Array,
+    localClientId: number,
+    docGuid: string | null,
+  ): void;
   /**
    * Tell the worker who is signed in.
    *
@@ -515,10 +528,10 @@ export function spawnEpicRuntimeWorker<TProjection>(
       case "body/doc-in":
         // The return leg. Main stamps these with its own private origin on
         // apply, which is what stops its observer sending them straight back.
-        options.body.applyDocUpdate(event.docKey, event.update);
+        options.body.applyDocUpdate(event.docKey, event.update, event.docGuid);
         return;
       case "body/awareness-in":
-        options.body.applyAwareness(event.docKey, event.frame);
+        options.body.applyAwareness(event.docKey, event.frame, event.docGuid);
         return;
       case "accounting/books":
       case "accounting/settle":
@@ -723,13 +736,14 @@ export function spawnEpicRuntimeWorker<TProjection>(
       if (disposed) return;
       bridge.emit({ kind: "current-user", userId }, NO_TRANSFER);
     },
-    awarenessOut(docKey, frame, localClientId): void {
+    awarenessOut(docKey, frame, localClientId, docGuid): void {
       if (disposed) return;
       const encoded = takeBytesForTransfer(frame);
       bridge.emit(
         {
           kind: "body/awareness-out",
           docKey,
+          docGuid,
           frame: encoded.bytes,
           localClientId,
         },

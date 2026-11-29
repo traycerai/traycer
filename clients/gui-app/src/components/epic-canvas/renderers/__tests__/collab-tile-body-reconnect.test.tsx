@@ -83,11 +83,16 @@ import type {
 } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   openStoreForTest,
@@ -97,6 +102,7 @@ import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { CollabTileBody } from "../collab-tile-body";
 
@@ -122,10 +128,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // The four body selectors (`useEpicArtifactFragment`,
     // `useEpicArtifactBodyAwareness`, `useEpicArtifactBodyAvailability`,
     // `useEpicArtifactBodySubscribeAnswered`) are LEFT REAL - see the header.
-    // Only selectors that would need unrelated store content stay overridden:
-    // a full state-lane snapshot for `snapshotLoaded`, and comment-room
-    // durability, which this suite never seeds and never asserts on.
-    useEpicSnapshotLoaded: () => true,
+    // Comment-room durability is unrelated; this suite never seeds or asserts
+    // on it. Snapshot readiness comes from the real records lane below.
     useEpicCommentsHaveNoUsableRoom: () => false,
   };
 });
@@ -205,19 +209,43 @@ vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
 }));
 
 function statusSnapshot(): EpicStatusSnapshotFrame {
-  const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
+  const parsed = epicStatusSubscribeServerFrameSchemaV12.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
     authorityEpoch: EPOCH,
     securityEpoch: 1,
     permissionRole: "editor",
     cloudSyncStatus: "connected",
+    durability: "cloud",
     dirty: false,
     migration: null,
     deletion: { state: "none" },
   });
   if (parsed.kind !== "snapshot") {
     throw new Error(`expected a snapshot frame, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
+function stateSnapshot(): EpicStateSnapshotFrame {
+  const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch: EPOCH,
+    basis: "cold",
+    position: 1,
+    reconciledWithCloud: true,
+    artifactRecords: [],
+    deletedArtifacts: [],
+    commentThreads: [],
+    roleClaims: { revision: 1, claims: [] },
+    epicMeta: {
+      revision: 1,
+      meta: { title: "Reconnect fixture", updatedAt: 1000 },
+    },
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a state snapshot, got ${parsed.kind}`);
   }
   return parsed;
 }
@@ -230,21 +258,30 @@ interface BodyRig {
   deliverUnavailable(artifactId: string, terminal: boolean): Promise<void>;
   /** The host serves this body on the lane that is open. */
   seedDoc(artifactId: string, docGuid: string): Promise<void>;
+  /** Records and body transport drop independently, as on a computer restart. */
+  disconnect(artifactId: string): Promise<void>;
+  /** The records/control lane recovers before the body seed arrives. */
+  recoverRecords(): Promise<void>;
+  /** The body socket returns, before its current body seed is delivered. */
+  recoverBodyTransport(artifactId: string): Promise<void>;
 }
 
 function createBodyRig(): BodyRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
+  let stateCallbacks: EpicStateStreamCallbacks | null = null;
   // Captured PER ARTIFACT ID: a tile that switches artifacts opens a SECOND
   // lane for the new id, and seeding/refusing has to reach the right one.
   const bodyCallbacksByArtifactId = new Map<string, ArtifactStreamCallbacks>();
+  const bodyAuthoritiesByArtifactId = new Map<string, Map<string, Y.Doc>>();
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, callbacks) => {
     statusCallbacks = callbacks;
     return { close: () => undefined };
   };
-  const stateFactory: EpicStateStreamClientFactory = () => ({
-    close: () => undefined,
-  });
+  const stateFactory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
+    stateCallbacks = callbacks;
+    return { close: () => undefined };
+  };
   const artifactFactory: ArtifactStreamClientFactory = (request) => {
     bodyCallbacksByArtifactId.set(request.artifactId, request.callbacks);
     return {
@@ -255,7 +292,7 @@ function createBodyRig(): BodyRig {
   };
 
   const laneSelection: EpicLaneSelectionSources = {
-    support: () => "unknown",
+    support: () => "supported",
     subscribeSupport: () => () => {},
     unaries: absentLaneUnaries(),
     stateStreamClientFactory: stateFactory,
@@ -280,6 +317,11 @@ function createBodyRig(): BodyRig {
     return statusCallbacks;
   }
 
+  function liveState(): EpicStateStreamCallbacks {
+    if (stateCallbacks === null) throw new Error("no records client");
+    return stateCallbacks;
+  }
+
   function liveBody(artifactId: string): ArtifactStreamCallbacks {
     const callbacks = bodyCallbacksByArtifactId.get(artifactId);
     if (callbacks === undefined) {
@@ -301,7 +343,10 @@ function createBodyRig(): BodyRig {
     handle,
     async announceEpoch(): Promise<void> {
       await act(async () => {
+        liveStatus().onConnectionStatus("open", null, null, null);
+        liveState().onConnectionStatus("open", null, null, null);
         liveStatus().onSnapshot(statusSnapshot(), true);
+        liveState().onSnapshot(stateSnapshot());
         await settle();
       });
     },
@@ -327,10 +372,19 @@ function createBodyRig(): BodyRig {
       });
     },
     async seedDoc(artifactId: string, docGuid: string): Promise<void> {
-      const donor = new Y.Doc();
-      donor
-        .getXmlFragment(artifactBodyFragmentName(artifactId))
-        .insert(0, [new Y.XmlText("hello")]);
+      let authorities = bodyAuthoritiesByArtifactId.get(artifactId);
+      if (authorities === undefined) {
+        authorities = new Map();
+        bodyAuthoritiesByArtifactId.set(artifactId, authorities);
+      }
+      let donor = authorities.get(docGuid);
+      if (donor === undefined) {
+        donor = new Y.Doc();
+        donor
+          .getXmlFragment(artifactBodyFragmentName(artifactId))
+          .insert(0, [new Y.XmlText("hello")]);
+        authorities.set(docGuid, donor);
+      }
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "doc",
         hasBinaryPayload: true,
@@ -344,6 +398,35 @@ function createBodyRig(): BodyRig {
       }
       await act(async () => {
         liveBody(artifactId).onDoc(parsed, Y.encodeStateAsUpdate(donor));
+        await settle();
+      });
+    },
+    async disconnect(artifactId: string): Promise<void> {
+      await act(async () => {
+        liveStatus().onConnectionStatus("reconnecting", null, null, null);
+        liveState().onConnectionStatus("reconnecting", null, null, null);
+        const body = bodyCallbacksByArtifactId.get(artifactId);
+        if (body === undefined)
+          throw new Error(`no body lane for ${artifactId}`);
+        body.onConnectionStatus("reconnecting", null, null, null);
+        await settle();
+      });
+    },
+    async recoverRecords(): Promise<void> {
+      await act(async () => {
+        liveStatus().onConnectionStatus("open", null, null, null);
+        liveState().onConnectionStatus("open", null, null, null);
+        liveStatus().onSnapshot(statusSnapshot(), true);
+        liveState().onSnapshot(stateSnapshot());
+        await settle();
+      });
+    },
+    async recoverBodyTransport(artifactId: string): Promise<void> {
+      await act(async () => {
+        const body = bodyCallbacksByArtifactId.get(artifactId);
+        if (body === undefined)
+          throw new Error(`no body lane for ${artifactId}`);
+        body.onConnectionStatus("open", null, null, null);
         await settle();
       });
     },
@@ -370,12 +453,19 @@ const NODE_B: EpicNodeRef = {
   filePath: "notes-b.md",
 };
 
+function SyncPillStateProbe() {
+  return (
+    <div data-testid="sync-pill-state" data-state={useEpicSyncPillState()} />
+  );
+}
+
 function tileElement(
   handle: OpenedStoreForTest,
   node: EpicNodeRef,
 ): ReactElement {
   return (
     <EpicSessionContext.Provider value={handle}>
+      <SyncPillStateProbe />
       <CollabTileBody
         node={node}
         viewTabId="view-1"
@@ -444,6 +534,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-1");
 
+    expect(rig.handle.store.getState().hostTransportStatus).toBe("open");
     expect(screen.getByTestId("editor-content")).toBeTruthy();
 
     // THE TRANSITION a pure helper test cannot represent: the room leaves
@@ -465,6 +556,39 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     expect(screen.getByTestId("editor-content")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps the task reconnecting after records recover until the restarted body's seed arrives", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-1");
+
+    expect(screen.getByTestId("editor-content")).toBeTruthy();
+
+    await rig.disconnect(NODE_A.id);
+    expect(screen.getByTestId("editor-content")).toBeTruthy();
+    expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+      "reconnecting",
+    );
+
+    // Records recover independently. The still-mounted body has not received
+    // its post-restart seed, so the task must not claim recovery yet.
+    await rig.recoverRecords();
+    expect(rig.handle.store.getState().hostTransportStatus).toBe("open");
+    expect(screen.getByTestId("editor-content")).toBeTruthy();
+    expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+      "reconnecting",
+    );
+
+    await rig.recoverBodyTransport(NODE_A.id);
+    expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
+      "reconnecting",
+    );
+
+    await rig.seedDoc(NODE_A.id, "guid-1");
+    expect(screen.getByTestId("editor-content")).toBeTruthy();
+    expect(screen.getByTestId("sync-pill-state").dataset.state).toBe("synced");
   });
 
   it("a different artifact does not inherit the previous one's bound-once history", async () => {

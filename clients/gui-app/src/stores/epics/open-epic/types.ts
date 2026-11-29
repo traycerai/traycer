@@ -397,6 +397,20 @@ export interface ArtifactRoomsSlice {
    * not report it - and must never be read as a claim that the body is synced.
    */
   readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
+  /** Identity of the body last established by an artifact lane. */
+  readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** Demanded artifact bodies whose attachment has not proved live. */
+  readonly reconnectingByArtifactId?: Readonly<Partial<Record<string, true>>>;
+}
+
+export function hasUnprovenArtifactBody(
+  rooms: ArtifactRoomsSlice,
+  isReconnecting: (artifactId: string) => boolean,
+): boolean {
+  return (
+    Object.keys(rooms.reconnectingByArtifactId ?? {}).length > 0 ||
+    Object.keys(rooms.docGuidByArtifactId ?? {}).some(isReconnecting)
+  );
 }
 
 /**

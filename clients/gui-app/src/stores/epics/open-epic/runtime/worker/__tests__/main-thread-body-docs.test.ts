@@ -45,6 +45,7 @@ function snapshotWith(text: string): { update: Uint8Array; guid: string } {
  * cares about one spreads this and overrides that one.
  */
 const NOOP_SINKS: MainThreadBodyDocSinks = {
+  prepareReplay: () => () => {},
   onResidencyChange: () => {},
   onDocRetired: () => {},
   onLocalDocUpdate: () => {},

@@ -123,7 +123,11 @@ import type {
   TreeNode,
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
-import { EMPTY_ARRAY, EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_ARRAY,
+  EMPTY_TREE_SLICE,
+  hasUnprovenArtifactBody,
+} from "@/stores/epics/open-epic/types";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -599,7 +603,11 @@ export function useEpicSyncPillState(): EpicSyncPillState {
 
 function selectEpicSyncPillState(s: OpenEpicState): EpicSyncPillState {
   return deriveEpicSyncPillState({
-    hostTransportStatus: s.hostTransportStatus,
+    hostTransportStatus:
+      s.hostTransportStatus === "open" &&
+      hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting)
+        ? "reconnecting"
+        : s.hostTransportStatus,
     cloudSyncStatus: s.cloudSyncStatus,
     hasFreshCloudSyncStatus: s.hasFreshCloudSyncStatus,
     hostDirtyState: selectHostDirtyState(s),
