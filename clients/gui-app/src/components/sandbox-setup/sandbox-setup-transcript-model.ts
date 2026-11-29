@@ -23,26 +23,46 @@ interface SetupTranscriptRows {
   readonly footer: readonly SandboxSetupToolSwitch[];
 }
 
-const EMPTY_ROWS: SetupTranscriptRows = {
-  header: null,
-  afterWorktree: null,
-  worktreeKey: null,
-  beforeRows: new Map(),
-  footer: [],
-};
+/**
+ * Everything the drawn setup rows depend on, as plain values, so a caller can
+ * keep one layout by identity across transcript commits that do not move it
+ * (`sameSetupTranscriptLayout`) and draw it once per move.
+ */
+export interface SetupTranscriptLayout {
+  readonly setup: SandboxSetupTranscript;
+  /** Null when there are no cards, or while the row they follow is cold. */
+  readonly cardsAt:
+    | { readonly kind: "header" }
+    | { readonly kind: "row"; readonly rowKey: string }
+    | null;
+  readonly failedRepositories: ReadonlySet<string>;
+  /** The hydrated row the cards follow, for the next call's `lastWorktreeKey`. */
+  readonly worktreeKey: string | null;
+  readonly beforeRows: ReadonlyMap<string, readonly SandboxSetupToolSwitch[]>;
+  readonly footer: readonly SandboxSetupToolSwitch[];
+}
 
 /**
  * `lastWorktreeKey` is the row the cards last followed. While that row is a
  * placeholder the cards stay with it, unpainted, instead of moving to the
  * header: its reserved height already holds them.
  */
-export function setupTranscriptRows(
+export function setupTranscriptLayout(
   rows: readonly TranscriptListRow[],
   setup: SandboxSetupTranscript,
   lastWorktreeKey: string | null,
-): SetupTranscriptRows {
+): SetupTranscriptLayout {
   const { cards, toolSwitches, binding } = setup;
-  if (cards === null && toolSwitches.length === 0) return EMPTY_ROWS;
+  if (cards === null && toolSwitches.length === 0) {
+    return {
+      setup,
+      cardsAt: null,
+      failedRepositories: new Set(),
+      worktreeKey: null,
+      beforeRows: new Map(),
+      footer: [],
+    };
+  }
   const worktree =
     cards === null
       ? undefined
@@ -51,8 +71,6 @@ export function setupTranscriptRows(
             row.kind === "hydrated" &&
             row.model.segments.some((segment) => segment.kind === "setup-card"),
         );
-  const content = cards?.(failedSetupRepositories(worktree, binding)) ?? null;
-  const switches = placeToolSwitches(rows, toolSwitches);
   const coldWorktree =
     worktree === undefined &&
     lastWorktreeKey !== null &&
@@ -60,11 +78,70 @@ export function setupTranscriptRows(
       (row) => row.kind === "placeholder" && row.key === lastWorktreeKey,
     );
   return {
-    header: worktree === undefined && !coldWorktree ? content : null,
-    afterWorktree:
-      worktree === undefined ? null : { rowKey: worktree.key, content },
+    setup,
+    cardsAt:
+      cards === null || coldWorktree
+        ? null
+        : worktree === undefined
+          ? { kind: "header" }
+          : { kind: "row", rowKey: worktree.key },
+    failedRepositories: failedSetupRepositories(worktree, binding),
     worktreeKey: worktree?.key ?? (coldWorktree ? lastWorktreeKey : null),
-    ...switches,
+    ...placeToolSwitches(rows, toolSwitches),
+  };
+}
+
+/**
+ * Whether `next` draws exactly what `held` drew. The switches compare by
+ * identity: both come from the same `setup`, which is compared first.
+ */
+export function sameSetupTranscriptLayout(
+  held: SetupTranscriptLayout | null,
+  next: SetupTranscriptLayout | null,
+): boolean {
+  if (held === null || next === null) return held === next;
+  return (
+    held.setup === next.setup &&
+    held.worktreeKey === next.worktreeKey &&
+    held.cardsAt?.kind === next.cardsAt?.kind &&
+    (held.cardsAt?.kind !== "row" ||
+      next.cardsAt?.kind !== "row" ||
+      held.cardsAt.rowKey === next.cardsAt.rowKey) &&
+    held.failedRepositories.size === next.failedRepositories.size &&
+    [...held.failedRepositories].every((repo) =>
+      next.failedRepositories.has(repo),
+    ) &&
+    sameSwitches(held.footer, next.footer) &&
+    held.beforeRows.size === next.beforeRows.size &&
+    [...held.beforeRows].every(([rowKey, switches]) => {
+      const other = next.beforeRows.get(rowKey);
+      return other !== undefined && sameSwitches(switches, other);
+    })
+  );
+}
+
+function sameSwitches(
+  a: readonly SandboxSetupToolSwitch[],
+  b: readonly SandboxSetupToolSwitch[],
+): boolean {
+  return a.length === b.length && a.every((update, i) => update === b[i]);
+}
+
+export function setupTranscriptRows(
+  layout: SetupTranscriptLayout,
+): SetupTranscriptRows {
+  const { cardsAt, setup } = layout;
+  const content =
+    cardsAt === null
+      ? null
+      : (setup.cards?.(layout.failedRepositories) ?? null);
+  return {
+    header: cardsAt?.kind === "header" ? content : null,
+    afterWorktree:
+      cardsAt?.kind === "row" ? { rowKey: cardsAt.rowKey, content } : null,
+    worktreeKey: layout.worktreeKey,
+    beforeRows: layout.beforeRows,
+    footer: layout.footer,
   };
 }
 

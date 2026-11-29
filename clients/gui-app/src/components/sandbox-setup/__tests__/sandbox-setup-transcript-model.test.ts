@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { SandboxSetupTranscript } from "../sandbox-setup-transcript-context";
-import { setupTranscriptRows } from "../sandbox-setup-transcript-model";
+import {
+  setupTranscriptLayout,
+  setupTranscriptRows,
+} from "../sandbox-setup-transcript-model";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import type {
   SetupCardViewModel,
@@ -52,17 +55,19 @@ function failedRepositories(
     toolSwitches: [],
   };
   setupTranscriptRows(
-    [
-      {
-        kind: "hydrated",
-        key: message.id,
-        ordinal: 0,
-        model: message,
-        part: null,
-      },
-    ],
-    transcript,
-    null,
+    setupTranscriptLayout(
+      [
+        {
+          kind: "hydrated",
+          key: message.id,
+          ordinal: 0,
+          model: message,
+          part: null,
+        },
+      ],
+      transcript,
+      null,
+    ),
   );
   return received;
 }
@@ -153,25 +158,27 @@ describe("setup transcript tool switches", () => {
       createdAt: 11,
     };
     const result = setupTranscriptRows(
-      [
-        {
-          kind: "hydrated",
-          key: message.id,
-          ordinal: 0,
-          model: message,
-          part: null,
-        },
-      ],
-      {
-        cards: null,
-        binding: null,
-        toolSwitches: [
-          { ...sandboxSetupToolSwitch, createdAt: 5 },
-          replacement,
-          afterRow,
+      setupTranscriptLayout(
+        [
+          {
+            kind: "hydrated",
+            key: message.id,
+            ordinal: 0,
+            model: message,
+            part: null,
+          },
         ],
-      },
-      null,
+        {
+          cards: null,
+          binding: null,
+          toolSwitches: [
+            { ...sandboxSetupToolSwitch, createdAt: 5 },
+            replacement,
+            afterRow,
+          ],
+        },
+        null,
+      ),
     );
 
     expect([...result.beforeRows.entries()]).toEqual([
@@ -205,7 +212,9 @@ describe("setup cards once their worktree row is cold", () => {
   };
 
   it("names the hydrated row the cards follow", () => {
-    const result = setupTranscriptRows([hydrated], transcript, null);
+    const result = setupTranscriptRows(
+      setupTranscriptLayout([hydrated], transcript, null),
+    );
 
     expect(result.worktreeKey).toBe(message.id);
     expect(result.afterWorktree).toEqual({
@@ -215,7 +224,9 @@ describe("setup cards once their worktree row is cold", () => {
   });
 
   it("leaves the cards to the placeholder's reserved height instead of moving them to the header", () => {
-    const result = setupTranscriptRows([coldRow], transcript, message.id);
+    const result = setupTranscriptRows(
+      setupTranscriptLayout([coldRow], transcript, message.id),
+    );
 
     expect(result.header).toBeNull();
     expect(result.afterWorktree).toBeNull();
@@ -223,7 +234,9 @@ describe("setup cards once their worktree row is cold", () => {
   });
 
   it("moves the cards to the header when the remembered row is gone from the list", () => {
-    const result = setupTranscriptRows([coldRow], transcript, "other-row");
+    const result = setupTranscriptRows(
+      setupTranscriptLayout([coldRow], transcript, "other-row"),
+    );
 
     expect(result.header).toBe(cardMarker);
     expect(result.afterWorktree).toBeNull();
@@ -231,7 +244,9 @@ describe("setup cards once their worktree row is cold", () => {
   });
 
   it("puts the cards in the header when no row ever carried them", () => {
-    const result = setupTranscriptRows([coldRow], transcript, null);
+    const result = setupTranscriptRows(
+      setupTranscriptLayout([coldRow], transcript, null),
+    );
 
     expect(result.header).toBe(cardMarker);
     expect(result.worktreeKey).toBeNull();

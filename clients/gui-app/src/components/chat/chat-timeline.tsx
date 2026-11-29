@@ -1,6 +1,11 @@
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
-import { setupTranscriptRows } from "@/components/sandbox-setup/sandbox-setup-transcript-model";
+import {
+  sameSetupTranscriptLayout,
+  setupTranscriptLayout,
+  setupTranscriptRows,
+} from "@/components/sandbox-setup/sandbox-setup-transcript-model";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   createContext,
@@ -352,12 +357,18 @@ export const ChatTimeline = memo(function ChatTimeline({
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
+  // `rows` is rebuilt on every streamed delta. The layout keeps its identity
+  // until what the setup rows draw moves, so neither `extraData` nor the list
+  // header and footer change on a delta that leaves the setup rows alone.
+  const setupLayout = useStableValue(
+    setupTranscript === null
+      ? null
+      : setupTranscriptLayout(rows, setupTranscript, lastSetupWorktreeKey),
+    sameSetupTranscriptLayout,
+  );
   const setupRows = useMemo(
-    () =>
-      setupTranscript === null
-        ? null
-        : setupTranscriptRows(rows, setupTranscript, lastSetupWorktreeKey),
-    [lastSetupWorktreeKey, rows, setupTranscript],
+    () => (setupLayout === null ? null : setupTranscriptRows(setupLayout)),
+    [setupLayout],
   );
   const setupWorktreeKey = setupRows?.worktreeKey ?? null;
   if (setupWorktreeKey !== lastSetupWorktreeKey) {

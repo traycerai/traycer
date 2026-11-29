@@ -1634,4 +1634,43 @@ describe("ChatTimeline setup transcript rows", () => {
     await settleLegendList();
     expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
   });
+
+  it("leaves the setup cards' row unrendered across a streamed delta to another row", async () => {
+    let cardRenders = 0;
+    function CardsRenderProbe(): ReactElement {
+      useEffect(() => {
+        cardRenders += 1;
+      });
+      return <div data-testid={SETUP_CARDS_TEST_ID} />;
+    }
+    const setup: SandboxSetupTranscript = {
+      ...transcript,
+      cards: () => <CardsRenderProbe />,
+    };
+    const streaming = makeMessageAt(3, "user", 30);
+    const unchanged = [hydrated(worktreeMessage, 0), hydrated(laterMessage, 1)];
+    const { rerender } = render(
+      timeline([...unchanged, hydrated(streaming, 2)], setup),
+    );
+    await settleLegendList();
+    expect(cardRenders).toBe(1);
+
+    // A delta rebuilds the row list: the unchanged rows keep their objects
+    // and only the streaming row is new.
+    act(() => {
+      rerender(
+        timeline(
+          [
+            ...unchanged,
+            hydrated({ ...streaming, content: `${streaming.content} more` }, 2),
+          ],
+          setup,
+        ),
+      );
+    });
+    await settleLegendList();
+
+    expect(screen.getByText(`${streaming.content} more`)).toBeTruthy();
+    expect(cardRenders).toBe(1);
+  });
 });
