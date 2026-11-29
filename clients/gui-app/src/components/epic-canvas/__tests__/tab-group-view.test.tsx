@@ -251,6 +251,18 @@ vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
   useRenameCanvasTab: () => () => undefined,
 }));
 
+// A thread's tab reads its name from the task's records, which only an open
+// Epic session holds; the canvas mounts the strip only under one. Most trees
+// here mount no session, and none opens a thread, so the task holds no chats.
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
+  useEpicStore: <T,>(
+    selector: (state: {
+      readonly chats: { readonly byId: Record<string, never> };
+    }) => T,
+  ): T => selector({ chats: { byId: {} } }),
+}));
+
 vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
   useBrowserTabPresentation: () => null,
 }));
@@ -622,7 +634,15 @@ function groupView(
   );
 }
 
-const OPEN_EPIC_HANDLE = {} as OpenEpicStoreHandle;
+/**
+ * The session `warmEpic` opened for epic-1: the strip reads a tab's bot face
+ * from its store, so the hosted views mount under a real one.
+ */
+function warmEpicHandle(): OpenEpicStoreHandle {
+  const session = __getOpenEpicRegistryForTests().peek("epic-1");
+  if (session === null) throw new Error("epic-1 is not warm");
+  return session;
+}
 
 function seedHostedTopLevelTab(): void {
   useEpicCanvasStore.setState((state) => ({
@@ -644,7 +664,7 @@ function hostedGroupView(
 ): ReactNode {
   return (
     <QueryClientProvider client={routingMenuQueryClient}>
-      <EpicSessionContext.Provider value={OPEN_EPIC_HANDLE}>
+      <EpicSessionContext.Provider value={warmEpicHandle()}>
         <TooltipProvider>
           <PaneVisibilityContext.Provider value>
             <div onPointerDownCapture={onPointerDownCapture}>
@@ -1025,8 +1045,13 @@ describe("<TabGroupView />", () => {
  * `vi.resetModules()` / re-importing TabGroupView.
  */
 describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => {
+  beforeEach(() => {
+    warmEpic("epic-1", []);
+  });
+
   afterEach(() => {
     cleanup();
+    coolAllEpics();
     testState.mounts.clear();
     testState.unmounts.clear();
     testState.deferredClicks.clear();
