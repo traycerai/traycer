@@ -866,14 +866,26 @@ export function openHostNotificationsStream(
      * only `copyDelta` frames, into that host's `otherOrigins` slice, which
      * it drops when it closes.
      */
-    readonly role: {
-      readonly kind: "notificationHost" | "otherOrigin";
-      readonly hostId: string;
-    };
+    readonly role:
+      | { readonly kind: "notificationHost"; readonly hostId: string }
+      | {
+          readonly kind: "otherOrigin";
+          readonly hostId: string;
+          /**
+           * The host closed the stream with `STREAM_METHOD_NOT_FOUND`: it
+           * does not serve it, as a team computer does not serve personal
+           * notification streams. The stream is not reopened, because a
+           * reopen asks the same host the same question. The caller decides
+           * when to ask again.
+           */
+          readonly onNotServed: () => void;
+        };
   },
 ): () => void {
   const origin =
     options.role.kind === "otherOrigin" ? options.role.hostId : null;
+  const onNotServed =
+    options.role.kind === "otherOrigin" ? options.role.onNotServed : null;
   let disposed = false;
   let currentSession: IStreamSession | null = null;
   let streamOpen = false;
@@ -886,11 +898,18 @@ export function openHostNotificationsStream(
   // so without this reopen a single bad window (e.g. the host briefly unable
   // to validate bearers) leaves notifications dead until app restart while
   // the rest of the app self-heals through per-interaction re-subscribes.
-  const reopenScheduler = reconnectEngine.openReopenLane(() => {
-    currentSession?.close();
-    currentSession = null;
-    openSession();
-  }, isReopenableHostStreamClose);
+  // Another origin's stream is one its host may not serve: that answer is
+  // the caller's (`onNotServed`), never this lane's to retry.
+  const reopenScheduler = reconnectEngine.openReopenLane(
+    () => {
+      currentSession?.close();
+      currentSession = null;
+      openSession();
+    },
+    origin === null
+      ? isReopenableHostStreamClose
+      : (reason) => isReopenableHostStreamClose(reason) && !isNotServed(reason),
+  );
 
   // Presence has two consumers with deliberately independent gates:
   //  - `onPresenceChanged` (local): drives entity read-consumption over the
@@ -1263,6 +1282,7 @@ export function openHostNotificationsStream(
     useHostNotificationsStore.getState().dropOrigin(hostId);
     reopenScheduler.scheduleAfterClose(reason);
     handleHostNotificationsCloseReason(reason, onAuthError);
+    if (isNotServed(reason)) onNotServed?.();
   }
 
   openSession();
@@ -1283,6 +1303,21 @@ export function openHostNotificationsStream(
       useHostNotificationsStore.getState().dropHostCopyDelta();
     }
   };
+}
+
+/**
+ * The fatal code a host closes a stream with when it does not serve the
+ * method. Either its dispatcher does not know the method, or the method is
+ * fenced off the host's credential plane.
+ */
+const STREAM_METHOD_NOT_FOUND_FATAL_CODE = "STREAM_METHOD_NOT_FOUND";
+
+function isNotServed(reason: StreamCloseReason | null): boolean {
+  return (
+    reason !== null &&
+    reason.kind === "fatalError" &&
+    reason.details.code === STREAM_METHOD_NOT_FOUND_FATAL_CODE
+  );
 }
 
 function handleHostNotificationsCloseReason(

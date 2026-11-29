@@ -294,7 +294,10 @@ function openCopyDeltaStream(
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: lane,
-      role: { kind, hostId },
+      role:
+        kind === "otherOrigin"
+          ? { kind, hostId, onNotServed: () => undefined }
+          : { kind, hostId },
     },
   );
   client.sessions[0].emit(

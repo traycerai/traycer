@@ -1040,7 +1040,11 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
-      role: { kind: "otherOrigin", hostId: "host-b" },
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
     });
     client.session.emitServerFrame({
       kind: "copyDelta",
@@ -1078,7 +1082,11 @@ describe("host notifications store", () => {
         copyVersion: () => 7,
         subscribe: () => () => undefined,
       },
-      role: { kind: "otherOrigin", hostId: "host-b" },
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
     });
     client.session.sendClientFrame = (envelope) => {
       sentFrames.push(envelope);
@@ -1139,7 +1147,11 @@ describe("host notifications store", () => {
         copyVersion: () => 7,
         subscribe: () => () => undefined,
       },
-      role: { kind: "otherOrigin", hostId: "host-b" },
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
     });
 
     expect(client.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
@@ -2239,6 +2251,64 @@ describe("host notifications store", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    { code: "STREAM_METHOD_NOT_FOUND", subscribes: 1, notServed: 1 },
+    // The control: the same role still reopens a close a reopen can fix.
+    { code: "INTERNAL", subscribes: 2, notServed: 0 },
+  ])(
+    "another origin's stream closed with $code subscribes $subscribes time(s)",
+    ({ code, subscribes, notServed }) => {
+      vi.useFakeTimers();
+      try {
+        const client = new MockWsStreamClient();
+        client.negotiatedVersion = { major: 1, minor: 9 };
+        let notServedCalls = 0;
+        const close = openHostNotificationsStream(
+          reconnectEngine,
+          client,
+          null,
+          {
+            windowId: "window-origin-not-served",
+            now: () => 456,
+            displayChannelEmission: () => undefined,
+            onFeedFrame: () => undefined,
+            onPresenceChanged: () => undefined,
+            onStreamOpened: () => undefined,
+            cloudLane: null,
+            role: {
+              kind: "otherOrigin",
+              hostId: "host-b",
+              onNotServed: () => {
+                notServedCalls += 1;
+              },
+            },
+          },
+        );
+        expect(client.subscribeCount).toBe(1);
+        client.session.emitOpen();
+
+        client.session.emitClosed({
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code,
+            reason: "host closed the stream",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        });
+        vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+        vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
+
+        expect(client.subscribeCount).toBe(subscribes);
+        expect(notServedCalls).toBe(notServed);
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("re-sends presence and re-notifies the consumer when a replacement session opens", () => {
     vi.useFakeTimers();

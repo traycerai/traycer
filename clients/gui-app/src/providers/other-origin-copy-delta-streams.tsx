@@ -1,6 +1,8 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR } from "@traycer/protocol/host/notifications/contracts";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -35,7 +37,10 @@ import {
  * A stream opens only to a host the directory answers for, that is
  * reachable and whose lease is not dead. It subscribes pinned to `@1.9`, which
  * dials a transport no other surface has started: a host below it refuses
- * before anything is sent, and keeps its released behaviour. A stream closes,
+ * before anything is sent, and keeps its released behaviour. So does a host
+ * that closes the stream with `STREAM_METHOD_NOT_FOUND`, as a team computer
+ * does: it is not asked again until its client learns its methods again
+ * (`noteNotServed`). A stream closes,
  * and its slice goes, when the lane serves again, the copy is withdrawn, or
  * the host stops qualifying. An origin without a stream reads the copy, with
  * "status unavailable" wherever that host's answer was; one that served a
@@ -114,14 +119,16 @@ function OtherOriginCopyDeltaStream(props: {
   // Unknown until a transport to the host has started: the pinned
   // subscribe below starts it, and refuses a host below `@1.9`.
   const mayOfferCopyDelta = mayServeCopyDelta(
-    useStreamMethodSchemaVersionFor(
-      client,
-      "host.notifications.feed.subscribe",
-    ),
+    useStreamMethodSchemaVersionFor(client, FEED_SUBSCRIBE),
+  );
+  const notServed = useSyncExternalStore(
+    subscribeNotServed,
+    () => client !== null && notServedBy.has(client),
+    () => false,
   );
   const authService = useAuthService();
   useEffect(() => {
-    if (client === null || !mayOfferCopyDelta) return undefined;
+    if (client === null || !mayOfferCopyDelta || notServed) return undefined;
     const connection = acquireHostConnection(hostId);
     const dispose = openHostNotificationsStream(
       connection.reconnect,
@@ -138,15 +145,83 @@ function OtherOriginCopyDeltaStream(props: {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: OTHER_ORIGIN_CLOUD_LANE,
-        role: { kind: "otherOrigin", hostId },
+        role: {
+          kind: "otherOrigin",
+          hostId,
+          onNotServed: () => noteNotServed(client),
+        },
       },
     );
     return () => {
       dispose();
       connection.release();
     };
-  }, [client, mayOfferCopyDelta, hostId, authService]);
+  }, [client, mayOfferCopyDelta, notServed, hostId, authService]);
   return null;
+}
+
+const FEED_SUBSCRIBE = "host.notifications.feed.subscribe";
+
+type NotServedSource = Pick<
+  IHostStreamClient<HostStreamRpcRegistry>,
+  "getMethodSchemaVersion" | "subscribeMethodSupport"
+>;
+
+/**
+ * The stream clients whose host closed the copy-delta stream with
+ * `STREAM_METHOD_NOT_FOUND`. A team computer answers that way: it does not
+ * serve this person's notification streams. Each value releases the watch
+ * that ends the record. Keyed by the client, so the record outlives an
+ * outage, and a changed identity starts without one, because it binds a new
+ * client. Such a host's origin keeps its released behaviour.
+ */
+const notServedBy = new WeakMap<NotServedSource, () => void>();
+const notServedListeners = new Set<() => void>();
+
+function subscribeNotServed(listener: () => void): () => void {
+  notServedListeners.add(listener);
+  return () => {
+    notServedListeners.delete(listener);
+  };
+}
+
+function notifyNotServed(): void {
+  for (const listener of Array.from(notServedListeners)) listener();
+}
+
+/**
+ * Records that `client`'s host does not serve the copy-delta stream. The
+ * record ends when the client learns the host's methods again: its
+ * negotiated `feed.subscribe` version is withdrawn and then learned back, as
+ * a reconnect does, since it may reach a new incarnation of the host; or it
+ * is learned at another version. A notification that leaves the version as
+ * it was keeps the record. The refused session's own removal sends one, and
+ * ending the record there would reopen the stream with no backoff at all.
+ */
+function noteNotServed(client: NotServedSource): void {
+  if (notServedBy.has(client)) return;
+  const refusedAt = client.getMethodSchemaVersion(FEED_SUBSCRIBE);
+  let withdrawn = refusedAt === null;
+  const release = client.subscribeMethodSupport(() => {
+    const version = client.getMethodSchemaVersion(FEED_SUBSCRIBE);
+    if (version === null) {
+      withdrawn = true;
+      return;
+    }
+    if (
+      !withdrawn &&
+      refusedAt !== null &&
+      version.major === refusedAt.major &&
+      version.minor === refusedAt.minor
+    ) {
+      return;
+    }
+    notServedBy.get(client)?.();
+    notServedBy.delete(client);
+    notifyNotServed();
+  });
+  notServedBy.set(client, release);
+  notifyNotServed();
 }
 
 /** `feed.subscribe` is not known to fall below `@1.9`, the minor that
