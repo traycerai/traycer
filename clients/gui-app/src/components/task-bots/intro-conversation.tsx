@@ -1,5 +1,6 @@
 import { use, useEffect, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
 import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
@@ -139,7 +140,7 @@ export function NewBotIntro(props: {
 
 /**
  * Above chat `chatId`'s first message, the greeting this device opened it
- * with, as its draft drew it without the choices. A chat that was not greeted
+ * with: its draft's bubble, without the choices. A chat that was not greeted
  * here, or has nothing in it yet, keeps `children`' header.
  */
 export function ChatGreetingHeader(props: {
@@ -165,22 +166,33 @@ export function ChatGreetingHeader(props: {
   );
 }
 
-/** The kept greeting, in the column the transcript's messages take. */
+/**
+ * The kept greeting, in the column the transcript's messages take, with its
+ * day and time in the line under it as a message carries its time: the first
+ * message's day separator below it starts the conversation proper.
+ */
 function ChatGreetingIntro(props: {
   readonly script: IntroScript;
   readonly at: number;
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
+  const now = useSampledNow();
   return (
     <div
       data-testid="chat-greeting-intro"
       className={cn(
-        "mx-auto flex w-full flex-col items-start gap-3 px-6 pt-6 pb-2",
+        "mx-auto flex w-full flex-col items-start px-6 pt-6 pb-2",
         readingWidth.className,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <IntroGreeting at={props.at} script={props.script} />
+      <IntroBubble script={props.script} />
+      <CourierBubbleLine
+        side="bot"
+        time={{ label: greetedAtLabel(props.at, now), shown: true }}
+        actions={null}
+        actionsShown={false}
+      />
     </div>
   );
 }
@@ -207,28 +219,38 @@ function IntroGreeting(props: {
   readonly at: number;
   readonly script: IntroScript;
 }): ReactNode {
-  const profile = useAuthStore((state) => state.profile);
-  const name = profile === null ? null : readFirstName(profile.userName);
   const now = useSampledNow();
-  const hello = name === null ? "Hey," : `Hey ${name},`;
   return (
     <>
       <span className="self-center pb-2 text-ui-xs text-muted-foreground tabular-nums">
-        {`${courierDayLabel(props.at, now)} ${courierClockLabel(props.at)}`}
+        {greetedAtLabel(props.at, now)}
       </span>
-      {/* The bot's bubble, as wide as the column the choices and the message
-          box share rather than a reply's share of it. */}
-      <div
-        className={cn(
-          "w-fit min-w-0 max-w-full rounded-2xl px-3.75 py-2.5 [overflow-wrap:anywhere]",
-          COURIER_BOT_FILL,
-        )}
-      >
-        <p className="m-0 text-ui leading-7 text-foreground">
-          {`${hello} ${props.script.greeting}`}
-        </p>
-      </div>
+      <IntroBubble script={props.script} />
     </>
+  );
+}
+
+function greetedAtLabel(at: number, now: number): string {
+  return `${courierDayLabel(at, now)} ${courierClockLabel(at)}`;
+}
+
+function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
+  const profile = useAuthStore((state) => state.profile);
+  const name = profile === null ? null : readFirstName(profile.userName);
+  const hello = name === null ? "Hey," : `Hey ${name},`;
+  return (
+    // The bot's bubble, as wide as the column the choices and the message box
+    // share rather than a reply's share of it.
+    <div
+      className={cn(
+        "w-fit min-w-0 max-w-full rounded-2xl px-3.75 py-2.5 [overflow-wrap:anywhere]",
+        COURIER_BOT_FILL,
+      )}
+    >
+      <p className="m-0 text-ui leading-7 text-foreground">
+        {`${hello} ${props.script.greeting}`}
+      </p>
+    </div>
   );
 }
 
