@@ -48,9 +48,12 @@ type BlockKey = (block: Block) => string;
  * Keep both writers' words when they changed the same block or its slot cannot
  * be identified. Preserve seeded blocks except to replace or delete a proven
  * unchanged counterpart. Keep the local structure where the schema allows it,
- * lifting or simplifying it when needed to keep the local text. If an exact
- * copy was inserted beside its twin just before restart, both copies can look
- * like one already-placed block. The same words are still present.
+ * lifting or simplifying it when needed to keep the local text.
+ *
+ * A seed span equal to base receives the exact local span, including duplicates.
+ * If a peer deleted the very block the window duplicated, the first replay
+ * restores one copy. Replaying again after a rejected completion sees that
+ * copy equal to base and restores the second. No words are lost.
  */
 export function placeUncoveredBodyChanges(
   base: Block,
@@ -120,29 +123,10 @@ function planSplices(run: BodyRun, key: BlockKey): Splice[] {
 
 function placeGap(run: BodyRun, key: BlockKey): readonly Block[] {
   const { base, local, seed } = run;
-  if (base.length === 1 && seed.length === 1) {
-    const original = base[0];
-    const seeded = seed[0];
-    const changed = local.at(0);
-    if (
-      local.length === 1 &&
-      changed !== undefined &&
-      !original.isLeaf &&
-      !original.isTextblock &&
-      original.sameMarkup(changed) &&
-      original.sameMarkup(seeded)
-    ) {
-      const nested = mergeContainer(original, changed, seeded, key);
-      if (nested !== null) return [nested];
-      if (
-        seeded.eq(original) &&
-        original.type.name === "table" &&
-        !sameTableGrid(original, changed)
-      )
-        return local;
-    } else if (seeded.eq(original) && !hasDuplicateOf(local, original)) {
-      return local;
-    }
+  if (equalBlocks(seed, base)) return local;
+  if (base.length === 1 && local.length === 1 && seed.length === 1) {
+    const nested = mergeContainer(base[0], local[0], seed[0], key);
+    if (nested !== null) return [nested];
   }
 
   // An ambiguous run has no counterpart we may remove. Its suffix is the
@@ -150,16 +134,6 @@ function placeGap(run: BodyRun, key: BlockKey): readonly Block[] {
   const changed = changedBlocks(base, local, key);
   const covered = suffixCoverage(seed, changed);
   return [...seed, ...changed.slice(covered)];
-}
-
-function hasDuplicateOf(blocks: readonly Block[], original: Block): boolean {
-  let found = false;
-  for (const block of blocks) {
-    if (!block.eq(original)) continue;
-    if (found) return true;
-    found = true;
-  }
-  return false;
 }
 
 function mergeContainer(
@@ -171,7 +145,7 @@ function mergeContainer(
   if (
     base.isLeaf ||
     base.isTextblock ||
-    (listItem(base) && !seed.eq(base)) ||
+    listItem(base) ||
     !base.sameMarkup(local) ||
     !base.sameMarkup(seed)
   )
