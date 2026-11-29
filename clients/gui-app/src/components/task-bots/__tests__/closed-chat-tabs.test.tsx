@@ -510,4 +510,26 @@ describe("a new bot's tab closing", () => {
       { epicId: TASK_ID, chatId: "bot-restored", archived: true },
     ]);
   });
+
+  it("a failed archive is retried", async () => {
+    fixture.failArchives.remaining = 1;
+    const instanceId = await openGreetedBot("bot-retried");
+    const session = openChatSession("bot-retried");
+    session.loadEmpty();
+    fixture.mountWatcher();
+    await settle();
+
+    closeTile(instanceId);
+    session.release();
+    await settle();
+    expect(fixture.archiveCalls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+
+    expect(fixture.archiveCalls.at(1)).toEqual({
+      epicId: TASK_ID,
+      chatId: "bot-retried",
+      archived: true,
+    });
+  });
 });

@@ -18,13 +18,16 @@ import {
   pruneChatGreetings,
 } from "@/stores/task-bots/chat-greeting-store";
 
+/** How long after each failed archive of a closed chat it is tried again. */
+const ARCHIVE_RETRY_DELAYS_MS: ReadonlyArray<number> = [2_000, 10_000, 30_000];
+
 /**
  * In a task's canvas: a new bot or a fresh thread of the person's whose last
  * tab closes while it is unused (`readChatUse`) is archived, so it leaves the
  * panel and the next "Add a bot" or thread plus makes a fresh one. A close
  * before the chat's record or conversation has arrived waits for them, until
- * the tab opens again. It also forgets the greetings of chats the task no
- * longer holds.
+ * the tab opens again, and a failed archive is tried again a few times. It
+ * also forgets the greetings of chats the task no longer holds.
  */
 export function ClosedChatTabsWatcher(props: {
   readonly epicId: string;
@@ -36,46 +39,81 @@ export function ClosedChatTabsWatcher(props: {
   const chatListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatIds = useEpicStore((state) => state.chats.allIds);
 
-  const archive = useEffectEvent((chatId: string, tileHostId: string): void => {
-    const handle = getOpenEpicRegistry().peek(epicId);
-    if (handle === null) return;
-    const chats = handle.store.getState().chats.byId;
-    if (!Object.hasOwn(chats, chatId)) return;
-    const ownerHostId = chats[chatId].hostId ?? tileHostId;
-    const servingHostId = readRecordWriteServingHostId(
-      ownerHostId,
-      "epic.setChatArchived",
-      handle.hostId,
-    );
-    if (
-      servingHostId === null ||
-      getNegotiatedHostMethods(servingHostId)?.has(SET_CHAT_ARCHIVED_METHOD) !==
-        true
-    ) {
-      return;
-    }
-    archiveChat.mutate(
-      { epicId, chatId, hostId: ownerHostId, archived: true },
-      {
-        onSuccess: () => {
-          forgetChatGreeting(chatId);
-        },
-      },
-    );
-  });
+  /** Archives `chatId`, then `settled`; nothing when this window cannot ask its host to. */
+  const archive = useEffectEvent(
+    (
+      chatId: string,
+      tileHostId: string,
+      settled: (archived: boolean) => void,
+    ): void => {
+      const handle = getOpenEpicRegistry().peek(epicId);
+      if (handle === null) return;
+      const chats = handle.store.getState().chats.byId;
+      if (!Object.hasOwn(chats, chatId)) return;
+      const ownerHostId = chats[chatId].hostId ?? tileHostId;
+      const servingHostId = readRecordWriteServingHostId(
+        ownerHostId,
+        "epic.setChatArchived",
+        handle.hostId,
+      );
+      if (
+        servingHostId === null ||
+        getNegotiatedHostMethods(servingHostId)?.has(
+          SET_CHAT_ARCHIVED_METHOD,
+        ) !== true
+      ) {
+        return;
+      }
+      // Each close awaits its own call: `mutate`'s callbacks answer only the
+      // latest call, and two closed chats can be archiving at once.
+      archiveChat
+        .mutateAsync({ epicId, chatId, hostId: ownerHostId, archived: true })
+        .then(
+          () => {
+            forgetChatGreeting(chatId);
+            settled(true);
+          },
+          () => {
+            settled(false);
+          },
+        );
+    },
+  );
 
   useEffect(() => {
-    // Closed chats whose use has not arrived yet, by chat id, each with the
-    // cancel of its wait.
+    // Closed chats waiting for their use to arrive or for an archive retry,
+    // by chat id, each with the cancel of its wait.
     const waiting = new Map<string, () => void>();
+    let watching = true;
     const stopWaiting = (chatId: string): void => {
       waiting.get(chatId)?.();
       waiting.delete(chatId);
     };
-    const closed = (chatId: string, tileHostId: string): void => {
+    const archiveUnused = (
+      chatId: string,
+      tileHostId: string,
+      failures: number,
+    ): void => {
+      archive(chatId, tileHostId, (archived) => {
+        if (!watching || archived) return;
+        if (failures >= ARCHIVE_RETRY_DELAYS_MS.length) return;
+        const timer = window.setTimeout(() => {
+          waiting.delete(chatId);
+          closed(chatId, tileHostId, failures + 1);
+        }, ARCHIVE_RETRY_DELAYS_MS[failures]);
+        waiting.set(chatId, () => {
+          window.clearTimeout(timer);
+        });
+      });
+    };
+    const closed = (
+      chatId: string,
+      tileHostId: string,
+      failures: number,
+    ): void => {
       stopWaiting(chatId);
       const use = readChatUse(epicId, chatId, tileHostId);
-      if (use === "unused") archive(chatId, tileHostId);
+      if (use === "unused") archiveUnused(chatId, tileHostId, failures);
       if (use !== "unknown") return;
       waiting.set(
         chatId,
@@ -86,7 +124,7 @@ export function ClosedChatTabsWatcher(props: {
           timeoutMs: null,
           answered: (known) => {
             waiting.delete(chatId);
-            if (known === "unused") archive(chatId, tileHostId);
+            if (known === "unused") archiveUnused(chatId, tileHostId, failures);
           },
         }),
       );
@@ -103,13 +141,14 @@ export function ClosedChatTabsWatcher(props: {
       // A canvas that is gone closed the task, not its tabs.
       if (open !== null && next !== null) {
         for (const [chatId, hostId] of open) {
-          if (!next.has(chatId)) closed(chatId, hostId);
+          if (!next.has(chatId)) closed(chatId, hostId, 0);
         }
         for (const chatId of next.keys()) stopWaiting(chatId);
       }
       open = next;
     });
     return () => {
+      watching = false;
       unsubscribe();
       for (const cancel of waiting.values()) cancel();
       waiting.clear();
