@@ -981,7 +981,7 @@ export function savedChatAppearance(
 }
 
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
-export type MascotMarkSize = 16 | 24 | 32 | 40;
+export type MascotMarkSize = 16 | 24 | 32 | 40 | 64;
 
 /**
  * Each size's drawing: its cells, and a cell's side in whole CSS pixels. The
@@ -1002,6 +1002,8 @@ function cellsAt(
       return { cells: mascotCells(look, pose), cell: 3 };
     case 40:
       return { cells: mascotCells(look, pose), cell: 4 };
+    case 64:
+      return { cells: mascotCells(look, pose), cell: 6 };
   }
 }
 

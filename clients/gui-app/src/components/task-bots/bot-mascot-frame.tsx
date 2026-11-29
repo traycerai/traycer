@@ -7,13 +7,14 @@ import {
   type MascotPose,
 } from "@/lib/task-bots/mascot-mark";
 
-export type IdentityAvatarSize = "xs" | "sm" | "default" | "lg";
+export type IdentityAvatarSize = "xs" | "sm" | "default" | "lg" | "xl";
 
 const MASCOT_SIZE: Readonly<Record<IdentityAvatarSize, MascotMarkSize>> = {
   xs: 16,
   sm: 24,
   default: 32,
   lg: 40,
+  xl: 64,
 };
 
 /**
