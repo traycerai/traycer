@@ -16,15 +16,14 @@ interface BodyCarryReservation {
   readonly cancel: () => void;
 }
 
-interface SettledBodyCut {
-  readonly docGuid: string;
-  readonly localSequence: number;
-}
-
 const settledBodyCuts = new WeakMap<
   OpenEpicStoreHandle,
-  Map<string, SettledBodyCut>
+  Map<string, number>
 >();
+
+function bodyCutKey(artifactId: string, docGuid: string): string {
+  return JSON.stringify([artifactId, docGuid]);
+}
 
 export function reserveEpicSessionBodyCarry(
   registry: OpenEpicSessionRegistry,
@@ -87,14 +86,11 @@ export function reserveEpicSessionBodyCarry(
         }
         const cut = pin;
         const settled =
-          settledBodyCuts.get(source) ?? new Map<string, SettledBodyCut>();
+          settledBodyCuts.get(source) ?? new Map<string, number>();
         settledBodyCuts.set(source, settled);
         const pending = manifest.bodies.filter(({ artifactId, source: body }) => {
-          const previous = settled.get(artifactId);
-          return (
-            previous?.docGuid !== body.sourceDocGuid ||
-            previous.localSequence < body.includedLocalSequence
-          );
+          const previous = settled.get(bodyCutKey(artifactId, body.sourceDocGuid));
+          return previous === undefined || previous < body.includedLocalSequence;
         });
         let remaining = pending.length;
         const retireWhenCovered = () => {
@@ -113,10 +109,10 @@ export function reserveEpicSessionBodyCarry(
           source: body,
           covered: () => {
             if (!ownsSource(source)) return;
-            settled.set(artifactId, {
-              docGuid: body.sourceDocGuid,
-              localSequence: body.includedLocalSequence,
-            });
+            settled.set(
+              bodyCutKey(artifactId, body.sourceDocGuid),
+              body.includedLocalSequence,
+            );
             markArtifactPlacementCovered(artifactId);
             remaining -= 1;
             retireWhenCovered();

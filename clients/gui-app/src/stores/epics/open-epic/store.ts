@@ -2294,6 +2294,7 @@ export function createOpenEpicStore(
     if (carries === undefined) return undefined;
     let placement = stageBodyCarries(artifactId, freshDoc, carries);
     let attemptedGeneration: number | null = null;
+    let waitingForWritable = false;
     let sending = false;
     let authorityAdvancedWhileSending = false;
 
@@ -2307,14 +2308,23 @@ export function createOpenEpicStore(
 
     function retry(authorityAdvanced: boolean): void {
       if (!isCurrent()) return;
+      const generation = writableCarryGeneration(artifactId, docGuid);
+      if (generation === undefined) {
+        waitingForWritable = true;
+        return;
+      }
       if (sending) {
         authorityAdvancedWhileSending ||= authorityAdvanced;
         return;
       }
-      const generation = writableCarryGeneration(artifactId, docGuid);
-      if (generation === undefined || (generation === attemptedGeneration && !authorityAdvanced)) {
+      if (
+        generation === attemptedGeneration &&
+        !authorityAdvanced &&
+        !waitingForWritable
+      ) {
         return;
       }
+      waitingForWritable = false;
 
       // Only retry semantic placement while no update was staged on this doc.
       // An already staged update is retried by its Yjs identity, so a same-GUID
