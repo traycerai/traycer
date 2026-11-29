@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -374,6 +375,14 @@ function visualOrderOf(sections: readonly DrawnSection[]): {
   return { keys, offsets };
 }
 
+/** The heading's count as words: "4 open tasks", "1 open factory". */
+function openCountWords(kind: "factory" | "task", count: number): string {
+  if (kind === "factory") {
+    return `${String(count)} open ${count === 1 ? "factory" : "factories"}`;
+  }
+  return `${String(count)} open ${count === 1 ? "task" : "tasks"}`;
+}
+
 function TaskListCategoryRows(props: {
   readonly category: TaskListCategory<TaskListTabRow>;
   readonly folded: boolean;
@@ -395,6 +404,7 @@ function TaskListCategoryRows(props: {
     : `Hide ${name.toLowerCase()}`;
   const newLabel = category.kind === "factory" ? "New factory" : "New task";
   const startNew = category.kind === "task" ? startNewTask : openNewFactory;
+  const countId = useId();
   return (
     <>
       <div className="flex items-center">
@@ -403,10 +413,20 @@ function TaskListCategoryRows(props: {
           className={cn(SIDE_STRIP_SECTION_HEADER_CLASS, "w-auto min-w-0")}
           aria-expanded={!props.folded}
           aria-label={showLabel}
+          aria-describedby={countId}
           onClick={props.onToggleFold}
         >
-          <span className="truncate">
-            {name} {String(category.count)}
+          <span className="truncate">{name}</span>
+          {/* A count, not a word of the label: none of the label's weight,
+              tracking or colour, and a step apart from it. */}
+          <span
+            aria-hidden
+            className="ms-0.5 shrink-0 font-normal tracking-normal text-muted-foreground tabular-nums"
+          >
+            {category.count}
+          </span>
+          <span id={countId} className="sr-only">
+            {openCountWords(category.kind, category.count)}
           </span>
           {props.folded ? (
             <ChevronRight className="size-3 shrink-0" aria-hidden />
