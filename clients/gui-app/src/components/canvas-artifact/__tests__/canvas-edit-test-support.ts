@@ -3,6 +3,7 @@ import { useState } from "react";
 import { parseHtmlSource } from "@traycer/html-source";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { CanvasFrameRegistry } from "../canvas-frame-registry";
 import type { CanvasBoardDocument } from "../canvas-board-document";
@@ -161,15 +162,14 @@ export function boardDocument(text: string): CanvasBoardDocument {
 
 const bridges: SandboxBridgeHost[] = [];
 
-/** A real bridge; a test replaces the one call it cares about with `vi.spyOn`. */
-export function realBridge(): SandboxBridgeHost {
+function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
   const host = new SandboxBridgeHost({
     document: {
       kind: "served",
       canvas: true,
       nonce: "n",
       forwardedShortcuts: [],
-      pages: null,
+      pages,
     },
     hostContext: {
       theme: "light",
@@ -193,6 +193,18 @@ export function realBridge(): SandboxBridgeHost {
   });
   bridges.push(host);
   return host;
+}
+
+/** A real single-document bridge for tests that replace one method with `vi.spyOn`. */
+export function realBridge(): SandboxBridgeHost {
+  return createRealBridge(null);
+}
+
+/** A real multi-page bridge for tests that exercise served-document changes. */
+export function realBridgeWithPages(
+  pages: SandboxServedPages,
+): SandboxBridgeHost {
+  return createRealBridge(pages);
 }
 
 export function disposeBridges(): void {

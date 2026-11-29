@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 function resetStore(): void {
@@ -72,10 +73,12 @@ describe("useCommentThreadsStore", () => {
   });
 
   it("setDraft + clearDraft round-trip per epic", () => {
+    const bodyDoc = new Y.Doc();
     const draft = {
       draftId: "draft-a",
       tileId: "tile-a",
       artifactId: "spec-a",
+      bodyDoc,
       from: 4,
       to: 12,
       quotedText: "hello world",
@@ -89,6 +92,7 @@ describe("useCommentThreadsStore", () => {
     expect(
       useCommentThreadsStore.getState().draftByEpicId["epic-a"],
     ).toBeNull();
+    bodyDoc.destroy();
   });
 
   it("setActiveThread is a no-op when the value is unchanged", () => {

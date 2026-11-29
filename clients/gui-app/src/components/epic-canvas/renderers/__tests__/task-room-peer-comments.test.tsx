@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -25,18 +26,23 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { CreateCommentThreadRequest } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CommentThreadWire,
+  CreateCommentThreadRequest,
+  CreateCommentThreadResponse,
+  ListCommentThreadsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import {
   EpicSessionHostClientContext,
   EpicSessionContext,
+  getOpenEpicRegistry,
+  handleHostClients,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
-import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
-import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
+import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
 import { useAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -47,15 +53,30 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  EpicStreamClientFactory,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import {
   composerEditorAt,
+  createDeferred,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import { CanvasFrameEventsContext } from "@/components/canvas-artifact/canvas-surface-context";
+import type { CanvasFrameEvents } from "@/components/canvas-artifact/canvas-frame";
+import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
+import {
+  disposeBridges,
+  pendingSaves,
+  realBridgeWithPages,
+  SAVED,
+  settleSave,
+  textSelection,
+} from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { CollabTileBody } from "../collab-tile-body";
 
 const fixture = vi.hoisted(() => ({
@@ -67,6 +88,15 @@ const fixture = vi.hoisted(() => ({
   staleClient: null as HostClient<HostRpcRegistry> | null,
   attachmentRequests: [] as Array<{ hostId: string | null; hash: string }>,
 }));
+
+const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
 
 vi.mock("../use-collab-tile-editor", () => ({
   useCollabTileEditor: () => fixture.editor,
@@ -105,6 +135,9 @@ vi.mock("@/components/comments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/comments")>();
   return { ...actual, ThreadAnchorHoverPopover: () => null };
 });
+vi.mock("@/components/comments/anchored-draft-send-to-chat", () => ({
+  AnchoredDraftSendToChatSlot: () => null,
+}));
 
 vi.mock("@/editor-core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/editor-core")>();
@@ -120,11 +153,17 @@ vi.mock("@/editor-core", async (importOriginal) => {
 vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
   useActivateCommentThread: () => () => undefined,
 }));
-vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
-  resolveArtifactCommentThreads: () => ({ threads: null }),
-  useEpicLaneCommentThreads: () => null,
-  useEpicLaneCommentThreadsDroppedAt: () => null,
-}));
+vi.mock("@/hooks/comments/use-lane-comment-threads", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/comments/use-lane-comment-threads")
+    >();
+  return {
+    ...actual,
+    useEpicLaneCommentThreads: () => null,
+    useEpicLaneCommentThreadsDroppedAt: () => null,
+  };
+});
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => fixture.staleClient,
 }));
@@ -172,9 +211,11 @@ vi.mock("@/lib/epic-replica-reads", () => ({
   readHeldEpicAttachmentBytes: () => Promise.resolve(null),
   readEpicAttachmentBytes: () => Promise.resolve(null),
 }));
-vi.mock("@/components/canvas-artifact/use-artboard-edit", () => ({
-  useArtboardEdit: () => ({ isPending: false, mutateAsync: vi.fn() }),
-}));
+vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
+  (
+    await import("@/components/canvas-artifact/__tests__/canvas-edit-test-support")
+  ).artboardEditModule(),
+);
 vi.mock("@/components/canvas-artifact/canvas-editing-overlay", () => ({
   CanvasEditingOverlay: () => null,
 }));
@@ -209,6 +250,12 @@ const ARTIFACT_ID = "spec-peer-routing";
 const TILE_ID = "tile-peer-routing";
 const HASH = "a".repeat(64);
 const QUOTE = "quoted phrase";
+const FRAME_TILE = "00000000-0000-4000-8000-000000000002";
+const FRAME_ARTIFACT_ID = "html-peer-routing";
+const FRAME_BOARD_PATH = "index.html";
+const FRAME_TREE_PATH = "site";
+const FRAME_SOURCE_HASH = "b".repeat(64);
+const RELOADED_FRAME_SOURCE_HASH = "c".repeat(64);
 const TEXT = `A ${QUOTE} stays here`;
 const FROM = 3;
 const TO = FROM + QUOTE.length;
@@ -225,33 +272,54 @@ interface Endpoint {
   readonly calls: Array<{ method: string; params: unknown }>;
 }
 
-function endpoint(hostId: string, available: boolean): Endpoint {
+interface EndpointBehavior {
+  readonly listThreads?: (
+    requestNumber: number,
+  ) => ListCommentThreadsResponse | Promise<ListCommentThreadsResponse>;
+  readonly createThread?: (
+    request: CreateCommentThreadRequest,
+  ) => CreateCommentThreadResponse | Promise<CreateCommentThreadResponse>;
+}
+
+function endpointWithBehavior(
+  hostId: string,
+  available: boolean,
+  behavior: EndpointBehavior,
+): Endpoint {
   const entry = { ...mockLocalHostEntry, hostId };
   const calls: Array<{ method: string; params: unknown }> = [];
-  const handlers = available
-    ? {
-        "epic.listCommentThreads": (params: unknown) => {
-          calls.push({ method: "epic.listCommentThreads", params });
-          return { threads: [] };
-        },
-        "epic.createCommentThread": (params: CreateCommentThreadRequest) => {
-          calls.push({ method: "epic.createCommentThread", params });
-          return { threadId: `thread-${hostId}` };
-        },
-        "epic.listCollaborators": () => ({
-          collaborators: [],
-          collaboratorsAvailable: true,
-        }),
-        "epic.fetchArtifactAttachment": (params: { readonly hash: string }) => {
-          fixture.attachmentRequests.push({ hostId, hash: params.hash });
-          return {
-            ok: true as const,
-            bytesBase64: "AQID",
-            mediaType: "image/png" as const,
-          };
-        },
-      }
-    : {};
+  const handlers = {
+    "epic.listCommentThreads": (params: unknown) => {
+      calls.push({ method: "epic.listCommentThreads", params });
+      if (!available) throw new Error("peer unavailable");
+      const requestNumber = calls.filter(
+        (call) => call.method === "epic.listCommentThreads",
+      ).length;
+      return behavior.listThreads?.(requestNumber) ?? { threads: [] };
+    },
+    "epic.createCommentThread": (params: CreateCommentThreadRequest) => {
+      calls.push({ method: "epic.createCommentThread", params });
+      if (!available) throw new Error("peer unavailable");
+      return (
+        behavior.createThread?.(params) ?? {
+          threadId: `thread-${hostId}`,
+        }
+      );
+    },
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.fetchArtifactAttachment": (params: { readonly hash: string }) => {
+      fixture.attachmentRequests.push({ hostId, hash: params.hash });
+      if (!available) throw new Error("peer unavailable");
+      return {
+        ok: true as const,
+        bytesBase64: "AQID",
+        mediaType: "image/png" as const,
+      };
+    },
+  };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
@@ -270,6 +338,33 @@ function endpoint(hostId: string, available: boolean): Endpoint {
     }),
   );
   return { client, calls };
+}
+
+function endpoint(hostId: string, available: boolean): Endpoint {
+  return endpointWithBehavior(hostId, available, {});
+}
+
+function threadWire(threadId: string): CommentThreadWire {
+  return {
+    threadId,
+    resolved: false,
+    createdAt: 1,
+    comments: [
+      {
+        commentId: `comment-${threadId}`,
+        content: {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: threadId }] },
+          ],
+        },
+        createdAt: 1,
+        updatedAt: null,
+        author: { userId: "peer-test-user", fallbackHandle: null },
+      },
+    ],
+    data: { createdByUserId: "peer-test-user", quotedText: "" },
+  };
 }
 
 function makeEditor(text: string): Editor {
@@ -325,7 +420,7 @@ function BodyProviders(props: {
       <EpicSessionContext.Provider value={props.handle}>
         <EpicSessionHostClientContext.Provider value={props.client}>
           <TabHostContext.Provider value={props.boundHostId}>
-            <ArtifactAttachmentProbe>{props.children}</ArtifactAttachmentProbe>
+            {props.children}
           </TabHostContext.Provider>
         </EpicSessionHostClientContext.Provider>
       </EpicSessionContext.Provider>
@@ -334,22 +429,6 @@ function BodyProviders(props: {
 }
 
 const queryClient = createAppQueryClient();
-
-function ArtifactAttachmentProbe(props: { readonly children: ReactNode }) {
-  const client = useEpicSessionHostClient();
-  const hostId = useEpicSessionHostId();
-  const scope = useArtifactAttachmentScopeValue(
-    EPIC_ID,
-    ARTIFACT_ID,
-    hostId,
-    client,
-  );
-  return (
-    <ArtifactAttachmentScopeContext.Provider value={scope}>
-      {props.children}
-    </ArtifactAttachmentScopeContext.Provider>
-  );
-}
 
 function Body(props: {
   readonly handle: OpenEpicStoreHandle;
@@ -366,6 +445,7 @@ function Body(props: {
         node={{ ...NODE, hostId: props.boundHostId }}
         viewTabId="view-peer-routing"
         tileId={TILE_ID}
+        testId="task-room-peer-comments"
         isActive
       />
     </BodyProviders>
@@ -379,6 +459,7 @@ beforeEach(() => {
   fixture.editor = makeEditor(TEXT);
   fixture.staleClient = endpoint("unavailable-stale-peer", false).client;
   fixture.attachmentRequests.length = 0;
+  pendingSaves.length = 0;
   imageBlobCache.clear();
   queryClient.clear();
   useCommentThreadsStore.setState({
@@ -416,6 +497,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeBridges();
   fixture.editor?.destroy();
   fixture.editorElement?.remove();
   fixture.editorElement = null;
@@ -452,7 +534,10 @@ describe("task-room comment peer after a handover", () => {
       const handle = openStoreForTest({
         epicId: EPIC_ID,
         userId: "peer-test-user",
-        factories: { streamClientFactory: () => null, laneSelection: null },
+        factories: {
+          streamClientFactory: noopEpicStreamClientFactory,
+          laneSelection: null,
+        },
         writeCommand: null,
       });
       handle.store.setState({ installedArm: "lanes" });
@@ -565,7 +650,10 @@ describe("task-room comment peer after a handover", () => {
       const handle = openStoreForTest({
         epicId: EPIC_ID,
         userId: "peer-test-user",
-        factories: { streamClientFactory: () => null, laneSelection: null },
+        factories: {
+          streamClientFactory: noopEpicStreamClientFactory,
+          laneSelection: null,
+        },
         writeCommand: null,
       });
       handle.store.setState({ installedArm: "lanes" });
@@ -637,7 +725,10 @@ describe("task-room comment peer after a handover", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
-      factories: { streamClientFactory: () => null, laneSelection: null },
+      factories: {
+        streamClientFactory: noopEpicStreamClientFactory,
+        laneSelection: null,
+      },
       writeCommand: null,
     });
     handle.store.setState({ installedArm: "lanes" });
@@ -692,32 +783,96 @@ function FrameRouteProbe(props: {
   readonly onClient: (client: HostClient<HostRpcRegistry> | null) => void;
 }) {
   const client = useEpicSessionHostClient();
-  const threads = useFrameCommentThreads(EPIC_ID, "html-peer-routing", "html");
+  const threads = useFrameCommentThreads(EPIC_ID, FRAME_ARTIFACT_ID, "html");
   props.onClient(client);
-  return <div data-testid="frame-threads">{threads?.length ?? 0}</div>;
+  return (
+    <div data-testid="frame-threads">
+      {threads?.map((thread) => thread.threadId).join(",") || "none"}
+    </div>
+  );
 }
 
-function RenderFrameCommentDraft() {
+function RenderFrameCommentDraft(props: {
+  readonly onEvents?: (events: CanvasFrameEvents | null) => void;
+}) {
   const events = useContext(CanvasFrameEventsContext);
+  props.onEvents?.(events);
   return events?.renderCommentDraft?.() ?? null;
 }
 
 function FrameRouteSurface(props: {
   readonly onClient: (client: HostClient<HostRpcRegistry> | null) => void;
+  readonly onEvents?: (events: CanvasFrameEvents | null) => void;
 }) {
   return (
     <CanvasSelectionProvider
       epicId={EPIC_ID}
-      artifactId="html-peer-routing"
+      artifactId={FRAME_ARTIFACT_ID}
       artifactTitle="Frame comments"
       artifactType="html"
       hostId="computer-peer"
       viewTabId="retained-frame"
     >
       <FrameRouteProbe onClient={props.onClient} />
-      <RenderFrameCommentDraft />
+      <RenderFrameCommentDraft onEvents={props.onEvents} />
     </CanvasSelectionProvider>
   );
+}
+
+function FrameSessionTree(props: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly onClient: (client: HostClient<HostRpcRegistry> | null) => void;
+  readonly onEvents?: (events: CanvasFrameEvents | null) => void;
+}) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={props.handle}>
+        <EpicSessionHostClientContext.Provider value={props.client}>
+          <TabHostContext.Provider value="computer-peer">
+            <FrameRouteSurface
+              onClient={props.onClient}
+              onEvents={props.onEvents}
+            />
+          </TabHostContext.Provider>
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
+  );
+}
+
+function readyServedPage(bridge: SandboxBridgeHost): void {
+  bridge.frameLoaded();
+  bridge.receive({
+    jsonrpc: "2.0",
+    method: "traycer/notifications/document-ready",
+    params: {
+      nonce: "n",
+      url: `https://artifact.test/${FRAME_TREE_PATH}/${FRAME_BOARD_PATH}`,
+      height: 100,
+    },
+  });
+}
+
+function registerFramedDocument(
+  events: CanvasFrameEvents,
+  bridge: SandboxBridgeHost,
+  frame: HTMLIFrameElement,
+  sourceHash: string,
+): void {
+  events.onFrame?.(FRAME_BOARD_PATH, frame);
+  events.onBridge(FRAME_BOARD_PATH, bridge);
+  events.onServedSource?.(FRAME_BOARD_PATH, sourceHash);
+  readyServedPage(bridge);
+  events.onStatus(FRAME_BOARD_PATH, "ready");
+}
+
+function requireFrameEvents(holder: {
+  readonly current: CanvasFrameEvents | null;
+}): CanvasFrameEvents {
+  const events = holder.current;
+  if (events === null) throw new Error("frame events missing");
+  return events;
 }
 
 describe("framed comments use the published peer", () => {
@@ -727,17 +882,20 @@ describe("framed comments use the published peer", () => {
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
-      factories: { streamClientFactory: () => null, laneSelection: null },
+      factories: {
+        streamClientFactory: noopEpicStreamClientFactory,
+        laneSelection: null,
+      },
       writeCommand: null,
     });
     handle.store.setState({ installedArm: "lanes" });
     handleHostIds.set(handle, POOL_HOST_ID);
-    vi.spyOn(crypto, "randomUUID").mockReturnValue("frame-tile");
+    vi.spyOn(crypto, "randomUUID").mockReturnValue(FRAME_TILE);
     const onClient = vi.fn();
     useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
       draftId: "frame-draft",
-      tileId: "frame-tile",
-      artifactId: "html-peer-routing",
+      tileId: FRAME_TILE,
+      artifactId: FRAME_ARTIFACT_ID,
       artifactType: "html",
       anchor: { kind: "artifact" },
       quotedText: "",
@@ -746,15 +904,11 @@ describe("framed comments use the published peer", () => {
       retargeted: false,
     });
     const view = render(
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={handle}>
-          <EpicSessionHostClientContext.Provider value={session.client}>
-            <TabHostContext.Provider value="computer-peer">
-              <FrameRouteSurface onClient={onClient} />
-            </TabHostContext.Provider>
-          </EpicSessionHostClientContext.Provider>
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
+      <FrameSessionTree
+        handle={handle}
+        client={session.client}
+        onClient={onClient}
+      />,
     );
     try {
       typeIntoEditor(composerEditorAt(0), "A framed comment");
@@ -780,7 +934,7 @@ describe("framed comments use the published peer", () => {
           ?.params,
       ).toMatchObject({
         epicId: EPIC_ID,
-        artifactId: "html-peer-routing",
+        artifactId: FRAME_ARTIFACT_ID,
         artifactType: "html",
         quotedText: "",
         content: {
@@ -796,6 +950,536 @@ describe("framed comments use the published peer", () => {
     } finally {
       view.unmount();
       handle.dispose();
+    }
+  });
+});
+
+describe("a framed create settling after a session handover", () => {
+  function sessionHandle(
+    hostId: string,
+    client: HostClient<HostRpcRegistry>,
+  ): OpenEpicStoreHandle {
+    const handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: "peer-test-user",
+      factories: {
+        streamClientFactory: noopEpicStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handle.store.setState({ installedArm: "lanes" });
+    handleHostIds.set(handle, hostId);
+    handleHostClients.set(handle, client);
+    return handle;
+  }
+
+  function seedDraft(): void {
+    vi.spyOn(crypto, "randomUUID").mockReturnValue(FRAME_TILE);
+    useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
+      draftId: "handover-frame-draft",
+      tileId: FRAME_TILE,
+      artifactId: FRAME_ARTIFACT_ID,
+      artifactType: "html",
+      anchor: { kind: "artifact" },
+      quotedText: "",
+      rect: { x: 0, y: 0, width: 20, height: 20 },
+      selection: null,
+      retargeted: false,
+    });
+  }
+
+  function seedElementMarkerDraft(): void {
+    vi.spyOn(crypto, "randomUUID").mockReturnValue(FRAME_TILE);
+    const selection: CanvasSelection = {
+      ...textSelection(null, { marker: 23, tid: null }),
+      artifactId: FRAME_ARTIFACT_ID,
+      boardPath: FRAME_BOARD_PATH,
+      servedSha256: FRAME_SOURCE_HASH,
+    };
+    useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
+      draftId: "frame-marker-draft",
+      tileId: FRAME_TILE,
+      artifactId: FRAME_ARTIFACT_ID,
+      artifactType: "html",
+      anchor: {
+        kind: "element",
+        artboard: FRAME_BOARD_PATH,
+        elementId: null,
+        label: "Selected element",
+      },
+      quotedText: "Selected element",
+      rect: { x: 0, y: 0, width: 20, height: 20 },
+      selection,
+      retargeted: false,
+    });
+  }
+
+  function markerBridge(): SandboxBridgeHost {
+    return realBridgeWithPages({
+      treePath: FRAME_TREE_PATH,
+      onNavigate: () => undefined,
+      onPageMissing: () => undefined,
+      onPageUnreachable: () => undefined,
+    });
+  }
+
+  it("keeps the unprepared anchor when the same iframe serves a new document", async () => {
+    const writer = endpoint("computer-peer", true);
+    const stale = endpoint("unavailable-stale-peer", false);
+    fixture.staleClient = stale.client;
+    const handle = sessionHandle("computer-peer", writer.client);
+    const registry = getOpenEpicRegistry();
+    registry.acquire(EPIC_ID, () => handle);
+    seedElementMarkerDraft();
+    const bridge = markerBridge();
+    const stampTid = vi.spyOn(bridge, "stampTid").mockResolvedValue(true);
+    const frameEvents: { current: CanvasFrameEvents | null } = {
+      current: null,
+    };
+    const onEvents = (events: CanvasFrameEvents | null): void => {
+      frameEvents.current = events;
+    };
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const view = render(
+      <FrameSessionTree
+        handle={handle}
+        client={writer.client}
+        onClient={() => undefined}
+        onEvents={onEvents}
+      />,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(
+          writer.calls.some(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toBe(true);
+      });
+      const initialEvents = requireFrameEvents(frameEvents);
+      act(() => {
+        registerFramedDocument(initialEvents, bridge, frame, FRAME_SOURCE_HASH);
+      });
+      const initialGeneration = bridge.servedDocumentGeneration();
+      const originalAnchor =
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor;
+
+      typeIntoEditor(composerEditorAt(0), "Prepare this marker");
+      fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+      await waitFor(() => expect(pendingSaves).toHaveLength(1));
+
+      const currentEvents = requireFrameEvents(frameEvents);
+      act(() => {
+        currentEvents.onServedSource?.(
+          FRAME_BOARD_PATH,
+          RELOADED_FRAME_SOURCE_HASH,
+        );
+        readyServedPage(bridge);
+        currentEvents.onStatus(FRAME_BOARD_PATH, "ready");
+      });
+      expect(frame.isConnected).toBe(true);
+      expect(bridge.servedDocumentGeneration()).toBeGreaterThan(
+        initialGeneration ?? -1,
+      );
+
+      await settleSave(0, SAVED);
+      await waitFor(() => {
+        expect(
+          useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
+        ).toBe(false);
+      });
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor).toBe(
+        originalAnchor,
+      );
+      expect(stampTid).not.toHaveBeenCalled();
+      expect(
+        writer.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
+      expect(
+        stale.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
+    } finally {
+      view.unmount();
+      frame.remove();
+      handle.dispose();
+      registry.disposeAll();
+    }
+  });
+
+  it("vetoes marker submission after session and served document change in the same iframe", async () => {
+    const original = endpoint("computer-peer", true);
+    const successor = endpoint(POOL_HOST_ID, true);
+    const stale = endpoint("unavailable-stale-peer", false);
+    fixture.staleClient = stale.client;
+    const outgoing = sessionHandle("computer-peer", original.client);
+    const incoming = sessionHandle(POOL_HOST_ID, successor.client);
+    const registry = getOpenEpicRegistry();
+    registry.acquire(EPIC_ID, () => outgoing);
+    seedElementMarkerDraft();
+    const bridge = markerBridge();
+    const stampTid = vi.spyOn(bridge, "stampTid").mockResolvedValue(true);
+    const frameEvents: { current: CanvasFrameEvents | null } = {
+      current: null,
+    };
+    const onEvents = (events: CanvasFrameEvents | null): void => {
+      frameEvents.current = events;
+    };
+    const onClient = vi.fn();
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const view = render(
+      <FrameSessionTree
+        handle={outgoing}
+        client={original.client}
+        onClient={onClient}
+        onEvents={onEvents}
+      />,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(
+          original.calls.some(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toBe(true);
+      });
+      const initialEvents = requireFrameEvents(frameEvents);
+      act(() => {
+        registerFramedDocument(initialEvents, bridge, frame, FRAME_SOURCE_HASH);
+      });
+      const initialGeneration = bridge.servedDocumentGeneration();
+      const originalAnchor =
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor;
+
+      typeIntoEditor(composerEditorAt(0), "Prepare this marker");
+      fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+      await waitFor(() => expect(pendingSaves).toHaveLength(1));
+
+      expect(
+        registry.replaceMounted(EPIC_ID, outgoing, incoming, {
+          hostStamp: null,
+          ownerIdentityKey: null,
+          editsTransferredToReplacement: false,
+          poolRecovery: true,
+        }),
+      ).toBe(true);
+      view.rerender(
+        <FrameSessionTree
+          handle={incoming}
+          client={successor.client}
+          onClient={onClient}
+          onEvents={onEvents}
+        />,
+      );
+      await waitFor(() => {
+        expect(
+          successor.calls.some(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toBe(true);
+        expect(onClient).toHaveBeenLastCalledWith(successor.client);
+      });
+      const successorEvents = requireFrameEvents(frameEvents);
+      act(() => {
+        successorEvents.onServedSource?.(
+          FRAME_BOARD_PATH,
+          RELOADED_FRAME_SOURCE_HASH,
+        );
+        readyServedPage(bridge);
+        successorEvents.onStatus(FRAME_BOARD_PATH, "ready");
+      });
+      expect(frame.isConnected).toBe(true);
+      expect(bridge.servedDocumentGeneration()).toBeGreaterThan(
+        initialGeneration ?? -1,
+      );
+
+      await settleSave(0, SAVED);
+      await waitFor(() => {
+        expect(
+          useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
+        ).toBe(false);
+      });
+      expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor).toBe(
+        originalAnchor,
+      );
+      expect(stampTid).not.toHaveBeenCalled();
+      for (const peer of [stale, original, successor])
+        expect(
+          peer.calls.filter(
+            (call) => call.method === "epic.createCommentThread",
+          ),
+        ).toHaveLength(0);
+    } finally {
+      view.unmount();
+      frame.remove();
+      outgoing.dispose();
+      incoming.dispose();
+      registry.disposeAll();
+    }
+  });
+
+  it("refreshes the exact successor thread only after the original create succeeds", async () => {
+    const originalReply = createDeferred<CreateCommentThreadResponse>();
+    const staleSuccessorRead = createDeferred<ListCommentThreadsResponse>();
+    let committedThreads: readonly CommentThreadWire[] = [];
+    const original = endpointWithBehavior("computer-peer", true, {
+      createThread: () => originalReply.promise,
+    });
+    const successor = endpointWithBehavior(POOL_HOST_ID, true, {
+      listThreads: (requestNumber) =>
+        requestNumber === 1
+          ? staleSuccessorRead.promise
+          : { threads: [...committedThreads] },
+    });
+    const outgoing = sessionHandle("computer-peer", original.client);
+    const incoming = sessionHandle(POOL_HOST_ID, successor.client);
+    const registry = getOpenEpicRegistry();
+    registry.acquire(EPIC_ID, () => outgoing);
+    seedDraft();
+    const onClient = vi.fn();
+    const view = render(
+      <FrameSessionTree
+        handle={outgoing}
+        client={original.client}
+        onClient={onClient}
+      />,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(
+          original.calls.some(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toBe(true);
+      });
+      typeIntoEditor(composerEditorAt(0), "Commit after handover");
+      fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+      await waitFor(() => {
+        expect(
+          original.calls.filter(
+            (call) => call.method === "epic.createCommentThread",
+          ),
+        ).toHaveLength(1);
+      });
+
+      expect(
+        registry.replaceMounted(EPIC_ID, outgoing, incoming, {
+          hostStamp: null,
+          ownerIdentityKey: null,
+          editsTransferredToReplacement: false,
+          poolRecovery: true,
+        }),
+      ).toBe(true);
+      view.rerender(
+        <FrameSessionTree
+          handle={incoming}
+          client={successor.client}
+          onClient={onClient}
+        />,
+      );
+      await waitFor(() => {
+        expect(
+          successor.calls.filter(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toHaveLength(1);
+      });
+      await act(async () => {
+        staleSuccessorRead.resolve({ threads: [] });
+        await staleSuccessorRead.promise;
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("frame-threads").textContent).toBe("none");
+      });
+      expect(
+        original.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(1);
+      expect(
+        successor.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
+
+      committedThreads = [threadWire("thread-committed")];
+      await act(async () => {
+        originalReply.resolve({ threadId: "thread-committed" });
+        await originalReply.promise;
+      });
+      const key = commentThreadsQueryKey(
+        POOL_HOST_ID,
+        {
+          epicId: EPIC_ID,
+          artifactType: "html",
+          artifactId: FRAME_ARTIFACT_ID,
+        },
+        "peer-test-user",
+      );
+      await waitFor(() => {
+        expect(queryClient.getQueryData(key)).toMatchObject({
+          threads: [{ threadId: "thread-committed" }],
+        });
+        expect(screen.getByTestId("frame-threads").textContent).toBe(
+          "thread-committed",
+        );
+        expect(
+          successor.calls.filter(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toHaveLength(2);
+      });
+      expect(queryClient.getQueryData(key)).toMatchObject({
+        threads: [{ threadId: "thread-committed" }],
+      });
+      expect(onClient).toHaveBeenLastCalledWith(successor.client);
+      expect(
+        original.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(1);
+      expect(
+        successor.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
+
+      view.unmount();
+      await waitFor(() => {
+        expect(
+          original.calls.filter(
+            (call) => call.method === "epic.createCommentThread",
+          ),
+        ).toHaveLength(1);
+        expect(
+          successor.calls.filter(
+            (call) => call.method === "epic.createCommentThread",
+          ),
+        ).toHaveLength(0);
+      });
+    } finally {
+      view.unmount();
+      registry.disposeAll();
+    }
+  });
+
+  it("does not refresh the successor after the original create is refused", async () => {
+    const originalReply = createDeferred<CreateCommentThreadResponse>();
+    const staleSuccessorRead = createDeferred<ListCommentThreadsResponse>();
+    const original = endpointWithBehavior("computer-peer", true, {
+      createThread: () => originalReply.promise,
+    });
+    const successor = endpointWithBehavior(POOL_HOST_ID, true, {
+      listThreads: (requestNumber) =>
+        requestNumber === 1 ? staleSuccessorRead.promise : { threads: [] },
+    });
+    const outgoing = sessionHandle("computer-peer", original.client);
+    const incoming = sessionHandle(POOL_HOST_ID, successor.client);
+    const registry = getOpenEpicRegistry();
+    registry.acquire(EPIC_ID, () => outgoing);
+    seedDraft();
+    const view = render(
+      <FrameSessionTree
+        handle={outgoing}
+        client={original.client}
+        onClient={() => undefined}
+      />,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(
+          original.calls.some(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toBe(true);
+      });
+      typeIntoEditor(composerEditorAt(0), "Keep this draft");
+      fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+      await waitFor(() => {
+        expect(
+          original.calls.filter(
+            (call) => call.method === "epic.createCommentThread",
+          ),
+        ).toHaveLength(1);
+      });
+
+      expect(
+        registry.replaceMounted(EPIC_ID, outgoing, incoming, {
+          hostStamp: null,
+          ownerIdentityKey: null,
+          editsTransferredToReplacement: false,
+          poolRecovery: true,
+        }),
+      ).toBe(true);
+      view.rerender(
+        <FrameSessionTree
+          handle={incoming}
+          client={successor.client}
+          onClient={() => undefined}
+        />,
+      );
+      await waitFor(() => {
+        expect(
+          successor.calls.filter(
+            (call) => call.method === "epic.listCommentThreads",
+          ),
+        ).toHaveLength(1);
+      });
+      await act(async () => {
+        staleSuccessorRead.resolve({ threads: [] });
+        await staleSuccessorRead.promise;
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("frame-threads").textContent).toBe("none");
+      });
+
+      await act(async () => {
+        originalReply.reject(new Error("host refused"));
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("alert").textContent).toBe("host refused");
+      });
+      expect(
+        successor.calls.filter(
+          (call) => call.method === "epic.listCommentThreads",
+        ),
+      ).toHaveLength(1);
+      expect(
+        original.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(1);
+      expect(
+        successor.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
+
+      view.unmount();
+      expect(
+        original.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(1);
+      expect(
+        successor.calls.filter(
+          (call) => call.method === "epic.createCommentThread",
+        ),
+      ).toHaveLength(0);
+    } finally {
+      view.unmount();
+      registry.disposeAll();
     }
   });
 });

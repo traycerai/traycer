@@ -910,6 +910,9 @@ describe("a first comment whose stamp moves the artifact past the page on show",
   }
 
   it("keeps the draft and its text through a failed create, and posts on the stamped element when the reader retries", async () => {
+    const bridge = realBridge();
+    frames.bridge = bridge;
+    const stampTid = vi.spyOn(bridge, "stampTid").mockResolvedValue(true);
     host.client = commentHostClient();
     recordNegotiatedHostManifest("host-1", {
       "epic.createCommentThread": { major: 1, minor: 2 },
@@ -917,6 +920,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     vi.spyOn(crypto, "randomUUID").mockReturnValue(DRAFT_TILE);
     const view = render(raisedCard(true));
     fireEvent.click(within(expand()).getByRole("button", { name: "Comments" }));
+    markReady();
     act(() =>
       useAnchoredDraftStore.getState().setDraft("epic-1", {
         draftId: "draft-1",
@@ -935,6 +939,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
           ...textSelection(null, { tid: null, marker: 0 }),
           artifactId: "html-1",
           boardPath: "index.html",
+          servedSha256: "a".repeat(64),
         },
         retargeted: false,
       }),
@@ -947,7 +952,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     await settleSave(0, {
       ok: true,
       tid: STAMPED_TID,
-      sha256After: "a".repeat(64),
+      sha256After: "b".repeat(64),
       splices: [],
     });
     await settle();
@@ -975,6 +980,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
       kind: "element",
       elementId: STAMPED_TID,
     });
+    expect(stampTid).toHaveBeenCalledTimes(1);
     expect(pendingSaves).toHaveLength(1);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
   });
