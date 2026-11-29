@@ -1,9 +1,10 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { LANDING_DRAFT_TITLE_FALLBACK } from "@/lib/composer/landing-draft-title";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
+import { cloudDraftServingHostId, newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -178,7 +179,8 @@ function chatRows(
     if (draftId === null || targetEpicId === null || ownerHostId === null) {
       continue;
     }
-    if (!input.liveSessionHostIds.has(ownerHostId)) continue;
+    if (!input.liveSessionHostIds.has(ownerHostId) &&
+        cloudDraftServingHostId(draftId, ownerHostId) !== POOL_HOST_ID) continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
     // A textless chat draft falls back to the chat it belongs to - which is
     // itself `Chat` when no local composer has named it yet.

@@ -47,7 +47,10 @@ import { readProviderProfiles } from "@/lib/commands/actions/resolve-cloned-chat
 import { queryClient } from "@/lib/query-client";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   authorizesCloudCapability,
@@ -420,6 +423,43 @@ export async function prepareUnsentWholeDraft(
       return null;
   }
   return stillCurrent() ? head : null;
+}
+
+export function installAcknowledgedWholeDraft(
+  draftId: string,
+  head: DraftComposerHeadV11,
+  sha256: string,
+  settings: ChatRunSettings | null,
+): boolean {
+  const landing = useLandingDraftStore.getState();
+  const current = landing.drafts.find((draft) => draft.id === draftId);
+  // The acknowledged revision can refresh an older projection, never a local edit.
+  if (
+    current !== undefined &&
+    (current.wholeDraftAnnotations === undefined ||
+      current.generation > current.syncedGeneration ||
+      current.lastTouchedAt > head.lastTouchedAt ||
+      (current.lastTouchedAt === head.lastTouchedAt &&
+        current.wholeDraftHeadSha256 !== undefined &&
+        current.wholeDraftHeadSha256 >= sha256))
+  )
+    return true;
+  return landing.installLandingDraft({
+    id: draftId,
+    replaceWholeDraft: current,
+    wholeDraftAnnotations: head.portable.annotations,
+    wholeDraftHeadSha256: sha256,
+    content: head.portable.content,
+    selection: null,
+    lastTouchedAt: head.lastTouchedAt,
+    settings,
+    composerMode: head.portable.composerMode,
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: null,
+    durability: "saved",
+  });
 }
 
 export interface WholeDraftSaveResult {

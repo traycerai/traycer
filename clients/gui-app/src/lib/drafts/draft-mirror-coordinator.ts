@@ -125,7 +125,12 @@ import {
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { flushAcceptedWholeDraftDeletes } from "./save-unsent-whole-draft";
+import {
+  flushAcceptedWholeDraftDeletes,
+  installAcknowledgedWholeDraft,
+  restoreWholeDraftRunSettings,
+} from "./save-unsent-whole-draft";
+import type { CloudWholeDraftHead } from "./cloud-draft-reader";
 import {
   completeLandingDraftDelete,
   landingDraftIsRetired,
@@ -292,6 +297,7 @@ type CloudDraftHeadRecord = {
   /** `reading`: a mount has the head read in flight; `settled`: decided. */
   readonly state: "reading" | "settled";
   readonly mirrorId: string | null;
+  readonly servingHostId?: string;
   /**
    * The image hashes the installed document names. A mount on another host
    * that skips this head still registers its host as a source for them
@@ -308,6 +314,7 @@ type CloudDraftHeadRecord = {
 /** What a decided head is remembered with. */
 type CloudDraftHeadSettlement = {
   readonly mirrorId: string | null;
+  readonly servingHostId?: string;
   readonly imageHashes: readonly string[];
 };
 const SETTLED_WITHOUT_MIRROR: CloudDraftHeadSettlement = {
@@ -350,6 +357,22 @@ const cloudDraftHeads = new Map<string, CloudDraftHeadRecord>();
 const cloudDraftRowHosts = new Map<string, Set<string>>();
 
 /** Remember `hostId` as a host of the row `key`; true when it was not yet. */
+export function cloudDraftServingHostId(
+  draftId: string,
+  ownerHostId: string | null,
+): string | null {
+  const ownerUserId = currentDraftBlobOwnerId();
+  if (ownerHostId === null || ownerUserId === null) return null;
+  for (const taskId of new Set(cloudScopeIdByHost.values())) {
+    if (taskId === null) continue;
+    const record = cloudDraftHeads.get(cloudDraftIdentityKey({
+      ownerHostId, identity: { taskId, ownerUserId, chatId: draftId },
+    }));
+    if (record?.servingHostId !== undefined) return record.servingHostId;
+  }
+  return null;
+}
+
 function rememberCloudDraftRowHost(key: string, hostId: string): boolean {
   const hosts = cloudDraftRowHosts.get(key);
   if (hosts === undefined) {
@@ -1537,6 +1560,37 @@ export async function applyIncomingDraftDocument(
   await applyHostDocument(document, null);
 }
 
+export async function ingestCloudWholeDraftSummary(input: {
+  readonly summary: CloudChatSummary;
+  readonly whole: CloudWholeDraftHead;
+  readonly readOwner: string | null;
+}): Promise<void> {
+  const { summary, whole, readOwner } = input;
+  if (summary.ownerHostId !== POOL_HOST_ID || summary.identity.ownerUserId !== readOwner ||
+      currentDraftBlobOwnerId() !== readOwner) {
+    releaseCloudDraftHeadRead(summary);
+    return;
+  }
+  const { head, sha256 } = whole;
+  const settings = await restoreWholeDraftRunSettings(head.portable.runSettings, readOwner);
+  if (currentDraftBlobOwnerId() !== readOwner) {
+    releaseCloudDraftHeadRead(summary);
+    return;
+  }
+  if (!cloudDraftHeadClaimStands(summary)) return;
+  const draftId = summary.identity.chatId;
+  if (!installAcknowledgedWholeDraft(draftId, head, sha256, settings)) {
+    settleCloudDraftHeadWithoutApply(summary);
+    return;
+  }
+  noteCloudDraftHeadHost(summary, POOL_HOST_ID);
+  settleCloudDraftHead(summary, {
+    mirrorId: draftId,
+    servingHostId: POOL_HOST_ID,
+    imageHashes: head.portable.blobHashes,
+  });
+}
+
 export async function ingestCloudDraftSummary(input: {
   readonly hostId: string;
   readonly summary: CloudChatSummary;
@@ -1555,7 +1609,10 @@ export async function ingestCloudDraftSummary(input: {
   // the chat composer fork it on the next keystroke. Every tile mount
   // re-ran this. Settled for this head: the decision is about the KIND, so
   // nothing a later mount could read would change it.
-  if (draftKindIsHostBound(input.document.kind)) {
+  const poolChat = input.hostId === POOL_HOST_ID &&
+    input.document.kind === "chat-composer" &&
+    !hasDraftMirrorSession(input.document.ownerHostId);
+  if (draftKindIsHostBound(input.document.kind) && !poolChat) {
     settleCloudDraftHead(input.summary, SETTLED_WITHOUT_MIRROR);
     return;
   }
@@ -1616,7 +1673,9 @@ export async function ingestCloudDraftSummary(input: {
   // would take the older head over the newer one and the row would show it
   // for as long as the newer record stands.
   if (!cloudDraftHeadClaimStands(input.summary)) return;
-  const installed = await applyHostDocument(input.document, stashImages);
+  const installed = poolChat
+    ? applyComposerHostDocument(input.document)
+    : await applyHostDocument(input.document, stashImages);
   // What the guard remembers about this head. An installed landing head is
   // remembered WITH its mirror's id, so the record ends when that mirror
   // leaves the store. An installed new-chat or stash document has no mirror
@@ -1819,7 +1878,7 @@ function recoverIngestedCloudDraftImages(input: {
   readonly document: DraftDocument;
 }): void {
   const { document } = input;
-  if (document.kind !== "landing" && document.kind !== "new-chat") return;
+  if (document.kind !== "landing" && document.kind !== "new-chat" && document.kind !== "chat-composer") return;
   const hashes = blobHashesOfDocument(document);
   if (hashes.length === 0) return;
   // The INGESTING host's requester: the cloud read is a byte pipe through
@@ -2316,11 +2375,13 @@ function recordIsLaterThanListing(
  */
 function installedHeadSettlement(input: {
   readonly summary: CloudChatSummary;
+  readonly hostId: string;
   readonly document: DraftDocument;
 }): CloudDraftHeadSettlement {
   return {
     mirrorId:
       input.document.kind === "landing" ? input.summary.identity.chatId : null,
+    servingHostId: input.hostId,
     imageHashes: imageHashesOfDocument(input.document),
   };
 }
@@ -2362,6 +2423,7 @@ function settleCloudDraftHead(
         : laterPublication(current.publishedAt, summary.publishedAt),
     state: "settled",
     mirrorId: settlement.mirrorId,
+    servingHostId: settlement.servingHostId,
     imageHashes: settlement.imageHashes,
   });
   // The row's hosts register as sources now that this head's images are

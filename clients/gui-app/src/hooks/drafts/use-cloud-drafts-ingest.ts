@@ -1,9 +1,11 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { useEffect, useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -12,7 +14,9 @@ import {
 } from "@/stores/auth/auth-store";
 import {
   readCloudDraft,
+  readCloudWholeDraft,
   type CloudDraftReadOutcome,
+  type CloudWholeDraftHead,
 } from "@/lib/drafts/cloud-draft-reader";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { draftDocumentFromCloudHead } from "@/lib/drafts/cloud-draft-apply";
@@ -24,6 +28,7 @@ import {
   cloudDraftHeadSettled,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
+  ingestCloudWholeDraftSummary,
   noteCloudDraftHeadHost,
   releaseCloudDraftHeadRead,
   reserveCloudDraftIngestFence,
@@ -74,6 +79,7 @@ export function useCloudDraftsIngest(
   hostId: string | null,
 ): void {
   const directory = useCloudDraftsDirectory(client, hostId);
+  const hostDirectory = useHostBinding()?.directory ?? null;
   // Destructured so the effect depends on the (stable) reader, not on the
   // directory object a method call would otherwise bind.
   const { snapshotIngestSeq } = directory;
@@ -133,9 +139,15 @@ export function useCloudDraftsIngest(
     const exhaustedKeyOf = (summary: CloudChatSummary): string =>
       `${cloudDraftHeadKey(summary)}@${summary.publishedAt ?? "unpublished"}`;
     const tornDown = (): boolean => scope.signal.aborted;
-    const foreign = directory.chats.filter(
-      (chat) => chat.ownerHostId !== hostId,
-    );
+    const pool = readProcessHostRpcTierPlan().pool;
+    const foreign = directory.chats.filter((chat) => {
+      if (chat.ownerHostId === POOL_HOST_ID) return hostId === POOL_HOST_ID;
+      if (chat.ownerHostId === hostId) return false;
+      // An offline owner may have a chat draft that only the pool can apply.
+      const owner = hostDirectory?.findById(chat.ownerHostId);
+      return hostId === POOL_HOST_ID || pool === null ||
+        owner?.transportDialability === "dialable";
+    });
     // A replica whose row the directory no longer lists was deleted on its
     // owner; drop the mirror so it leaves the list here too. Only against a
     // fetched directory - an empty pending one lists nothing. The absence
@@ -259,13 +271,19 @@ export function useCloudDraftsIngest(
         // reads the new one and installs that text under it. The request knows
         // whose it is; its continuation does not.
         const readOwner = currentDraftBlobOwnerId();
-        let outcome: CloudDraftReadOutcome;
+        let outcome: CloudDraftReadOutcome | { readonly kind: "whole"; readonly whole: CloudWholeDraftHead };
         try {
-          outcome = await readCloudDraft({
+          const options = {
             identity: summary.identity,
             port,
             sha256Hex: webCryptoSha256Hex,
-          });
+          };
+          if (summary.ownerHostId === POOL_HOST_ID) {
+            const whole = await readCloudWholeDraft(options);
+            outcome = whole === null ? { kind: "unpublished" } : { kind: "whole", whole };
+          } else {
+            outcome = await readCloudDraft(options);
+          }
         } catch (error: unknown) {
           // Teardown owns the claim once the scope is aborted - see above.
           if (scope.signal.aborted) return;
@@ -312,7 +330,7 @@ export function useCloudDraftsIngest(
         // the change that resolves the precedence - a row of the viewer's
         // published, retracted or re-owned - is itself a directory change,
         // so the delivery that carries it is the right time to ask.
-        if (outcome.kind !== "ok") {
+        if (outcome.kind !== "ok" && outcome.kind !== "whole") {
           if (outcome.kind === "ambiguous-identity") {
             releaseCloudDraftHeadRead(summary);
           } else {
@@ -321,16 +339,19 @@ export function useCloudDraftsIngest(
           settle();
           return;
         }
-        const document = draftDocumentFromCloudHead(summary, outcome.record);
         // The key stays unsettled through the apply, so a teardown that
         // interrupts it still abandons the claim.
         try {
-          await ingestCloudDraftSummary({
-            hostId,
-            summary,
-            document,
-            readOwner,
-          });
+          if (outcome.kind === "whole") {
+            await ingestCloudWholeDraftSummary({ summary, whole: outcome.whole, readOwner });
+          } else {
+            await ingestCloudDraftSummary({
+              hostId,
+              summary,
+              document: draftDocumentFromCloudHead(summary, outcome.record),
+              readOwner,
+            });
+          }
           settle();
         } catch (error: unknown) {
           // Re-read through the scope: the earlier check narrowed the
@@ -442,6 +463,7 @@ export function useCloudDraftsIngest(
     directory.settled,
     directory.visible,
     hostId,
+    hostDirectory,
     snapshotIngestSeq,
   ]);
 }
