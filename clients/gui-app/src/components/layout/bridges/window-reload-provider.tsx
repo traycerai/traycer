@@ -1,4 +1,6 @@
 import { WindowReloadContext } from "./window-reload-context";
+import { protectUnsyncedBrowserUnload } from "@/lib/windows/browser-unload-protection";
+import { isMobileApp } from "@/lib/mobile-app";
 import { type ReactNode, useEffect } from "react";
 import { toast } from "sonner";
 import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
@@ -11,6 +13,10 @@ export function WindowReloadProvider({
   readonly children: ReactNode;
 }) {
   const runnerHost = useRunnerHost();
+  useEffect(() => {
+    if (isMobileApp() || resolveDesktopMenuBridge(runnerHost) !== null) return;
+    return protectUnsyncedBrowserUnload();
+  }, [runnerHost]);
   const { requestReload, reloadDialog } = useUnsyncedWindowReload();
   useEffect(() => {
     const menu = resolveDesktopMenuBridge(runnerHost);
