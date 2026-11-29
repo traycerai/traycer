@@ -44,8 +44,10 @@ export interface SetupTranscriptLayout {
 
 /**
  * `lastWorktreeKey` is the row the cards last followed. While that row is a
- * placeholder the cards stay with it, unpainted, instead of moving to the
- * header: its reserved height already holds them.
+ * placeholder after every hydrated worktree row, the cards stay with it,
+ * unpainted, instead of moving to the header or to an older worktree row: its
+ * reserved height already holds them. Once that placeholder is gone, or is
+ * hydrated again, the cards go to the newest hydrated worktree row.
  */
 export function setupTranscriptLayout(
   rows: readonly TranscriptListRow[],
@@ -63,25 +65,28 @@ export function setupTranscriptLayout(
       footer: [],
     };
   }
-  const worktree =
+  const worktreeIndex =
     cards === null
-      ? undefined
-      : rows.findLast(
+      ? -1
+      : rows.findLastIndex(
           (row) =>
             row.kind === "hydrated" &&
             row.model.segments.some((segment) => segment.kind === "setup-card"),
         );
-  const coldWorktree =
-    worktree === undefined &&
-    lastWorktreeKey !== null &&
-    rows.some(
-      (row) => row.kind === "placeholder" && row.key === lastWorktreeKey,
-    );
+  const coldIndex =
+    lastWorktreeKey === null
+      ? -1
+      : rows.findIndex(
+          (row) => row.kind === "placeholder" && row.key === lastWorktreeKey,
+        );
+  const coldWorktree = coldIndex > worktreeIndex;
+  const worktree: TranscriptListRow | undefined =
+    coldWorktree || worktreeIndex === -1 ? undefined : rows[worktreeIndex];
   return {
     setup,
     cardsAt: cards === null || coldWorktree ? null : cardsPlace(worktree),
     failedRepositories: failedSetupRepositories(worktree, binding),
-    worktreeKey: worktree?.key ?? (coldWorktree ? lastWorktreeKey : null),
+    worktreeKey: coldWorktree ? lastWorktreeKey : (worktree?.key ?? null),
     ...placeToolSwitches(rows, toolSwitches),
   };
 }
