@@ -66,7 +66,6 @@ import {
   useCourierSkin,
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
-import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
@@ -1293,9 +1292,6 @@ function LiveChatComposer(props: {
           </div>
           <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
           <ChatComposerOpencodeLineHeld />
-          {editingQueuedMessage ? null : (
-            <CourierReplyBar replyKey={replyKey} />
-          )}
         </>
       }
       suggestedPrompt={model.composer.suggestedPrompt}

@@ -6,6 +6,7 @@ import {
 } from "@/components/chat/composer/attachments/attachment-strip";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { AppMessageDraftPill } from "@/components/chat/composer/app-message-draft-pill";
+import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { QueueEditDraftPill } from "@/components/chat/composer/queue-edit-draft-pill";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
@@ -16,6 +17,8 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 interface ChatComposerAttachmentsStripProps {
   readonly content: JsonContent;
   readonly taskId: string | null;
+  /** The tab's host, which a reply the message box holds is keyed by. */
+  readonly hostId: string | null;
   readonly editingQueueItemId: string | null;
   readonly onCancelQueueEdit: (() => void) | null;
   /** See `QueueEditDraftPill`'s `note`. */
@@ -50,6 +53,9 @@ export function ChatComposerAttachmentsStrip(
         onCancel={props.onCancelQueueEdit}
         note={props.queueEditNote}
       />
+      {taskId === null || props.editingQueueItemId !== null ? null : (
+        <CourierReplyBar hostId={props.hostId} chatId={taskId} />
+      )}
       {taskId === null ? null : <AppMessageDraftPill chatId={taskId} />}
       <AttachmentStrip
         content={props.content}

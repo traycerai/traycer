@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -69,6 +70,7 @@ import {
 } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
+import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -441,6 +443,7 @@ function UserMessageDisplayView({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
+  const quoteColor = useCourierBubbleQuoteColor();
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -514,13 +517,14 @@ function UserMessageDisplayView({
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
-        // A reply's quote there is an inset card: its author, then one line of
-        // the message it answers.
+        // A reply's quote there is an inset card in the bot's colour: its
+        // author, then one line of the message it answers.
         tabIndex={courierSkin ? -1 : undefined}
+        style={{ "--qc": quoteColor } as CSSProperties}
         className={cn(
           "relative min-w-0",
           courierSkin
-            ? "max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-primary [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden"
+            ? "max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-(--qc) [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden"
             : "max-w-full",
         )}
       >
@@ -1094,6 +1098,7 @@ function InlineUserMessageEditor({
       <>
         <ChatComposerAttachmentsStrip
           taskId={null}
+          hostId={null}
           content={editing.currentContent}
           editingQueueItemId={null}
           onCancelQueueEdit={null}
