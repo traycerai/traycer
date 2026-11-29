@@ -2929,6 +2929,56 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it.each([
+    {
+      label: "no edit while it stays on",
+      linux: { canEdit: false },
+      linuxAfter: {},
+      reviewsLeft: 1,
+    },
+    {
+      label: "a new turn-on",
+      linux: { setup: { enabled: true, turnOnCount: 5 } },
+      linuxAfter: { setup: { enabled: true, turnOnCount: 5 } },
+      reviewsLeft: 2,
+    },
+  ])(
+    "closes an open Linux review for good once Linux answers $label",
+    async ({ linux, linuxAfter, reviewsLeft }) => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: contentProposal("sent"),
+      });
+      const answers = settingsPerOs({
+        linux: settings,
+        windows: {
+          ...settings,
+          waiting: [{ ...settings.waiting[0], versionId: windowsVersionId }],
+        },
+      });
+      const client = appClientOnFakeTime();
+      renderSettings(client);
+      const dialog = await openReview();
+      expect(within(dialog).getByRole("button", { name: "Save" })).toBeTruthy();
+
+      answers.linux = { ...settings, ...linux };
+      await readSetupAgain(client);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+      expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(
+        reviewsLeft,
+      );
+
+      answers.linux = { ...settings, ...linuxAfter };
+      await readSetupAgain(client);
+
+      expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(2);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      client.clear();
+    },
+  );
+
   /**
    * Runs the fake clock a second at a time, for at most 15 s, until `done`
    * holds, whatever retry a read takes on the way.

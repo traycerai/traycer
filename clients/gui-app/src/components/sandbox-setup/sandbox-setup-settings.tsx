@@ -101,17 +101,12 @@ function SetupSettingsBody(
   },
 ) {
   const { platforms, environmentId } = props;
-  const [review, setReview] = useState<{
-    entry: SettingsReviewEntry;
-    os: SandboxSetupOs;
-  } | null>(null);
+  const [review, setReview] = useState<
+    (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
+  >(null);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
   const now = useNowMs(30_000);
-  const reviewedPlatform = platforms.find(
-    ({ target }) => target.os === review?.os,
-  );
-  // A review whose platform has left Settings closes for good, so a later
-  // answer of on does not open it again unasked.
+  const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
   return (
     <section className="grid min-w-0 gap-3">
@@ -139,10 +134,7 @@ function SetupSettingsBody(
           />
         );
       })}
-      <SettingsWaiting
-        platforms={platforms}
-        onReview={(entry, os) => setReview({ entry, os })}
-      />
+      <SettingsWaiting platforms={platforms} onReview={setReview} />
       <div className="grid min-w-0 items-start gap-3 md:grid-cols-2">
         <SettingsScripts platforms={platforms} />
         <SettingsBuildHistory
@@ -209,17 +201,14 @@ function SettingsScripts(props: {
           },
         ];
   });
-  // The editor belongs to the setup it opened on: once its platform answers
-  // off, a new turn-on, or no edit, it closes for good. A failed check keeps
-  // the last answer in `platforms`, so the editor stays open through it.
+  // The editor also needs its script: with none, the card below is not drawn.
   const stillEditable =
     editing !== null &&
-    scripts.some(
-      (entry) =>
-        entry.canEdit &&
-        entry.target.os === editing.target.os &&
-        entry.turnOnCount === editing.turnOnCount,
-    );
+    editableSetup(props.platforms, {
+      os: editing.target.os,
+      turnOnCount: editing.turnOnCount,
+    }) !== undefined &&
+    scripts.some((entry) => entry.target.os === editing.target.os);
   if (editing !== null && !stillEditable) setEditing(null);
   if (scripts.length === 0) return null;
   const singleScript = scripts.length === 1 ? scripts[0] : undefined;
@@ -271,6 +260,31 @@ function SettingsScripts(props: {
         />
       )}
     </>
+  );
+}
+
+interface SetupSelection {
+  readonly os: SandboxSetupOs;
+  readonly turnOnCount: number;
+}
+
+/**
+ * A selection opened in Settings (the script editor, Review) belongs to the
+ * setup it opened on, and holds only while the held answer still lets the
+ * viewer edit that setup. An answer of off, of no edit or of a new turn-on
+ * ends it for good, so a later editable answer does not open it again unasked.
+ * A failed check keeps the last answer in `platforms`, so it stays through it.
+ */
+function editableSetup(
+  platforms: readonly PlatformSetupSettings[],
+  selection: SetupSelection | null,
+): PlatformSetupSettings | undefined {
+  if (selection === null) return undefined;
+  return platforms.find(
+    ({ target, settings }) =>
+      target.os === selection.os &&
+      settings.canEdit &&
+      settings.setup.turnOnCount === selection.turnOnCount,
   );
 }
 
@@ -479,7 +493,9 @@ function useSandboxSetupBuildActions(environmentId: string) {
 
 function SettingsWaiting(props: {
   readonly platforms: readonly PlatformSetupSettings[];
-  readonly onReview: (entry: SettingsReviewEntry, os: SandboxSetupOs) => void;
+  readonly onReview: (
+    review: SetupSelection & { readonly entry: SettingsReviewEntry },
+  ) => void;
 }) {
   const rows = props.platforms.flatMap(({ target, settings }) =>
     settings.canEdit
@@ -500,7 +516,9 @@ function SettingsWaiting(props: {
             entry={entry}
             environmentId={target.environmentId}
             turnOnCount={turnOnCount}
-            onReview={() => props.onReview(entry, target.os)}
+            onReview={() =>
+              props.onReview({ entry, os: target.os, turnOnCount })
+            }
           />
         ))}
       </ul>
