@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from "react";
-import { ChevronRight, X } from "lucide-react";
+import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { HoverCard } from "@/components/ui/hover-card";
@@ -118,7 +118,11 @@ export function TaskListRow(props: {
             draft={props.draft}
             idleLine={props.idleLine}
           />
-          <ChevronRight className="ms-auto size-3 shrink-0" aria-hidden />
+          {props.panelExpanded ? (
+            <ChevronDown className="ms-auto size-3 shrink-0" aria-hidden />
+          ) : (
+            <ChevronRight className="ms-auto size-3 shrink-0" aria-hidden />
+          )}
         </button>
       ) : null}
       <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
@@ -265,7 +269,9 @@ function SummaryMark(props: {
     return (
       <>
         <NeedsYouDot />
-        <span className="min-w-0 truncate">{sentence}</span>
+        <span className="min-w-0 truncate text-warning-foreground">
+          {sentence}
+        </span>
       </>
     );
   }
