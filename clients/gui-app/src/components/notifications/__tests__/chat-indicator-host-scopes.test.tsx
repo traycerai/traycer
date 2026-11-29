@@ -9,15 +9,22 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsIndicatorState,
-  HostNotificationsIndicatorStateRequest,
+  HostNotificationsIndicatorStateRequestV13,
   HostNotificationsIndicatorStateResponseV13,
+  HostNotificationsCopyDeltaV19,
 } from "@traycer/protocol/host/notifications/contracts";
+import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
 import { ChatIndicatorAttestedContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSnapshot,
@@ -85,6 +92,8 @@ vi.mock("sonner", () => ({
 interface HostStub {
   /** Every chat id set this host was actually ASKED about, in order. */
   readonly asked: string[][];
+  readonly copyVersions: Array<number | null>;
+  readonly messenger: MockHostMessenger<HostRpcRegistry>;
 }
 
 interface Harness {
@@ -115,7 +124,26 @@ type OwnedIndicatorRows = ReadonlyArray<
   readonly [string, Record<string, HostNotificationsIndicatorState>]
 >;
 
+type CopyDeltaAnswers = ReadonlyMap<
+  string,
+  | HostNotificationsCopyDeltaV19
+  | ((
+      params: HostNotificationsIndicatorStateRequestV13,
+    ) => HostNotificationsCopyDeltaV19 | null)
+>;
+
+const NO_COPY_DELTAS: CopyDeltaAnswers = new Map();
+const NO_DELAYED_ANSWERS: ReadonlyMap<string, Promise<void>> = new Map();
+
 function createHarness(ownedEntries: OwnedIndicatorRows): Harness {
+  return createHarnessWith(ownedEntries, NO_COPY_DELTAS, NO_DELAYED_ANSWERS);
+}
+
+function createHarnessWith(
+  ownedEntries: OwnedIndicatorRows,
+  copyDeltas: CopyDeltaAnswers,
+  delayedAfterFirst: ReadonlyMap<string, Promise<void>>,
+): Harness {
   const owned = new Map<
     string,
     Record<string, HostNotificationsIndicatorState>
@@ -129,36 +157,50 @@ function createHarness(ownedEntries: OwnedIndicatorRows): Harness {
   clientsByHostId.value = new Map();
   let requestId = 0;
   for (const entry of [mockLocalHostEntry, mockRemoteHostEntry]) {
-    const stub: HostStub = { asked: [] };
+    const asked: string[][] = [];
+    const copyVersions: Array<number | null> = [];
     const rows = owned.get(entry.hostId) ?? {};
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => {
+        requestId += 1;
+        return `request-${String(requestId)}`;
+      },
+      handlers: {
+        "host.notifications.indicatorState": async (
+          params: HostNotificationsIndicatorStateRequestV13,
+        ): Promise<HostNotificationsIndicatorStateResponseV13> => {
+          asked.push([...params.chatIds]);
+          copyVersions.push(params.copyVersion);
+          const chats: Record<string, HostNotificationsIndicatorState> = {};
+          for (const chatId of params.chatIds) {
+            if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
+          }
+          const delta = copyDeltas.get(entry.hostId);
+          const response: HostNotificationsIndicatorStateResponseV13 = {
+            epics: {},
+            chats,
+            complete: true,
+            copyDelta:
+              typeof delta === "function" ? delta(params) : (delta ?? null),
+          };
+          if (asked.length > 1) {
+            await delayedAfterFirst.get(entry.hostId);
+          }
+          return response;
+        },
+      },
+    });
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(queryClient),
       findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-      messenger: new MockHostMessenger<HostRpcRegistry>({
-        registry: hostRpcRegistry,
-        requestId: () => {
-          requestId += 1;
-          return `request-${String(requestId)}`;
-        },
-        handlers: {
-          "host.notifications.indicatorState": (
-            params: HostNotificationsIndicatorStateRequest,
-          ): HostNotificationsIndicatorStateResponseV13 => {
-            stub.asked.push([...params.chatIds]);
-            const chats: Record<string, HostNotificationsIndicatorState> = {};
-            for (const chatId of params.chatIds) {
-              if (Object.hasOwn(rows, chatId)) chats[chatId] = rows[chatId];
-            }
-            return { epics: {}, chats, complete: true, copyDelta: null };
-          },
-        },
-      }),
+      messenger,
     });
     spine.setRequestContext(
       createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
     );
-    hosts.set(entry.hostId, stub);
+    hosts.set(entry.hostId, { asked, copyVersions, messenger });
     clientsByHostId.value.set(entry.hostId, spine.createRequester(entry));
   }
   useAuthStore.setState({
@@ -193,6 +235,39 @@ function Probe(props: {
       ]
         .filter((flag) => flag.length > 0)
         .join(",")}
+    </span>
+  );
+}
+
+function HookIndicatorsProbe(props: {
+  readonly testId: string;
+  readonly epicIds: ReadonlyArray<string>;
+  readonly chatIds: ReadonlyArray<string>;
+  readonly chatId: string;
+  readonly chatEpicId: string;
+}): ReactNode {
+  const indicators = useNotificationIndicators({
+    hostId: HOST_B,
+    epicIds: props.epicIds,
+    chatIds: props.chatIds,
+    chatEpicIds: { [props.chatId]: props.chatEpicId },
+    enabled: true,
+  });
+  const aggregate = Object.hasOwn(indicators.chats, props.chatId)
+    ? indicators.chats[props.chatId]
+    : null;
+  const hostChats = indicators.byOriginHostId?.[HOST_B]?.chats ?? {};
+  const owned = Object.hasOwn(hostChats, props.chatId)
+    ? hostChats[props.chatId]
+    : null;
+  return (
+    <span data-testid={props.testId}>
+      {JSON.stringify({
+        aggregateApproval: aggregate?.pendingApproval ?? false,
+        aggregateCount: aggregate?.unreadCount ?? 0,
+        hostApproval: owned?.pendingApproval ?? false,
+        hostCount: owned?.unreadCount ?? 0,
+      })}
     </span>
   );
 }
@@ -236,6 +311,7 @@ function AttestedProbe(props: {
   return (
     <span data-testid={props.testId}>
       {[state?.pendingFork ? "fork" : "", state?.unreadDone ? "done" : ""]
+        .concat(state?.pendingApproval ? ["approval"] : [])
         .filter((flag) => flag.length > 0)
         .join(",")}
     </span>
@@ -294,7 +370,9 @@ function cloudApprovalRow(input: {
   readonly entryId: string;
   readonly originHostId: string;
   readonly chatId: string;
+  readonly epicId?: string;
 }): HostNotificationsCloudFeedRow {
+  const epicId = input.epicId ?? "epic-1";
   return {
     entryId: input.entryId,
     originHostId: input.originHostId,
@@ -308,11 +386,11 @@ function cloudApprovalRow(input: {
       severity: "needs_action",
       outcome: null,
       resolvedAt: null,
-      epicId: "epic-1",
+      epicId,
       chatId: input.chatId,
       payload: {
         kind: "approval",
-        epicId: "epic-1",
+        epicId,
         chatId: input.chatId,
         approvalId: input.entryId,
       },
@@ -363,7 +441,25 @@ afterEach(() => {
     true,
   );
   useSelectionAuthorityStore.setState({ leases: [] });
+  resetNegotiatedManifests();
 });
+
+function ChatCountProbe(props: {
+  readonly testId: string;
+  readonly originHostId: string | null;
+  readonly chatId: string;
+}): ReactNode {
+  const indicators = useNotificationIndicatorsSnapshot();
+  const records =
+    props.originHostId === null
+      ? indicators
+      : (indicators.byOriginHostId?.[props.originHostId] ?? indicators);
+  return (
+    <span data-testid={props.testId}>
+      {String(records.chats[props.chatId]?.unreadCount ?? 0)}
+    </span>
+  );
+}
 
 describe("ChatIndicatorHostScopes", () => {
   it("lights a cross-host tab's pendingFork from the host that actually owns it", async () => {
@@ -666,6 +762,911 @@ describe("ChatIndicatorHostScopes against a stale host answer", () => {
       );
       expect(screen.getByTestId("attested-bucket").textContent).toBe(
         "fork,done",
+      );
+    });
+  });
+
+  it("hides a copied row that H2's delta says was cleared elsewhere", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-entry": cloudApprovalRow({
+          entryId: "copy-entry",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+          epicId: "other-epic",
+        }),
+      },
+      copyVersion: 77,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const delta: HostNotificationsCopyDeltaV19 = {
+      rows: [],
+      patches: [],
+      hiddenIds: ["copy-entry"],
+      copyVersion: 77,
+    };
+    const harness = createHarnessWith(
+      [
+        [
+          HOST_B,
+          {
+            "chat-b": lit({
+              pendingFork: true,
+              pendingApproval: true,
+              unreadCount: 1,
+            }),
+          },
+        ],
+      ],
+      new Map([[HOST_B, delta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          chatEpicIds={{ "chat-b": "mapped-epic" }}
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <UnreadProbe testId="aggregate" originHostId={null} chatId="chat-b" />
+          <UnreadProbe testId="bucket" originHostId={HOST_B} chatId="chat-b" />
+          <ChatCountProbe
+            testId="aggregate-count"
+            originHostId={null}
+            chatId="chat-b"
+          />
+          <ChatCountProbe
+            testId="bucket-count"
+            originHostId={HOST_B}
+            chatId="chat-b"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([77]);
+      expect(
+        harness.hosts.get(HOST_B)?.messenger.calls[0]
+          ?.requiredHostMethodVersion,
+      ).toEqual({
+        method: "host.notifications.indicatorState",
+        version: { major: 1, minor: 3 },
+      });
+      expect(screen.getByTestId("aggregate").textContent).toBe("fork,read");
+      expect(screen.getByTestId("bucket").textContent).toBe("fork,read");
+      expect(screen.getByTestId("aggregate-count").textContent).toBe("0");
+      expect(screen.getByTestId("bucket-count").textContent).toBe("0");
+    });
+  });
+
+  it("keeps another chat-scoped H2 row whose epic differs from chatEpicIds", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-cleared": cloudApprovalRow({
+          entryId: "copy-cleared",
+          originHostId: HOST_B,
+          chatId: "chat-c",
+          epicId: "epic-prime",
+        }),
+        "copy-kept": cloudApprovalRow({
+          entryId: "copy-kept",
+          originHostId: HOST_B,
+          chatId: "chat-c",
+          epicId: "epic-double-prime",
+        }),
+      },
+      copyVersion: 76,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const delta: HostNotificationsCopyDeltaV19 = {
+      rows: [],
+      patches: [],
+      hiddenIds: ["copy-cleared"],
+      copyVersion: 76,
+    };
+    const harness = createHarnessWith(
+      [[HOST_B, { "chat-c": lit({ pendingApproval: true, unreadCount: 2 }) }]],
+      new Map([[HOST_B, delta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          chatEpicIds={{ "chat-c": "epic-e" }}
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-c" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-c" />
+          <ChatCountProbe
+            testId="aggregate-count"
+            originHostId={null}
+            chatId="chat-c"
+          />
+          <ChatCountProbe
+            testId="bucket-count"
+            originHostId={HOST_B}
+            chatId="chat-c"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([76]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-c`).textContent).toBe(
+        "approval",
+      );
+      expect(screen.getByTestId("aggregate-count").textContent).toBe("1");
+      expect(screen.getByTestId("bucket-count").textContent).toBe("1");
+    });
+  });
+
+  it("lights a pending approval H2 added during the copy outage", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {},
+      copyVersion: 78,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const delta: HostNotificationsCopyDeltaV19 = {
+      rows: [
+        cloudApprovalRow({
+          entryId: "host-entry",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+        }).entry,
+      ],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 78,
+    };
+    const harness = createHarnessWith(
+      [],
+      new Map([[HOST_B, delta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-b" />
+          <ChatCountProbe
+            testId="aggregate-count"
+            originHostId={null}
+            chatId="chat-b"
+          />
+          <ChatCountProbe
+            testId="bucket-count"
+            originHostId={HOST_B}
+            chatId="chat-b"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([78]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "approval",
+      );
+      expect(screen.getByTestId("aggregate-count").textContent).toBe("1");
+      expect(screen.getByTestId("bucket-count").textContent).toBe("1");
+    });
+  });
+
+  it("joins H2's marker patches onto the copy rows they name, and leaves the others", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-answered": cloudApprovalRow({
+          entryId: "copy-answered",
+          originHostId: HOST_B,
+          chatId: "chat-c",
+        }),
+        "copy-untouched": cloudApprovalRow({
+          entryId: "copy-untouched",
+          originHostId: HOST_B,
+          chatId: "chat-d",
+        }),
+      },
+      copyVersion: 90,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    // The approval on chat C was answered on H2 after the copy was taken:
+    // the copy still holds it, and the delta carries only its markers.
+    const delta: HostNotificationsCopyDeltaV19 = {
+      rows: [],
+      patches: [{ entryId: "copy-answered", readAt: 2_000, resolvedAt: 2_000 }],
+      hiddenIds: [],
+      copyVersion: 90,
+    };
+    const harness = createHarnessWith(
+      [
+        [
+          HOST_B,
+          {
+            "chat-c": lit({ pendingApproval: true, unreadCount: 1 }),
+            "chat-d": lit({ pendingApproval: true, unreadCount: 1 }),
+          },
+        ],
+      ],
+      new Map([[HOST_B, delta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-c" },
+            { hostId: HOST_B, chatId: "chat-d" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-c" />
+          <Probe hostId={HOST_B} chatId="chat-d" />
+          <ChatCountProbe
+            testId="answered-count"
+            originHostId={HOST_B}
+            chatId="chat-c"
+          />
+          <ChatCountProbe
+            testId="untouched-count"
+            originHostId={HOST_B}
+            chatId="chat-d"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([90]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-c`).textContent).toBe("");
+      expect(screen.getByTestId("answered-count").textContent).toBe("0");
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-d`).textContent).toBe(
+        "approval",
+      );
+      expect(screen.getByTestId("untouched-count").textContent).toBe("1");
+    });
+  });
+
+  it("attests only H2 delta rows and its pending fork, while ordinary indicators keep copy rows", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-approval": cloudApprovalRow({
+          entryId: "copy-approval",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+        }),
+      },
+      copyVersion: 87,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    let hostRaisedRow = false;
+    const delta = (params: HostNotificationsIndicatorStateRequestV13) => {
+      if (params.copyVersion === null) {
+        throw new Error("expected a versioned copy read");
+      }
+      return {
+        rows: hostRaisedRow
+          ? [
+              cloudApprovalRow({
+                entryId: "host-approval",
+                originHostId: HOST_B,
+                chatId: "chat-b",
+              }).entry,
+            ]
+          : [],
+        patches: [],
+        hiddenIds: hostRaisedRow ? ["copy-approval"] : [],
+        copyVersion: params.copyVersion,
+      };
+    };
+    const harness = createHarnessWith(
+      [
+        [
+          HOST_B,
+          { "chat-b": lit({ pendingFork: true, pendingApproval: true }) },
+        ],
+      ],
+      new Map([[HOST_B, delta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-b" />
+          <AttestedProbe
+            testId="attested"
+            originHostId={HOST_B}
+            chatId="chat-b"
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "fork,approval",
+      );
+      expect(screen.getByTestId("attested").textContent).toBe("fork");
+    });
+
+    hostRaisedRow = true;
+    act(() => useCloudNotificationsStore.setState({ copyVersion: 88 }));
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([87, 88]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "fork,approval",
+      );
+      expect(screen.getByTestId("attested").textContent).toBe("fork,approval");
+    });
+  });
+
+  it("merges rows from both indicator chunks and applies the second chunk's hide", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const chatIds = Array.from(
+      { length: HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP + 1 },
+      (_value, index) => `chat-${String(index).padStart(4, "0")}`,
+    );
+    const addedId = chatIds[0];
+    const hiddenId = chatIds[chatIds.length - 1];
+    const copiedRow = cloudApprovalRow({
+      entryId: "copy-last",
+      originHostId: HOST_B,
+      chatId: hiddenId,
+    });
+    useCloudNotificationsStore.setState({
+      rows: { "copy-last": copiedRow },
+      copyVersion: 84,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const harness = createHarnessWith(
+      [],
+      new Map([
+        [
+          HOST_B,
+          (params) =>
+            params.chatIds.includes(addedId)
+              ? {
+                  rows: [
+                    cloudApprovalRow({
+                      entryId: "local-first",
+                      originHostId: HOST_B,
+                      chatId: addedId,
+                    }).entry,
+                  ],
+                  patches: [],
+                  hiddenIds: [],
+                  copyVersion: 84,
+                }
+              : {
+                  rows: [
+                    cloudApprovalRow({
+                      entryId: "local-last",
+                      originHostId: HOST_B,
+                      chatId: hiddenId,
+                    }).entry,
+                  ],
+                  patches: [],
+                  hiddenIds: ["copy-last"],
+                  copyVersion: 84,
+                },
+        ],
+      ]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      createElement(
+        QueryClientProvider,
+        { client: harness.queryClient },
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes(
+            chatIds.map((chatId) => ({ hostId: HOST_B, chatId })),
+          )}
+        >
+          {chatIds.map((chatId) => (
+            <Probe key={chatId} hostId={HOST_B} chatId={chatId} />
+          ))}
+          <ChatCountProbe
+            testId="hidden-count"
+            originHostId={HOST_B}
+            chatId={hiddenId}
+          />
+        </ChatIndicatorHostScopes>,
+      ),
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(2);
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([84, 84]);
+      expect(screen.getByTestId(`probe-${HOST_B}-${addedId}`).textContent).toBe(
+        "approval",
+      );
+      expect(
+        screen.getByTestId(`probe-${HOST_B}-${hiddenId}`).textContent,
+      ).toBe("approval");
+      expect(screen.getByTestId("hidden-count").textContent).toBe("1");
+    });
+  });
+
+  it("uses one chunk's answer for an entity when overlapping snapshots disagree", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const epicIds = Array.from(
+      { length: HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP + 1 },
+      (_value, index) => `epic-${String(index).padStart(4, "0")}`,
+    );
+    const chatIds = Array.from(
+      { length: HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP + 1 },
+      (_value, index) => `chat-${String(index).padStart(4, "0")}`,
+    );
+    const firstEpic = epicIds[0];
+    const lastEpic = epicIds[epicIds.length - 1];
+    const targetChat = chatIds[0];
+    const copiedRow = cloudApprovalRow({
+      entryId: "copy-overlap",
+      originHostId: HOST_B,
+      chatId: targetChat,
+    });
+    const raisedForEpic = cloudApprovalRow({
+      entryId: "local-overlap",
+      originHostId: HOST_B,
+      chatId: targetChat,
+      epicId: lastEpic,
+    }).entry;
+    useCloudNotificationsStore.setState({
+      rows: { "copy-overlap": copiedRow },
+      copyVersion: 88,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const harness = createHarnessWith(
+      [],
+      new Map([
+        [
+          HOST_B,
+          (params) => {
+            if (
+              params.epicIds.includes(lastEpic) &&
+              params.chatIds.includes(targetChat)
+            ) {
+              return {
+                rows: [raisedForEpic],
+                patches: [],
+                hiddenIds: [],
+                copyVersion: 88,
+              };
+            }
+            if (
+              params.epicIds.includes(firstEpic) &&
+              params.chatIds.includes(targetChat)
+            ) {
+              return {
+                rows: [],
+                patches: [],
+                hiddenIds: ["copy-overlap"],
+                copyVersion: 88,
+              };
+            }
+            return {
+              rows: [],
+              patches: [],
+              hiddenIds: [],
+              copyVersion: 88,
+            };
+          },
+        ],
+      ]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <HookIndicatorsProbe
+          testId="overlap-indicator"
+          epicIds={epicIds}
+          chatIds={chatIds}
+          chatId={targetChat}
+          chatEpicId={lastEpic}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(4);
+      expect(
+        JSON.parse(screen.getByTestId("overlap-indicator").textContent),
+      ).toEqual({
+        aggregateApproval: false,
+        aggregateCount: 0,
+        hostApproval: false,
+        hostCount: 0,
+      });
+    });
+  });
+
+  it("uses only pendingFork when one versioned chunk has no delta yet", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const chatIds = Array.from(
+      { length: HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP + 1 },
+      (_value, index) => `chat-${String(index).padStart(4, "0")}`,
+    );
+    const addedId = chatIds[0];
+    const copiedId = chatIds[chatIds.length - 1];
+    const copiedDone = cloudReadDoneRow({
+      entryId: "copy-done-last",
+      originHostId: HOST_B,
+      chatId: copiedId,
+    });
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-done-last": {
+          ...copiedDone,
+          entry: { ...copiedDone.entry, readAt: null },
+        },
+      },
+      copyVersion: 85,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const harness = createHarnessWith(
+      [
+        [
+          HOST_B,
+          {
+            [addedId]: lit({ pendingApproval: true }),
+            [copiedId]: lit({ pendingFork: true, pendingApproval: true }),
+          },
+        ],
+      ],
+      new Map([
+        [
+          HOST_B,
+          (params) =>
+            params.chatIds.includes(addedId)
+              ? {
+                  rows: [
+                    cloudApprovalRow({
+                      entryId: "local-first",
+                      originHostId: HOST_B,
+                      chatId: addedId,
+                    }).entry,
+                  ],
+                  patches: [],
+                  hiddenIds: [],
+                  copyVersion: 85,
+                }
+              : null,
+        ],
+      ]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes(
+            chatIds.map((chatId) => ({ hostId: HOST_B, chatId })),
+          )}
+        >
+          <Probe hostId={HOST_B} chatId={addedId} />
+          <Probe hostId={HOST_B} chatId={copiedId} />
+          <UnreadProbe
+            testId="copied-row"
+            originHostId={HOST_B}
+            chatId={copiedId}
+          />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.asked).toHaveLength(2);
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([85, 85]);
+      expect(screen.getByTestId(`probe-${HOST_B}-${addedId}`).textContent).toBe(
+        "",
+      );
+      expect(
+        screen.getByTestId(`probe-${HOST_B}-${copiedId}`).textContent,
+      ).toBe("fork");
+      expect(screen.getByTestId("copied-row").textContent).toBe("fork,unread");
+    });
+  });
+
+  it("holds only the same host's pending fork while the copy version changes", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {},
+      copyVersion: 86,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const delayedAnswer = Promise.withResolvers<void>();
+    const harness = createHarnessWith(
+      [
+        [
+          HOST_B,
+          { "chat-b": lit({ pendingFork: true, pendingApproval: true }) },
+        ],
+      ],
+      new Map([
+        [
+          HOST_B,
+          (params) => {
+            if (params.copyVersion === null) {
+              throw new Error("expected a versioned copy read");
+            }
+            return {
+              rows: [],
+              patches: [],
+              hiddenIds: [],
+              copyVersion: params.copyVersion,
+            };
+          },
+        ],
+      ]),
+      new Map([[HOST_B, delayedAnswer.promise]]),
+    );
+
+    renderStrip(harness, [{ hostId: HOST_B, chatId: "chat-b" }]);
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([86]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "fork",
+      );
+    });
+    act(() => useCloudNotificationsStore.setState({ copyVersion: 87 }));
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([86, 87]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "fork",
+      );
+    });
+    await act(async () => {
+      delayedAnswer.resolve();
+      await delayedAnswer.promise;
+    });
+  });
+
+  it("does not report a copy version to a 1.2 host and keeps its existing fold", async () => {
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 2 },
+    });
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {
+        "entry-b": cloudReadDoneRow({
+          entryId: "entry-b",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+        }),
+      },
+      copyVersion: 79,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    const harness = createHarness([
+      [
+        HOST_B,
+        {
+          "chat-b": lit({
+            unreadDone: true,
+            unreadCount: 1,
+            pendingFork: true,
+          }),
+        },
+      ],
+    ]);
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <UnreadProbe testId="bucket" originHostId={HOST_B} chatId="chat-b" />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([null]);
+      expect(screen.getByTestId("bucket").textContent).toBe("fork,unread");
+    });
+  });
+
+  it("leaves copied rows standing while the reported version is still awaiting", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    const copiedDone = cloudReadDoneRow({
+      entryId: "copy-entry",
+      originHostId: HOST_B,
+      chatId: "chat-b",
+    });
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-entry": {
+          ...copiedDone,
+          entry: { ...copiedDone.entry, readAt: null },
+        },
+      },
+      copyVersion: 81,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const mismatchedDelta: HostNotificationsCopyDeltaV19 = {
+      rows: [],
+      patches: [],
+      hiddenIds: ["copy-entry"],
+      copyVersion: 80,
+    };
+    const harness = createHarnessWith(
+      [
+        [
+          HOST_B,
+          { "chat-b": lit({ pendingFork: true, pendingApproval: true }) },
+        ],
+      ],
+      new Map([[HOST_B, mismatchedDelta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <ChatIndicatorHostScopes
+          freshnessMode="base"
+          scopes={chatIndicatorHostScopes([
+            { hostId: HOST_B, chatId: "chat-b" },
+          ])}
+        >
+          <Probe hostId={HOST_B} chatId="chat-b" />
+          <UnreadProbe testId="bucket" originHostId={HOST_B} chatId="chat-b" />
+        </ChatIndicatorHostScopes>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([81]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "fork",
+      );
+      expect(screen.getByTestId("bucket").textContent).toBe("fork,unread");
+    });
+  });
+
+  it("sends no copy version while the cloud lane serves and keeps its rows", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {
+        "copy-entry": cloudApprovalRow({
+          entryId: "copy-entry",
+          originHostId: HOST_B,
+          chatId: "chat-b",
+        }),
+      },
+      copyVersion: 82,
+      hasSnapshot: true,
+      connectionState: "connected",
+    });
+    recordNegotiatedHostManifest(HOST_B, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const delta: HostNotificationsCopyDeltaV19 = {
+      rows: [],
+      patches: [],
+      hiddenIds: ["copy-entry"],
+      copyVersion: 82,
+    };
+    const harness = createHarnessWith(
+      [],
+      new Map([[HOST_B, delta]]),
+      NO_DELAYED_ANSWERS,
+    );
+
+    renderStrip(harness, [{ hostId: HOST_B, chatId: "chat-b" }]);
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_B)?.copyVersions).toEqual([null]);
+      expect(screen.getByTestId(`probe-${HOST_B}-chat-b`).textContent).toBe(
+        "approval",
+      );
+    });
+  });
+
+  it("never sends a copy version to the notification host", async () => {
+    feedMode.value = "cloud";
+    servingHost.value = HOST_A;
+    useCloudNotificationsStore.setState({
+      rows: {},
+      copyVersion: 83,
+      hasSnapshot: false,
+      connectionState: "unavailable",
+    });
+    recordNegotiatedHostManifest(HOST_A, {
+      "host.notifications.indicatorState": { major: 1, minor: 3 },
+    });
+    const harness = createHarness([
+      [HOST_A, { "chat-a": lit({ pendingFork: true }) }],
+    ]);
+
+    renderStrip(harness, [{ hostId: HOST_A, chatId: "chat-a" }]);
+
+    await waitFor(() => {
+      expect(harness.hosts.get(HOST_A)?.copyVersions).toEqual([null]);
+      expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
+        "fork",
       );
     });
   });
