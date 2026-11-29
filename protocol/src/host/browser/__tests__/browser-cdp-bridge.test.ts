@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BROWSER_CDP_V23_COMMAND_KINDS,
   browserCdpCommandSchema,
   browserSessionsClientFrameSchema,
   browserSessionsServerFrameSchema,
@@ -9,6 +10,7 @@ import {
   type BrowserCdpCommand,
   type BrowserCdpResult,
 } from "@traycer/protocol/host/browser/contracts";
+import { dispatchCuratedCdp } from "@traycer/protocol/host/browser/cdp-dispatch";
 
 const REQUEST = {
   kind: "cdpRequest" as const,
@@ -45,6 +47,18 @@ const COMMANDS: readonly BrowserCdpCommand[] = [
   },
   { kind: "cdpReleaseObject", objectId: "object-1" },
   {
+    kind: "cdpDispatchPointerEvent",
+    type: "mousePressed",
+    x: 4,
+    y: 8,
+    button: "left",
+    buttons: 1,
+    modifiers: 0,
+    clickCount: 1,
+    deltaX: null,
+    deltaY: null,
+  },
+  {
     kind: "cdpDispatchMouseEvent",
     type: "mouseMoved",
     x: 1,
@@ -55,6 +69,9 @@ const COMMANDS: readonly BrowserCdpCommand[] = [
     deltaY: null,
   },
   { kind: "cdpInsertText", text: "hello" },
+  { kind: "cdpGetNavigationHistory" },
+  { kind: "cdpNavigateToHistoryEntry", entryId: 2 },
+  { kind: "cdpReload", ignoreCache: false },
   {
     kind: "cdpDispatchKeyEvent",
     type: "keyDown",
@@ -226,7 +243,7 @@ describe("browser.sessions@2.0 CDP bridge", () => {
     expect(Object.keys(CURATED_CDP_METHOD_BY_KIND).sort()).toEqual(
       [...commandKinds].sort(),
     );
-    expect(new Set(CURATED_CDP_METHODS).size).toBe(commandKinds.length);
+    expect(CURATED_CDP_METHODS).toHaveLength(commandKinds.length);
     expect(COMMANDS.map((command): string => command.kind).sort()).toEqual(
       [...commandKinds].sort(),
     );
@@ -285,5 +302,123 @@ describe("browser.sessions@2.0 CDP bridge", () => {
     expect(clientKinds.filter((kind) => kind.startsWith("cdp"))).toEqual([
       "cdpResult",
     ]);
+  });
+});
+
+describe("browser.sessions@2.3 CDP additions", () => {
+  it("dispatches all new commands with their CDP method and null-free params", async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> =
+      [];
+    const reply = {
+      currentIndex: 1,
+      entries: [{ id: 7, url: "https://example.com", title: "Example" }],
+    };
+    const send = async (
+      method: string,
+      params: Record<string, unknown>,
+    ): Promise<unknown> => {
+      calls.push({ method, params });
+      return method === "Page.getNavigationHistory" ? reply : {};
+    };
+    const pointer = await dispatchCuratedCdp(send, {
+      kind: "cdpDispatchPointerEvent",
+      type: "mousePressed",
+      x: 4,
+      y: 8,
+      button: "left",
+      buttons: 1,
+      modifiers: 0,
+      clickCount: 1,
+      deltaX: null,
+      deltaY: null,
+    });
+    const history = await dispatchCuratedCdp(send, {
+      kind: "cdpGetNavigationHistory",
+    });
+    const navigate = await dispatchCuratedCdp(send, {
+      kind: "cdpNavigateToHistoryEntry",
+      entryId: 7,
+    });
+    const reload = await dispatchCuratedCdp(send, {
+      kind: "cdpReload",
+      ignoreCache: false,
+    });
+    expect(calls).toEqual([
+      {
+        method: "Input.dispatchMouseEvent",
+        params: {
+          type: "mousePressed",
+          x: 4,
+          y: 8,
+          button: "left",
+          buttons: 1,
+          modifiers: 0,
+          clickCount: 1,
+        },
+      },
+      { method: "Page.getNavigationHistory", params: {} },
+      { method: "Page.navigateToHistoryEntry", params: { entryId: 7 } },
+      { method: "Page.reload", params: { ignoreCache: false } },
+    ]);
+    expect([pointer, history, navigate, reload]).toEqual([
+      { kind: "cdpDispatchPointerEvent", ok: true },
+      {
+        kind: "cdpGetNavigationHistory",
+        ok: true,
+        currentIndex: 1,
+        entries: [{ id: 7, url: "https://example.com", title: "Example" }],
+      },
+      { kind: "cdpNavigateToHistoryEntry", ok: true },
+      { kind: "cdpReload", ok: true },
+    ]);
+  });
+
+  it("rejects malformed navigation history replies and strict command shapes", async () => {
+    await expect(
+      dispatchCuratedCdp(
+        async () => ({ currentIndex: 0, entries: [{ id: "bad", url: "x" }] }),
+        { kind: "cdpGetNavigationHistory" },
+      ),
+    ).rejects.toThrow("Malformed CDP response");
+    for (const currentIndex of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(
+        dispatchCuratedCdp(async () => ({ currentIndex, entries: [] }), {
+          kind: "cdpGetNavigationHistory",
+        }),
+      ).rejects.toThrow("Malformed CDP response");
+    }
+    for (const id of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(
+        dispatchCuratedCdp(
+          async () => ({ currentIndex: 0, entries: [{ id, url: "x" }] }),
+          {
+            kind: "cdpGetNavigationHistory",
+          },
+        ),
+      ).rejects.toThrow("Malformed CDP response");
+    }
+    const commands: BrowserCdpCommand[] = COMMANDS.filter((command) =>
+      (BROWSER_CDP_V23_COMMAND_KINDS as readonly string[]).includes(
+        command.kind,
+      ),
+    );
+    expect(commands).toHaveLength(BROWSER_CDP_V23_COMMAND_KINDS.length);
+    for (const command of commands) {
+      expect(
+        browserCdpCommandSchema.safeParse({ ...command, extra: true }).success,
+      ).toBe(false);
+    }
+    const pointer = commands.find(
+      (command) => command.kind === "cdpDispatchPointerEvent",
+    );
+    if (pointer === undefined || pointer.kind !== "cdpDispatchPointerEvent") {
+      throw new Error("expected cdpDispatchPointerEvent fixture");
+    }
+    expect(
+      browserCdpCommandSchema.safeParse({ ...pointer, buttons: -1 }).success,
+    ).toBe(false);
+    expect(
+      browserCdpCommandSchema.safeParse({ ...pointer, clickCount: -1 }).success,
+    ).toBe(false);
   });
 });

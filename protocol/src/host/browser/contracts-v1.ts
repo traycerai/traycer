@@ -24,15 +24,16 @@
  * A hand copy rather than a derivation from the live schemas, for the reason
  * every frozen file in this package gives: a shared sub-schema that grows
  * moves every line composed from it, and a frozen line's whole job is to stop
- * moving. The one live import is `cdp-contracts`: the curated CDP vocabulary
- * is its own additive surface, released with this line, and a command a
- * v1.3.0 peer never learned is withheld at emission rather than here.
+ * moving. The one import from a live module is `cdp-contracts`' frozen 2.0
+ * vocabulary (`browserCdpCommandV20Schema` / `browserCdpResultV20Schema`),
+ * which `browser.sessions@2.0` to `@2.2` carry too; the 2.3 commands are
+ * withheld at emission, by `projectBrowserCdpCommandToV20`.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
-  browserCdpCommandSchema,
-  browserCdpResultSchema,
+  browserCdpCommandV20Schema,
+  browserCdpResultV20Schema,
   browserCdpTargetSchema,
 } from "@traycer/protocol/host/browser/cdp-contracts";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -440,7 +441,7 @@ const browserCdpRequestFrameSchema = lazySchema(() =>
     .object({
       kind: z.literal("cdpRequest"),
       ...cdpRequestFrameFields,
-      command: browserCdpCommandSchema,
+      command: browserCdpCommandV20Schema,
     })
     .strict(),
 );
@@ -784,7 +785,7 @@ export const browserSessionsClientFrameSchemaV10 = lazySchema(() =>
       .object({
         kind: z.literal("cdpResult"),
         ...requestFrameFields,
-        result: browserCdpResultSchema,
+        result: browserCdpResultV20Schema,
       })
       .strict(),
     z

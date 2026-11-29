@@ -3,7 +3,10 @@ import {
   browserSessionsClientFrameSchema,
   browserSessionsServerFrameSchema,
 } from "@traycer/protocol/host/browser/contracts";
-import { browserSessionsClientFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
+import {
+  browserSessionsClientFrameSchemaV10,
+  browserSessionsServerFrameSchemaV10,
+} from "@traycer/protocol/host/browser/contracts-v1";
 import {
   BROWSER_SESSIONS_V1_NO_WINDOW_BINDING_REASON,
   isBrowserSessionsV1NoWindowBindingRefusal,
@@ -168,6 +171,94 @@ describe("browser-contracts-v1-bridge", () => {
         ),
       ).toEqual({ kind: "ignored" });
     }
+  });
+
+  it("ignores all 2.3 client additions and projects a 2.3 CDP result as ignored", () => {
+    const additions = [
+      { kind: "desktopDevToolsPort", hasBinaryPayload: false, port: 5173 },
+      {
+        kind: "nativeCaptureRouteCapability",
+        hasBinaryPayload: false,
+        nativeCapture: { formats: ["jpeg"], maxFrameBytes: 1 },
+      },
+      {
+        kind: "nativeCaptureBindingCapability",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        nativeCapture: { formats: ["jpeg"], maxFrameBytes: 1 },
+      },
+      {
+        kind: "nativeCaptureStopped",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        captureGeneration: 0,
+        reason: "stopped",
+      },
+      {
+        kind: "electronTabTakeover",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        trigger: "pointer",
+      },
+      {
+        kind: "electronDialogOpened",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        dialogId: "d",
+        type: "alert",
+        message: "",
+        defaultPrompt: "",
+        url: "",
+      },
+      {
+        kind: "electronDialogClosed",
+        hasBinaryPayload: false,
+        sessionId: "s",
+        tabId: "t",
+        registrationId: "r",
+        dialogId: "d",
+        accepted: true,
+        answeredBy: "desktop",
+      },
+    ];
+    for (const frame of additions) {
+      expect(
+        projectBrowserSessionsClientFrameToV10(
+          browserSessionsClientFrameSchema.parse(frame),
+        ),
+      ).toEqual({ kind: "ignored" });
+    }
+    const cdpResult = browserSessionsClientFrameSchema.parse({
+      kind: "cdpResult",
+      hasBinaryPayload: false,
+      requestId: "r",
+      result: { kind: "cdpReload", ok: true },
+    });
+    expect(
+      browserSessionsClientFrameSchemaV10.safeParse(cdpResult).success,
+    ).toBe(false);
+    expect(projectBrowserSessionsClientFrameToV10(cdpResult)).toEqual({
+      kind: "ignored",
+    });
+    expect(
+      browserSessionsServerFrameSchemaV10.safeParse({
+        kind: "cdpRequest",
+        hasBinaryPayload: false,
+        requestId: "r",
+        tabId: "t",
+        registrationId: "b",
+        target: { kind: "root" },
+        command: { kind: "cdpReload", ignoreCache: false },
+      }).success,
+    ).toBe(false);
   });
 
   it("refuses attachTab and moveTab, which this line has no spelling for", () => {

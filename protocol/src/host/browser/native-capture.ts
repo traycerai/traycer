@@ -1,0 +1,138 @@
+/**
+ * `nativeCapture.open@1.0` - the binary JPEG frames of one desktop-app tab,
+ * from the desktop that holds its native binding to the host that fans them
+ * out as ordinary `browser.screencast` frames.
+ *
+ * Local link only. The host starts and stops a capture over
+ * `browser.sessions@2.3` (`startNativeCapture` / `stopNativeCapture`); the
+ * desktop answers a start by opening ONE stream for exactly that
+ * `(registrationId, captureGeneration)`, presenting the `captureToken` the
+ * start carried. The host admits it only from the attested local subscriber
+ * that holds the binding and only for the binding's current generation, and
+ * refuses anything else with a per-stream FATAL.
+ *
+ * Frames:
+ *  - `frame` (client): one JPEG in the binary payload, at most
+ *    `NATIVE_CAPTURE_MAX_FRAME_BYTES`, with the same logical CSS geometry a
+ *    `browser.screencast` frame carries, so remote input stays correlated to
+ *    the frame it was aimed at.
+ *  - `drawState` (client): whether the source is drawing. Sent on every
+ *    change, and again every `NATIVE_CAPTURE_HEARTBEAT_INTERVAL_MS` in which
+ *    no frame went out: that repetition is the heartbeat which tells an idle
+ *    page (input works) from a screen that cannot draw (input refused).
+ *  - `ack` (server): the host has taken that frame off the producer queue. At
+ *    most `NATIVE_CAPTURE_MAX_FRAMES_IN_FLIGHT` frames are unacknowledged;
+ *    beyond that the producer keeps only its newest pending frame, so its
+ *    queue is bounded and a stalled host costs one frame of memory.
+ *  - `configure` (server): new encoder bounds for the same generation.
+ *
+ * Not chunk-forbidden: a full-size JPEG spans several mux chunks, and the
+ * stream never leaves the machine, so no QoS list names it either.
+ *
+ * A new method name, absent from every host shipped before it, so a desktop
+ * whose host does not advertise it has no native capture to offer; and the
+ * host only starts one on a binding that declared `nativeCapture`.
+ */
+import { z } from "zod";
+import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  browserScreencastMetadataSchema,
+  nativeCaptureParamsSchema,
+} from "@traycer/protocol/host/browser/contracts";
+import { browserViewportGeometrySchema } from "@traycer/protocol/host/browser/viewport";
+
+export const NATIVE_CAPTURE_OPEN_METHOD = "nativeCapture.open";
+
+/** Unacknowledged frames a producer may have outstanding. */
+export const NATIVE_CAPTURE_MAX_FRAMES_IN_FLIGHT = 2;
+
+/** How often a drawing producer with no new frame repeats `drawState`. */
+export const NATIVE_CAPTURE_HEARTBEAT_INTERVAL_MS = 1_000;
+
+const captureGenerationSchema = lazySchema(() =>
+  z.number().int().nonnegative(),
+);
+
+export const nativeCaptureOpenRequestSchema = lazySchema(() =>
+  z
+    .object({
+      sessionId: z.string(),
+      tabId: z.string(),
+      registrationId: z.string(),
+      captureGeneration: captureGenerationSchema,
+      captureToken: z.string().min(16).max(256),
+    })
+    .strict(),
+);
+export type NativeCaptureOpenRequest = z.infer<
+  typeof nativeCaptureOpenRequestSchema
+>;
+
+const nativeCaptureFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("frame"),
+      hasBinaryPayload: z.literal(true),
+      captureGeneration: captureGenerationSchema,
+      /** From 0 within the generation, one more per frame sent. */
+      sequence: z.number().int().nonnegative(),
+      metadata: browserScreencastMetadataSchema,
+      /** The CSS layout viewport the frame was drawn at. */
+      logicalViewport: browserViewportGeometrySchema,
+    })
+    .strict(),
+);
+
+const nativeCaptureDrawStateFrameSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("drawState"),
+      hasBinaryPayload: z.literal(false),
+      captureGeneration: captureGenerationSchema,
+      state: z.enum(["drawing", "blocked"]),
+      /** The newest frame sent in this generation, or `null` before the first. */
+      lastSequence: z.number().int().nonnegative().nullable(),
+    })
+    .strict(),
+);
+
+export const nativeCaptureClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    nativeCaptureFrameSchema,
+    nativeCaptureDrawStateFrameSchema,
+  ]),
+);
+export type NativeCaptureClientFrame = z.infer<
+  typeof nativeCaptureClientFrameSchema
+>;
+
+export const nativeCaptureServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("ack"),
+        hasBinaryPayload: z.literal(false),
+        sequence: z.number().int().nonnegative(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("configure"),
+        hasBinaryPayload: z.literal(false),
+        ...nativeCaptureParamsSchema.shape,
+      })
+      .strict(),
+  ]),
+);
+export type NativeCaptureServerFrame = z.infer<
+  typeof nativeCaptureServerFrameSchema
+>;
+
+export const nativeCaptureOpenV10 = defineStreamRpcContract({
+  method: NATIVE_CAPTURE_OPEN_METHOD,
+  schemaVersion: { major: 1, minor: 0 } as const,
+  openRequestSchema: nativeCaptureOpenRequestSchema,
+  serverFrameSchema: nativeCaptureServerFrameSchema,
+  clientFrameSchema: nativeCaptureClientFrameSchema,
+});

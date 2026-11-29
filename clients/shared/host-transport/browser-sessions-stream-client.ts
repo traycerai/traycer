@@ -1,5 +1,7 @@
 import {
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV21Schema,
+  projectBrowserSessionsClientFrameToV22,
   type BrowserSessionsClientFrame,
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
@@ -99,6 +101,19 @@ export class BrowserSessionsStreamClient {
     );
   }
 
+  /**
+   * Whether this session negotiated `browser.sessions@2.3`, so the desktop may
+   * declare native capture on it. `false` until the handshake settles: a
+   * declaration has to wait for the line that can carry it.
+   */
+  supportsNativeCapture(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 || (version.major === 2 && version.minor >= 3))
+    );
+  }
+
   sendClientFrame(frame: BrowserSessionsClientFrame): void {
     if (this.closed) return;
     if (
@@ -128,7 +143,12 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      this.session.sendClientFrame(frame, null);
+      // A 2.3 addition has no reader below 2.3, and the strict schema there
+      // would drop it anyway; everything 2.2 already spoke passes unchanged.
+      const wire = this.servesV23()
+        ? frame
+        : projectBrowserSessionsClientFrameToV22(frame);
+      if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
     const projected = projectBrowserSessionsClientFrameToV10(frame);
@@ -171,6 +191,19 @@ export class BrowserSessionsStreamClient {
     return this.session.getNegotiatedSchemaVersion()?.major === 1;
   }
 
+  /**
+   * Whether this session may carry `browser.sessions@2.3`'s additions. `null`
+   * reads as the live line, for the reason {@link servingFrozenLine} gives.
+   */
+  private servesV23(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version === null ||
+      version.major > 2 ||
+      (version.major === 2 && version.minor >= 3)
+    );
+  }
+
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
     if (this.servingFrozenLine()) {
       const parsedV10 = browserSessionsServerFrameSchemaV10.safeParse(envelope);
@@ -183,7 +216,14 @@ export class BrowserSessionsStreamClient {
       );
       return;
     }
-    const parsed = browserSessionsServerFrameSchema.safeParse(envelope);
+    // Below 2.3 the frozen server line parses, so a 2.3 frame a host emits by
+    // mistake is dropped here rather than acted on. It still includes the 2.1
+    // viewport frames, which a 2.0 session has always accepted.
+    const parsed = (
+      this.servesV23()
+        ? browserSessionsServerFrameSchema
+        : browserSessionsServerFrameV21Schema
+    ).safeParse(envelope);
     if (!parsed.success) {
       this.warnMalformedFrame(envelope, parsed.error.issues);
       return;

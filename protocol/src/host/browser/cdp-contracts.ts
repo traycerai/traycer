@@ -140,6 +140,40 @@ const cdpDispatchMouseEventCommandSchema = lazySchema(() =>
     })
     .strict(),
 );
+/**
+ * The whole of `Input.dispatchMouseEvent` that remote pointer input on a native
+ * tab needs: without `modifiers` a shift- or cmd-click is a plain click,
+ * without `buttons` a `mouseMoved` is never a drag, and the back and forward
+ * buttons have no name. Null omits the param.
+ *
+ * A kind of its own rather than a wider `cdpDispatchMouseEvent`: a defaulted
+ * field is required in the inferred type, so widening that arm would have put
+ * the new keys on every existing sender's mouse event - agent clicks included -
+ * and a 2.2 desktop's strict parse drops the whole request.
+ */
+const cdpDispatchPointerEventCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpDispatchPointerEvent"),
+      type: z.enum([
+        "mousePressed",
+        "mouseReleased",
+        "mouseMoved",
+        "mouseWheel",
+      ]),
+      x: z.number(),
+      y: z.number(),
+      button: z
+        .enum(["left", "right", "middle", "back", "forward", "none"])
+        .nullable(),
+      buttons: z.number().int().nonnegative().nullable(),
+      modifiers: z.number().int().nonnegative().nullable(),
+      clickCount: z.number().int().nonnegative().nullable(),
+      deltaX: z.number().nullable(),
+      deltaY: z.number().nullable(),
+    })
+    .strict(),
+);
 const cdpInsertTextCommandSchema = lazySchema(() =>
   z
     .object({
@@ -190,8 +224,38 @@ const cdpDescribeNodeCommandSchema = lazySchema(() =>
     .strict(),
 );
 
-/** Address-free CDP vocabulary shared by every browser runtime. */
-export const browserCdpCommandSchema = lazySchema(() =>
+const cdpGetNavigationHistoryCommandSchema = lazySchema(() =>
+  z.object({ kind: z.literal("cdpGetNavigationHistory") }).strict(),
+);
+/**
+ * Back and forward are this plus {@link cdpGetNavigationHistoryCommandSchema}:
+ * one command is one CDP call, so the host reads the history and names the
+ * entry either side of `currentIndex`. Naming the entry by id rather than by an
+ * offset means a history that moved in between lands on the page the host saw.
+ */
+const cdpNavigateToHistoryEntryCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpNavigateToHistoryEntry"),
+      entryId: z.number().int(),
+    })
+    .strict(),
+);
+const cdpReloadCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpReload"),
+      ignoreCache: z.boolean(),
+    })
+    .strict(),
+);
+
+/**
+ * The 2.0 to 2.2 vocabulary, frozen: `browser.sessions` at those minors carries
+ * exactly these twelve commands, and a peer on them must neither send nor
+ * accept anything in {@link BROWSER_CDP_V23_COMMAND_KINDS}.
+ */
+export const browserCdpCommandV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     cdpNavigateCommandSchema,
     cdpCaptureScreenshotCommandSchema,
@@ -207,7 +271,38 @@ export const browserCdpCommandSchema = lazySchema(() =>
     cdpDescribeNodeCommandSchema,
   ]),
 );
+export type BrowserCdpCommandV20 = z.infer<typeof browserCdpCommandV20Schema>;
+
+/** Address-free CDP vocabulary shared by every browser runtime; `browser.sessions@2.3`. */
+export const browserCdpCommandSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    cdpNavigateCommandSchema,
+    cdpCaptureScreenshotCommandSchema,
+    cdpGetFrameTreeCommandSchema,
+    cdpCreateIsolatedWorldCommandSchema,
+    cdpEvaluateCommandSchema,
+    cdpCallFunctionOnCommandSchema,
+    cdpReleaseObjectCommandSchema,
+    cdpDispatchMouseEventCommandSchema,
+    cdpInsertTextCommandSchema,
+    cdpDispatchKeyEventCommandSchema,
+    cdpSetDeviceMetricsOverrideCommandSchema,
+    cdpDescribeNodeCommandSchema,
+    cdpDispatchPointerEventCommandSchema,
+    cdpGetNavigationHistoryCommandSchema,
+    cdpNavigateToHistoryEntryCommandSchema,
+    cdpReloadCommandSchema,
+  ]),
+);
 export type BrowserCdpCommand = z.infer<typeof browserCdpCommandSchema>;
+
+/** The command kinds `browser.sessions@2.3` added; a 2.2 peer has none of them. */
+export const BROWSER_CDP_V23_COMMAND_KINDS = [
+  "cdpDispatchPointerEvent",
+  "cdpGetNavigationHistory",
+  "cdpNavigateToHistoryEntry",
+  "cdpReload",
+] as const satisfies readonly BrowserCdpCommand["kind"][];
 
 /**
  * The curated vocabulary's only per-command datum beyond its params schema.
@@ -228,6 +323,10 @@ export const CURATED_CDP_METHOD_BY_KIND = {
   cdpDispatchKeyEvent: "Input.dispatchKeyEvent",
   cdpSetDeviceMetricsOverride: "Emulation.setDeviceMetricsOverride",
   cdpDescribeNode: "DOM.describeNode",
+  cdpDispatchPointerEvent: "Input.dispatchMouseEvent",
+  cdpGetNavigationHistory: "Page.getNavigationHistory",
+  cdpNavigateToHistoryEntry: "Page.navigateToHistoryEntry",
+  cdpReload: "Page.reload",
 } as const satisfies Record<BrowserCdpCommand["kind"], string>;
 
 export type CuratedCdpMethod =
@@ -239,13 +338,20 @@ export const CURATED_CDP_METHODS: readonly CuratedCdpMethod[] = Object.values(
 
 /**
  * Derived from the command union rather than hand-listed: a hand-written array
- * would only be `satisfies`-checked as a subset, so a thirteenth command could
- * ship with the failure arm silently rejecting its errors.
+ * would only be `satisfies`-checked as a subset, so a new command could ship
+ * with the failure arm silently rejecting its errors.
  */
 const browserCdpCommandKindSchema = lazySchema(() =>
   z.enum(
     browserCdpCommandSchema.def.options.map(
       (option): BrowserCdpCommand["kind"] => option.shape.kind.def.values[0],
+    ),
+  ),
+);
+const browserCdpCommandKindV20Schema = lazySchema(() =>
+  z.enum(
+    browserCdpCommandV20Schema.def.options.map(
+      (option): BrowserCdpCommandV20["kind"] => option.shape.kind.def.values[0],
     ),
   ),
 );
@@ -262,7 +368,7 @@ export const browserCdpValueSchema = lazySchema(() =>
   ]),
 );
 
-const browserCdpSuccessResultSchema = lazySchema(() =>
+const browserCdpSuccessResultV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
       .object({
@@ -338,6 +444,61 @@ const browserCdpSuccessResultSchema = lazySchema(() =>
   ]),
 );
 
+const browserCdpNavigationEntrySchema = lazySchema(() =>
+  z
+    .object({
+      id: z.number().int(),
+      url: z.string(),
+      title: z.string(),
+    })
+    .strict(),
+);
+export type BrowserCdpNavigationEntry = z.infer<
+  typeof browserCdpNavigationEntrySchema
+>;
+
+const browserCdpSuccessResultSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserCdpSuccessResultV20Schema.options,
+    z
+      .object({
+        kind: z.literal("cdpGetNavigationHistory"),
+        ok: z.literal(true),
+        currentIndex: z.number().int(),
+        entries: z.array(browserCdpNavigationEntrySchema),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("cdpNavigateToHistoryEntry"),
+        ok: z.literal(true),
+      })
+      .strict(),
+    z.object({ kind: z.literal("cdpReload"), ok: z.literal(true) }).strict(),
+    z
+      .object({
+        kind: z.literal("cdpDispatchPointerEvent"),
+        ok: z.literal(true),
+      })
+      .strict(),
+  ]),
+);
+
+/** The 2.0 to 2.2 result vocabulary, frozen beside {@link browserCdpCommandV20Schema}. */
+export const browserCdpResultV20Schema = lazySchema(() =>
+  z.union([
+    browserCdpSuccessResultV20Schema,
+    z
+      .object({
+        kind: browserCdpCommandKindV20Schema,
+        ok: z.literal(false),
+        error: browserCdpErrorSchema,
+      })
+      .strict(),
+  ]),
+);
+export type BrowserCdpResultV20 = z.infer<typeof browserCdpResultV20Schema>;
+
 export const browserCdpResultSchema = lazySchema(() =>
   z.union([
     browserCdpSuccessResultSchema,
@@ -351,3 +512,38 @@ export const browserCdpResultSchema = lazySchema(() =>
   ]),
 );
 export type BrowserCdpResult = z.infer<typeof browserCdpResultSchema>;
+
+const V23_COMMAND_KINDS: ReadonlySet<string> = new Set(
+  BROWSER_CDP_V23_COMMAND_KINDS,
+);
+
+/**
+ * A 2.3 command as a 2.2 peer may receive it, or `null` for a command kind
+ * 2.3 added. Every other command is the 2.2 one, unchanged.
+ */
+export function projectBrowserCdpCommandToV20(
+  command: BrowserCdpCommand,
+): BrowserCdpCommandV20 | null {
+  switch (command.kind) {
+    case "cdpDispatchPointerEvent":
+    case "cdpGetNavigationHistory":
+    case "cdpNavigateToHistoryEntry":
+    case "cdpReload":
+      return null;
+    default:
+      return command;
+  }
+}
+
+/**
+ * A 2.3 result as a 2.2 peer may receive it, or `null` for a result of a 2.3
+ * command - which a 2.2 peer never asked for.
+ */
+export function projectBrowserCdpResultToV20(
+  result: BrowserCdpResult,
+): BrowserCdpResultV20 | null {
+  if (V23_COMMAND_KINDS.has(result.kind)) {
+    return null;
+  }
+  return browserCdpResultV20Schema.parse(result);
+}
