@@ -2,6 +2,7 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   ChatGreetingHeader,
@@ -1388,6 +1389,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     () => ({ tabId: view.viewTabId, instanceId: view.node.instanceId }),
     [view.node.instanceId, view.viewTabId],
   );
+  const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   useMarkCourierChatSeen({
     chatId: view.node.id,
     visible: view.surfaceVisible,
@@ -2086,10 +2088,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 taskId={view.currentEpicId}
                 chatId={view.node.id}
                 sessionHostId={hostId}
-                hasMessages={courierHasMessages(
-                  view.messages,
-                  view.transcriptWindow,
-                )}
+                hasMessages={hasMessages}
                 tile={threadTile}
               />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
@@ -2156,6 +2155,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                       </CourierWorkingContext>
                     </CourierJudgingApprovalsContext>
                   </TranscriptQueuePauseReasonSupportContext>
+                  <CourierDetailedViewToggle
+                    chatId={view.node.id}
+                    hasMessages={hasMessages}
+                  />
                   {/*
                    * SurfaceActivityProvider narrows catalog/provider query subscriptions
                    * to the one focused pane+tab. A visible split partner keeps rendering

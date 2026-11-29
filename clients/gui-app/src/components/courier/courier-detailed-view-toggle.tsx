@@ -8,40 +8,38 @@ import {
 } from "@/stores/courier/courier-detailed-view-store";
 
 /**
- * The eye in the tab row of a pane showing a bot's chat or a thread: it
- * switches the chat between its conversation and Detailed view, the full
- * transcript, and is remembered for the chat on this device. In Detailed view
- * it carries the words, so the person can see which view they are in and how
- * to leave it. A child agent's chat has no conversation, so no eye.
+ * The eye at the top right of a bot's chat or a thread, once it holds
+ * messages: it switches that chat between its conversation and Detailed view,
+ * the full transcript, and is remembered for the chat on this device, so two
+ * chats side by side each carry their own. In Detailed view it is a labelled
+ * pill, so the person can see which view they are in and how to leave it. A
+ * child agent's chat has no conversation, so no eye.
  */
-export function CourierDetailedViewToggle(props: { readonly chatId: string }) {
+export function CourierDetailedViewToggle(props: {
+  readonly chatId: string;
+  readonly hasMessages: boolean;
+}) {
   const { chatId } = props;
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
-  if (!courierChat) return null;
+  if (!courierChat || !props.hasMessages) return null;
   if (detailed) {
     return (
-      <TooltipWrapper
-        label="Leave detailed view"
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label="Leave detailed view"
+        data-testid="courier-detailed-view-toggle"
+        aria-pressed
+        className="absolute top-3 right-4 z-10 rounded-full"
+        onClick={() => {
+          setCourierDetailedView(chatId, false);
+        }}
       >
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          aria-label="Leave detailed view"
-          data-testid="courier-detailed-view-toggle"
-          aria-pressed
-          onClick={() => {
-            setCourierDetailedView(chatId, false);
-          }}
-        >
-          <Eye className="size-4" aria-hidden />
-          Detailed view
-        </Button>
-      </TooltipWrapper>
+        <Eye className="size-4" aria-hidden />
+        Detailed view
+      </Button>
     );
   }
   return (
@@ -53,11 +51,12 @@ export function CourierDetailedViewToggle(props: { readonly chatId: string }) {
     >
       <Button
         type="button"
-        variant="ghost"
-        size="icon-sm"
+        variant="outline"
+        size="icon-round"
         aria-label="Detailed view"
         data-testid="courier-detailed-view-toggle"
         aria-pressed={false}
+        className="absolute top-3 right-4 z-10"
         onClick={() => {
           setCourierDetailedView(chatId, true);
         }}

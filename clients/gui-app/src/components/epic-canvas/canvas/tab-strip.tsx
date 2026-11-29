@@ -40,7 +40,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
@@ -429,7 +428,6 @@ export function TabStrip(props: TabStripProps) {
             taskPane={taskPane}
             epicId={epicId}
             activeChatId={activeChatTabId(tabs, activeTabId)}
-            conversationChatId={activeConversationChatId(tabs, activeTabId)}
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
@@ -451,48 +449,22 @@ function activeChatTabId(
   return active.id;
 }
 
-/**
- * The chat the strip's active tab shows, its published copy included, for the
- * conversation's view switch; null for any other tile.
- */
-function activeConversationChatId(
-  tabs: ReadonlyArray<EpicCanvasTileRef>,
-  activeTabId: string | null,
-): string | null {
-  const active = tabs.find((tab) => tab.instanceId === activeTabId);
-  if (active === undefined) return null;
-  if (active.type === "chat") return active.id;
-  return isPublishedChatTileRef(active) ? active.chatId : null;
-}
-
-/**
- * The strip's buttons at its right end: the conversation's view switch while
- * the active tab is a bot's chat or a thread, in every pane, then the pane's
- * own split and close or More.
- */
 function TabStripTools(props: {
   readonly taskTools: boolean;
   readonly taskPane: boolean;
   readonly epicId: string;
   /** The chat the strip's active tab shows, null for any other tile. */
   readonly activeChatId: string | null;
-  /** {@link activeConversationChatId}. */
-  readonly conversationChatId: string | null;
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
   readonly canCloseOtherTiles: boolean;
   readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
-  const viewSwitch =
-    props.conversationChatId === null ? null : (
-      <CourierDetailedViewToggle chatId={props.conversationChatId} />
-    );
-  if (props.taskPane && !props.taskTools) return viewSwitch;
+  if (props.taskPane && !props.taskTools) return null;
   if (props.taskTools) {
     return (
       <>
-        {viewSwitch}
         <SplitGroupButton
           groupId={props.groupId}
           onSplit={props.onSplit}
@@ -509,7 +481,6 @@ function TabStripTools(props: {
   }
   return (
     <>
-      {viewSwitch}
       <SplitGroupButton
         groupId={props.groupId}
         onSplit={props.onSplit}
