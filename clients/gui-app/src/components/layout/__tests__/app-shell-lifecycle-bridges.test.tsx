@@ -441,7 +441,6 @@ describe("<AppShell />", () => {
 
     await screen.findByTestId("app-shell-child");
 
-    expect(screen.getByTestId("user-menu")).not.toBeNull();
     expect(screen.getByTestId("app-status-bar")).not.toBeNull();
     expect(screen.getByTestId("app-shell-child")).not.toBeNull();
     expect(screen.getByTestId("tile-find-owner-bridge")).not.toBeNull();
@@ -529,34 +528,9 @@ describe("<AppShell />", () => {
     expect(useLayoutStore.getState().arrangement.usageHost).toBe("status-bar");
   });
 
-  // Under the HEADER placement, since that is the only placement where this
-  // preference has a button to hide - the strip has its own switch.
-  it("hides the global resource monitor button when the preference is off", async () => {
-    selectHeaderPlacement();
-    useLayoutStore
-      .getState()
-      .setRegionValues("resourceMonitor", { shown: "hidden" });
-
-    queryClient = renderAppShell();
-
-    await screen.findByTestId("app-shell-child");
-
-    expect(screen.queryByTestId("resource-monitor-header-button")).toBeNull();
-  });
-
-  it("draws the usage controls in the strip at the default placement", async () => {
-    queryClient = renderAppShell();
-
-    await screen.findByTestId("app-shell-child");
-
-    expect(screen.getByTestId("app-status-bar")).not.toBeNull();
-    // Exactly one surface is live at a time — the whole point of a single
-    // `placement` rather than a footer toggle beside the header's controls.
-    expect(screen.queryByTestId("rate-limit-header-button")).toBeNull();
-    expect(screen.queryByTestId("resource-monitor-header-button")).toBeNull();
-  });
-
-  it("moves the usage controls to the header under the header placement", async () => {
+  // The desktop draws no header row: the task list's foot draws the readings
+  // placed there, and its own suite owns them.
+  it("mounts no status bar under the header placement", async () => {
     selectHeaderPlacement();
 
     queryClient = renderAppShell();
@@ -564,8 +538,7 @@ describe("<AppShell />", () => {
     await screen.findByTestId("app-shell-child");
 
     expect(screen.queryByTestId("app-status-bar")).toBeNull();
-    expect(screen.getByTestId("rate-limit-header-button")).not.toBeNull();
-    expect(screen.getByTestId("resource-monitor-header-button")).not.toBeNull();
+    expect(screen.getByTestId("side-tab-strip")).not.toBeNull();
   });
 
   it("mounts the strip after the content viewport and before the shell's tail", async () => {
