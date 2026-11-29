@@ -173,9 +173,8 @@ function isMarkAllReadDisabled(input: {
     // the host plane's own unread rows (its liveness is the notification
     // host's, not the relay's), plus the app-local and collaboration rows,
     // which are client-side state. The merged `unreadCount` cannot stand in
-    // for them - it reads 0 while the cloud summary is null and never counts
-    // app-local rows, so a cloud feed that has not produced a snapshot yet
-    // would disable a button whose host leg is fully actionable.
+    // for them - it never counts app-local rows, so an unread app-local row
+    // alone would disable a button whose app-local leg is fully actionable.
     const cloudIndependentWork =
       actionableHostAttention +
       (input.hasActiveHost ? input.hostUnreadCount : 0) +
@@ -335,10 +334,9 @@ export function NotificationsPopover(
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
   const unreadCount = useMergedNotificationUnreadCount();
   const appLocalUnreadCount = useAppLocalNotificationUnreadCount();
-  // The planes the merged count leaves out, read for the Mark-all gate: it
-  // reads 0 while the cloud summary is null and never counts app-local rows,
-  // which must not disable a button whose host/global/app-local legs are
-  // fully actionable.
+  // The cloud-independent legs, read for the Mark-all gate: the merged count
+  // never counts app-local rows, which must not disable a button whose
+  // app-local leg is fully actionable.
   // The host leg is the host rows the cloud-mode list shows, the same
   // predicate the merged count reads.
   const hostUnreadCount = useCloudModeHostNotificationUnreadCount();

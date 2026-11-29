@@ -664,6 +664,22 @@ function useCloudModeHostEntryFilter(): (
   );
 }
 
+/** What the shown host entries `keep` admits add to a count. */
+function listedHostContribution(
+  hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
+  keep: (entry: HostNotificationFeedEntry) => boolean,
+): { readonly unread: number; readonly attention: number } {
+  let unread = 0;
+  let attention = 0;
+  for (const entry of Object.values(hostById)) {
+    if (!isShownHostEntry(entry) || !keep(entry)) continue;
+    const counted = notificationSummaryContribution(entry);
+    unread += counted.unread;
+    attention += counted.attention;
+  }
+  return { unread, attention };
+}
+
 /**
  * What the host plane adds to a cloud-mode count: the shown entries
  * `useCloudModeHostEntryFilter` keeps, counted from the entries themselves so
@@ -676,17 +692,10 @@ function useCloudModeHostContribution(): {
 } {
   const keep = useCloudModeHostEntryFilter();
   const hostById = useHostNotificationsStore((state) => state.byId);
-  return useMemo(() => {
-    let unread = 0;
-    let attention = 0;
-    for (const entry of Object.values(hostById)) {
-      if (!isShownHostEntry(entry) || !keep(entry)) continue;
-      const counted = notificationSummaryContribution(entry);
-      unread += counted.unread;
-      attention += counted.attention;
-    }
-    return { unread, attention };
-  }, [hostById, keep]);
+  return useMemo(
+    () => listedHostContribution(hostById, keep),
+    [hostById, keep],
+  );
 }
 
 /** The unread host rows a cloud-mode list shows: the Mark-all gate's host leg. */
@@ -790,16 +799,23 @@ function useShownHostNotificationSummary(): HostNotificationsSummary | null {
  */
 export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
-  const hostUnread = useShownHostNotificationSummary()?.unreadCount ?? 0;
+  const hostSummary = useShownHostNotificationSummary();
+  const hostById = useHostNotificationsStore((state) => state.byId);
   const cloudHost = useCloudModeHostContribution();
   const globalUnread = useNotificationUnreadCount();
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
+  // Every count is the rows listed: with nothing from the cloud painted the
+  // filter keeps every shown host row, and a disconnect that nulls the host
+  // summary leaves its rows listed, so they are counted from the entries.
+  const listedHostUnread = useMemo(
+    () => listedHostContribution(hostById, () => true).unread,
+    [hostById],
+  );
   if (feedMode === "cloud") {
-    if (cloudSummary === null) return 0;
-    return cloudSummary.unreadCount + cloudHost.unread + globalUnread;
+    return (cloudSummary?.unreadCount ?? 0) + cloudHost.unread + globalUnread;
   }
   if (feedMode === "upgrade-required") return 0;
-  return hostUnread + globalUnread;
+  return (hostSummary?.unreadCount ?? listedHostUnread) + globalUnread;
 }
 
 export type NotificationBellState =

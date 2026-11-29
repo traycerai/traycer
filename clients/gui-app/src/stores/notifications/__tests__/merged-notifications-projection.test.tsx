@@ -795,6 +795,46 @@ describe("merged notification projection (Attention / Recent)", () => {
   });
 });
 
+describe("local-mode unread count", () => {
+  beforeEach(() => {
+    __resetHostNotificationsStoreForTests();
+    __resetAppLocalNotificationsStoreForTests();
+    __resetNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    notificationFeedModeRef.value = "local";
+    activeHostIdRef.value = mockLocalHostEntry.hostId;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("keeps counting the host rows it lists after a disconnect nulls the host summary", () => {
+    applyHostSnapshot(
+      [hostPrompt("prompt", 200, null), hostDone("done", 100, null)],
+      { unreadCount: 2, attentionCount: 1 },
+    );
+    seedAppLocal([appLocalEntry("app-fail", 10, null)]);
+
+    const { result } = renderHook(() => ({
+      ids: useMergedNotificationIds(),
+      unreadCount: useMergedNotificationUnreadCount(),
+    }));
+    expect(result.current.unreadCount).toBe(2);
+
+    act(() => {
+      useHostNotificationsStore.getState().setConnectionStatus("connecting");
+    });
+
+    expect(result.current.ids).toEqual([
+      hostFeedId("prompt"),
+      hostFeedId("done"),
+      appLocalFeedId("app-fail"),
+    ]);
+    expect(result.current.unreadCount).toBe(2);
+  });
+});
+
 describe("cloud feed projection authority", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
@@ -1066,16 +1106,22 @@ describe("cloud feed projection authority", () => {
     expect(result.current.hostState.isPartial).toBe(true);
   });
 
-  it("lists the host rows but reads unknown until the cloud summary lands", () => {
+  it("counts the listed host rows, not app-local ones, but reads the bell unknown until the cloud summary lands", () => {
     applyHostSnapshot([hostPrompt("local-prompt", 200, null)], {
       unreadCount: 1,
       attentionCount: 1,
     });
+    seedAppLocal([appLocalEntry("app-fail", 10, null)]);
 
     const { result } = renderCenter();
 
-    expect(result.current.ids).toEqual([hostFeedId("local-prompt")]);
-    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.ids).toEqual([
+      hostFeedId("local-prompt"),
+      appLocalFeedId("app-fail"),
+    ]);
+    expect(result.current.unreadCount).toBe(1);
+    // Rows other hosts hold may be waiting in the cloud, so the bell does
+    // not claim an exact number.
     expect(result.current.bell).toEqual({ kind: "unknown" });
   });
 
