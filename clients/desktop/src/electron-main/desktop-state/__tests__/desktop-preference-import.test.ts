@@ -64,6 +64,10 @@ const SEEDED: SeededInstall = {
   clearedAt: CLEARED_AT,
 };
 
+function eio(path: string): Error {
+  return Object.assign(new Error(`EIO: i/o error, ${path}`), { code: "EIO" });
+}
+
 function enoent(path: string): Error {
   const error = new Error(`ENOENT: ${path}`);
   Object.defineProperty(error, "code", { value: "ENOENT" });
@@ -81,6 +85,7 @@ class MemoryFs implements DesktopStateFs {
   }
 
   async readdir(path: string): Promise<readonly string[]> {
+    if (this.listingFails) throw eio(path);
     if (!this.dirs.has(path)) throw enoent(path);
     const prefix = path.endsWith("/") ? path : `${path}/`;
     const names: string[] = [];
@@ -93,6 +98,12 @@ class MemoryFs implements DesktopStateFs {
   }
 
   async readFile(path: string): Promise<string> {
+    if (
+      this.unreadableFile !== null &&
+      path.endsWith(`/${this.unreadableFile}`)
+    ) {
+      throw eio(path);
+    }
     const data = this.files.get(path);
     if (data === undefined) throw enoent(path);
     return data;
@@ -186,6 +197,11 @@ class MemoryFs implements DesktopStateFs {
     readonly started: () => void;
     readonly release: Promise<void>;
   } | null = null;
+
+  /** A file name every read of fails with EIO, or `null`. */
+  unreadableFile: string | null = null;
+  /** Every folder listing fails with EIO. */
+  listingFails = false;
 }
 
 interface ScheduledTimer {
@@ -1126,6 +1142,85 @@ describe("desktop preference import", () => {
     } finally {
       reads.stop();
     }
+  });
+
+  it("keeps both windows on local storage when a clear on an unreadable ledger is refused", async () => {
+    const historyRecord = JSON.stringify({
+      state: { recent: ["before"] },
+      version: 0,
+    });
+    const editedHistory = JSON.stringify({
+      state: { recent: ["edited-in-a"] },
+      version: 0,
+    });
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    // An earlier launch imported history, then deleted it: retired, no file.
+    window.localStorage.setItem(HISTORY_KEY, historyRecord);
+    const earlier = createService(fs, clock);
+    await openWindow(earlier, new SaveGate());
+    await earlier.removeItem({
+      requestId: "earlier-delete",
+      id: { key: HISTORY_KEY, accountId: null },
+    });
+    expect(fs.hasFile("import.json")).toBe(true);
+    expect(fs.hasFile("history-search.json")).toBe(false);
+
+    // This launch cannot read the ledger, so A serves both keys from Local
+    // Storage and edits them there.
+    vi.resetModules();
+    fs.unreadableFile = "import.json";
+    const service = createService(fs, clock);
+    const bridgeA = await openWindow(service, new SaveGate());
+    const preferencesA = await import("@/lib/persist/preference-storage");
+    const settingsA = await import("@/stores/settings/settings-store");
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(HISTORY_KEY),
+    ).toBe(true);
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    preferencesA.preferenceStorage.setItem(HISTORY_KEY, editedHistory);
+    settingsA.useSettingsStore.getState().setTheme("light");
+
+    // The ledger reads again, but the folder cannot be listed: refused, and
+    // nothing it read is kept.
+    fs.unreadableFile = null;
+    fs.listingFails = true;
+    const changes: DesktopStateChange[] = [];
+    service.onChange((change) => {
+      changes.push(change);
+    });
+    await expect(service.clear({ requestId: "refused-clear" })).rejects.toThrow(
+      /not cleared/,
+    );
+    expect(changes).toEqual([]);
+
+    vi.resetModules();
+    const bridgeB = await openWindow(service, new SaveGate());
+    const preferencesB = await import("@/lib/persist/preference-storage");
+    expect(window.localStorage.getItem(HISTORY_KEY)).toBe(editedHistory);
+    expect(
+      preferencesB.preferenceStorage.servesFromLocalStorage(HISTORY_KEY),
+    ).toBe(true);
+    expect(preferencesB.preferenceStorage.getItem(HISTORY_KEY)).toBe(
+      editedHistory,
+    );
+    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
+      "light",
+    );
+    expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
+      "light",
+    );
+    expect(bridgeA.removedKeys).toEqual([]);
+    expect(bridgeB.removedKeys).toEqual([]);
+
+    // The next launch reads the ledger and imports A's last settings edit.
+    fs.listingFails = false;
+    vi.resetModules();
+    await openWindow(createService(fs, clock), new SaveGate());
+    expect(await rehydratedTheme()).toBe("light");
+    expect(fs.hasFile("settings.json")).toBe(true);
   });
 
   it("serves filed records when a later scan fails", async () => {

@@ -173,6 +173,12 @@ interface ClearWork extends WriteStreak {
   files: readonly string[];
 }
 
+/** `import.json` read: its keys, a file to set aside, or none this launch. */
+type LedgerRead =
+  | { readonly kind: "retired"; readonly keys: readonly string[] }
+  | { readonly kind: "bad" }
+  | { readonly kind: "blocked" };
+
 type ReadResult =
   | { readonly kind: "missing" }
   | { readonly kind: "ok"; readonly body: JsonValue }
@@ -215,8 +221,8 @@ export class DesktopStateService {
   /** The folder could not be listed at start, so account files are unknown. */
   private accountsUndiscovered = false;
   /**
-   * A window's scan failed this launch, so it serves its undecided keys
-   * from Local Storage for life: no later scan takes one over, or the two
+   * A window was told this launch to serve an undecided key from Local
+   * Storage, which it does for life: no later scan takes one over, or two
    * windows would serve one key from two places. The next launch imports.
    */
   private importFrozen = false;
@@ -276,10 +282,12 @@ export class DesktopStateService {
    * another window's, to land until the deadline.
    *
    * The import freezes, synchronously, wherever a window will serve a key
-   * nothing has decided from Local Storage: a failed report, and a complete
-   * one whose scan has not started by the deadline. What its snapshot leaves
-   * in Local Storage then stays there for every window this launch; a key a
-   * scan already took stays this process's and lands within the bound.
+   * nothing has decided from Local Storage: at once for a failed report, and
+   * before any answer whose snapshot leaves a key there (a scan that had not
+   * started by the deadline, or one a blocked ledger stopped). What a
+   * snapshot leaves in Local Storage then stays there for every window this
+   * launch; a key a scan already took stays this process's and lands within
+   * the bound.
    */
   async open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot> {
     const arrivedAt = this.options.clock.now();
@@ -293,12 +301,7 @@ export class DesktopStateService {
         await this.applyScan(report.values, request.requestId);
       });
       if (!(await this.settlesWithin(applied, remaining()))) {
-        if (
-          this.deviceRecords().some((unit) => this.servedFromLocalStorage(unit))
-        ) {
-          this.importFrozen = true;
-        }
-        return this.snapshot(request.requestId);
+        return this.openAnswer(request.requestId);
       }
     }
     const pending = this.deviceRecords().flatMap((unit) =>
@@ -307,7 +310,14 @@ export class DesktopStateService {
     if (pending.length > 0) {
       await this.waitForImports(pending, remaining());
     }
-    return this.snapshot(request.requestId);
+    return this.openAnswer(request.requestId);
+  }
+
+  /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
+  private openAnswer(requestId: string): DesktopStateSnapshot {
+    const snapshot = this.snapshot(requestId);
+    if (snapshot.localStorageKeys.length > 0) this.importFrozen = true;
+    return snapshot;
   }
 
   setItem(
@@ -488,16 +498,20 @@ export class DesktopStateService {
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult> {
     return this.turn(async () => {
       this.requireLoaded();
+      // Read again, but published only once the clear is accepted: a refused
+      // clear leaves the ledger blocked, so no window's ownership moves.
+      let recovered: LedgerRead | null = null;
       if (this.ledger.blocked) {
-        this.ledger.blocked = false;
-        await this.loadLedger();
-        if (this.ledger.blocked) {
+        const read = await this.readLedger();
+        if (!(await this.ledgerUsable(read))) {
           throw new Error(
             "desktop state cannot save retired keys; not cleared",
           );
         }
+        recovered = read;
       }
       const files = await this.listClearedFiles();
+      if (recovered !== null) this.publishLedger(recovered);
       const revision = this.nextRevision();
       const keys: string[] = [];
       for (const route of this.options.routes) {
@@ -640,29 +654,43 @@ export class DesktopStateService {
   }
 
   private async loadLedger(): Promise<void> {
-    const path = this.pathOf(IMPORT_STEM);
-    const result = await this.readEnvelope(path);
-    if (result.kind === "missing") return;
+    const read = await this.readLedger();
+    if (await this.ledgerUsable(read)) {
+      this.publishLedger(read);
+    } else {
+      this.ledger.blocked = true;
+    }
+  }
+
+  /** `import.json` as read, changing nothing in memory. */
+  private async readLedger(): Promise<LedgerRead> {
+    const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
+    if (result.kind === "missing") return { kind: "retired", keys: [] };
     if (result.kind === "ok") {
       const retired = parseRetiredList(result.body);
-      if (retired !== null) {
-        for (const key of retired) {
-          this.ledger.retired.add(key);
-          this.ledger.retiredOnDisk.add(key);
-        }
-        return;
-      }
+      return retired === null
+        ? { kind: "bad" }
+        : { kind: "retired", keys: retired };
     }
-    if (result.kind === "ok" || result.kind === "unreadable") {
-      if (
-        await this.setAside(IMPORT_STEM, IMPORT_FILE_NAME, "bad retired list")
-      ) {
-        return;
-      }
-    } else {
-      this.warnBlocked(IMPORT_FILE_NAME, result);
+    if (result.kind === "unreadable") return { kind: "bad" };
+    this.warnBlocked(IMPORT_FILE_NAME, result);
+    return { kind: "blocked" };
+  }
+
+  /** Whether `read` gives a ledger to use; a bad file is set aside first. */
+  private async ledgerUsable(read: LedgerRead): Promise<boolean> {
+    if (read.kind === "blocked") return false;
+    if (read.kind === "retired") return true;
+    return this.setAside(IMPORT_STEM, IMPORT_FILE_NAME, "bad retired list");
+  }
+
+  private publishLedger(read: LedgerRead): void {
+    this.ledger.blocked = false;
+    if (read.kind !== "retired") return;
+    for (const key of read.keys) {
+      this.ledger.retired.add(key);
+      this.ledger.retiredOnDisk.add(key);
     }
-    this.ledger.blocked = true;
   }
 
   private async loadRecord(unit: RecordUnit): Promise<void> {
