@@ -126,6 +126,8 @@ export interface PendingSandboxReturnIntent {
   readonly receipt?: PendingSandboxReturnReceipt | null;
   readonly savedLocally?: true;
   readonly boxWriteStarted?: true;
+  /** Roots for inline images while their shared bytes are being written. */
+  readonly stagedImageHashes?: readonly string[];
   readonly save?: {
     readonly draftId: string;
     readonly head: DraftComposerHeadV11;
@@ -134,6 +136,7 @@ export interface PendingSandboxReturnIntent {
 
 type PendingReturnUpdate =
   | { readonly kind: "rekey"; readonly sourceDraftId: string }
+  | { readonly kind: "stage-images"; readonly hashes: readonly string[] }
   | { readonly kind: "box"; readonly started: boolean };
 
 export interface PendingReturnBoxWrite {
@@ -495,31 +498,50 @@ export function markPendingSandboxStageRowSeen(
     .markSandboxRowSeen(id, sandboxId, observation);
 }
 
+function stagePendingReturnImages(
+  intent: PendingSandboxReturnIntent,
+  hashes: readonly string[],
+): PendingSandboxReturnIntent | null {
+  if (intent.save !== undefined || intent.wholeDraft !== true) return null;
+  return {
+    ...intent,
+    stagedImageHashes: hashes.length === 0 ? undefined : hashes,
+  };
+}
+
 function mergePendingReturn(
   previous: PendingSandboxReturnIntent | undefined,
   requested: PendingSandboxReturnIntent,
   update: PendingReturnUpdate | undefined,
 ): PendingSandboxReturnIntent | null {
   if (previous === undefined) return update === undefined ? requested : null;
-  let save = previous.save ?? requested.save;
-  let boxWriteStarted = previous.boxWriteStarted;
-  if (update?.kind === "box")
-    boxWriteStarted = update.started ? true : undefined;
-  if (update?.kind === "rekey") {
-    if (
-      previous.save?.draftId !== update.sourceDraftId ||
-      JSON.stringify(requested.save?.head) !==
-        JSON.stringify(previous.save.head)
-    )
-      return null;
-    save = requested.save;
+  switch (update?.kind) {
+    case "box":
+      return {
+        ...previous,
+        boxWriteStarted: update.started ? true : undefined,
+      };
+    case "stage-images":
+      return stagePendingReturnImages(previous, update.hashes);
+    case "rekey":
+      if (
+        previous.save?.draftId !== update.sourceDraftId ||
+        JSON.stringify(requested.save?.head) !==
+          JSON.stringify(previous.save.head)
+      )
+        return null;
+      return { ...previous, save: requested.save };
+    case undefined: {
+      const save = previous.save ?? requested.save;
+      return {
+        ...previous,
+        save,
+        stagedImageHashes:
+          save === undefined ? previous.stagedImageHashes : undefined,
+        savedLocally: previous.savedLocally ?? requested.savedLocally,
+      };
+    }
   }
-  return {
-    ...previous,
-    save,
-    savedLocally: previous.savedLocally ?? requested.savedLocally,
-    boxWriteStarted,
-  };
 }
 
 function pendingDecision(

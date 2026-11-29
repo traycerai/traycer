@@ -31,6 +31,8 @@
  * draft-derived read below is empty/zero: safe and deterministic, never a
  * crash or a read against a partially-initialized store.
  */
+import { z } from "zod";
+import { sha256HexSchema } from "@traycer/protocol/persistence/chat-sync/version";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 
@@ -324,6 +326,31 @@ function addStoredCardRoots(roots: Set<string>, value: unknown): void {
   }
 }
 
+const stagedImageHashesSchema = z.array(sha256HexSchema).optional();
+
+function addStoredSendRoots(roots: Set<string>, value: unknown): void {
+  const send = storedRootRecord(value);
+  if (send.delivery !== null && send.delivery !== undefined) return;
+  addStoredCardRoots(roots, storedRootRecord(send.request).browserAnnotations);
+  if (send.returnRequested === undefined) return;
+
+  const intent = storedRootRecord(send.returnRequested);
+  if (intent.save !== undefined) {
+    const save = storedRootRecord(intent.save);
+    const head = draftComposerHeadSchemaV11.parse(save.head);
+    for (const hash of head.portable.blobHashes) roots.add(hash);
+    return;
+  }
+  for (const hash of stagedImageHashesSchema
+    .optional()
+    .parse(intent.stagedImageHashes) ?? [])
+    roots.add(hash);
+  if (send.content === undefined) return;
+  if (!isJsonContent(send.content, 0))
+    throw new Error("Unreadable pending Send content");
+  for (const hash of hashOnlyImageHashes(send.content)) roots.add(hash);
+}
+
 /** These roots can be committed by a renderer this window has not observed. */
 export function landingReclaimImageRootHashes(): Set<string> {
   const roots = landingLiveImageRootHashes();
@@ -348,26 +375,8 @@ export function landingReclaimImageRootHashes(): Set<string> {
       for (const row of rows)
         addStoredCardRoots(roots, storedRootRecord(row)[cards]);
     }
-    for (const value of readDurablePendingSends()) {
-      const send = storedRootRecord(value);
-      if (send.delivery !== null && send.delivery !== undefined) continue;
-      addStoredCardRoots(
-        roots,
-        storedRootRecord(send.request).browserAnnotations,
-      );
-      if (send.returnRequested === undefined) continue;
-      const intent = storedRootRecord(send.returnRequested);
-      if (intent.save === undefined) {
-        if (send.content === undefined) continue;
-        if (!isJsonContent(send.content, 0))
-          throw new Error("Unreadable pending Send content");
-        for (const hash of hashOnlyImageHashes(send.content)) roots.add(hash);
-        continue;
-      }
-      const save = storedRootRecord(intent.save);
-      const head = draftComposerHeadSchemaV11.parse(save.head);
-      for (const hash of head.portable.blobHashes) roots.add(hash);
-    }
+    for (const value of readDurablePendingSends())
+      addStoredSendRoots(roots, value);
   } catch (cause) {
     throw new LandingImageRootsUnreadableError(cause);
   }

@@ -16,7 +16,6 @@ import {
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import {
   prepareUnsentWholeDraft,
-  recoverSealedWholeDraftImages,
   restoreWholeDraftRunSettings,
   saveUnsentWholeDraft,
   wholeDraftSaveClient,
@@ -1018,23 +1017,12 @@ function restoreTaskBox(
   };
 }
 
-async function prepareWholeSandboxMessage(
+async function sealWholeSandboxMessage(
   send: PendingSandboxSend,
   intent: PendingSandboxReturnIntent,
   recoveryId: string,
   stillCurrent: () => boolean,
 ): Promise<NonNullable<PendingSandboxReturnIntent["save"]> | null> {
-  const source = draftImageByteTargetForHost(boundMessageHostId(send));
-  if (intent.save !== undefined) {
-    return (await recoverSealedWholeDraftImages(
-      send,
-      intent.save.head,
-      source,
-      stillCurrent,
-    ))
-      ? intent.save
-      : null;
-  }
   const requestedSource =
     send.request.kind === "chat" ? send.request.sourceWholeDraftId : undefined;
   const draftId =
@@ -1045,21 +1033,23 @@ async function prepareWholeSandboxMessage(
       : recoveryId;
   const head = await prepareUnsentWholeDraft(
     send,
-    source,
+    draftImageByteTargetForHost(boundMessageHostId(send)),
     intent.requestedAt ?? send.createdAt,
     {
       stillCurrent,
-      seal: (head) =>
+      rootInlineImages: (hashes) =>
         usePendingSandboxSendStore
           .getState()
-          .beginReturn(
-            send.id,
-            { ...intent, save: { draftId, head } },
-            undefined,
-          ),
+          .beginReturn(send.id, intent, { kind: "stage-images", hashes }),
     },
   );
-  return head === null ? null : { draftId, head };
+  if (head === null || !stillCurrent()) return null;
+  const save = { draftId, head };
+  return usePendingSandboxSendStore
+    .getState()
+    .beginReturn(send.id, { ...intent, save }, undefined)
+    ? save
+    : null;
 }
 
 async function restoreWholeSandboxMessage(
@@ -1068,12 +1058,9 @@ async function restoreWholeSandboxMessage(
 ): Promise<ReturnedPendingSandboxSend> {
   const stillCurrent = () => boundReturnCurrent(send);
   const recoveryId = pendingSandboxRecoveryDraftId(send.id);
-  let save = await prepareWholeSandboxMessage(
-    send,
-    intent,
-    recoveryId,
-    stillCurrent,
-  );
+  let save =
+    intent.save ??
+    (await sealWholeSandboxMessage(send, intent, recoveryId, stillCurrent));
   if (save === null) return { kind: "none" };
   let result = await saveUnsentWholeDraft(save, send.userId, stillCurrent);
   if (result === null || !stillCurrent()) return { kind: "none" };
