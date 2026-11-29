@@ -2006,11 +2006,12 @@ export function createMruWindowProxy<
     isVisible: () => current()?.isVisible() ?? false,
     isMinimized: () => current()?.isMinimized() ?? false,
     show: () => {
-      const window = current();
-      if (window === null || window.isDestroyed()) {
+      const record = registry.getMruRecord();
+      if (record === null || record.window.isDestroyed()) {
         return;
       }
-      window.show();
+      record.window.show();
+      appIconBadgeWindows.shown(record.windowId);
     },
     restore: () => {
       const window = current();
