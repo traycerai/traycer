@@ -61,6 +61,7 @@ import {
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
+  COURIER_BOT_FILL,
   CourierBotBubble,
   CourierPersonLine,
   CourierSettledApprovalCard,
@@ -1494,7 +1495,10 @@ function AssistantRunIndicator({
         data-run-state={runState}
         role="status"
         aria-label="Working"
-        className="inline-flex h-10 w-fit items-center rounded-2xl border border-border bg-card px-4 text-muted-foreground"
+        className={cn(
+          "inline-flex h-10 w-fit items-center rounded-2xl px-4 text-muted-foreground",
+          COURIER_BOT_FILL,
+        )}
       >
         <AgentSpinningDots
           className={undefined}

@@ -16,6 +16,7 @@ import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 // this module's body, which an import is and a bootstrap call is not.
 import "@/lib/layout/legacy-layout-records";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { showTaskPanelViewForLeftPanel } from "@/stores/task-bots/task-panel-store";
 import {
   currentMaxRailNaturalWidthPx,
   useMaxRailNaturalWidthPx,
@@ -194,7 +195,9 @@ export const DEFAULT_LEFT_PANEL_ID: LeftPanelId = "chats";
 // user layout preference like the rail's own order, not per-tab view chrome.
 // Bounds ported from paseo's panel store; the resize handle additionally caps
 // the live drag at half the layout row so the canvas always keeps space.
-export const DEFAULT_SIDEBAR_WIDTH_PX = 320;
+export const DEFAULT_SIDEBAR_WIDTH_PX = 400;
+/** The default until v4; see `migrateLeftPanelPersistedState`. */
+const V3_DEFAULT_SIDEBAR_WIDTH_PX = 320;
 export const MIN_SIDEBAR_WIDTH_PX = 200;
 export const MAX_SIDEBAR_WIDTH_PX = 600;
 
@@ -279,13 +282,6 @@ interface LeftPanelStore {
   readonly artifactFilterByEpicId: Readonly<Record<string, ArtifactFilter>>;
   readonly chatSortByEpicId: Readonly<Record<string, SortMode>>;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
-  /** Which threads the Threads panel lists, for every task this session. */
-  readonly threadFilter: TaskThreadFilter;
-  /**
-   * A panel asked for a task before its tab existed, shown once the task's
-   * sidebar mounts (`epic-sidebar-column.tsx`).
-   */
-  readonly pendingPanelByEpicId: Readonly<Record<string, LeftPanelId>>;
 
   readonly getActivePanelId: (tabId: string) => LeftPanelId;
   readonly setActivePanelId: (tabId: string, panelId: LeftPanelId) => void;
@@ -358,14 +354,7 @@ interface LeftPanelStore {
   readonly setArtifactSortField: (epicId: string, field: SortField) => void;
   readonly toggleArtifactSortDirection: (epicId: string) => void;
   readonly resetArtifactView: (epicId: string) => void;
-  readonly setThreadFilter: (filter: TaskThreadFilter) => void;
-  readonly requestPanel: (epicId: string, panelId: LeftPanelId) => void;
-  /** The pending panel for `epicId`, cleared as it is read. */
-  readonly takePendingPanel: (epicId: string) => LeftPanelId | null;
 }
-
-/** The Threads panel's two lists: threads the person follows, or every thread. */
-export type TaskThreadFilter = "mine" | "all";
 
 const PERSIST_KEY = persistKey(STORE_KEYS.leftPanel);
 
@@ -398,8 +387,15 @@ function normalizeChatFilter(value: unknown): ChatFilter {
  *
  * v3 adds ownership to each chat filter. Older origin-only filters retain
  * their origin and default ownership to All.
+ *
+ * v4 widens the default. Every record carries a width whether or not its
+ * owner ever dragged the edge, so a record from before v4 still at the old
+ * default never chose it and moves to the new one; any other width is kept.
  */
-export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
+export function migrateLeftPanelPersistedState(
+  persisted: unknown,
+  version: number,
+): unknown {
   if (!isRecord(persisted)) return persisted;
   const chatFilterByEpicId: Record<string, ChatFilter> = {};
   if (isRecord(persisted.chatFilterByEpicId)) {
@@ -435,6 +431,9 @@ export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
   delete migrated.chatShowArchivedByEpicId;
   migrated.chatFilterByEpicId = chatFilterByEpicId;
   migrated.chatArchiveVisibilityByEpicId = archiveVisibilityByEpicId;
+  if (version < 4 && migrated.sidebarWidthPx === V3_DEFAULT_SIDEBAR_WIDTH_PX) {
+    migrated.sidebarWidthPx = DEFAULT_SIDEBAR_WIDTH_PX;
+  }
   return migrated;
 }
 
@@ -550,16 +549,14 @@ function filterActiveByEpic<T>(
 }
 
 /**
- * The rail regions' show/hide, for this store's OWN activation guard and for
- * a caller that must know before it asks for a panel whether that panel can
- * be shown.
+ * The nine rail regions' show/hide, for this store's OWN activation guard.
  *
  * A read, deliberately not a write: the rail's shape belongs to the layout
  * store and `lib/layout/rail-view.ts` owns the writers. What this
  * store still needs to know is which panels a user has switched off, because
  * it must not make one of them the active panel.
  */
-export function currentPanelVisibilityOverrides(): PanelVisibilityOverrideById {
+function currentPanelVisibilityOverrides(): PanelVisibilityOverrideById {
   const state = useLayoutStore.getState();
   return panelVisibilityOverridesFromValues(
     effectiveLayoutValues(state.basePreset, state.overrides),
@@ -625,13 +622,12 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       artifactFilterByEpicId: {},
       chatSortByEpicId: {},
       artifactSortByEpicId: {},
-      threadFilter: "mine",
-      pendingPanelByEpicId: {},
 
       getActivePanelId: (tabId) =>
         get().activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
 
       setActivePanelId: (tabId, panelId) => {
+        showTaskPanelViewForLeftPanel(tabId, panelId);
         set((state) => {
           const current =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
@@ -646,18 +642,17 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       setActivePanelIdAndExpand: (tabId, panelId) => {
+        // The task panel offers every view whatever the layout's rail
+        // settings say, so its view and the column always follow.
+        showTaskPanelViewForLeftPanel(tabId, panelId);
+        // The phone's switcher still leaves out a panel the user explicitly
+        // switched off, so that panel never becomes the active one there.
+        // Only an explicit `false` blocks: a presence-gated panel that is
+        // merely absent is not a user decision, and its own reveal path
+        // (`revealCommentsPanel`) makes it visible in the same turn.
+        const switchedOff =
+          currentPanelVisibilityOverrides()[panelId] === false;
         set((state) => {
-          // A panel the user explicitly switched off never becomes the active
-          // one. Several call sites switch panels FOR the user - activating a
-          // comment thread, focusing a tab type - and without this they would
-          // point the sidebar at a panel that has no rail icon, leaving the
-          // body to fall back to a different panel than the one asked for.
-          // Only an explicit `false` blocks: a presence-gated panel that is
-          // merely absent is not a user decision, and its own reveal path
-          // (`revealCommentsPanel`) makes it visible in the same turn.
-          if (currentPanelVisibilityOverrides()[panelId] === false) {
-            return state;
-          }
           const currentPanelId =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
           const currentCollapsed = mainCollapsedOf(
@@ -669,8 +664,9 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           // that panel showing (L-167) - and the way back out of a section
           // the user collapsed and then navigated to.
           const sectionCollapsed =
-            state.panelSectionCollapsedByPanelId[panelId] ?? false;
-          const panelChanged = currentPanelId !== panelId;
+            !switchedOff &&
+            (state.panelSectionCollapsedByPanelId[panelId] ?? false);
+          const panelChanged = !switchedOff && currentPanelId !== panelId;
           if (!panelChanged && !currentCollapsed && !sectionCollapsed)
             return state;
           return {
@@ -1152,37 +1148,10 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           return { artifactFilterByEpicId, artifactSortByEpicId };
         });
       },
-
-      setThreadFilter: (filter) => {
-        set((state) =>
-          state.threadFilter === filter ? state : { threadFilter: filter },
-        );
-      },
-
-      requestPanel: (epicId, panelId) => {
-        set((state) => ({
-          pendingPanelByEpicId: {
-            ...state.pendingPanelByEpicId,
-            [epicId]: panelId,
-          },
-        }));
-      },
-
-      takePendingPanel: (epicId) => {
-        const pending = get().pendingPanelByEpicId;
-        if (!Object.hasOwn(pending, epicId)) return null;
-        const panelId = pending[epicId];
-        set((state) => {
-          const next = { ...state.pendingPanelByEpicId };
-          delete next[epicId];
-          return { pendingPanelByEpicId: next };
-        });
-        return panelId;
-      },
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      version: 3,
+      version: 4,
       storage: createJSONStorage(() => window.localStorage),
       partialize: (state) => ({
         activePanelIdByTabId: getPersistedActivePanelIds(
@@ -1218,7 +1187,8 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           isSortModeActive,
         ),
       }),
-      migrate: (persisted) => migrateLeftPanelPersistedState(persisted),
+      migrate: (persisted, version) =>
+        migrateLeftPanelPersistedState(persisted, version),
       merge: mergeLeftPanelPersistedState,
     },
   ),

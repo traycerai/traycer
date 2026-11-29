@@ -1,4 +1,5 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 import {
   memo,
@@ -44,7 +45,10 @@ import {
   usePaneActivationOwnership,
 } from "@/components/epic-canvas/pane-activation";
 import { cn } from "@/lib/utils";
-import { hasTerminalPendingCreate } from "@/lib/terminals/pending-create-identity";
+import {
+  epicTerminalUiIdentityKey,
+  hasTerminalPendingCreate,
+} from "@/lib/terminals/pending-create-identity";
 import {
   useEpicCanvasStore,
   useIsActivePane,
@@ -84,8 +88,12 @@ import type {
   SplitDirection,
   TilePane,
 } from "@/stores/epics/canvas/types";
+import { WORKSPACE_FILE_TAB_KIND } from "@/stores/epics/canvas/types";
 import { isHostAuthoritativeRef } from "@/stores/epics/canvas/canvas-selectors";
 import { isTileRefRecordBacked } from "@/stores/epics/canvas/tile-schema";
+import { isWorkspaceFileRef } from "@/stores/epics/canvas/types";
+import { requestFileTreeReveal } from "@/stores/file-tree/file-tree-reveal-store";
+import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import {
   canvasHasFreePane,
   paneLeadsTaskChrome,
@@ -96,12 +104,26 @@ import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surf
 import { reportChatRemoteDeletionState } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { HOSTED_TILE_RECORD_SELECTOR } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import {
+  TILE_KIND_BROWSER_SESSION,
+  TILE_KIND_GIT_DIFF,
+  TILE_KIND_PR_DETAIL,
+  TILE_KIND_PR_DIFF,
+  TILE_KIND_SIMULATOR,
+} from "@/stores/epics/canvas/tile-kinds";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { revealTileInSidebar } from "@/components/task-bots/task-panel/task-panel-reveal";
+import {
+  revealChatInTaskPanel,
+  revealedChatIdOf,
+  revealSkillInTaskPanel,
+} from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { type LeftPanelId } from "@/lib/left-panel-ids";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
+import { prDetailTileId } from "@/lib/pr/pr-detail-tile";
 
 interface TabGroupViewProps {
   readonly epicId: string;
@@ -115,6 +137,47 @@ function positionFor(
 ): "left" | "right" | "top" | "bottom" {
   if (axis === "horizontal") return leading ? "left" : "right";
   return leading ? "top" : "bottom";
+}
+
+function panelIdForTabType(
+  tabType: EpicCanvasTileRef["type"] | undefined,
+): LeftPanelId {
+  // A terminal agent's row is with the task's terminals, under Open.
+  if (tabType === "terminal" || tabType === "terminal-agent") {
+    return "terminals";
+  }
+  if (tabType === TILE_KIND_GIT_DIFF) return "git-diff";
+  if (tabType === WORKSPACE_FILE_TAB_KIND) return "file-tree";
+  if (tabType === TILE_KIND_PR_DETAIL) return "pull-requests";
+  if (tabType === TILE_KIND_PR_DIFF) return "pull-requests";
+  if (tabType === TILE_KIND_BROWSER_SESSION) return "browsers";
+  if (tabType === TILE_KIND_SIMULATOR) return "simulators";
+  return "artifacts";
+}
+
+function sidebarRevealNodeIdForTab(tab: EpicCanvasTileRef): string | null {
+  if (isTileRefRecordBacked(tab)) return tab.id;
+  switch (tab.type) {
+    case TILE_KIND_BROWSER_SESSION:
+      return tab.pending === undefined ? browserSessionTileId(tab) : null;
+    case "terminal":
+      return epicTerminalUiIdentityKey("session", tab.hostId, tab.id);
+    case TILE_KIND_PR_DETAIL:
+    case TILE_KIND_PR_DIFF:
+      return prDetailTileId({
+        hostId: tab.hostId,
+        githubHost: tab.githubHost,
+        owner: tab.owner,
+        repo: tab.repo,
+        prNumber: tab.prNumber,
+      });
+    case TILE_KIND_GIT_DIFF:
+      return tab.diff.kind === "file" ? tab.id : null;
+    case TILE_KIND_SIMULATOR:
+      return tab.id;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -166,6 +229,9 @@ export const TabGroupView = memo(function TabGroupView(
   );
   const prepareOpenBlankTabInPaneFocusTarget = useEpicCanvasStore(
     (s) => s.prepareOpenBlankTabInPaneFocusTarget,
+  );
+  const setActivePanelIdAndExpand = useLeftPanelStore(
+    (s) => s.setActivePanelIdAndExpand,
   );
   const epicHandle = useMaybeOpenEpicHandle();
   const renameTab = useRenameCanvasTab(epicId, tabId);
@@ -359,9 +425,40 @@ export const TabGroupView = memo(function TabGroupView(
   const handleRevealInSidebar = useCallback(
     (tileTabId: string) => {
       const tab = tabs.find((t) => t.instanceId === tileTabId);
-      if (tab !== undefined) revealTileInSidebar(epicHandle, tabId, tab);
+      // The Chats / Artifacts trees light their active row on their own; the
+      // workspace file tree cannot - its rows are lazily covered and the
+      // panel may be showing another workspace - so it is TOLD which file to
+      // show. Written BEFORE the panel switch so a panel that mounts on the
+      // switch reads the request on its first render.
+      if (tab !== undefined && isWorkspaceFileRef(tab)) {
+        requestFileTreeReveal(tabId, {
+          hostId: tab.hostId,
+          workspacePath: tab.workspacePath,
+          filePath: tab.filePath,
+        });
+      }
+      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
+      if (chatId !== null) {
+        if (epicHandle !== null) {
+          revealChatInTaskPanel(epicHandle, tabId, chatId);
+        }
+        return;
+      }
+      const sidebarNodeId =
+        tab === undefined ? null : sidebarRevealNodeIdForTab(tab);
+      if (
+        sidebarNodeId !== null &&
+        epicHandle !== null &&
+        revealSkillInTaskPanel(epicHandle, tabId, sidebarNodeId)
+      ) {
+        return;
+      }
+      if (sidebarNodeId !== null) {
+        requestSidebarNodeReveal(tabId, sidebarNodeId);
+      }
+      setActivePanelIdAndExpand(tabId, panelIdForTabType(tab?.type));
     },
-    [epicHandle, tabs, tabId],
+    [epicHandle, tabs, setActivePanelIdAndExpand, tabId],
   );
 
   const handleRename = useCallback(

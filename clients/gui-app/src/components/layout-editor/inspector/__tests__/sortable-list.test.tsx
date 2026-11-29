@@ -867,10 +867,10 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     expect(announcement()).toBe("");
   });
 
-  it("swaps Browsers and Simulators through the real rail list, keeping the group", () => {
-    render(section("railBrowsers", vi.fn()));
+  it("swaps Agents and Artifacts through the real rail list, keeping the group", () => {
+    render(section("railAgents", vi.fn()));
 
-    fireEvent.keyDown(row("railBrowsers", document), {
+    fireEvent.keyDown(row("railAgents", document), {
       key: "ArrowDown",
       altKey: true,
     });
@@ -878,14 +878,13 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     expect(
       useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
     ).toEqual([
-      "railAgents",
-      "railThreads",
       "railArtifacts",
-      "railSkills",
+      "stack:railArtifacts+railAgents",
+      "railAgents",
       "railTerminals",
-      "railSimulators",
-      "stack:railSimulators+railBrowsers",
       "railBrowsers",
+      "stack:railBrowsers+railSimulators",
+      "railSimulators",
       "railGitDiff",
       "stack:railGitDiff+railPullRequests",
       "railPullRequests",

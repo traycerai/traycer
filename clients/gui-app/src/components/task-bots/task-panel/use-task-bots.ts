@@ -19,7 +19,7 @@ import {
 } from "./task-bots-model";
 
 /** The open task's chats, as rows. */
-function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
+export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   const chats = useEpicStore((state) => state.chats);
   return useMemo(() => {
     const rows: TaskChatRow[] = [];

@@ -17,13 +17,13 @@ import {
   Settings,
 } from "lucide-react";
 
-import type {
-  EpicCanvasTileRef,
-  SplitDirection,
-} from "@/stores/epics/canvas/types";
+import type { SplitDirection } from "@/stores/epics/canvas/types";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
-import { useSettingsBotChatId } from "@/components/task-bots/chat-rows";
-import { useSidebarRevealOffered } from "@/components/task-bots/task-panel/task-panel-reveal";
+import {
+  useSettingsBotChatId,
+  useTaskPanelHasRow,
+  type PanelRowRef,
+} from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
 import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 
@@ -42,8 +42,12 @@ export interface TabStripContextMenuProps {
     leading: boolean,
   ) => void;
   readonly onRevealInSidebar: (tabId: string) => void;
-  /** The tile Reveal in Sidebar is for, offered only where a shown panel lists it. */
-  readonly revealTile: EpicCanvasTileRef;
+  /**
+   * The task panel row a chat or terminal-agent tab's reveal lands on;
+   * `null` for every other tab. A tab whose row is not in the panel offers
+   * no reveal.
+   */
+  readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
   readonly onCopyFilePath: (() => void) | null;
   /**
@@ -93,16 +97,22 @@ function BotSettingsContextItem(props: {
 }
 
 function RevealInSidebarItem(props: {
-  readonly tile: EpicCanvasTileRef;
   readonly onSelect: () => void;
 }): ReactNode {
-  if (!useSidebarRevealOffered(props.tile)) return null;
   return (
     <ContextMenuItem onSelect={props.onSelect}>
       <Eye className="size-4" />
       Reveal in Sidebar
     </ContextMenuItem>
   );
+}
+
+function RevealRowInSidebarItem(props: {
+  readonly row: PanelRowRef;
+  readonly onSelect: () => void;
+}): ReactNode {
+  if (!useTaskPanelHasRow(props.row)) return null;
+  return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 
 /**
@@ -123,7 +133,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     onCloseAll,
     onSplit,
     onRevealInSidebar,
-    revealTile,
+    revealRow,
     onCopyFilePath,
     canRename,
     onEditTitle,
@@ -192,10 +202,14 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           Copy File Path
         </ContextMenuItem>
       )}
-      <RevealInSidebarItem
-        tile={revealTile}
-        onSelect={() => onRevealInSidebar(tabId)}
-      />
+      {revealRow === null ? (
+        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tabId)} />
+      ) : (
+        <RevealRowInSidebarItem
+          row={revealRow}
+          onSelect={() => onRevealInSidebar(tabId)}
+        />
+      )}
       {chatRouting === null ? null : (
         <>
           <ContextMenuSeparator />

@@ -29,9 +29,14 @@ function reportCopyError(): void {
 }
 
 /**
- * The actions on a bot's bubble, over its top right while the bubble is
+ * The actions on a bot's bubble, on its top right edge while the bubble is
  * hovered or holds focus, as a click or tap on it gives it: reply with a
  * quote, open a thread from it, and copy its text.
+ *
+ * The bar rises no higher than the 8px every bubble has above it inside its
+ * own timeline row (`CourierTimelineRow`), because the row clips what is
+ * outside its box. On a bubble narrower than the bar it starts at the bubble's
+ * left edge and runs past its right one, for the same reason.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
@@ -44,59 +49,61 @@ export function CourierBubbleActions(props: {
     onError: reportCopyError,
   });
   return (
-    <div
-      data-testid="courier-bubble-actions"
-      className="pointer-events-none absolute -top-3.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100"
-    >
-      <BubbleActionButton
-        label="Reply"
-        onClick={() => {
-          setCourierReply(
-            { hostId: scope.hostId, chatId: scope.chatId },
-            { author: scope.botName, text: anchor.text },
-          );
-        }}
+    <div className="pointer-events-none absolute -top-2 right-2 left-0 z-10 flex justify-end-safe">
+      <div
+        data-testid="courier-bubble-actions"
+        className="pointer-events-none flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100"
       >
-        <Reply className="size-3.5" aria-hidden />
-      </BubbleActionButton>
-      {scope.canCreateThread ? (
         <BubbleActionButton
-          label="Create thread"
+          label="Reply"
           onClick={() => {
-            createBotThread(scope.taskId, scope.botChatId, anchor);
+            setCourierReply(
+              { hostId: scope.hostId, chatId: scope.chatId },
+              { author: scope.botName, text: anchor.text },
+            );
           }}
         >
-          <MessagesSquare className="size-3.5" aria-hidden />
+          <Reply className="size-3.5" aria-hidden />
         </BubbleActionButton>
-      ) : null}
-      <DropdownMenu>
-        <TooltipWrapper
-          label="More"
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="More"
-            >
-              <MoreHorizontal className="size-3.5" aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipWrapper>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            onSelect={() => {
-              copy(anchor.text);
+        {scope.canCreateThread ? (
+          <BubbleActionButton
+            label="Create thread"
+            onClick={() => {
+              createBotThread(scope.taskId, scope.botChatId, anchor);
             }}
           >
-            Copy text
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+            <MessagesSquare className="size-3.5" aria-hidden />
+          </BubbleActionButton>
+        ) : null}
+        <DropdownMenu>
+          <TooltipWrapper
+            label="More"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="More"
+              >
+                <MoreHorizontal className="size-3.5" aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipWrapper>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onSelect={() => {
+                copy(anchor.text);
+              }}
+            >
+              Copy text
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 }

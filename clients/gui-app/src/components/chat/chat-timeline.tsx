@@ -118,6 +118,12 @@ const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
 
+/**
+ * Under a bot's conversation: the 8px its last row carries above itself rather
+ * than below (`CourierTimelineRow`).
+ */
+const COURIER_LIST_FOOTER = <div aria-hidden="true" className="h-2" />;
+
 /** LegendList's own `initialScrollIndex` shape - a row index plus
  *  the exact pixel offset/anchoring edge to bootstrap-scroll to. */
 export interface ChatTimelineInitialScrollAnchor {
@@ -700,7 +706,9 @@ export const ChatTimeline = memo(function ChatTimeline({
           )}
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
-          ListFooterComponent={courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+          ListFooterComponent={
+            courierSkin ? COURIER_LIST_FOOTER : CHAT_TIMELINE_LIST_FOOTER
+          }
           {...rest}
         />
       </ChatTimelineRowCtx>
@@ -965,14 +973,18 @@ function courierRowBottomPaddingClassName(
   endsGroup: boolean,
 ): string {
   if (midTurn) return "pb-0";
-  return endsGroup ? "pb-4.5" : "pb-2";
+  return endsGroup ? "pb-2.5" : "pb-0";
 }
 
 /**
  * One row of a bot's conversation: the reading column, the day separator that
  * opens a day, the pull requests its turn opened, and the time under the group
- * it ends. A row inside a group sits 8px from the next; a group's last row
- * 18px.
+ * it ends. A row inside a group sits 8px from the next, as do the parts of one
+ * turn; a group's last row 18px.
+ *
+ * 8px of that space is the top of the row below, not the bottom of the row
+ * above: a bubble's actions rise into it, and the row clips what is outside
+ * its box.
  */
 function CourierTimelineRow({
   rowKey,
@@ -1005,7 +1017,7 @@ function CourierTimelineRow({
       data-row-key={rowKey}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
-        "mx-auto flex w-full flex-col rounded-lg px-6 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "mx-auto flex w-full flex-col rounded-lg px-6 pt-2 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         courierRowBottomPaddingClassName(midTurn, stamp !== null),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,

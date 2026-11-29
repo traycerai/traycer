@@ -1,34 +1,63 @@
 import { useMemo, type ReactNode } from "react";
-import { Plus, Sparkles } from "lucide-react";
+import { BookOpen, Plus } from "lucide-react";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { TaskBotSummary } from "./task-bots-model";
 import {
   skillDescriptionOf,
   taskSkillEntries,
   type TaskSkillEntry,
 } from "./task-artifacts-model";
 import { openBotWithDraft, openTaskArtifact } from "./task-panel-open";
-import { PanelEmpty, PanelIconButton, PanelRow } from "./task-panel-parts";
+import {
+  PanelEmpty,
+  PanelGroupHeading,
+  PanelIconButton,
+  PanelRow,
+} from "./task-panel-parts";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
-import { useFrontBotChatId, useOpenTaskBots } from "./use-task-bots";
 
 const ADD_SKILL_PROMPT = "Add a skill to this task: ";
 
-/** The Skills panel: the task's skills, which every bot in it reads. */
-export function SkillsPanelBody(props: LeftPanelSlotProps): ReactNode {
-  const sessionHostId = useOpenEpicHandle().hostId;
+/** The task's skills, which every bot in it reads. */
+export function TaskPanelSkillsTab(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+}): ReactNode {
   const artifacts = useEpicStore((state) => state.artifacts);
   const skills = useMemo(() => taskSkillEntries(artifacts), [artifacts]);
   const region = usePanelNodeReveal<HTMLDivElement>(skills);
+  const askBot =
+    props.bots.find((bot) => bot.chat.id === props.frontBotId) ??
+    props.bots.at(0) ??
+    null;
   return (
-    <div
-      ref={region}
-      className="flex flex-col px-1.5 pb-2"
-      data-testid="task-panel-skills"
-    >
+    <div ref={region} className="flex flex-col" data-testid="task-panel-skills">
+      <PanelGroupHeading
+        label="Skills"
+        count={skills.length}
+        end={null}
+        add={
+          askBot === null ? null : (
+            <PanelIconButton
+              label="Add a skill"
+              onClick={() => {
+                openBotWithDraft(
+                  props.epicId,
+                  askBot.chat,
+                  props.sessionHostId,
+                  ADD_SKILL_PROMPT,
+                );
+              }}
+            >
+              <Plus />
+            </PanelIconButton>
+          )
+        }
+      />
       {skills.length === 0 ? (
         <PanelEmpty text="No skills in this task yet. Ask a bot to add one." />
       ) : (
@@ -36,40 +65,12 @@ export function SkillsPanelBody(props: LeftPanelSlotProps): ReactNode {
           <TaskSkillRow
             key={skill.artifact.id}
             epicId={props.epicId}
-            sessionHostId={sessionHostId}
+            sessionHostId={props.sessionHostId}
             skill={skill}
           />
         ))
       )}
     </div>
-  );
-}
-
-/**
- * The Skills panel's header action: asks the bot showing in the task, or else
- * its first bot, to add a skill.
- */
-export function SkillsPanelActions(props: LeftPanelSlotProps): ReactNode {
-  const sessionHostId = useOpenEpicHandle().hostId;
-  const bots = useOpenTaskBots(props.epicId);
-  const frontBotId = useFrontBotChatId(props.tabId);
-  const askBot =
-    bots.find((bot) => bot.chat.id === frontBotId) ?? bots.at(0) ?? null;
-  if (askBot === null) return null;
-  return (
-    <PanelIconButton
-      label="Add a skill"
-      onClick={() => {
-        openBotWithDraft(
-          props.epicId,
-          askBot.chat,
-          sessionHostId,
-          ADD_SKILL_PROMPT,
-        );
-      }}
-    >
-      <Plus />
-    </PanelIconButton>
   );
 }
 
@@ -84,7 +85,7 @@ function TaskSkillRow(props: {
     <PanelRow
       testId="task-panel-skill-row"
       nodeId={skill.artifact.id}
-      lead={<Sparkles className="size-3.5" />}
+      lead={<BookOpen className="size-4" />}
       title={skill.name}
       bold={false}
       subtitle={
@@ -114,8 +115,7 @@ function SkillDescription(props: {
     epicId: props.epicId,
     sha256: props.object.sha256,
   });
-  const description =
-    source.data?.kind === "text" ? skillDescriptionOf(source.data.text) : null;
-  if (description === null) return null;
-  return <span className="truncate">{description}</span>;
+  return source.data?.kind === "text"
+    ? skillDescriptionOf(source.data.text)
+    : null;
 }

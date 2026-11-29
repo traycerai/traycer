@@ -137,19 +137,13 @@ vi.mock(
   }),
 );
 
-/** The shipped sidebar is on the right; most cases here are about the other edge. */
-const LEFT_SIDEBAR_ARRANGEMENT = {
-  ...DEFAULT_ARRANGEMENT,
-  sidebarSide: "left" as const,
-};
-
 function resetStores() {
   window.localStorage.clear();
   useLeftPanelStore.setState({
     mainCollapsedByTabId: {},
     sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
   });
-  useLayoutStore.setState({ arrangement: LEFT_SIDEBAR_ARRANGEMENT });
+  useLayoutStore.setState({ arrangement: DEFAULT_ARRANGEMENT });
 }
 
 beforeEach(resetStores);
@@ -223,58 +217,26 @@ describe("<EpicSidebarColumn /> side (S-06)", () => {
     },
   );
 
-  it("puts the collapsed rail at the pane's outer edge on both sides, itself a sheet", () => {
-    act(() => {
-      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
-    });
+  it.each(["left", "right"] as const)(
+    "closes completely when collapsed on the %s: the panel and its handle hide, with nothing standing in for them",
+    (side) => {
+      act(() => {
+        useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+      });
 
-    renderColumn("left");
-    const leftChildren = [
-      ...screen
-        .getByTestId("column-wrapper")
-        .querySelectorAll<HTMLElement>(":scope > *"),
-    ];
-    expect(leftChildren.map((child) => child.dataset.testid)).toEqual([
-      undefined,
-      "epic-sidebar-column",
-      "epic-sidebar-resize-handle",
-    ]);
-    const [leftCollapsedRail, leftPanel] = leftChildren;
-    expect(leftCollapsedRail.dataset.shellSheet).toBeUndefined();
-    // Flush surface: no pane divider on the collapsed rail either.
-    expect(leftCollapsedRail.className).not.toContain("md:border-e");
-    expect(leftCollapsedRail.className).not.toContain(
-      "md:border-canvas-border",
-    );
-    expect(
-      leftCollapsedRail.querySelector('[data-testid="epic-rail-static-stub"]'),
-    ).not.toBeNull();
-    expect(leftPanel.dataset.shellSheet).toBeUndefined();
-    expect(leftPanel.className).not.toContain("md:border-e");
-    expect(leftPanel.className).not.toContain("md:border-canvas-border");
-    cleanup();
+      renderColumn(side);
 
-    renderColumn("right");
-    const rightChildren = [
-      ...screen
-        .getByTestId("column-wrapper")
-        .querySelectorAll<HTMLElement>(":scope > *"),
-    ];
-    expect(rightChildren.map((child) => child.dataset.testid)).toEqual([
-      "epic-sidebar-resize-handle",
-      "epic-sidebar-column",
-      undefined,
-    ]);
-    const rightCollapsedRail = rightChildren[2];
-    expect(rightCollapsedRail.dataset.shellSheet).toBeUndefined();
-    expect(rightCollapsedRail.className).not.toContain("md:border-s");
-    expect(rightCollapsedRail.className).not.toContain(
-      "md:border-canvas-border",
-    );
-    expect(
-      rightCollapsedRail.querySelector('[data-testid="epic-rail-static-stub"]'),
-    ).not.toBeNull();
-  });
+      expect(wrapperChildTestIds()).toHaveLength(2);
+      for (const testId of [
+        "epic-sidebar-column",
+        "epic-sidebar-resize-handle",
+      ]) {
+        expect(screen.getByTestId(testId).classList.contains("hidden")).toBe(
+          true,
+        );
+      }
+    },
+  );
 
   function setUpRightDragSurface(): {
     readonly handle: HTMLElement;
@@ -371,7 +333,7 @@ describe("<EpicSurface /> sidebar side (S-06)", () => {
     });
   }
 
-  it("puts the sidebar column before the body with the left side", () => {
+  it("puts the sidebar column before the body with the default (left) side", () => {
     renderSurface(TAB_ID, EPIC_ID);
 
     expect(surfaceChildTestIds(TAB_ID)).toEqual([

@@ -1449,8 +1449,6 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     model: true,
     mic: true,
     railAgents: true,
-    railThreads: true,
-    railSkills: true,
     railTerminals: true,
     railBrowsers: true,
     railSimulators: true,
