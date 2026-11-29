@@ -21,12 +21,44 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createStore } from "zustand/vanilla";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useState, type ComponentProps, type ReactElement } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry } from "@traycer/protocol/host";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { MIN_HOST_VERSION_FOR_ORDINARY_DRAFT_POOL_EDIT } from "@traycer/protocol/host/drafts/index";
+import type { LandingComposerSubmitArgs } from "@/components/home/hooks/use-landing-composer-actions";
+import {
+  acquireDraftMirrorSession,
+  cloudDraftIngestSeq,
+  cloudDraftServingHostId,
+  draftsCloudScopeId,
+  ingestCloudDraftSummary,
+  ingestCloudWholeDraftSummary,
+  releaseDraftMirrorSession,
+  sweepAbsentCloudDraftMirrors,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 import {
@@ -77,6 +109,8 @@ import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import * as idb from "idb-keyval";
 
 const mocks = vi.hoisted(() => ({
+  submit: vi.fn((_args: LandingComposerSubmitArgs) => null),
+  foreignDraftOwner: null as string | null,
   reportableErrorToast: vi.fn(),
   scheduleLandingImageReconcile: vi.fn(() => undefined),
   actualScheduleLandingImageReconcile: null as null | (() => void),
@@ -423,7 +457,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
-    submit: vi.fn(),
+    submit: mocks.submit,
     selectTerminalAgent: vi.fn(),
     attachmentUpload: null,
   }),
@@ -469,6 +503,25 @@ vi.mock(
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
 }));
+
+vi.mock("@/lib/host/runtime", async (load) => {
+  const runtime = await load<typeof import("@/lib/host/runtime")>();
+  return {
+    ...runtime,
+    getHostBindingSnapshot: () =>
+      mocks.foreignDraftOwner === null
+        ? runtime.getHostBindingSnapshot()
+        : {
+            directory: {
+              findById: (id: string) =>
+                id === mocks.foreignDraftOwner
+                  ? { version: MIN_HOST_VERSION_FOR_ORDINARY_DRAFT_POOL_EDIT }
+                  : null,
+              getLocalHostId: () => null,
+            },
+          },
+  };
+});
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
@@ -624,6 +677,8 @@ beforeEach(async () => {
   }
   idbData.clear();
   setGates.clear();
+  mocks.submit.mockClear();
+  mocks.foreignDraftOwner = null;
   mocks.reportableErrorToast.mockClear();
   mocks.scheduleLandingImageReconcile.mockClear();
   mocks.scheduleLandingImageReconcile.mockImplementation(() => undefined);
@@ -660,6 +715,7 @@ const originalCreateImageBitmap = globalThis.createImageBitmap;
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   useStagedSandboxStore.setState({ bySurface: {} });
   draftRuntimeRegistry.resetForTesting();
   resetLandingImageBudgetReservationsForTesting();
@@ -806,6 +862,179 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       }).textContent,
     ).toContain("fake landing draft");
     restoredView.unmount();
+  });
+
+  it("keeps a dirty whole draft open after cloud removal and sends the restored text", async () => {
+    mountTestSelectionAuthority({
+      hosts: [{ hostId: "host-test", kind: "remote", teamOwned: false }],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    const userId = "draft-owner";
+    const scopeId = "scp_realdrafts000000000001";
+    await startDraftTestPool(userId, scopeId);
+    const draftId = "whole-draft-removed";
+    await ingestCloudWholeDraftSummary({
+      summary: testPublishedDraft(draftId, POOL_HOST_ID, userId, scopeId),
+      readOwner: userId,
+      whole: {
+        sha256: "ab".repeat(32),
+        head: {
+          dialect: "draft/v1",
+          schemaVersion: { major: 1, minor: 1 },
+          kind: "draft",
+          surfaceKind: "landing",
+          lastTouchedAt: 1,
+          hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+          target: { epicId: null, chatId: null, blockId: null },
+          portable: {
+            content: emptyDoc(),
+            selection: null,
+            runSettings: null,
+            composerMode: "chat",
+            closed: true,
+            blobHashes: [],
+            annotations: [],
+          },
+        },
+      },
+    });
+    expect(cloudDraftServingHostId(draftId, POOL_HOST_ID)).toBe(POOL_HOST_ID);
+    useLandingDraftStore.getState().openDraft(draftId);
+    const view = render(<KeyedLandingComposerHarness />);
+    await waitForEditorReady();
+    await userEvent.type(
+      screen.getByTestId("composer-editor"),
+      "unsent offline text",
+    );
+    await waitFor(() =>
+      expect(
+        JSON.stringify(useLandingDraftStore.getState().drafts[0]?.content),
+      ).toContain("unsent offline text"),
+    );
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      signInDraftTestAccount("different-draft-account");
+    });
+    await waitForEditorReady();
+    expect(screen.getByTestId("composer-editor").textContent).not.toContain(
+      "unsent offline text",
+    );
+    expect(useLandingDraftStore.getState().activeDraftId).not.toBe(draftId);
+    act(() => signInDraftTestAccount(userId));
+    await waitForEditorReady();
+    expect(screen.getByTestId("composer-editor").textContent).toBe(
+      "unsent offline text",
+    );
+    act(() => {
+      sweepAbsentCloudDraftMirrors(
+        POOL_HOST_ID,
+        new Map(),
+        cloudDraftIngestSeq(),
+      );
+    });
+    expect(screen.getByTestId("composer-editor").textContent).toBe(
+      "unsent offline text",
+    );
+    expect(useLandingDraftStore.getState().drafts[0]?.wholeDraftDeleted).toBe(
+      true,
+    );
+    view.unmount();
+    const snapshot = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+    if (snapshot === null)
+      throw new Error("dirty whole draft was not persisted");
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, snapshot);
+    await useLandingDraftStore.persist.rehydrate();
+
+    render(<KeyedLandingComposerHarness />);
+    await waitForEditorReady();
+    const editor = screen.getByTestId("composer-editor");
+    expect(editor.textContent).toBe("unsent offline text");
+    await userEvent.type(editor, " still editable");
+    const restored = useLandingDraftStore.getState().drafts[0];
+    expect(restored.wholeDraftDeleted).toBe(true);
+    await userEvent.keyboard("{Enter}");
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    const submitted = mocks.submit.mock.lastCall?.[0];
+    expect(submitted?.draftId).toBe(draftId);
+    expect(JSON.stringify(submitted?.editor?.getJSON())).toContain(
+      "still editable",
+    );
+  });
+
+  it("forks a foreign start-page draft on edit when a computer serves the composer", async () => {
+    const ownerHostId = "other-computer";
+    const userId = "draft-owner";
+    const scopeId = "scp_realdrafts000000000001";
+    const sourceId = "ordinary-draft-on-other-computer";
+    mocks.foreignDraftOwner = ownerHostId;
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-test", kind: "remote", teamOwned: false },
+        { hostId: ownerHostId, kind: "remote", teamOwned: false },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    await startDraftTestPool(userId, scopeId);
+    await ingestCloudDraftSummary({
+      hostId: POOL_HOST_ID,
+      summary: testPublishedDraft(sourceId, ownerHostId, userId, scopeId),
+      readOwner: userId,
+      document: {
+        draftId: sourceId,
+        kind: "landing",
+        target: { epicId: null, chatId: null, blockId: null },
+        origin: "replica",
+        ownerHostId,
+        adoption: { state: "adopted", hostId: ownerHostId },
+        publication: {
+          status: "current",
+          lastPublishedAt: 1,
+          publishedRevision: 1,
+          halted: null,
+        },
+        supersedes: null,
+        revision: 0,
+        lastTouchedAt: 1,
+        workspace: null,
+        portable: {
+          content: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "from the other computer" }],
+              },
+            ],
+          },
+          selection: null,
+          runSettings: null,
+          composerMode: "chat",
+          closed: false,
+          blobHashes: [],
+        },
+      },
+    });
+    expect(cloudDraftServingHostId(sourceId, ownerHostId)).toBe(POOL_HOST_ID);
+    useLandingDraftStore.getState().openDraft(sourceId);
+    render(<KeyedLandingComposerHarness />);
+    await waitForEditorReady();
+    act(() => mocks.capturedHandle.current?.focusAtEnd("hold-view"));
+    await userEvent.keyboard("!");
+
+    expect(useLandingDraftStore.getState().activeDraftId).not.toBe(sourceId);
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find(
+        ({ id }) => id === useLandingDraftStore.getState().activeDraftId,
+      );
+    expect(draft?.supersedes).toBe(sourceId);
+    if (draft === undefined) throw new Error("the fork has no local draft");
+    expect(composerClipboardPlainText(draft.content)).toBe(
+      "from the other computer!",
+    );
   });
 
   // Pre-mint mount identity: the null→id activeDraftId flip must not remount
@@ -1795,6 +2024,80 @@ describe("landing composer: a file dropped while a sandbox is staged", () => {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+function signInDraftTestAccount(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "Draft owner", email: "owner@example.com" },
+      { userId, username: "owner" },
+      [],
+    );
+}
+
+async function startDraftTestPool(
+  userId: string,
+  scopeId: string,
+): Promise<void> {
+  signInDraftTestAccount(userId);
+  const pool = poolHostDirectoryEntry("wss://pool.test/rpc");
+  if (pool === null) throw new Error("pool endpoint was not created");
+  const spine = new HostClient({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(new QueryClient()),
+    findHostById: (hostId) => (hostId === POOL_HOST_ID ? pool : null),
+    messenger: new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "draft-test-list",
+      handlers: {
+        "drafts.list": () => ({
+          drafts: [],
+          tombstones: [],
+          snapshotSeq: 1,
+          scopeId,
+        }),
+      },
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      identity: { userId, username: "owner", providerHandle: null },
+      origin: "renderer",
+    }),
+  );
+  acquireDraftMirrorSession({
+    hostId: POOL_HOST_ID,
+    client: spine.createRequester(pool),
+    streamClient: fakeDraftStreamClient(),
+    timing: undefined,
+  });
+  onTestFinished(() => releaseDraftMirrorSession(POOL_HOST_ID));
+  await waitFor(() => expect(draftsCloudScopeId(POOL_HOST_ID)).toBe(scopeId));
+}
+
+function testPublishedDraft(
+  draftId: string,
+  ownerHostId: string,
+  userId: string,
+  scopeId: string,
+): CloudChatSummary {
+  return {
+    identity: { taskId: scopeId, ownerUserId: userId, chatId: draftId },
+    ownerHostId,
+    createdAt: 1,
+    visibility: "private",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: "ab".repeat(32),
+    publishedAt: 1,
+    throughRecordSeq: 1,
+    isOwnedByViewer: true,
+  };
+}
 
 async function waitForEditorReady(): Promise<void> {
   await waitFor(() => {

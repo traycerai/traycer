@@ -21,6 +21,10 @@ import {
   wholeDraftHeadDigest,
 } from "./cloud-draft-reader";
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
+import {
+  admitWholeDraftProjection,
+  wholeDraftWasDeleted,
+} from "./landing-draft-retirement";
 import { blobHashesFromContent } from "./draft-write-codec";
 import {
   restoreWholeDraftRunSettings,
@@ -77,6 +81,7 @@ export async function deleteWholeLandingDraft(
 function draftIsDirty(draft: LandingDraftTab): boolean {
   return (
     draft.wholeDraftAnnotations !== undefined &&
+    draft.wholeDraftDeleted !== true &&
     draft.generation > draft.syncedGeneration &&
     !containsPendingInlineImageNode(draft.content)
   );
@@ -105,10 +110,33 @@ export async function flushWholeLandingDrafts(
             if (
               draft === undefined ||
               !draftIsDirty(draft) ||
-              !stillOwnsDrafts(userId)
+              draft.wholeDraftOwnerUserId !== userId ||
+              !stillOwnsDrafts(userId) ||
+              !admitWholeDraftProjection(draft, userId)
             )
               return true;
-            const current = () => stillOwnsDrafts(userId);
+            if (wholeDraftWasDeleted(draft.id, userId)) {
+              useLandingDraftStore.setState((state) => ({
+                drafts: state.drafts.map((row) =>
+                  row.id === draft.id
+                    ? { ...row, wholeDraftDeleted: true as const }
+                    : row,
+                ),
+              }));
+              return true;
+            }
+            const current = () => {
+              const row = useLandingDraftStore
+                .getState()
+                .drafts.find(({ id }) => id === draft.id);
+              return (
+                stillOwnsDrafts(userId) &&
+                row?.wholeDraftOwnerUserId === userId &&
+                row.wholeDraftDeleted !== true &&
+                !wholeDraftWasDeleted(row.id, userId) &&
+                admitWholeDraftProjection(draft, userId)
+              );
+            };
             const published = await readCloudWholeDraft({
               identity: {
                 taskId: scopeId,
@@ -206,6 +234,7 @@ async function acknowledgeWholeLandingEdit(
       if (
         draft.id !== written.id ||
         draft.wholeDraftAnnotations === undefined ||
+        draft.wholeDraftDeleted === true ||
         draft.syncedGeneration >= written.generation
       )
         return draft;

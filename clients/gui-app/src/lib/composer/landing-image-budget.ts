@@ -363,17 +363,25 @@ export function landingReclaimImageRootHashes(): Set<string> {
         "browserAnnotations",
       ],
       [STORE_KEYS.landingDraft, "drafts", "localAnnotations"],
+      [STORE_KEYS.landingDraft, "wholeDraftEdits", "wholeDraftAnnotations"],
     ] as const) {
       const raw = localStorage.getItem(persistKey(key));
       if (raw === null) continue;
       const snapshot = storedRootRecord(JSON.parse(raw));
       const rowsValue = storedRootRecord(snapshot.state)[field];
+      if (field === "wholeDraftEdits" && rowsValue === undefined) continue;
       const rows =
         key === STORE_KEYS.landingDraft && Array.isArray(rowsValue)
           ? rowsValue
           : Object.values(storedRootRecord(rowsValue));
-      for (const row of rows)
-        addStoredCardRoots(roots, storedRootRecord(row)[cards]);
+      for (const row of rows) {
+        const record = storedRootRecord(row);
+        addStoredCardRoots(roots, record[cards]);
+        if (field !== "wholeDraftEdits") continue;
+        if (!isJsonContent(record.content, 0))
+          throw new Error("Unreadable retained whole draft content");
+        for (const hash of hashOnlyImageHashes(record.content)) roots.add(hash);
+      }
     }
     for (const value of readDurablePendingSends())
       addStoredSendRoots(roots, value);

@@ -16,6 +16,7 @@ import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   acquireDraftMirrorSession,
+  beginDraftsDialogEditing,
   draftsCloudScopeId,
   isPoolDraftEditRefused,
   ingestCloudDraftSummary,
@@ -1187,7 +1188,7 @@ it("saves an offline chat's existing draft through the pool and keeps a missing 
           }),
         );
       }
-      return Promise.resolve({ draft: { ...draft, ...write, revision: 2 } });
+      return Promise.resolve({ draft: { ...draft, ...write, revision: 500 } });
     }
     throw new Error(`unexpected ${method}`);
   }) as FakeRequest;
@@ -1207,6 +1208,7 @@ it("saves an offline chat's existing draft through the pool and keeps a missing 
     readOwner: OWNER,
   });
 
+  beginDraftsDialogEditing(listing.identity.chatId, OWNER_HOST);
   const edited = {
     ...content,
     content: [
@@ -1224,6 +1226,7 @@ it("saves an offline chat's existing draft through the pool and keeps a missing 
     target: draft.target,
     portable: { content: edited, blobHashes: [hash] },
   });
+  expect(useComposerDraftStore.getState().drafts[chatId]?.hostRevision).toBe(0);
 
   refusal = true;
   const typedAfter = {

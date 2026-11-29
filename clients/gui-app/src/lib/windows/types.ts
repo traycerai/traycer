@@ -104,6 +104,7 @@ export interface DesktopPerWindowSnapshot {
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;
   readonly landingDrafts: readonly DesktopPerWindowLandingDraft[];
+  readonly wholeDraftEdits?: DesktopJsonValue;
   readonly activeLandingDraftId: string | null;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
@@ -114,6 +115,7 @@ export interface DesktopPerWindowStatePatch {
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, DesktopJsonValue>>;
   readonly landingDrafts?: readonly DesktopPerWindowLandingDraft[];
+  readonly wholeDraftEdits?: DesktopJsonValue;
   readonly activeLandingDraftId?: string | null;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;

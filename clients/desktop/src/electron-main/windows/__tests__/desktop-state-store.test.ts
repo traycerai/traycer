@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
 import { DesktopStateStore } from "../desktop-state-store";
+import { PerWindowState } from "../per-window-state";
+import { parsePerWindowStatePatch } from "../../ipc/ipc-parsers";
 
 // Injects persist failures at the fs boundary. Everything not overridden
 // (mkdtemp/readFile/rm used by the test itself, mkdir/rename used by the
@@ -125,5 +127,42 @@ describe("DesktopStateStore persist-failure policy", () => {
 
     const persisted = JSON.parse(await readFile(filePath, "utf8"));
     expect(persisted.windows["window-a"].epicTabs[0].name).toBe("Gamma");
+  });
+});
+
+it("round-trips retained whole edits separately from ordinary drafts", async () => {
+  const state = new DesktopStateStore({ filePath, logger });
+  await state.load();
+  const windows = new PerWindowState(state);
+  const retained = [
+    {
+      id: "whole-1",
+      wholeDraftOwnerUserId: "account-a",
+      wholeDraftDeleted: true,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "unfinished" }],
+          },
+        ],
+      },
+    },
+  ];
+  await windows.update(
+    "window-a",
+    parsePerWindowStatePatch({
+      wholeDraftEdits: retained,
+      activeLandingDraftId: "whole-1",
+    }),
+  );
+  const relaunched = new DesktopStateStore({ filePath, logger });
+  await relaunched.load();
+
+  expect(new PerWindowState(relaunched).get("window-a")).toMatchObject({
+    landingDrafts: [],
+    wholeDraftEdits: retained,
+    activeLandingDraftId: "whole-1",
   });
 });

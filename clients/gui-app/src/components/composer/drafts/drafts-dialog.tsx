@@ -2,6 +2,15 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
+import {
+  useComposerDraftStore,
+  type DraftState,
+} from "@/stores/composer/composer-draft-store";
 import { ListFilter } from "lucide-react";
 import { DraftsChatDetail } from "@/components/composer/drafts/drafts-chat-detail";
 import { DraftRow } from "@/components/composer/drafts/draft-row";
@@ -24,13 +33,19 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useDraftMirrorForHost } from "@/hooks/drafts/use-draft-mirror-for-host";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import {
   recordDraftOpened,
   useDraftInventoryActions,
 } from "@/hooks/drafts/use-draft-inventory-actions";
-import { cloudDraftServingHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import {
+  beginDraftsDialogEditing,
+  cloudDraftServingHostId,
+  draftsDialogUsesPool,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  chatDraftInventoryRow,
   draftRowSourceChip,
   neighbourRowId,
   resolveSelectedId,
@@ -68,13 +83,47 @@ function filterAllows(
 }
 
 /** Mounted only while open, keeping keystroke subscriptions out of app chrome. */
-export function DraftsDialog(props: {
+interface DraftsDialogProps {
   readonly hostId: string | null;
   readonly entryPoint: DraftsDialogEntryPoint;
-  /** The epic of the active tab, or `null` outside a task. */
   readonly activeEpicId: string | null;
   readonly onClose: () => void;
-}): ReactNode {
+}
+
+function draftDialogAccount(state: AuthState): string | null {
+  return admitsLocalPlane(state.status)
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
+}
+
+interface DraftDetailIdentity {
+  readonly draftId: string;
+  readonly chatId: string;
+  readonly ownerHostId: string;
+}
+
+function liveChatDetail(
+  identity: DraftDetailIdentity | null,
+  draft: DraftState | undefined,
+) {
+  if (
+    identity === null ||
+    draft?.draftId !== identity.draftId ||
+    draft.ownerHostId !== identity.ownerHostId
+  )
+    return null;
+  const row = chatDraftInventoryRow(identity.chatId, draft, false);
+  return row === null ? null : { row, draft };
+}
+
+export function DraftsDialog(props: DraftsDialogProps): ReactNode {
+  const account = useAuthStore(draftDialogAccount);
+  return <AccountDraftsDialog key={account} {...props} account={account} />;
+}
+
+function AccountDraftsDialog(
+  props: DraftsDialogProps & { readonly account: string | null },
+): ReactNode {
   const { activeEpicId } = props;
   const onPool = useServingPeerHostId() === POOL_HOST_ID;
   const rows = useDraftInventory(
@@ -84,10 +133,14 @@ export function DraftsDialog(props: {
   const actions = useDraftInventoryActions(props.hostId, "avatar_menu");
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);
-  const [detail, setDetail] = useState<Extract<
-    DraftInventoryRow,
-    { kind: "chat" }
-  > | null>(null);
+  const [ownerMirror, setOwnerMirror] = useState<string | null>(null);
+  useDraftMirrorForHost(ownerMirror);
+  const [identity, setIdentity] = useState<DraftDetailIdentity | null>(null);
+  const current = useComposerDraftStore((state) =>
+    identity === null ? undefined : state.drafts[identity.chatId],
+  );
+  const detail = liveChatDetail(identity, current);
+  if (identity !== null && detail === null) setIdentity(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState(ALL_DRAFTS);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -129,13 +182,20 @@ export function DraftsDialog(props: {
 
   const openRow = (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
     if (
+      props.account !== null &&
       row.kind === "chat" &&
-      row.foreign &&
-      cloudDraftServingHostId(row.id, row.ownerHostId) === POOL_HOST_ID
+      cloudDraftServingHostId(row.id, row.ownerHostId) === POOL_HOST_ID &&
+      draftsDialogUsesPool(row.id, row.ownerHostId)
     ) {
       recordDraftOpened(row, input, "avatar_menu", query !== "");
       setHighlightedId(row.id);
-      setDetail(row);
+      beginDraftsDialogEditing(row.id, row.ownerHostId);
+      setOwnerMirror(row.ownerHostId);
+      setIdentity({
+        draftId: row.id,
+        chatId: row.chatId,
+        ownerHostId: row.ownerHostId,
+      });
       return;
     }
     openingRow.current = true;
@@ -158,7 +218,7 @@ export function DraftsDialog(props: {
         onEscapeKeyDown={(event) => {
           if (detail === null) return;
           event.preventDefault();
-          setDetail(null);
+          setIdentity(null);
         }}
         onCloseAutoFocus={(event) => {
           if (openingRow.current) event.preventDefault();
@@ -293,11 +353,20 @@ export function DraftsDialog(props: {
           </>
         ) : (
           <DraftsChatDetail
-            key={detail.id}
-            row={detail}
-            sourceChip={draftRowSourceChip(detail, activeEpicId, "all")}
-            onBack={() => setDetail(null)}
-            onCopy={(row) => actions.copyRow(row, "pointer")}
+            key={detail.row.id}
+            row={detail.row}
+            draft={detail.draft}
+            account={props.account}
+            sourceChip={draftRowSourceChip(detail.row, activeEpicId, "all")}
+            onBack={() => setIdentity(null)}
+            onCopy={() => {
+              if (draftDialogAccount(useAuthStore.getState()) !== props.account)
+                return;
+              const draft =
+                useComposerDraftStore.getState().drafts[detail.row.chatId];
+              const live = liveChatDetail(identity, draft);
+              if (live !== null) actions.copyRow(live.row, "pointer");
+            }}
           />
         )}
       </DialogContent>

@@ -52,6 +52,7 @@ import {
   isLandingDraftRetirementKey,
   landingDraftIsRetired,
   retireLandingDraft,
+  wholeDraftWasDeleted,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
   resolvePrimaryPath,
@@ -90,7 +91,7 @@ import {
   parseBrowserAnnotationRecords,
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
@@ -105,6 +106,8 @@ export interface LandingDraftTab {
   readonly wholeDraftAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   /** Digest of the acknowledged whole head, on the in-memory projection only. */
   readonly wholeDraftHeadSha256?: string;
+  readonly wholeDraftOwnerUserId?: string;
+  readonly wholeDraftDeleted?: true;
   readonly localAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
   /**
    * Full editor JSON - the persisted source of truth for the draft. Replaces
@@ -228,6 +231,7 @@ export interface InstallLandingDraftInput {
 }
 
 interface LandingDraftStoreState {
+  readonly parkedWholeDraftEdits: ReadonlyArray<LandingDraftTab>;
   readonly drafts: ReadonlyArray<LandingDraftTab>;
   readonly activeDraftId: string | null;
   /**
@@ -404,6 +408,69 @@ export function setLandingDraftDesktopProjectionBridge(
   setLandingDraftLocalPersistenceEnabled(bridge === null);
 }
 
+function landingDraftAccount(): string | undefined {
+  const auth = useAuthStore.getState();
+  return admitsLocalPlane(auth.status)
+    ? auth.contextMetadata?.userId
+    : undefined;
+}
+
+function pendingWholeDraftEdit(draft: LandingDraftTab): boolean {
+  return (
+    draft.wholeDraftOwnerUserId !== undefined &&
+    draft.wholeDraftAnnotations !== undefined &&
+    draft.generation > draft.syncedGeneration &&
+    (draft.wholeDraftDeleted !== true || !isLandingDraftEmpty(draft))
+  );
+}
+
+function serializeWholeDraftEdits(state: LandingDraftStoreState) {
+  return [...state.parkedWholeDraftEdits, ...state.drafts]
+    .filter(pendingWholeDraftEdit)
+    .map((draft) => ({
+      ...projectLandingDraftForDesktop(draft),
+      wholeDraftAnnotations: toDesktopJsonValue(draft.wholeDraftAnnotations),
+      wholeDraftOwnerUserId: draft.wholeDraftOwnerUserId,
+      wholeDraftDeleted: draft.wholeDraftDeleted,
+    }));
+}
+
+function placeWholeDraftEdits(
+  raw: unknown,
+  drafts: ReadonlyArray<LandingDraftTab>,
+): Pick<LandingDraftStoreState, "drafts" | "parkedWholeDraftEdits"> {
+  const edits = parsePersistedLandingDrafts(raw).filter(pendingWholeDraftEdit);
+  const account = landingDraftAccount();
+  const visible =
+    account === undefined
+      ? []
+      : edits
+          .filter(
+            (draft) =>
+              draft.wholeDraftOwnerUserId === account &&
+              admitWholeDraftProjection(draft, account),
+          )
+          .map((draft) =>
+            wholeDraftWasDeleted(draft.id, account)
+              ? { ...draft, wholeDraftDeleted: true as const }
+              : draft,
+          );
+  return {
+    drafts: uniqueLandingDrafts([
+      ...drafts.filter(
+        (draft) =>
+          draft.wholeDraftAnnotations === undefined ||
+          pendingWholeDraftEdit(draft) ||
+          !visible.some((edit) => edit.id === draft.id),
+      ),
+      ...visible,
+    ]),
+    parkedWholeDraftEdits: edits.filter(
+      (draft) => draft.wholeDraftOwnerUserId !== account,
+    ),
+  };
+}
+
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
@@ -412,7 +479,10 @@ export function applyLandingDraftDesktopProjection(
   const whole = currentState.drafts.filter(
     (draft) => draft.wholeDraftAnnotations !== undefined,
   );
-  const drafts = uniqueLandingDrafts([...projected, ...whole]);
+  const { drafts, parkedWholeDraftEdits } = placeWholeDraftEdits(
+    snapshot.wholeDraftEdits,
+    [...projected, ...whole],
+  );
   const activeDraftId = whole.some(
     (draft) => draft.id === currentState.activeDraftId,
   )
@@ -445,12 +515,17 @@ export function applyLandingDraftDesktopProjection(
     useLandingDraftStore.setState((state) => {
       if (
         state.activeDraftId === activeDraftId &&
-        areLandingDraftsEqual(state.drafts, drafts)
+        areLandingDraftsEqual(state.drafts, drafts) &&
+        areLandingDraftsEqual(
+          state.parkedWholeDraftEdits,
+          parkedWholeDraftEdits,
+        )
       ) {
         return state;
       }
       return {
         drafts,
+        parkedWholeDraftEdits,
         activeDraftId,
       };
     });
@@ -599,6 +674,17 @@ function parsePersistedLandingDrafts(
       return [
         {
           id,
+          ...(typeof raw.wholeDraftOwnerUserId !== "string" ||
+          !Array.isArray(raw.wholeDraftAnnotations)
+            ? {}
+            : {
+                wholeDraftOwnerUserId: raw.wholeDraftOwnerUserId,
+                wholeDraftAnnotations: parseBrowserAnnotationRecords(
+                  raw.wholeDraftAnnotations,
+                ),
+                wholeDraftDeleted:
+                  raw.wholeDraftDeleted === true ? (true as const) : undefined,
+              }),
           localAnnotations:
             raw.localAnnotations === undefined
               ? undefined
@@ -714,11 +800,9 @@ export function isLandingDraftEmpty(draft: LandingDraftTab): boolean {
 
 export function closeOrDeleteSubmittedLandingDraft(draftId: string): void {
   const drafts = useLandingDraftStore.getState();
-  if (
-    drafts.drafts.find((draft) => draft.id === draftId)
-      ?.wholeDraftAnnotations !== undefined
-  )
-    drafts.closeDraft(draftId);
+  const row = drafts.drafts.find((draft) => draft.id === draftId);
+  if (row?.wholeDraftDeleted === true) drafts.dropLocalMirror(draftId);
+  else if (row?.wholeDraftAnnotations !== undefined) drafts.closeDraft(draftId);
   else drafts.deleteDraft(draftId);
 }
 
@@ -787,6 +871,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
   persist(
     (set, get) => ({
       drafts: [],
+      parkedWholeDraftEdits: [],
       activeDraftId: null,
       resumeDraftId: null,
 
@@ -913,6 +998,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             ? {}
             : {
                 wholeDraftAnnotations: input.wholeDraftAnnotations,
+                wholeDraftOwnerUserId: landingDraftAccount(),
                 wholeDraftHeadSha256: input.wholeDraftHeadSha256,
               }),
           content: input.content,
@@ -986,7 +1072,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                     : "wholeDraftAnnotations"]: records.filter(
                     (record) => record.annotationId !== annotationId,
                   ),
-                  lastTouchedAt: Date.now(),
+                  lastTouchedAt: Math.max(Date.now(), entry.lastTouchedAt + 1),
                   generation: entry.generation + 1,
                 }
               : entry,
@@ -1148,7 +1234,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   ...d,
                   content,
                   selection,
-                  lastTouchedAt: Date.now(),
+                  lastTouchedAt: Math.max(Date.now(), d.lastTouchedAt + 1),
                   generation: d.generation + 1,
                 }
               : d,
@@ -1172,7 +1258,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   selection,
-                  lastTouchedAt: Date.now(),
+                  lastTouchedAt: Math.max(Date.now(), d.lastTouchedAt + 1),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
@@ -1197,6 +1283,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                 ? {
                     ...d,
                     settings: { ...settings },
+                    ...(d.wholeDraftAnnotations === undefined
+                      ? {}
+                      : {
+                          lastTouchedAt: Math.max(
+                            Date.now(),
+                            d.lastTouchedAt + 1,
+                          ),
+                        }),
                     generation: d.generation + 1,
                   }
                 : d,
@@ -1212,7 +1306,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id
-              ? { ...d, composerMode: mode, generation: d.generation + 1 }
+              ? {
+                  ...d,
+                  composerMode: mode,
+                  ...(d.wholeDraftAnnotations === undefined
+                    ? {}
+                    : {
+                        lastTouchedAt: Math.max(
+                          Date.now(),
+                          d.lastTouchedAt + 1,
+                        ),
+                      }),
+                  generation: d.generation + 1,
+                }
               : d,
           ),
         }));
@@ -1318,6 +1424,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               draft.selection,
             ),
           })),
+        wholeDraftEdits: serializeWholeDraftEdits(state),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -1330,18 +1437,25 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
           : {};
-        const drafts = parsePersistedLandingDrafts(persisted.drafts);
+        const ordinary = parsePersistedLandingDrafts(persisted.drafts);
         const whole = currentState.drafts.filter(
           (draft) => draft.wholeDraftAnnotations !== undefined,
         );
+        const projected = placeWholeDraftEdits(persisted.wholeDraftEdits, [
+          ...ordinary,
+          ...whole,
+        ]);
         return {
           ...currentState,
-          drafts: uniqueLandingDrafts([...drafts, ...whole]),
+          ...projected,
           activeDraftId: whole.some(
             (draft) => draft.id === currentState.activeDraftId,
           )
             ? currentState.activeDraftId
-            : parsePersistedActiveDraftId(persisted.activeDraftId, drafts),
+            : parsePersistedActiveDraftId(
+                persisted.activeDraftId,
+                projected.drafts,
+              ),
           resumeDraftId:
             typeof persisted.resumeDraftId === "string"
               ? persisted.resumeDraftId
@@ -1379,31 +1493,52 @@ draftRuntimeRegistry.configure({
 // close a store → gc → budget → store cycle), so it reads drafts through
 // this registration instead.
 registerLandingDraftRootSource({
-  drafts: () => useLandingDraftStore.getState().drafts,
+  drafts: () => {
+    const state = useLandingDraftStore.getState();
+    return [...state.drafts, ...state.parkedWholeDraftEdits];
+  },
 });
 
-// These rows are loaded with the viewer's pool credential. Ordinary device
-// drafts stay available locally across account changes.
 useAuthStore.subscribe((next, previous) => {
-  if (next.profile?.userId === previous.profile?.userId) return;
+  const account = admitsLocalPlane(next.status)
+    ? next.contextMetadata?.userId
+    : undefined;
+  const before = admitsLocalPlane(previous.status)
+    ? previous.contextMetadata?.userId
+    : undefined;
+  if (account === before) return;
   const state = useLandingDraftStore.getState();
-  const whole = state.drafts.filter(
-    (draft) => draft.wholeDraftAnnotations !== undefined,
+  const departing = state.drafts.filter(
+    (draft) =>
+      draft.wholeDraftAnnotations !== undefined &&
+      draft.wholeDraftOwnerUserId !== account,
   );
-  if (whole.length === 0) return;
-  const retired = new Set(whole.map((draft) => draft.id));
+  const admitting = state.parkedWholeDraftEdits.filter(
+    (draft) =>
+      account !== undefined &&
+      draft.wholeDraftOwnerUserId === account &&
+      admitWholeDraftProjection(draft, account),
+  );
+  const kept = state.drafts.filter((draft) => !departing.includes(draft));
+  const drafts = uniqueLandingDrafts([...kept, ...admitting]);
+  const keepPointer = (id: string | null) =>
+    drafts.some((draft) => draft.id === id) ? id : null;
   useLandingDraftStore.setState({
-    drafts: state.drafts.filter((draft) => !retired.has(draft.id)),
+    drafts,
+    parkedWholeDraftEdits: [
+      ...state.parkedWholeDraftEdits.filter(
+        (draft) => draft.wholeDraftOwnerUserId !== account,
+      ),
+      ...departing.filter(pendingWholeDraftEdit),
+    ],
     activeDraftId:
-      state.activeDraftId !== null && retired.has(state.activeDraftId)
-        ? null
-        : state.activeDraftId,
-    resumeDraftId:
-      state.resumeDraftId !== null && retired.has(state.resumeDraftId)
-        ? null
-        : state.resumeDraftId,
+      keepPointer(state.activeDraftId) ??
+      admitting.find((draft) => !draft.closed)?.id ??
+      null,
+    resumeDraftId: keepPointer(state.resumeDraftId),
   });
-  for (const id of retired) draftRuntimeRegistry.close(id);
+  for (const { id } of departing) draftRuntimeRegistry.close(id);
+  for (const { id } of admitting) notifyDraftLocalEdit(id);
   scheduleLandingImageReconcile();
 });
 /**
@@ -1474,8 +1609,11 @@ function areLandingDraftsEqual(
       return false;
     }
     if (
-      JSON.stringify(left[index].localAnnotations) !==
-      JSON.stringify(right[index].localAnnotations)
+      left[index].wholeDraftOwnerUserId !==
+        right[index].wholeDraftOwnerUserId ||
+      left[index].wholeDraftDeleted !== right[index].wholeDraftDeleted ||
+      JSON.stringify(landingDraftAnnotations(left[index])) !==
+        JSON.stringify(landingDraftAnnotations(right[index]))
     )
       return false;
     if (!sameDraftSelection(left[index].selection, right[index].selection)) {
@@ -1535,13 +1673,8 @@ function projectLandingDraftsToDesktop(state: LandingDraftStoreState): void {
     landingDrafts: state.drafts
       .filter((draft) => draft.wholeDraftAnnotations === undefined)
       .map(projectLandingDraftForDesktop),
-    activeLandingDraftId: state.drafts.some(
-      (draft) =>
-        draft.id === state.activeDraftId &&
-        draft.wholeDraftAnnotations !== undefined,
-    )
-      ? null
-      : state.activeDraftId,
+    wholeDraftEdits: toDesktopJsonValue(serializeWholeDraftEdits(state)),
+    activeLandingDraftId: state.activeDraftId,
   });
 }
 
@@ -2515,10 +2648,7 @@ export function applyLandingHostDelete(draftId: string): void {
   useLandingDraftStore.getState().applyHostDelete(draftId);
 }
 
-export function collectLandingDirtyWrites(
-  hostId: string,
-  writesReplica: ((draft: LandingDraftTab) => boolean) | undefined,
-): ReadonlyArray<{
+export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
   readonly draft: LandingDraftTab;
 }> {
   return useLandingDraftStore
@@ -2529,7 +2659,7 @@ export function collectLandingDirtyWrites(
       if (draft.adoption.state === "unadopted") return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
-      if (draft.origin === "replica") return writesReplica?.(draft) === true;
+      if (draft.origin === "replica") return false;
       return draft.adoption.hostId === hostId;
     })
     .map((draft) => ({ draft }));

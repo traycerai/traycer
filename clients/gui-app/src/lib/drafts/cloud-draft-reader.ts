@@ -29,11 +29,13 @@ export interface ReadCloudDraftOptions {
   readonly identity: CloudChatIdentity;
   readonly port: CloudChatReadPort;
   readonly sha256Hex: Sha256Hex;
+  readonly expectedHeadSha256?: string;
 }
 
 export type CloudDraftReadOutcome =
   | { readonly kind: "ok"; readonly record: DraftHeadReaderRecord }
   | { readonly kind: "unpublished" }
+  | { readonly kind: "moved" }
   | {
       readonly kind: "needs-newer-app";
       readonly message: string;
@@ -69,6 +71,11 @@ async function readVerifiedCloudDraftHead(
       resolvedOwnerUserId: outcome.resolvedOwnerUserId,
     };
   }
+  if (
+    options.expectedHeadSha256 !== undefined &&
+    outcome.headSha256 !== options.expectedHeadSha256
+  )
+    return { kind: "moved" };
   const documentDigest = await options.sha256Hex(utf8Bytes(outcome.head));
   if (documentDigest !== outcome.headSha256) {
     return {

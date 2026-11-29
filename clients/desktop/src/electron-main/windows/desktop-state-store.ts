@@ -307,6 +307,7 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     activeTabId: typeof obj.activeTabId === "string" ? obj.activeTabId : null,
     canvasByTabId: parseJsonRecord(obj.canvasByTabId),
     landingDrafts,
+    wholeDraftEdits: parseJsonValue(obj.wholeDraftEdits),
     activeLandingDraftId,
     tabStripLayout: parseJsonValue(obj.tabStripLayout) ?? null,
     activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,
