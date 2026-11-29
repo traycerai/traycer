@@ -681,6 +681,7 @@ interface AdoptionPrepareReplyGate {
 }
 
 interface BodyCarryAdmissionGateEvidence {
+  readonly admission: "prepare" | "commit" | undefined;
   readonly docGuid: string;
   readonly generation: number;
   readonly update: Uint8Array | null;
@@ -694,7 +695,8 @@ interface BodyCarryAdmissionGate {
 function createBodyCarryAdmissionGate(
   worker: RuntimeWorkerLike,
   point: "request" | "reply",
-  admission: "prepare" | "commit",
+  admission: "prepare" | "commit" | undefined,
+  docGuidFilter: string | undefined,
 ): BodyCarryAdmissionGate & { readonly worker: RuntimeWorkerLike } {
   const callById = new Map<number, BodyCarryAdmissionGateEvidence>();
   const deferredHeld = Promise.withResolvers<BodyCarryAdmissionGateEvidence>();
@@ -712,9 +714,12 @@ function createBodyCarryAdmissionGate(
         const { call } = message;
         if (
           call.kind === "body/accept-carry" &&
-          call.request.admission === admission
+          call.request.admission === admission &&
+          (docGuidFilter === undefined ||
+            call.request.docGuid === docGuidFilter)
         ) {
           const evidence = {
+            admission: call.request.admission,
             docGuid: call.request.docGuid,
             generation: call.request.generation,
             update: call.request.update,
@@ -786,7 +791,8 @@ function createBodyCarryAdmissionGate(
 function gateNextRuntimeWorkerBodyCarryAdmission(
   spy: PoolTaskTransportSpy,
   point: "request" | "reply",
-  admission: "prepare" | "commit",
+  admission: "prepare" | "commit" | undefined,
+  docGuidFilter: string | undefined,
 ): Promise<BodyCarryAdmissionGate> {
   const constructWorker = getEpicRuntimeWorkerFactoryOverride();
   assertTestFixture(
@@ -798,7 +804,12 @@ function gateNextRuntimeWorkerBodyCarryAdmission(
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = constructWorker();
     if (spy.workers.length === priorWorkerCount + 1) {
-      const gate = createBodyCarryAdmissionGate(worker, point, admission);
+      const gate = createBodyCarryAdmissionGate(
+        worker,
+        point,
+        admission,
+        docGuidFilter,
+      );
       gated.resolve(gate);
       return gate.worker;
     }
@@ -7446,6 +7457,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       rig.spy,
       "reply",
       "prepare",
+      undefined,
     );
     const successor = await openPoolCarrySuccessor(
       rig,
@@ -7576,6 +7588,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       rig.spy,
       "request",
       "commit",
+      undefined,
     );
     const successor = await openPoolCarrySuccessor(
       rig,
@@ -7706,6 +7719,288 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       .soft(Array.from(currentUpdate.update))
       .toEqual(Array.from(heldCommit.update));
   });
+
+  async function verifyPoolCarryTargetGuidReset(
+    holdG2Request: boolean,
+  ): Promise<void> {
+    const EPIC_ID = "epic-pool-carry-target-guid-reset";
+    const TAB_ID = "tab-pool-carry-target-guid-reset";
+    const ARTIFACT_ID = "spec-pool-carry-target-guid-reset";
+    const SOURCE_EPOCH = "pool-carry-source-epoch";
+    const TARGET_EPOCH = "pool-carry-target-epoch";
+    const G1_GUID = "pool-carry-target-g1";
+    const G2_GUID = "pool-carry-target-g2";
+    resetAuth("signed-in", "synthetic-user");
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Pool carry task");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const sourceSession = spy.sessions.at(0);
+    assertPoolTaskLanes(sourceSession, "expected the source pool lanes");
+    act(() => {
+      sourceSession.status.onConnectionStatus("open", null, null, null);
+      sourceSession.state.onConnectionStatus("open", null, null, null);
+      sourceSession.status.onSnapshot(statusLaneSnapshot(SOURCE_EPOCH), true);
+      sourceSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: SOURCE_EPOCH,
+          title: "Pool carry task",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+    const sourceHandle = registry.peek(EPIC_ID);
+    assertTestFixture(sourceHandle, "expected the source pool handle");
+    const releaseSourceBody = sourceHandle.store
+      .getState()
+      .acquireArtifactBodyLease(ARTIFACT_ID);
+    const unmountSourceBody = sourceHandle.observeMountedBody?.(ARTIFACT_ID);
+    assertTestFixture(unmountSourceBody, "expected the mounted pool source");
+    onTestFinished(() => {
+      unmountSourceBody();
+      releaseSourceBody();
+    });
+    await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+    const sourceLane = sourceSession.bodyLanes.at(0);
+    assertTestFixture(sourceLane, "expected the source pool body lane");
+    const sourceSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 851);
+    onTestFinished(() => sourceSeed.destroy());
+    deliverArtifactDoc(
+      sourceLane,
+      SOURCE_EPOCH,
+      "pool-source-guid",
+      sourceSeed,
+    );
+    const sourceWorker = spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the source pool worker");
+    await sourceWorker.flush();
+    await waitFor(() =>
+      expect(
+        sourceHandle.store.getState().getArtifactBodyAvailability(ARTIFACT_ID),
+      ).toBe("ready"),
+    );
+    const sourceFragment = sourceHandle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT_ID);
+    assertTestFixture(sourceFragment, "expected the source pool body");
+    appendArtifactParagraph(sourceFragment, "outage word");
+    await sourceWorker.flush();
+    await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+
+    const g2RequestGatePromise = holdG2Request
+      ? gateNextRuntimeWorkerBodyCarryAdmission(
+          spy,
+          "request",
+          undefined,
+          G2_GUID,
+        )
+      : null;
+    setTestEffectiveHost("host-b", true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const targetSession = spy.sessions.at(1);
+    assertPoolTaskLanes(targetSession, "expected computer target lanes");
+    const targetStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: TARGET_EPOCH,
+      securityEpoch: 1,
+      permissionRole: "owner",
+      cloudSyncStatus: "connected",
+      durability: "cloud",
+      dirty: false,
+      migration: null,
+      deletion: { state: "none" },
+    });
+    if (targetStatus.kind !== "snapshot") {
+      throw new Error("expected target status snapshot");
+    }
+    act(() => {
+      targetSession.status.onConnectionStatus("open", null, null, null);
+      targetSession.state.onConnectionStatus("open", null, null, null);
+      targetSession.status.onSnapshot(targetStatus, true);
+      targetSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: TARGET_EPOCH,
+          title: "Computer carry target",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const handle = registry.peek(EPIC_ID);
+      expect(handle).not.toBeNull();
+      expect(handle).not.toBe(sourceHandle);
+    });
+    const targetHandle = registry.peek(EPIC_ID);
+    assertTestFixture(targetHandle, "expected the computer target handle");
+    const releaseTargetBody = targetHandle.store
+      .getState()
+      .acquireArtifactBodyLease(ARTIFACT_ID);
+    onTestFinished(releaseTargetBody);
+    await waitFor(() =>
+      expect(targetSession.bodyLanes.length).toBeGreaterThan(0),
+    );
+    const g1Lane = targetSession.bodyLanes.at(0);
+    assertTestFixture(g1Lane, "expected the G1 target body lane");
+    const targetWorker = spy.workers.at(1);
+    assertTestFixture(targetWorker, "expected the computer target worker");
+    const g1Seed = paragraphBodyDoc(ARTIFACT_ID, "published words", 852);
+    onTestFinished(() => g1Seed.destroy());
+    deliverArtifactDoc(g1Lane, TARGET_EPOCH, G1_GUID, g1Seed);
+    await targetWorker.flush();
+    await waitFor(() => expect(g1Lane.updates).toHaveLength(1));
+    expect(registry.peek(EPIC_ID)).toBe(targetHandle);
+    expect(registry.bodyCarrySources(EPIC_ID)).toContain(sourceHandle);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    const g1Update = g1Lane.updates.at(0);
+    assertTestFixture(g1Update, "expected the G1 carry update");
+    expect(g1Update.docGuid).toBe(G1_GUID);
+
+    reportBodyMoved(g1Lane, TARGET_EPOCH);
+    await waitFor(() => expect(targetSession.bodyLanes).toHaveLength(2));
+    const g2Lane = targetSession.bodyLanes.at(1);
+    assertTestFixture(g2Lane, "expected the G2 replacement body lane");
+    const g2Seed = paragraphBodyDoc(ARTIFACT_ID, "published words", 853);
+    onTestFinished(() => g2Seed.destroy());
+    const g2SeedUpdate = Y.encodeStateAsUpdate(g2Seed);
+    deliverArtifactDoc(g2Lane, TARGET_EPOCH, G2_GUID, g2Seed);
+    await targetWorker.flush();
+    const g2RequestGate =
+      g2RequestGatePromise === null ? null : await g2RequestGatePromise;
+    const heldG2Request =
+      g2RequestGate === null ? null : await g2RequestGate.waitUntilHeld();
+    if (heldG2Request === null) {
+      await waitFor(() => expect(g2Lane.updates).toHaveLength(1));
+    } else {
+      expect(heldG2Request.admission).toBeUndefined();
+      expect(heldG2Request.docGuid).toBe(G2_GUID);
+      assertTestFixture(heldG2Request.update, "expected the held G2 update");
+      expect(g2Lane.updates).toHaveLength(0);
+    }
+    expect(registry.peek(EPIC_ID)).toBe(targetHandle);
+    let g2UpdateBytes: Uint8Array;
+    if (heldG2Request === null) {
+      const g2Update = g2Lane.updates.at(0);
+      assertTestFixture(g2Update, "expected the G2 carry update");
+      expect(g2Update.docGuid).toBe(G2_GUID);
+      g2UpdateBytes = g2Update.update;
+    } else {
+      assertTestFixture(heldG2Request.update, "expected the held G2 update");
+      g2UpdateBytes = heldG2Request.update;
+    }
+    const g2RendererBody = targetHandle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT_ID);
+    assertTestFixture(g2RendererBody, "expected the G2 renderer body");
+    expect(artifactParagraphTexts(g2RendererBody)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(
+      targetSession.bodyLanes.flatMap((lane) => lane.updates),
+    ).toHaveLength(heldG2Request === null ? 2 : 1);
+    if (heldG2Request === null) {
+      const g2Host = new Y.Doc();
+      onTestFinished(() => g2Host.destroy());
+      Y.applyUpdate(g2Host, g2SeedUpdate);
+      Y.applyUpdate(g2Host, g2UpdateBytes);
+      const g2HostBody = g2Host.getXmlFragment(
+        artifactBodyFragmentName(ARTIFACT_ID),
+      );
+      expect(artifactParagraphTexts(g2HostBody)).toEqual([
+        "published words",
+        "outage word",
+      ]);
+      expect(g2HostBody.toJSON().match(/outage word/g)).toHaveLength(1);
+    }
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+
+    reportBodyMoved(g2Lane, TARGET_EPOCH);
+    await waitFor(() => expect(targetSession.bodyLanes).toHaveLength(3));
+    const resetLane = targetSession.bodyLanes.at(2);
+    assertTestFixture(resetLane, "expected the G2 reset body lane");
+    const resetSeed = new Y.Doc();
+    onTestFinished(() => resetSeed.destroy());
+    Y.applyUpdate(resetSeed, g2SeedUpdate);
+    expect(encodeDocStateVectorBase64(resetSeed)).toBe(
+      encodeDocStateVectorBase64(g2Seed),
+    );
+    deliverArtifactDoc(resetLane, TARGET_EPOCH, G2_GUID, resetSeed);
+    await targetWorker.flush();
+    await waitFor(() => expect(resetLane.updates).toHaveLength(1));
+    expect(registry.peek(EPIC_ID)).toBe(targetHandle);
+    const resetUpdate = resetLane.updates.at(0);
+    assertTestFixture(resetUpdate, "expected the G2 reset carry update");
+    expect(resetUpdate.docGuid).toBe(G2_GUID);
+    expect(Array.from(resetUpdate.update)).toEqual(Array.from(g2UpdateBytes));
+    expect(
+      targetSession.bodyLanes.flatMap((lane) => lane.updates),
+    ).toHaveLength(heldG2Request === null ? 3 : 2);
+    Y.applyUpdate(resetSeed, resetUpdate.update);
+    const resetHostBody = resetSeed.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT_ID),
+    );
+    expect(artifactParagraphTexts(resetHostBody)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(resetHostBody.toJSON().match(/outage word/g)).toHaveLength(1);
+    const resetFragment = targetHandle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT_ID);
+    assertTestFixture(resetFragment, "expected the reset renderer body");
+    expect(artifactParagraphTexts(resetFragment)).toEqual(
+      artifactParagraphTexts(resetHostBody),
+    );
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+
+    const resetStateVector = encodeDocStateVectorBase64(resetSeed);
+    if (g2RequestGate !== null) {
+      g2RequestGate.release();
+      await targetWorker.flush();
+      expect(g2Lane.updates).toHaveLength(0);
+      expect(resetLane.updates).toHaveLength(1);
+      expect(
+        targetSession.bodyLanes.flatMap((lane) => lane.updates),
+      ).toHaveLength(2);
+    } else {
+      await act(async () => {
+        deliverArtifactDocAck(g2Lane, TARGET_EPOCH, G2_GUID, resetStateVector);
+        await targetWorker.flush();
+      });
+    }
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+    await act(async () => {
+      deliverArtifactDocAck(resetLane, TARGET_EPOCH, G2_GUID, resetStateVector);
+      await targetWorker.flush();
+    });
+    await waitFor(() => {
+      expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+      expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
+      expect(targetHandle.store.getState().isDirty).toBe(false);
+    });
+    expect(registry.peek(EPIC_ID)).toBe(targetHandle);
+  }
+
+  it("retains a pool carry across target GUID replacement and same-GUID reset until the current ACK", async () =>
+    verifyPoolCarryTargetGuidReset(false));
+
+  it("replays a held normal G2 carry request on same-GUID reset before the current ACK", async () =>
+    verifyPoolCarryTargetGuidReset(true));
 
   it("a named hidden tab at restore stays suspended and builds nothing", () => {
     const EPIC_ID = "epic-named-hidden-suspended";
