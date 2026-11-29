@@ -137,6 +137,11 @@ class RecordingBridge implements DesktopPreferenceBridge {
       record: { value: null, revision: 1 },
     });
 
+  clear: DesktopPreferenceBridge["clear"] = (request) =>
+    Promise.reject(
+      new Error(`this bridge serves no clear: ${request.requestId}`),
+    );
+
   onChange: DesktopPreferenceBridge["onChange"] = () => ({
     dispose: () => undefined,
   });

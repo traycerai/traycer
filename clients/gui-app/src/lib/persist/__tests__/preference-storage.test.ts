@@ -143,6 +143,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     });
   };
 
+  clear: DesktopPreferenceBridge["clear"] = (request) =>
+    Promise.reject(
+      new Error(`this bridge serves no clear: ${request.requestId}`),
+    );
+
   onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
     this.listeners.add(handler);
     return {

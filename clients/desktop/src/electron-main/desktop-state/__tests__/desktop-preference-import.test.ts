@@ -574,6 +574,9 @@ class ServiceBridge implements DesktopPreferenceBridge {
     };
   };
 
+  clear: DesktopPreferenceBridge["clear"] = (request) =>
+    this.service.clear({ requestId: request.requestId });
+
   onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
     const unsubscribe = this.service.onChange((change) => {
       if (change.kind === "record") this.recordKeys.push(change.id.key);
