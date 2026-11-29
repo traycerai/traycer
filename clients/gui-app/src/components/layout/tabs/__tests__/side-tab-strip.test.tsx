@@ -3644,6 +3644,43 @@ describe("<SideTabStrip />", () => {
       parentId: null,
       creatorOrigin: "person",
     });
+    const AGENT = chatProjection("c-agent", {
+      title: "Helper",
+      parentId: "c-bot",
+      creatorOrigin: "agent",
+    });
+    const OTHER_BOT = chatProjection("c-other", {
+      title: "Other",
+      parentId: null,
+      creatorOrigin: "person",
+    });
+    const ARCHIVED_BOT = { ...BOT, archivedAt: 5 };
+
+    function approvalEntry(
+      approvalId: string,
+      chatId: string,
+    ): HostNotificationEntryV23 {
+      return {
+        id: approvalId,
+        updatedAt: 10,
+        readAt: null,
+        kind: "approval.requested",
+        sourceRef: approvalId,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "e-alpha",
+        chatId,
+        payload: {
+          kind: "approval",
+          epicId: "e-alpha",
+          chatId,
+          chatTitle: "Deploy agent",
+          taskTitle: "Task",
+          approvalId,
+        },
+      };
+    }
 
     function stoppedEntry(input: {
       readonly id: string;
@@ -3734,6 +3771,59 @@ describe("<SideTabStrip />", () => {
       ]);
 
       expect(stoppedMark(row)).toBeNull();
+    });
+
+    it("counts no request from an agent of an archived bot", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [ARCHIVED_BOT, AGENT, OTHER_BOT]);
+      seedNotifications([approvalEntry("approval-1", "c-agent")]);
+
+      const row = await selectedRow();
+
+      expect(row.textContent).not.toContain("need");
+    });
+
+    it("draws no working dots for an archived bot's agent", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [ARCHIVED_BOT, AGENT, OTHER_BOT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-agent"], turn: ["c-agent"] } },
+        "local",
+        "connected",
+      );
+
+      const row = await selectedRow();
+
+      expect(row.querySelector(".working-dots")).toBeNull();
+    });
+
+    it("does not read Stopped for an archived bot's failed turn", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [ARCHIVED_BOT, OTHER_BOT]);
+      seedNotifications([failure("c-bot", 10)]);
+
+      const row = await selectedRow();
+
+      expect(stoppedMark(row)).toBeNull();
+    });
+
+    it("reads Stopped while one bot's last turn failed, though another bot finished after it", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, OTHER_BOT]);
+      seedNotifications([
+        failure("c-bot", 10),
+        stoppedEntry({
+          id: "agent.stopped:c-other",
+          chatId: "c-other",
+          outcome: "completed",
+          updatedAt: 20,
+          automaticRecovery: false,
+        }),
+      ]);
+
+      const row = await selectedRow();
+
+      expect(stoppedMark(row)).not.toBeNull();
     });
   });
 
