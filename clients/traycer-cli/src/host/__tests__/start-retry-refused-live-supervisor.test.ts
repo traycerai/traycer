@@ -114,6 +114,7 @@ const WAIT_DEPS_FOR_TEST = vi.hoisted(() => ({
   waitMs: 400,
   pollIntervalMs: 20,
 }));
+const waitCalls = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../service-supervisor-relaunch", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../service-supervisor-relaunch")>();
@@ -121,6 +122,10 @@ vi.mock("../service-supervisor-relaunch", async (importOriginal) => {
     ...actual,
     defaultSupervisorRelaunchWaitDeps: {
       ...actual.defaultSupervisorRelaunchWaitDeps,
+      now: () => {
+        waitCalls.count += 1;
+        return actual.defaultSupervisorRelaunchWaitDeps.now();
+      },
       ...WAIT_DEPS_FOR_TEST,
     },
   };
@@ -611,10 +616,10 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       continuation: "resume-apply",
       targetVersion: "9.9.9",
     });
+    waitCalls.count = 0;
     const { controller, calls, service, noOpDecided } = fakeManagedController();
     incumbent.hostServing = false;
 
-    const startedAt = Date.now();
     const outcome = runStarter(controller);
     await noOpDecided;
     service.active = false;
@@ -625,21 +630,17 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       supervisorPid: process.pid,
     });
     expect(calls.start).toBe(1);
-    // No extra wait beyond the intrinsic ack-timeout: well under
-    // ack-timeout + the wait cap, which a genuine (future) wait would add.
-    expect(Date.now() - startedAt).toBeLessThan(
-      ACK_WAIT_MS_FOR_TEST + WAIT_DEPS_FOR_TEST.waitMs / 2,
-    );
+    expect(waitCalls.count).toBe(0);
   });
 
   // (e4) guard: no attempt record at all - the disposition check is never
   // even reached (there is no `activeAttempt`), so this is unconditionally
   // admitted. Already green today, and must stay so.
   it("(e4 guard) no attempt record at all, with a live supervisor, resolves immediately - no wait", async () => {
+    waitCalls.count = 0;
     const { controller, calls, service, noOpDecided } = fakeManagedController();
     incumbent.hostServing = false;
 
-    const startedAt = Date.now();
     const outcome = runStarter(controller);
     await noOpDecided;
     service.active = false;
@@ -650,9 +651,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       supervisorPid: process.pid,
     });
     expect(calls.start).toBe(1);
-    expect(Date.now() - startedAt).toBeLessThan(
-      ACK_WAIT_MS_FOR_TEST + WAIT_DEPS_FOR_TEST.waitMs / 2,
-    );
+    expect(waitCalls.count).toBe(0);
   });
 
   // (e5) cap: downloading, and the live supervisor NEVER leaves. The wait

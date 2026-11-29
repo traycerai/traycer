@@ -82,6 +82,23 @@ export function createRetryingMessenger<Registry extends VersionedRpcRegistry>(
   inner: IHostMessenger<Registry>,
   policy: TransportRetryPolicy,
 ): IHostMessenger<Registry> {
+  return createDoorAwareRetryingMessenger(inner, policy, () => false);
+}
+
+/**
+ * {@link createRetryingMessenger}, except that a `RetryableTransportError`
+ * ends the episode while `refusesForGood` holds for the request's host: its
+ * door will not admit this app until something outside the call changes, so a
+ * further attempt only waits for the next dial of a session that is backing
+ * off from that refusal.
+ */
+export function createDoorAwareRetryingMessenger<
+  Registry extends VersionedRpcRegistry,
+>(
+  inner: IHostMessenger<Registry>,
+  policy: TransportRetryPolicy,
+  refusesForGood: (hostId: string) => boolean,
+): IHostMessenger<Registry> {
   const runWithRetries = async <Response>(
     authority: HostRequestAuthority,
     method: string,
@@ -100,6 +117,9 @@ export function createRetryingMessenger<Registry extends VersionedRpcRegistry>(
       } catch (cause) {
         if (!(cause instanceof RetryableTransportError)) {
           throw withEpisodeDispatch(cause, method, replayMustBeKeyed);
+        }
+        if (refusesForGood(authority.endpoint.hostId)) {
+          throw withEarlierAttemptDispatch(cause, method, replayMustBeKeyed);
         }
         replayMustBeKeyed = replayMustBeKeyed || cause.replaySafetyFromKey;
         await waitForRetryDelay(

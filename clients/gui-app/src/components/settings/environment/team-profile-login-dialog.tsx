@@ -66,7 +66,6 @@ interface TeamLoginProps {
   readonly providerId: ProviderId;
   readonly profile: ProviderProfile | null;
   readonly switchSourceProfileId: string | null;
-  readonly onSignedIn: (profile: ProviderProfile) => void;
   readonly environmentId: string;
   readonly onClose: () => void;
   readonly onSelect: (profileId: string) => void;

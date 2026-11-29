@@ -1,4 +1,6 @@
 import {
+  focusManager,
+  hashKey,
   queryOptions,
   QueryClient,
   QueryClientProvider,
@@ -13,7 +15,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -44,13 +54,15 @@ const harness = vi.hoisted(() => ({
   personalMembershipHostIds: ["host-x"],
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
   currentClient: null as HostClient<HostRpcRegistry> | null,
-  spine: null as HostClient<HostRpcRegistry> | null,
   statusCalls: {} as Record<string, number>,
   labelResolverHostIds: [] as string[],
   scopedHostId: null as string | null,
   fleetHostIds: [] as string[],
   observeStatus: true,
+  /** While set, X's `environment.status` read stays in flight until it settles. */
+  statusRead: null as PromiseWithResolvers<EnvironmentStatusResponseV13> | null,
   showPanel: false,
+  standInNotices: true,
   management: null as IHostManagement | null,
   messengers: {} as Record<string, MockHostMessenger<HostRpcRegistry>>,
   accountRemovals: [] as string[],
@@ -236,7 +248,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => harness.currentClient,
   useHostBinding: () => ({
-    hostClient: harness.spine,
+    hostClient: {
+      createRequesterForHostId: (hostId: string) =>
+        harness.clients[hostId] ?? null,
+      resolveHostById: (hostId: string) =>
+        harness.clients[hostId]?.resolveHostById(hostId) ?? null,
+    },
     directory: null,
     auth: {
       deregisterHostFromAccount: (hostId: string) => {
@@ -272,6 +289,12 @@ vi.mock("@/providers/use-runner-host", () => ({
     hostManagement: harness.management,
   }),
   useRunnerHostOrNull: () => null,
+}));
+
+// These harnesses replace the whole host runtime, so there is no session cache
+// or auth service for the hold to join; its own rows run the real runtime.
+vi.mock("@/hooks/host/use-hold-nobody-signed-in-session", () => ({
+  useHoldNobodySignedInSession: () => undefined,
 }));
 
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
@@ -362,10 +385,19 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { appHostDoorObserver } from "@/lib/host/host-door-observer";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
   clearHostDoorState,
+  hostDoorStateFor,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
+import { DoorClearStatusRead } from "@/components/host/door-clear-status-read";
+import { createAppQueryClient } from "@/lib/query-client";
+import { subscribeDoorStateClearedByAdmission } from "@/lib/host/host-door-observer";
 
 /** The computer Settings waits on; its row is the use-host-options double's. */
 const X = { hostId: "host-x" } as const;
@@ -419,6 +451,27 @@ function refuseXForGood(): void {
   });
 }
 
+/** X's row in the account's registry: a computer it knows and can configure. */
+function registryItemForX(): HostListItem {
+  return {
+    hostId: X.hostId,
+    displayName: "Host X",
+    platform: "darwin-arm64",
+    kind: "personal",
+    publicKey: "pk",
+    createdAt: "2026-03-03T12:00:00Z",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "unknown",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "1.5.0",
+      lastSeenAt: null,
+    },
+    updatePolicy: "manual",
+  };
+}
+
 function makeClients(): void {
   const messengers = Object.fromEntries(
     harness.hostIds.map((hostId) => [
@@ -431,6 +484,8 @@ function makeClients(): void {
             if (hostId === "host-x") {
               const calls = (harness.statusCalls[hostId] ?? 0) + 1;
               harness.statusCalls[hostId] = calls;
+              if (harness.statusRead !== null)
+                return harness.statusRead.promise;
               // Only the status-only row can loop (a rail re-read ends the row
               // it shows); past the cap the read never settles, so it ends.
               if (calls > STATUS_CALL_CAP) return new Promise(() => undefined);
@@ -461,7 +516,6 @@ function makeClients(): void {
     }),
   );
   const spine = spines["host-a"];
-  harness.spine = spine;
   harness.currentClient = spine.createRequesterForHostId("host-a");
   harness.clients = Object.fromEntries(
     Object.entries(spines).map(([hostId, hostSpine]) => [
@@ -530,13 +584,15 @@ function HostScopePage(): React.ReactNode {
       <span data-testid="scope-shown-from-row">
         {scope.shownFromRow ? "row" : "placed"}
       </span>
-      <HostOverviewNotices
-        offlineNotice={null}
-        offlineRetry={scope.retryEntryStatus}
-        offlineRetryPending={false}
-        operation={null}
-        drainGate={null}
-      />
+      {harness.standInNotices ? (
+        <HostOverviewNotices
+          offlineNotice={null}
+          offlineRetry={scope.retryEntryStatus}
+          offlineRetryPending={false}
+          operation={null}
+          drainGate={null}
+        />
+      ) : null}
     </>
   );
 }
@@ -595,13 +651,14 @@ function resetState(): void {
   harness.personalMembershipHostIds = ["host-x"];
   harness.clients = {};
   harness.currentClient = null;
-  harness.spine = null;
   harness.statusCalls = {};
   harness.labelResolverHostIds = [];
   harness.scopedHostId = null;
   harness.fleetHostIds = [];
   harness.observeStatus = true;
+  harness.statusRead = null;
   harness.showPanel = false;
+  harness.standInNotices = true;
   harness.management = null;
   harness.messengers = {};
   harness.accountRemovals = [];
@@ -720,6 +777,762 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
   });
 
+  it("offers removal and Try again on the Overview of an X nobody is signed in on, without the host's sentence", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.showPanel = true;
+    harness.standInNotices = false;
+    harness.observeStatus = false;
+    act(() => {
+      carryViewedHostIntoSettingsScope(X.hostId);
+      appHostDoorObserver(X.hostId).refused({
+        code: "UNAUTHORIZED",
+        reason:
+          "Host is not provisioned - run `traycer login` on the host machine to authorize it",
+        retryable: false,
+        doorReason: "not_provisioned",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      });
+    });
+    renderPage(queryClient);
+
+    expect(
+      await screen.findByText(
+        "Can't reach Host X. Auto-update settings still apply at its next check-in; everything else here needs a connection.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Remove from account" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("traycer login");
+    expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
+  });
+
+  /** The page a demoted row of X is, once Try again's read is in flight. */
+  async function pressTryAgainOnDemotedX(queryClient: QueryClient) {
+    renderPage(queryClient);
+    await waitFor(() => expect(shownFromRow()).toBe("row"));
+    expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
+    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = read;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(1));
+    return read;
+  }
+
+  it.each([
+    { kind: "host-claimed", doorReason: "host_claimed", retryable: false },
+    {
+      kind: "nobody-signed-in",
+      doorReason: "not_provisioned",
+      retryable: true,
+    },
+  ] as const)(
+    "keeps the row view of an X whose door says $kind through Try again's read, in flight and refused",
+    async ({ doorReason, retryable }) => {
+      const queryClient = newQueryClient();
+      makeClients();
+      harness.xItem = registryItemForX();
+      harness.observeStatus = false;
+      act(() => {
+        carryViewedHostIntoSettingsScope(X.hostId);
+        appHostDoorObserver(X.hostId).refused({
+          code: "UNAUTHORIZED",
+          reason: "refused at the host door",
+          retryable,
+          doorReason,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        });
+      });
+
+      const read = await pressTryAgainOnDemotedX(queryClient);
+      expect(shownFromRow()).toBe("row");
+      act(() => {
+        read.reject(new Error("status read refused"));
+      });
+      await waitFor(() => {
+        const state = queryClient.getQueryState(
+          queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+            "host-x",
+            "environment.status",
+            {},
+          ),
+        );
+        expect(state?.status).toBe("error");
+        expect(state?.fetchStatus).toBe("idle");
+      });
+
+      expect(shownFromRow()).toBe("row");
+      expect(harness.statusCalls["host-x"]).toBe(1);
+    },
+  );
+
+  it.each([null, "enrolment-broken"] as const)(
+    "goes back to waiting while Try again's read of a status-only demoted X is in flight, and returns to the row view when it is refused (door state: %s)",
+    async (doorKind) => {
+      const queryClient = newQueryClient();
+      makeClients();
+      harness.xItem = registryItemForX();
+      harness.observeStatus = false;
+      await seedStatusError(queryClient);
+      act(() => {
+        carryViewedHostIntoSettingsScope(X.hostId);
+        if (doorKind !== null)
+          noteHostDoorState({
+            hostId: X.hostId,
+            kind: doorKind,
+            detail: { code: "UNAUTHORIZED", doorReason: null },
+          });
+      });
+
+      const read = await pressTryAgainOnDemotedX(queryClient);
+      expect(shownFromRow()).toBe("placed");
+      act(() => {
+        read.reject(new Error("status read refused"));
+      });
+
+      await waitFor(() => expect(shownFromRow()).toBe("row"));
+      expect(harness.statusCalls["host-x"]).toBe(1);
+    },
+  );
+
+  /*
+   * The window's read of a computer's status when an admitted open clears its
+   * door state (`DoorClearStatusRead`): the rows from here to the next test,
+   * and the helpers they use, are one block.
+   */
+  const NOBODY_SIGNED_IN_REFUSAL = {
+    code: "UNAUTHORIZED",
+    reason: "refused at the host door",
+    retryable: true,
+    doorReason: "not_provisioned",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  } as const;
+
+  const HOST_CLAIMED_REFUSAL = {
+    ...NOBODY_SIGNED_IN_REFUSAL,
+    retryable: false,
+    doorReason: "host_claimed",
+  } as const;
+
+  const MEMBERSHIP_REMOVED_REFUSAL = {
+    ...NOBODY_SIGNED_IN_REFUSAL,
+    code: "TEAM_MEMBERSHIP_REQUIRED",
+    retryable: false,
+    doorReason: "membership_removed",
+  } as const;
+
+  /** What a status read ends on when its attempt lost the connection. */
+  function lostConnection(): RetryableTransportError {
+    return new RetryableTransportError({
+      requestId: "request-1",
+      method: "environment.status",
+      code: "RPC_ERROR",
+      message: "socket closed",
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    });
+  }
+
+  function xStatusState(queryClient: QueryClient) {
+    return queryClient.getQueryState(statusKeyOf(X.hostId));
+  }
+
+  /** Waits for X's status read to end in the error it keeps. */
+  async function statusReadFailed(queryClient: QueryClient): Promise<void> {
+    await waitFor(() => {
+      const state = xStatusState(queryClient);
+      expect(state?.status).toBe("error");
+      expect(state?.fetchStatus).toBe("idle");
+    });
+  }
+
+  /**
+   * Every fetch of X's status this query cache starts, counted as it starts:
+   * a fetch dispatches its `fetch` action synchronously inside the call that
+   * starts it, so an effect that starts one has counted it by the end of the
+   * `act` that ran the effect.
+   */
+  function recordStatusFetches(
+    queryClient: QueryClient,
+    hostId: string,
+  ): () => number {
+    let started = 0;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "fetch" &&
+        event.query.queryHash === hashKey(statusKeyOf(hostId))
+      )
+        started += 1;
+    });
+    onTestFinished(unsubscribe);
+    return () => started;
+  }
+
+  function statusKeyOf(hostId: string) {
+    return queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+      hostId,
+      "environment.status",
+      {},
+    );
+  }
+
+  /** A computer whose door clears after the case's own act, to show its end. */
+  const SENTINEL_HOST_ID = "host-sentinel";
+
+  /** The window's one `DoorClearStatusRead`, mounted as the root mounts it. */
+  function mountDoorClearStatusRead(queryClient: QueryClient): void {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DoorClearStatusRead />
+      </QueryClientProvider>,
+    );
+  }
+
+  /** `hostId`'s status read, refused, kept in the cache as its error. */
+  async function storeStatusError(
+    queryClient: QueryClient,
+    hostId: string,
+  ): Promise<void> {
+    const client = harness.clients[hostId];
+    await queryClient
+      .fetchQuery(
+        queryOptions({
+          queryKey: statusKeyOf(hostId),
+          queryFn: ({ signal }) =>
+            client.requestWithSignal("environment.status", {}, signal),
+          retry: false,
+        }),
+      )
+      .catch(() => undefined);
+    expect(queryClient.getQueryState(statusKeyOf(hostId))?.status).toBe(
+      "error",
+    );
+  }
+
+  /**
+   * A real admitted clear of the sentinel computer, over its stored error,
+   * awaited until its read starts. Notifications go out in order, so every
+   * one the case's own act queued has run by then.
+   */
+  async function sentinelClearRead(queryClient: QueryClient): Promise<void> {
+    await storeStatusError(queryClient, SENTINEL_HOST_ID);
+    const sentinelReads = recordStatusFetches(queryClient, SENTINEL_HOST_ID);
+    act(() => {
+      appHostDoorObserver(SENTINEL_HOST_ID).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    act(() => {
+      onTestFinished(appHostDoorObserver(SENTINEL_HOST_ID).admitted());
+    });
+    await waitFor(() => expect(sentinelReads()).toBe(1));
+  }
+
+  /** A second Settings scope surface, as the rate-limit popover's mismatch line reads it. */
+  function SecondScopeSurface(): React.ReactNode {
+    useHostScope();
+    return null;
+  }
+
+  /** Clients for X, A and the sentinel, and X a registered row. */
+  function makeClientsWithSentinel(): void {
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.observeStatus = false;
+  }
+
+  /** A demoted row of X whose first Try again read ended in the error it keeps. */
+  async function demotedXAfterFailedRead(
+    queryClient: QueryClient,
+    refusal: typeof NOBODY_SIGNED_IN_REFUSAL | typeof HOST_CLAIMED_REFUSAL,
+  ): Promise<void> {
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.observeStatus = false;
+    act(() => {
+      carryViewedHostIntoSettingsScope(X.hostId);
+      appHostDoorObserver(X.hostId).refused(refusal);
+    });
+    const read = await pressTryAgainOnDemotedX(queryClient);
+    act(() => {
+      read.reject(lostConnection());
+    });
+    await statusReadFailed(queryClient);
+    expect(shownFromRow()).toBe("row");
+    expect(harness.statusCalls["host-x"]).toBe(1);
+  }
+
+  it("reads a computer's status once when an admitted open clears its nobody-signed-in state with no Settings page open, and Settings opened afterwards shows its page", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    await seedStatusError(queryClient);
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = answer;
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    expect(hostDoorStateFor(X.hostId)).toBeNull();
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(1));
+    act(() => {
+      answer.resolve(environmentStatusFixture({}));
+    });
+    await waitFor(() =>
+      expect(xStatusState(queryClient)?.status).toBe("success"),
+    );
+    act(() => carryViewedHostIntoSettingsScope(X.hostId));
+    renderPage(queryClient);
+
+    expect(shownFromRow()).toBe("placed");
+    expect(fetches()).toBe(1);
+  });
+
+  it("reads X's status once when an admitted open clears its state while Settings shows X from its row, and leaves the row view once that read answers", async () => {
+    const queryClient = newQueryClient();
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    mountDoorClearStatusRead(queryClient);
+    await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = answer;
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
+    act(() => {
+      answer.resolve(environmentStatusFixture({}));
+    });
+
+    await waitFor(() =>
+      expect(xStatusState(queryClient)?.status).toBe("success"),
+    );
+    expect(shownFromRow()).toBe("placed");
+    expect(fetches()).toBe(1);
+  });
+
+  it("starts no status read when Settings' host page and a second scope surface open over X's stored error with no clear, across an unmount and a remount of the page", async () => {
+    mountAuthorityForX();
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    await seedStatusError(queryClient);
+    mountDoorClearStatusRead(queryClient);
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+    act(() => carryViewedHostIntoSettingsScope(X.hostId));
+    harness.showPanel = true;
+
+    const page = renderPage(queryClient);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SecondScopeSurface />
+      </QueryClientProvider>,
+    );
+    expect(fetches()).toBe(0);
+    expect(shownFromRow()).toBe("row");
+    page.unmount();
+    renderPage(queryClient);
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+    expect(shownFromRow()).toBe("row");
+  });
+
+  it("starts no status read when the person's sign-out clears every computer's door state, their statuses in error", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    await seedStatusError(queryClient);
+    await storeStatusError(queryClient, "host-a");
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+      appHostDoorObserver("host-a").refused(HOST_CLAIMED_REFUSAL);
+    });
+    const xReads = recordStatusFetches(queryClient, X.hostId);
+    const aReads = recordStatusFetches(queryClient, "host-a");
+    const signedIn = useAuthStore.getState();
+    onTestFinished(() => {
+      useAuthStore.setState(signedIn);
+    });
+
+    act(() => {
+      useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    });
+    expect(hostDoorStateFor(X.hostId)).toBeNull();
+    expect(hostDoorStateFor("host-a")).toBeNull();
+    await sentinelClearRead(queryClient);
+
+    expect(xReads()).toBe(0);
+    expect(aReads()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+  });
+
+  it("starts no status read when X's nobody-signed-in state is replaced by another refusal", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    await seedStatusError(queryClient);
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(MEMBERSHIP_REMOVED_REFUSAL);
+    });
+    expect(hostDoorStateFor(X.hostId)?.kind).toBe("membership-removed");
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+  });
+
+  it("reads X's status again after an admission that lands while a status read sent before it is in flight, and leaves the row view on the new read's answer", async () => {
+    const queryClient = newQueryClient();
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    mountDoorClearStatusRead(queryClient);
+    await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
+    const before = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = before;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    expect(shownFromRow()).toBe("row");
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = answer;
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    // The read that decides the page is one sent after the admission.
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(3));
+    act(() => {
+      before.reject(lostConnection());
+    });
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    act(() => {
+      answer.resolve(environmentStatusFixture({}));
+    });
+
+    await waitFor(() =>
+      expect(xStatusState(queryClient)?.status).toBe("success"),
+    );
+    expect(shownFromRow()).toBe("placed");
+    expect(harness.statusCalls["host-x"]).toBe(3);
+  });
+
+  it("reads X's status again after an admission that lands while X's first status read is still pending, and leaves the row view on the new read's answer", async () => {
+    const queryClient = newQueryClient();
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.observeStatus = false;
+    mountDoorClearStatusRead(queryClient);
+    act(() => {
+      carryViewedHostIntoSettingsScope(X.hostId);
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const first = await pressTryAgainOnDemotedX(queryClient);
+    expect(xStatusState(queryClient)?.status).toBe("pending");
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = answer;
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    // The read that decides the page is one sent after the admission.
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(2));
+    act(() => {
+      first.reject(lostConnection());
+    });
+    expect(xStatusState(queryClient)?.fetchStatus).toBe("fetching");
+    act(() => {
+      answer.resolve(environmentStatusFixture({}));
+    });
+
+    await waitFor(() =>
+      expect(xStatusState(queryClient)?.status).toBe("success"),
+    );
+    expect(shownFromRow()).toBe("placed");
+    expect(harness.statusCalls["host-x"]).toBe(2);
+  });
+
+  it.each([
+    { read: "a pending first read", storedError: false },
+    { read: "an errored read's refetch", storedError: true },
+  ] as const)(
+    "reads X's status again while the window is hidden when an admission lands on $read whose retry is paused for focus, and the paused retry never sends",
+    async ({ storedError }) => {
+      // Production's query client: a plain request error gets one retry, and
+      // a retry waits for the window's focus.
+      const queryClient = createAppQueryClient();
+      harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+      makeClients();
+      harness.xItem = registryItemForX();
+      harness.observeStatus = false;
+      mountDoorClearStatusRead(queryClient);
+      if (storedError) {
+        // A refetch keeps `error` only over an earlier answer: with no data
+        // the query goes back to `pending` when it fetches.
+        queryClient.setQueryData(
+          statusKeyOf(X.hostId),
+          environmentStatusFixture({}),
+        );
+        await queryClient
+          .fetchQuery({
+            queryKey: statusKeyOf(X.hostId),
+            queryFn: ({ signal }) =>
+              harness.clients["host-x"].requestWithSignal(
+                "environment.status",
+                {},
+                signal,
+              ),
+            retry: false,
+            staleTime: 0,
+          })
+          .catch(() => undefined);
+        expect(xStatusState(queryClient)?.status).toBe("error");
+        harness.statusCalls["host-x"] = 0;
+      }
+      act(() => {
+        carryViewedHostIntoSettingsScope(X.hostId);
+        appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+      });
+      const first = await pressTryAgainOnDemotedX(queryClient);
+      const statusKey = statusKeyOf(X.hostId);
+      const statusQuery = () =>
+        queryClient.getQueryCache().find({ queryKey: statusKey, exact: true });
+      const fetchesStarted = { count: 0 };
+      onTestFinished(
+        queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            event.action.type === "fetch" &&
+            event.query === statusQuery()
+          )
+            fetchesStarted.count += 1;
+        }),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      focusManager.setFocused(false);
+      onTestFinished(() => {
+        focusManager.setFocused(undefined);
+      });
+
+      // The first attempt fails; its retry waits out its delay, then waits
+      // for focus.
+      act(() => {
+        first.reject(new Error("status read refused"));
+      });
+      while (statusQuery()?.state.fetchStatus !== "paused") {
+        await act(async () => {
+          await vi.advanceTimersToNextTimerAsync();
+        });
+      }
+      expect(statusQuery()?.state.status).toBe(
+        storedError ? "error" : "pending",
+      );
+      expect(harness.statusCalls["host-x"]).toBe(1);
+      const answer = Promise.withResolvers<EnvironmentStatusResponseV13>();
+      harness.statusRead = answer;
+      // Registered after the window's listener, so it runs after it.
+      const heard = Promise.withResolvers<void>();
+      onTestFinished(
+        subscribeDoorStateClearedByAdmission((hostId) => {
+          if (hostId === X.hostId) heard.resolve();
+        }),
+      );
+
+      await act(async () => {
+        onTestFinished(appHostDoorObserver(X.hostId).admitted());
+        await heard.promise;
+      });
+      expect(fetchesStarted.count).toBe(1);
+      while (harness.statusCalls["host-x"] !== 2) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      }
+      await act(async () => {
+        answer.resolve(environmentStatusFixture({}));
+        await answer.promise;
+      });
+
+      expect(statusQuery()?.state.status).toBe("success");
+      expect(shownFromRow()).toBe("placed");
+      act(() => {
+        focusManager.setFocused(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(harness.statusCalls["host-x"]).toBe(2);
+      expect(fetchesStarted.count).toBe(1);
+    },
+  );
+
+  it("starts no status read when X is refused again after an admission and before the admission's notice runs", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    await seedStatusError(queryClient);
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      const release = appHostDoorObserver(X.hostId).admitted();
+      release();
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    expect(hostDoorStateFor(X.hostId)?.kind).toBe("nobody-signed-in");
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+  });
+
+  it("starts no status read when an admission clears X's keys-unavailable state over its stored status error", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    await seedStatusError(queryClient);
+    act(() => {
+      appHostDoorObserver(X.hostId).refused({
+        ...HOST_CLAIMED_REFUSAL,
+        doorReason: "keys_unavailable",
+      });
+    });
+    expect(hostDoorStateFor(X.hostId)?.kind).toBe("keys-unavailable");
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    expect(hostDoorStateFor(X.hostId)).toBeNull();
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"]).toBe(0);
+  });
+
+  // A control: the read is started once, from the window's one listener, so
+  // no surface's count could change it; it pins that surfaces add none.
+  it("control: sends one status request when two Settings surfaces are open at X's clear", async () => {
+    const queryClient = newQueryClient();
+    harness.hostIds = [...harness.hostIds, SENTINEL_HOST_ID];
+    mountDoorClearStatusRead(queryClient);
+    await demotedXAfterFailedRead(queryClient, NOBODY_SIGNED_IN_REFUSAL);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SecondScopeSurface />
+      </QueryClientProvider>,
+    );
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    await waitFor(() => expect(fetches()).toBe(1));
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(1);
+    expect(harness.statusCalls["host-x"]).toBe(2);
+  });
+
+  it("starts no status read when an admitted open clears X's state while its status query holds an answer", async () => {
+    const queryClient = newQueryClient();
+    makeClientsWithSentinel();
+    mountDoorClearStatusRead(queryClient);
+    queryClient.setQueryData(
+      statusKeyOf(X.hostId),
+      environmentStatusFixture({}),
+    );
+    act(() => {
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+
+    act(() => {
+      onTestFinished(appHostDoorObserver(X.hostId).admitted());
+    });
+    expect(hostDoorStateFor(X.hostId)).toBeNull();
+    await sentinelClearRead(queryClient);
+
+    expect(fetches()).toBe(0);
+    expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
+  });
+
+  it("keeps the Overview's Try again pressable, spinning, while its status read is in flight, and a second press joins that read", async () => {
+    const queryClient = newQueryClient();
+    makeClients();
+    harness.xItem = registryItemForX();
+    harness.showPanel = true;
+    harness.standInNotices = false;
+    harness.observeStatus = false;
+    act(() => {
+      carryViewedHostIntoSettingsScope(X.hostId);
+      appHostDoorObserver(X.hostId).refused(NOBODY_SIGNED_IN_REFUSAL);
+    });
+    const read = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    harness.statusRead = read;
+    renderPage(queryClient);
+    const retry = () => screen.getByTestId("host-overview-offline-retry");
+    fireEvent.click(await screen.findByTestId("host-overview-offline-retry"));
+    await waitFor(() => expect(harness.statusCalls["host-x"]).toBe(1));
+    await screen.findByTestId("host-overview-offline-retry-pending");
+
+    expect(retry().hasAttribute("disabled")).toBe(false);
+    // The spinner is no part of the button's name.
+    expect(screen.getByRole("button", { name: "Try again" })).toBe(retry());
+    expect(retry().getAttribute("aria-busy")).toBe("true");
+    const pressed = vi.spyOn(queryClient, "fetchQuery");
+    const fetches = recordStatusFetches(queryClient, X.hostId);
+    act(() => {
+      fireEvent.click(retry());
+    });
+
+    // The press reached the read and started no fetch beside it. A fetch is
+    // counted as it starts; the host counts its request only later.
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(fetches()).toBe(0);
+    expect(
+      screen.getByTestId("host-overview-offline-retry-pending"),
+    ).toBeTruthy();
+    act(() => {
+      read.reject(new Error("status read refused"));
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("host-overview-offline-retry-pending"),
+      ).toBeNull(),
+    );
+    expect(retry().getAttribute("aria-busy")).not.toBe("true");
+    expect(harness.statusCalls["host-x"]).toBe(1);
+  });
+
   it("closes A's removal confirmation before the real panel removes refused X", async () => {
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -794,23 +1607,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       },
     });
     makeClients();
-    harness.xItem = {
-      hostId: X.hostId,
-      displayName: "Host X",
-      platform: "darwin-arm64",
-      kind: "personal",
-      publicKey: "pk",
-      createdAt: "2026-03-03T12:00:00Z",
-      status: {
-        connectivity: "connectable",
-        viewerReachability: "unknown",
-        clientCloud: "ok",
-        updateState: "current",
-        appVersion: "1.5.0",
-        lastSeenAt: null,
-      },
-      updatePolicy: "manual",
-    };
+    harness.xItem = registryItemForX();
     harness.showPanel = true;
     harness.observeStatus = false;
     act(() => {

@@ -1013,6 +1013,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       requestId: () => `original-host-${String((remoteRequestId += 1))}`,
       evidence: NO_TRANSPORT_EVIDENCE,
       clientIdentity: TEST_CLIENT_IDENTITY,
+      showsNobodySignedIn: false,
     });
     originalTaskRemoteSession.start();
     await waitFor(() => {

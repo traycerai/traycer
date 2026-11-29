@@ -361,6 +361,7 @@ async function scrollAcross(answer: HostAnswer): Promise<Cost> {
 }
 
 beforeEach(() => {
+  resetCounts();
   setCloudChats(
     Array.from({ length: CLOUD_COUNT }, (_, index) => cloudChat(index)),
   );

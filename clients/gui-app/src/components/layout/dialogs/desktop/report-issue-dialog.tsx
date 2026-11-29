@@ -598,7 +598,8 @@ export function ReportIssueDialog(
       includeOtherHostLogs:
         form.includeOtherHostLogs &&
         otherHostLogsOffered &&
-        otherHostLogs.frozen,
+        otherHostLogs.frozen &&
+        otherHostLogs.ownerHeld(),
       includeBrowserDiagnostics: form.includeBrowserDiagnostics,
       includeDiagnostics: form.includeDiagnostics,
       images: attachments.images.map((image) => ({

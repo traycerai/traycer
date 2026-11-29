@@ -250,6 +250,9 @@ import {
   artifactVersionsRestoreResponseSchema,
   deletedArtifactsListRequestSchema,
   deletedArtifactsListResponseSchema,
+  deletedArtifactsListResponseSchemaV10,
+  deletedArtifactsReadRequestSchema,
+  deletedArtifactsReadResponseSchema,
   deletedArtifactsReviveRequestSchema,
   deletedArtifactsReviveResponseSchema,
   artifactVersionSettingsGetRequestSchema,
@@ -2268,7 +2271,33 @@ export const epicDeletedArtifactsListV10 = defineRpcContract({
   method: "epic.deletedArtifacts.list",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: deletedArtifactsListRequestSchema,
+  responseSchema: deletedArtifactsListResponseSchemaV10,
+});
+
+// `epic.deletedArtifacts.list@1.1` adds the optional `kind` of each entry. A
+// 1.0 answer names no kind, which the latest schema already accepts.
+export const epicDeletedArtifactsListV11 = defineRpcContract({
+  method: "epic.deletedArtifacts.list",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: deletedArtifactsListRequestSchema,
   responseSchema: deletedArtifactsListResponseSchema,
+});
+
+export const epicDeletedArtifactsListUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicDeletedArtifactsListV10,
+  typeof epicDeletedArtifactsListV11
+>({
+  from: epicDeletedArtifactsListV10.schemaVersion,
+  to: epicDeletedArtifactsListV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicDeletedArtifactsReadV10 = defineRpcContract({
+  method: "epic.deletedArtifacts.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: deletedArtifactsReadRequestSchema,
+  responseSchema: deletedArtifactsReadResponseSchema,
 });
 
 export const epicDeletedArtifactsReviveV10 = defineRpcContract({

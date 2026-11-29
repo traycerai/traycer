@@ -171,6 +171,8 @@ export class FakeRelayHost {
   readonly openLineageIds: Array<string | undefined> = [];
   readonly openAuthz: unknown[] = [];
   readonly openDecisions: OpenDecision[] = [];
+  /** Raw, as `openIdentities` is: each open's `capabilities` field. */
+  readonly openCapabilities: unknown[] = [];
   readonly subscribeParams: unknown[] = [];
   readonly subscribeSchemaVersions: unknown[] = [];
   readonly subscribeStreamIds: number[] = [];
@@ -635,6 +637,7 @@ export class FakeRelayHost {
     this.openIdentities.push(open.clientIdentity);
     this.openLineageIds.push(open.windowLineageId);
     this.openAuthz.push(open.authz);
+    this.openCapabilities.push(message.json?.capabilities);
     if (this.stallOpens || this.stallOpenIndex === openIndex) {
       // The host decides on the token in `authz`.
       this.stalledOpens.push({ connection, open, openIndex });

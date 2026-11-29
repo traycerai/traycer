@@ -44,7 +44,9 @@ import {
   type VirtualRowPinStore,
 } from "@/components/epic-canvas/sidebar/virtual-row-pins";
 import { useChatTreeRowPresence } from "@/components/epic-canvas/sidebar/use-chat-tree-row-presence";
-import { useChatTreeListEffects } from "@/components/epic-canvas/sidebar/use-chat-tree-list-effects";
+import { useChatTreeFocusPins } from "@/components/epic-canvas/sidebar/use-chat-tree-focus-pins";
+import { useChatTreeReveal } from "@/components/epic-canvas/sidebar/use-chat-tree-reveal";
+import { useChatTreeScrollAnchor } from "@/components/epic-canvas/sidebar/use-chat-tree-scroll-anchor";
 import { ChatTreeDragSupport } from "@/components/epic-canvas/sidebar/chat-tree-drag-support";
 import {
   ChatTreeVirtualContext,
@@ -131,7 +133,7 @@ function useListScrollMargin(
   return margin;
 }
 
-export interface ChatTreeVirtualListProps {
+interface ChatTreeVirtualListProps {
   readonly model: ChatTreeRowModel;
   readonly tabId: string;
   /**
@@ -259,8 +261,8 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
       scrollElement: () => scrollElement,
       regionElement: () => regionRef.current,
       indexOfNodeId,
-      scrollToIndex: (index, align) => {
-        virtualizer.scrollToIndex(index, { align });
+      scrollToIndex: (index) => {
+        virtualizer.scrollToIndex(index, { align: "auto" });
       },
       rangeVersion,
       measureVersion,
@@ -321,9 +323,15 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
   );
 }
 
-/** Runs the effects seam with the live API, as its own leaf. */
+/**
+ * Runs everything that works on the rendered tree through the live API, in
+ * this order, as its own leaf.
+ */
 function ChatTreeListEffects(props: { readonly tabId: string }): null {
-  useChatTreeListEffects(useChatTreeVirtual(), props.tabId);
+  const api = useChatTreeVirtual();
+  useChatTreeScrollAnchor(api);
+  useChatTreeReveal(api, props.tabId);
+  useChatTreeFocusPins(api);
   return null;
 }
 
