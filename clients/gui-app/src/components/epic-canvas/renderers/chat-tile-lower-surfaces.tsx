@@ -757,7 +757,6 @@ export function ChatLowerInteractionSurfaces(
           </div>
           <CourierWorkingSlot
             epicId={props.epicId}
-            viewTabId={props.viewTabId}
             snapshotLoaded={props.runtime.snapshotLoaded}
             selfAgent={stopControls.self}
             agents={activeAgents}
@@ -940,7 +939,6 @@ function dockListsActiveAgents(
  */
 function CourierWorkingSlot(props: {
   readonly epicId: string;
-  readonly viewTabId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly agents: ReadonlyArray<AgentRow>;
@@ -966,7 +964,6 @@ function CourierWorkingSlot(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <CourierWorkingLine
         epicId={props.epicId}
-        viewTabId={props.viewTabId}
         chatId={props.selfAgent.id}
         agents={props.agents}
       />
