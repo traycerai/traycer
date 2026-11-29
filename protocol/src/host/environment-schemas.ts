@@ -882,8 +882,20 @@ export const environmentSetupAttemptsResponseSchemaV10 = lazySchema(() =>
   z.object({ attempts: z.array(setupAttemptSchemaV10) }),
 );
 
-export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
+export const environmentSetupAttemptsResponseSchemaV11 = lazySchema(() =>
   z.object({ attempts: z.array(setupAttemptSchema) }),
+);
+
+/**
+ * `@1.2` adds `scriptRetired`: true on a sandbox that has retired its old
+ * setup script (its runs list then holds only the account setup's records),
+ * false on any other host. Absent from an older host, which the app reads as
+ * not retired.
+ */
+export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
+  environmentSetupAttemptsResponseSchemaV11.extend({
+    scriptRetired: z.boolean().optional(),
+  }),
 );
 export type EnvironmentSetupAttemptsResponse = z.infer<
   typeof environmentSetupAttemptsResponseSchema

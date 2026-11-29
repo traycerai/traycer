@@ -1,8 +1,14 @@
+import type { ReactNode } from "react";
 import type { ToolCallSandboxSetupProposalStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
+import {
+  isSandboxSetupOn,
+  useSandboxSetupSettings,
+  useSandboxSetupVersion,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { SandboxSetupTarget } from "./sandbox-setup-account";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
@@ -14,6 +20,8 @@ interface StampedSetupProps {
   readonly stamp: ToolCallSandboxSetupProposalStamp;
   readonly nextStepActions: NextStepActionHandler | null;
   readonly findUnitId: string;
+  /** The ordinary row this call draws as while setup has not answered on. */
+  readonly toolRow: ReactNode;
 }
 
 export function StampedSandboxSetupProposal(props: StampedSetupProps) {
@@ -68,6 +76,23 @@ function ProposalTranscriptRow(
     readonly updateFor: UpdateFor | undefined;
   },
 ) {
+  const { environmentId, versionId } = props.stamp;
+  const version = useSandboxSetupVersion(environmentId, versionId);
+  const read = version.data;
+  const os =
+    read !== undefined && read !== null && isSandboxSetupOn(read)
+      ? read.version.os
+      : null;
+  const settings = useSandboxSetupSettings(
+    os === null ? null : { environmentId, os },
+  );
+  // One drawing at the call's place: the card once the account service has
+  // said setup is on, the ordinary tool row before that and after a later
+  // answer of off or no such route. A failed read keeps the last answer.
+  const on =
+    os !== null &&
+    (settings.data === undefined || isSandboxSetupOn(settings.data));
+  if (!on) return props.toolRow;
   // The card paints live setup state rather than the transcript's text, so
   // find indexes none of it (`toolSegmentSearchText`) and skips all of it.
   return (

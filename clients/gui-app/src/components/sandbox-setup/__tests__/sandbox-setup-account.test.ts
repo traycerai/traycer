@@ -134,3 +134,86 @@ describe("sandbox setup capability probe", () => {
     ).rejects.toMatchObject({ kind: "no_response" });
   });
 });
+
+describe("readSandboxSetupVersion reads fields it does not know", () => {
+  const status = {
+    versionId,
+    os: "linux",
+    state: "sent",
+    current: true,
+    replaced: false,
+    sender: null,
+    approver: null,
+    discarder: null,
+  };
+  const view = {
+    ...status,
+    baseVersionId: null,
+    sourceHostId: null,
+    author: null,
+    proposalRepositories: [{ owner: "org", repo: "first" }],
+    baseScript: null,
+    content: {
+      script: "npm ci",
+      needsSecrets: false,
+      repositories: [{ owner: "org", repo: "first" }],
+      card: {
+        summary: "Install",
+        installed: [],
+        checks: [{ name: "node --version", outcome: "passed" }],
+        toCommit: [],
+        updates: [],
+        downloadUrls: [],
+      },
+    },
+  };
+  const read = (body: unknown) =>
+    readSandboxSetupVersion(settingsCloud(200, body), "env-1", versionId);
+
+  it("accepts a status with a field a later service adds", async () => {
+    const answer = await read({
+      setup: { enabled: true, turnOnCount: 2 },
+      version: { ...status, laterField: "kept out" },
+      laterTopLevel: 1,
+    });
+
+    expect(answer?.version).toEqual(status);
+  });
+
+  it("reads a view with added fields as a view, and a check outcome it does not know as written", async () => {
+    const answer = await read({
+      setup: { enabled: true, turnOnCount: 2 },
+      version: {
+        ...view,
+        heldLock: null,
+        createdAt: "2026-11-28T00:00:00.000Z",
+        content: {
+          ...view.content,
+          toolAnswers: [],
+          card: {
+            ...view.content.card,
+            checks: [
+              { name: "node --version", outcome: "warned", detail: null },
+            ],
+          },
+        },
+      },
+    });
+
+    const version = answer?.version;
+    if (version === undefined || !("content" in version))
+      throw new Error("expected a version view");
+    expect(version.content.card.checks).toEqual([
+      { name: "node --version", outcome: "warned" },
+    ]);
+  });
+
+  it("refuses a view whose content does not parse rather than reading it as a status", async () => {
+    await expect(
+      read({
+        setup: { enabled: true, turnOnCount: 2 },
+        version: { ...view, content: { ...view.content, script: 7 } },
+      }),
+    ).rejects.toThrow();
+  });
+});

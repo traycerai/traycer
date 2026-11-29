@@ -6,7 +6,6 @@ import type {
   SandboxSetupToolSwitch,
 } from "../../sandbox-setup";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
-import { z } from "zod";
 
 /** Catalog slice copied from Desktop 1.5.4 at the immutable release commit. */
 export const desktop154SandboxSetupCatalog = {
@@ -156,12 +155,3 @@ export const sandboxSetupProposeToolCallCompleted = {
   toolName: "Propose",
   sandboxSetupProposal: sandboxSetupProposalStamp,
 };
-
-/** Offer-card slice of the peer contract before setup links existed. */
-export const sandboxSetupOfferCardSchemaPreOriginChat = z.object({
-  kind: z.literal("offer"),
-  repository: z.object({
-    owner: z.string().min(1),
-    repo: z.string().min(1),
-  }),
-});

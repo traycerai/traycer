@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import {
   defaultScheduler,
+  focusManager,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -26,9 +27,10 @@ import {
   type RefetchQueryFilters,
 } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  SandboxSetupBuild,
-  SandboxSetupBuildLogPage,
+import {
+  createSandboxSetupBuildCalls,
+  type SandboxSetupBuild,
+  type SandboxSetupBuildLogPage,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import {
@@ -39,6 +41,7 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { createAppQueryClient } from "@/lib/query-client";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
@@ -53,6 +56,18 @@ const state = vi.hoisted(() => ({
   >(),
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
+  // "hung": the real list call over a transport that never answers, so the
+  // call's own bound decides when the read fails. "wire": the real list call
+  // over a transport that answers `builds` as JSON, so its schema reads them.
+  buildsReply: "ok" as
+    | "ok"
+    | "unavailable"
+    | "no-response"
+    | "route-missing"
+    | "hung"
+    | "wire",
+  writeReply: "ok" as "ok" | "route-missing",
+  rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReads: [] as Array<{
     environmentId: string;
@@ -61,6 +76,9 @@ const state = vi.hoisted(() => ({
   }>,
   fixOpenerAvailable: false,
   offline: false,
+  signedIn: true,
+  /** Account operations whose reply never arrives. */
+  heldOperations: new Set<string>(),
   accountCalls: [] as Array<{
     readonly operation: string;
     readonly method: string;
@@ -132,12 +150,12 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ) =>
       selector({
         contextMetadata: { userId: state.userId },
-        status: "signed-in",
+        status: state.signedIn ? "signed-in" : "signed-out",
       }),
     {
       getState: () => ({
         contextMetadata: { userId: state.userId },
-        status: "signed-in",
+        status: state.signedIn ? "signed-in" : "signed-out",
       }),
       subscribe: () => () => undefined,
     },
@@ -250,6 +268,7 @@ function makeCloud(): EnvironmentCloud {
       });
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
+      if (state.heldOperations.has(operation)) return new Promise(() => {});
       if (["approve", "send", "discard"].includes(operation)) {
         const actionReply = state.actionReplies.shift();
         if (actionReply !== undefined) {
@@ -288,6 +307,24 @@ function makeAuth(cloud: EnvironmentCloud) {
     environmentCloud: () => cloud,
     listSandboxSetupBuilds: (environmentId: string) => {
       state.buildListCalls.push(environmentId);
+      if (state.buildsReply === "hung")
+        return createSandboxSetupBuildCalls(
+          "https://server.example.invalid",
+          () => Promise.resolve(null),
+          () => new Promise(() => undefined),
+        ).listSandboxSetupBuilds("bearer", environmentId);
+      if (state.buildsReply === "wire")
+        return createSandboxSetupBuildCalls(
+          "https://server.example.invalid",
+          () => Promise.resolve(null),
+          () =>
+            Promise.resolve({
+              status: 200,
+              text: JSON.stringify({ builds: state.builds }),
+            }),
+        ).listSandboxSetupBuilds("bearer", environmentId);
+      if (state.buildsReply !== "ok")
+        return Promise.resolve({ kind: state.buildsReply });
       return Promise.resolve({
         kind: "ok" as const,
         value: { builds: state.builds },
@@ -306,15 +343,24 @@ function makeAuth(cloud: EnvironmentCloud) {
           : { kind: "ok" as const, value },
       );
     },
-    rebuildSandboxSetup: () =>
-      Promise.resolve({ kind: "route-missing" as const }),
+    rebuildSandboxSetup: (
+      _environmentId: string,
+      approval: { readonly approvalNumber: number },
+    ) => {
+      state.rebuilds.push({ approvalNumber: approval.approvalNumber });
+      return Promise.resolve(
+        state.writeReply === "ok"
+          ? { kind: "ok" as const, value: { buildId: "rebuilt" } }
+          : { kind: "route-missing" as const },
+      );
+    },
     selectSandboxSetupBuild: (
       environmentId: string,
       buildId: string,
       turnOnCount: number,
     ) => {
       state.selectedBuilds.push({ environmentId, buildId, turnOnCount });
-      return Promise.resolve({ kind: "ok" as const });
+      return Promise.resolve({ kind: state.writeReply });
     },
   };
 }
@@ -325,6 +371,68 @@ function queryClient() {
       queries: { retry: false, gcTime: 0, staleTime: Number.POSITIVE_INFINITY },
     },
   });
+}
+
+const proposeTool: ToolSegment = {
+  id: "propose-tool",
+  kind: "tool",
+  toolName: "sandbox_setup_propose",
+  inputSummary: "Propose the setup script",
+  inputDetail: null,
+  taskTodoItems: null,
+  error: null,
+  agentMessageSend: null,
+  managedCommand: null,
+  agentMessageReceipt: null,
+  agentMessageDelivery: null,
+  botSendReceipt: null,
+  isStreaming: false,
+  endState: null,
+  stopped: false,
+  progress: null,
+  backgroundOutput: null,
+  backgroundTask: null,
+  startedAt: 0,
+  durationMs: null,
+  parentId: null,
+  imageResults: [],
+  artifact: null,
+  mcpApp: null,
+  feedbackDraft: null,
+};
+
+const stampedProposeTool: ToolSegment = {
+  ...proposeTool,
+  sandboxSetupProposal: sandboxSetupProposalStamp,
+};
+
+function renderAssistantTool(client: QueryClient, segment: ToolSegment) {
+  return render(
+    <QueryClientProvider client={client}>
+      <AssistantSegment
+        id={segment.id}
+        segment={segment}
+        backgroundToolBlockIds={new Set()}
+        nextStepActions={null}
+        forkAction={null}
+        interviewDeliveryRetry={null}
+        harnessId={null}
+        turnId={null}
+        settledNotice={null}
+        settledNoticeFindUnitId={null}
+        backgroundCard={null}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+/** What the stamped call's place draws: never neither, never both. */
+function stampedDrawing(): "card" | "tool row" | "neither" | "both" {
+  const card = screen.queryByText(/^Setup for /) !== null;
+  const tool = screen.queryByText("Propose the setup script") !== null;
+  if (card && tool) return "both";
+  if (card) return "card";
+  return tool ? "tool row" : "neither";
 }
 
 function renderSettings(client: QueryClient) {
@@ -402,6 +510,7 @@ function renderStampedProposal(client: QueryClient) {
         stamp={sandboxSetupProposalStamp}
         nextStepActions={null}
         findUnitId="proposal-unit"
+        toolRow={null}
       />
     </QueryClientProvider>,
   );
@@ -413,6 +522,7 @@ function stampedProposal() {
       stamp={sandboxSetupProposalStamp}
       nextStepActions={null}
       findUnitId="racing-proposal-unit"
+      toolRow={null}
     />
   );
 }
@@ -446,6 +556,7 @@ function renderTaskStampedProposal(
           stamp={sandboxSetupProposalStamp}
           nextStepActions={nextStepActions}
           findUnitId="proposal-unit"
+          toolRow={null}
         />
       </ChatTranscriptProvider>
     </QueryClientProvider>,
@@ -511,7 +622,7 @@ type ProposalBuildSpec = {
     }
   | {
       readonly state: "failed";
-      readonly failureKind: "script" | "platform" | "replaced" | "stopped";
+      readonly failureKind: string;
     }
 );
 
@@ -567,10 +678,15 @@ beforeEach(() => {
   state.accountResponses.clear();
   state.builds = [];
   state.buildListCalls.length = 0;
+  state.buildsReply = "ok";
+  state.writeReply = "ok";
+  state.rebuilds.length = 0;
   state.logPages.clear();
   state.logReads.length = 0;
   state.fixOpenerAvailable = false;
   state.offline = false;
+  state.signedIn = true;
+  state.heldOperations.clear();
   state.accountCalls.length = 0;
   state.selectedBuilds.length = 0;
   state.chatSandboxKind = "none";
@@ -856,6 +972,27 @@ describe("sandbox setup Settings boundary", () => {
       ).toBeTruthy();
     });
 
+    it("keeps the offer, with the error beside it, when a later decline read fails", async () => {
+      state.accountResponses.set("read-decline", offerReply(4, false));
+      const client = queryClient();
+      renderOffer(client, 4);
+      const notNow = await screen.findByRole("button", { name: "Not now" });
+
+      state.accountResponses.set("read-decline", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          environmentId,
+        ),
+      });
+
+      expect(screen.getByRole("button", { name: "Not now" })).toBe(notNow);
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    });
+
     it("does not hide a later generation's offer after a decline of the earlier one", async () => {
       state.accountResponses.set("read-decline", offerReply(4, false));
       state.accountResponses.set("decline", offerReply(4, true));
@@ -994,39 +1131,199 @@ describe("sandbox setup Settings boundary", () => {
     client.clear();
   });
 
+  describe("a stamped Propose call draws one thing", () => {
+    const versionKey = () =>
+      sandboxSetupQueryKeys.version(
+        state.auth,
+        "setup-user",
+        sandboxSetupProposalStamp.environmentId,
+        sandboxSetupProposalStamp.versionId,
+      );
+
+    it.each([
+      [
+        "setup is off",
+        {
+          status: 200,
+          body: {
+            ...approvedVersionRead(),
+            setup: { enabled: false, turnOnCount: 4 },
+          },
+        },
+      ],
+      [
+        "there is no such route",
+        {
+          status: 404,
+          body: {
+            statusCode: 404,
+            error: "Not Found",
+            message: "Route POST:/api/v3/sandbox-setup/version not found",
+          },
+        },
+      ],
+    ] as const)("draws the tool row when %s", async (_label, response) => {
+      state.accountResponses.set("version", response);
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      await waitFor(() =>
+        expect(client.getQueryState(versionKey())?.status).toBe("success"),
+      );
+      await refetchAndRender(client, { queryKey: versionKey(), exact: true });
+
+      expect(stampedDrawing()).toBe("tool row");
+      client.clear();
+    });
+
+    it("draws the tool row while the setup check has no answer yet", async () => {
+      state.heldOperations.add("version");
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      await waitFor(() =>
+        expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
+          "version",
+        ]),
+      );
+
+      expect(client.getQueryState(versionKey())?.fetchStatus).toBe("fetching");
+      expect(stampedDrawing()).toBe("tool row");
+      client.clear();
+    });
+
+    it("draws the tool row signed out, reading nothing", () => {
+      state.signedIn = false;
+      renderAssistantTool(queryClient(), stampedProposeTool);
+
+      expect(state.accountCalls).toEqual([]);
+      expect(stampedDrawing()).toBe("tool row");
+    });
+
+    it("keeps the card, with one error line, through failed checks once setup has answered on", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: approvedSettings,
+      });
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      expect(await screen.findByText("Building")).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+
+      state.accountResponses.set("version", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      state.buildsReply = "unavailable";
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          sandboxSetupProposalStamp.environmentId,
+        ),
+      });
+
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.getByText("Building")).toBeTruthy();
+      expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+      client.clear();
+    });
+
+    it("draws the card's head while the settings check has no answer yet", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.heldOperations.add("settings");
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+
+      expect(await screen.findByText(/^Setup for /)).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByRole("alert")).toBeNull();
+      client.clear();
+    });
+
+    it("draws the card's head and the error when the settings check fails first", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.accountResponses.set("settings", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+
+      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+      client.clear();
+    });
+
+    it("draws an approved card without a build pill when the builds route is missing", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: approvedVersionRead(),
+      });
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: approvedSettings,
+      });
+      state.buildsReply = "route-missing";
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+      await waitFor(() => expect(state.buildListCalls).toHaveLength(1));
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.builds(
+          state.auth,
+          "setup-user",
+          sandboxSetupProposalStamp.environmentId,
+        ),
+        exact: true,
+      });
+
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByText("Building")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      client.clear();
+    });
+
+    it("draws the card's head for a ready version whose script the viewer may not read", async () => {
+      state.accountResponses.set("version", {
+        status: 200,
+        body: {
+          setup: { enabled: true, turnOnCount: 4 },
+          version: {
+            versionId,
+            os: "linux",
+            state: "ready",
+            current: true,
+            replaced: false,
+            sender: null,
+            approver: null,
+            discarder: null,
+          },
+        },
+      });
+      state.accountResponses.set("settings", { status: 200, body: settings });
+      const client = queryClient();
+      renderAssistantTool(client, stampedProposeTool);
+
+      expect(await screen.findByText(/^Setup for /)).toBeTruthy();
+      expect(stampedDrawing()).toBe("card");
+      expect(screen.queryByRole("button")).toBeNull();
+      client.clear();
+    });
+  });
+
   it("does not request setup data for an old-host tool frame without a proposal stamp", () => {
-    const oldHostTool: ToolSegment = {
-      id: "old-host-tool",
-      kind: "tool",
-      toolName: "sandbox_setup_propose",
-      inputSummary: null,
-      inputDetail: null,
-      taskTodoItems: null,
-      error: null,
-      agentMessageSend: null,
-      managedCommand: null,
-      agentMessageReceipt: null,
-      agentMessageDelivery: null,
-      botSendReceipt: null,
-      isStreaming: false,
-      endState: null,
-      stopped: false,
-      progress: null,
-      backgroundOutput: null,
-      backgroundTask: null,
-      startedAt: 0,
-      durationMs: null,
-      parentId: null,
-      imageResults: [],
-      artifact: null,
-      mcpApp: null,
-      feedbackDraft: null,
-    };
     render(
       <QueryClientProvider client={queryClient()}>
         <AssistantSegment
-          id={oldHostTool.id}
-          segment={oldHostTool}
+          id={proposeTool.id}
+          segment={proposeTool}
           backgroundToolBlockIds={new Set()}
           nextStepActions={null}
           forkAction={null}
@@ -1048,15 +1345,175 @@ describe("sandbox setup Settings boundary", () => {
     ["500", { status: 500, body: { statusCode: 500 } }],
     ["offline", null],
   ] as const)(
-    "shows a Settings service error for %s",
+    "shows a Settings service error for %s only once setup has answered on",
     async (_label, response) => {
-      if (response !== null) state.accountResponses.set("settings", response);
-      state.offline = response === null;
-      renderSettings(queryClient());
+      const failChecks = () => {
+        if (response !== null) state.accountResponses.set("settings", response);
+        state.offline = response === null;
+      };
+      failChecks();
+      const client = queryClient();
+      renderSettings(client);
+      const linuxSettings = sandboxSetupQueryKeys.settings(
+        state.auth,
+        "setup-user",
+        { environmentId, os: "linux" },
+      );
+      await waitFor(() =>
+        expect(client.getQueryState(linuxSettings)?.status).toBe("error"),
+      );
+      const environment = {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          environmentId,
+        ),
+        type: "active",
+      } as const;
+      await refetchAndRender(client, environment);
 
-      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+
+      state.offline = false;
+      state.accountResponses.delete("settings");
+      await refetchAndRender(client, environment);
+      expect(
+        await screen.findByRole("heading", { name: "Setup" }),
+      ).toBeTruthy();
+
+      failChecks();
+      await refetchAndRender(client, environment);
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
     },
   );
+
+  it("draws the tool row for a stamped call whose first version read fails, and the card with the error once it has answered on", async () => {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = queryClient();
+    renderAssistantTool(client, stampedProposeTool);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(versionKey)?.status).toBe("error"),
+    );
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+
+    expect(stampedDrawing()).toBe("tool row");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
+      "version",
+      "version",
+    ]);
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(await screen.findByText("Building")).toBeTruthy();
+
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it.each([
+    [
+      "off",
+      {
+        status: 200,
+        body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+      },
+    ],
+    [
+      "no such route",
+      {
+        status: 404,
+        body: {
+          statusCode: 404,
+          error: "Not Found",
+          message: "Route POST:/api/v3/sandbox-setup/settings not found",
+        },
+      },
+    ],
+  ] as const)(
+    "reads Settings again on focus but never on an interval after an answer of %s",
+    async (_label, response) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        focusManager.setFocused(undefined);
+        vi.useRealTimers();
+      });
+      state.accountResponses.set("settings", response);
+      const client = createAppQueryClient();
+      renderSettings(client);
+      const settingsReads = () =>
+        state.accountCalls.filter(({ operation }) => operation === "settings")
+          .length;
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(settingsReads()).toBe(2);
+
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(settingsReads()).toBe(2);
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(settingsReads()).toBe(4);
+      expect(state.buildListCalls).toEqual([]);
+      client.clear();
+    },
+  );
+
+  it("reads a switched-off stamped proposal again on focus but never on an interval", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...approvedVersionRead(),
+        setup: { enabled: false, turnOnCount: 4 },
+      },
+    });
+    const client = createAppQueryClient();
+    renderStampedProposal(client);
+    const operations = () =>
+      state.accountCalls.map(({ operation }) => operation);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(operations()).toEqual(["version"]);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(operations()).toEqual(["version"]);
+
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(operations()).toEqual(["version", "version"]);
+    client.clear();
+  });
 
   it("keeps an uncoded Settings route 404 hidden when the builds read has a cached error", async () => {
     const auth = makeAuth(makeCloud());
@@ -1617,6 +2074,28 @@ describe("sandbox setup Settings boundary", () => {
     expect(screen.queryByText("Replaced")).toBeNull();
   });
 
+  it("draws a build failure of a kind this app does not know as Build failed", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    state.buildsReply = "wire";
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "image-expired",
+      }),
+    ];
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText("Build failed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open log" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+  });
+
   it("shows Building before the currently approved version has a build row", async () => {
     state.accountResponses.set("version", {
       status: 200,
@@ -2026,3 +2505,804 @@ function setupBuild(input: {
     payer: null,
   };
 }
+
+describe("sandbox setup Settings through failed checks", () => {
+  /** Runs the app's real query defaults (one retry, 60 s stale) on fake time. */
+  function appClientOnFakeTime(): QueryClient {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    return createAppQueryClient();
+  }
+
+  /** Lets the reads that follow one another (Settings, then builds) land. */
+  async function settle(): Promise<void> {
+    for (let step = 0; step < 5; step += 1)
+      await act(() => vi.advanceTimersByTimeAsync(10));
+  }
+
+  /** One 5 s poll and its retry, both failing. */
+  async function failedPollAndRetry(): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+  }
+
+  /** Every Settings request for the Linux target, the poll's own reads. */
+  const linuxSettingsRequests = () =>
+    state.accountCalls.filter(
+      (call) =>
+        call.operation === "settings" &&
+        JSON.stringify(call.body).includes('"os":"linux"'),
+    ).length;
+
+  /**
+   * The whole second, counted from now on the fake clock, at which each
+   * request past the first `seen` that `count` reports is sent, over a window
+   * of `seconds`. A render sends its first read at second 0, before this runs.
+   * A fetch is a request plus the app's one query retry about a second later,
+   * so a failing fetch shows as two requests 1 s apart.
+   */
+  async function requestSeconds(
+    count: () => number,
+    seen: number,
+    seconds: number,
+  ): Promise<number[]> {
+    const sent: number[] = [];
+    for (let at = 0; at <= seconds; at += 1) {
+      await act(() => vi.advanceTimersByTimeAsync(at === 0 ? 0 : 1_000));
+      for (; seen < count(); seen += 1) sent.push(at);
+    }
+    return sent;
+  }
+
+  function editableSettings() {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, script: "npm ci" },
+      },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+  }
+
+  it.each(["settings", "builds"] as const)(
+    "keeps the section and an open script editor's unsaved text through one failed %s poll and its retry",
+    async (failing) => {
+      editableSettings();
+      const client = appClientOnFakeTime();
+      renderSettings(client);
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Script" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+      await settle();
+      const editor = screen.getByRole("textbox", { name: "Script" });
+      fireEvent.change(editor, { target: { value: "npm ci && npm test" } });
+
+      if (failing === "settings")
+        state.accountResponses.set("settings", {
+          status: 500,
+          body: { statusCode: 500 },
+        });
+      else state.buildsReply = "no-response";
+      await failedPollAndRetry();
+
+      const error = screen.getByText("Could not load setup.");
+      // The open dialog hides the page behind it from the accessibility tree.
+      expect(error.closest("section")).toBe(
+        screen
+          .getByRole("heading", { name: "Setup", hidden: true })
+          .closest("section"),
+      );
+      expect(screen.getByRole("textbox", { name: "Script" })).toBe(editor);
+      expect(editor).toHaveProperty("value", "npm ci && npm test");
+
+      editableSettings();
+      state.buildsReply = "ok";
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
+      expect(editor).toHaveProperty("value", "npm ci && npm test");
+      client.clear();
+    },
+  );
+
+  it("keeps an open review through one failed Settings poll and its retry", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
+    await settle();
+    const dialog = screen.getByRole("dialog");
+
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await failedPollAndRetry();
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(
+      within(dialog).getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  /**
+   * Runs the fake clock a second at a time, for at most 15 s, until `done`
+   * holds, whatever retry a read takes on the way.
+   */
+  async function runClockUntil(done: () => boolean): Promise<void> {
+    for (let second = 0; second < 15 && !done(); second += 1)
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+  }
+
+  /** Fails the version read from now on, until the failure shows in `place`. */
+  async function failVersionPollsUntilShown(place: HTMLElement): Promise<void> {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await runClockUntil(
+      () => within(place).queryByText("Could not load setup.") !== null,
+    );
+    expect(within(place).getByText("Could not load setup.")).toBeTruthy();
+  }
+
+  async function openReview(): Promise<HTMLElement> {
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
+    await settle();
+    return screen.getByRole("dialog");
+  }
+
+  it("keeps a review's refused pill and card, with the error beside them, when a later version poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    state.accountResponses.set("approve", {
+      status: 409,
+      body: { statusCode: 409, error: "Conflict", code: "setup_waiting" },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const dialog = await openReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(within(dialog).getByText("Waiting for an editor")).toBeTruthy();
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    const discard = within(dialog).getByRole("button", { name: "Discard" });
+
+    await failVersionPollsUntilShown(dialog);
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByText("Waiting for an editor")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBe(save);
+    expect(within(dialog).getByRole("button", { name: "Discard" })).toBe(
+      discard,
+    );
+    expect(
+      within(dialog).getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getAllByText("Could not load setup.")).toHaveLength(
+      1,
+    );
+    client.clear();
+  });
+
+  it("keeps a stamped card's refused pill and card, with the error beside them, when a later version poll fails", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("ready"),
+    });
+    state.accountResponses.set("approve", {
+      status: 409,
+      body: { statusCode: 409, error: "Conflict", code: "setup_out_of_date" },
+    });
+    const client = appClientOnFakeTime();
+    const view = renderAssistantTool(client, stampedProposeTool);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+
+    await failVersionPollsUntilShown(view.container);
+
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+    client.clear();
+  });
+
+  it("closes the review when its approval answers after a failed version poll", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const approval = {
+      environmentId,
+      os: "linux",
+      versionId,
+      turnOnCount: 4,
+      approvalNumber: 4,
+    };
+    state.actionReplies = [{ status: 200, body: approval, held: true }];
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const dialog = await openReview();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(state.heldActionResolvers).toHaveLength(1);
+
+    await failVersionPollsUntilShown(dialog);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+
+    const releaseApproval = state.heldActionResolvers[0];
+    releaseApproval({ status: 200, text: JSON.stringify(approval) });
+    // The approval settles only once the reads it invalidates have answered
+    // or failed.
+    await runClockUntil(() => screen.queryByRole("dialog") === null);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    client.clear();
+  });
+
+  it("backs a failed first Settings read off at 5, 10, 20, 40 then 60 s, and shows Setup on the read after the service recovers, with no focus", async () => {
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+
+    // The app's client retries once, a second after a failure, so a fetch is
+    // two requests 1 s apart and its gap counts from the retry's end. With no
+    // answer ever, the gaps are 5 * 2 ** (errors - 1) s capped at 60 s: the
+    // fetches start at 0, 6 (1 + 5), 17 (7 + 10), 38 (18 + 20), 79 (39 + 40)
+    // and 140 (80 + 60), so 120 s hold five fetches, ten requests.
+    expect(await requestSeconds(linuxSettingsRequests, 0, 120)).toEqual([
+      0, 1, 6, 7, 17, 18, 38, 39, 79, 80,
+    ]);
+    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(5);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    // The service answers again before the next fetch, which is not yet due.
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(19_000));
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    client.clear();
+  });
+
+  it("turns a stamped call's tool row into its card on the next poll once its failed first version read recovers, with no focus and no refetch", async () => {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderAssistantTool(client, stampedProposeTool);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(client.getQueryState(versionKey)?.status).toBe("error");
+    expect(stampedDrawing()).toBe("tool row");
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getByText("Building")).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows the setup offer on the next poll once its failed first decline read recovers, with no focus and no refetch", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    // The first read and its single retry.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it.each([
+    [
+      "Settings",
+      {
+        operation: "settings",
+        body: { statusCode: 404, code: "setup_environment_unavailable" },
+      },
+    ],
+    [
+      "a stamped proposal's version",
+      {
+        operation: "version",
+        body: { statusCode: 404, code: "setup_not_on_team" },
+      },
+    ],
+  ] as const)(
+    "reads %s at the backing-off rate, not every 5 s, when its first answer is a coded 404",
+    async (_label, { operation, body }) => {
+      state.accountResponses.set(operation, { status: 404, body });
+      const client = appClientOnFakeTime();
+      if (operation === "settings") renderSettings(client);
+      else renderStampedProposal(client);
+
+      // A coded 404 is a failure with no answer held, so it backs off like
+      // any other: fetches at 0, 6 and 17 (two requests each, 1 s apart),
+      // where a 5 s poll would also send at 12, 13, 18 and 19 within 20 s.
+      expect(
+        await requestSeconds(
+          operation === "settings"
+            ? linuxSettingsRequests
+            : () =>
+                state.accountCalls.filter(
+                  (call) => call.operation === "version",
+                ).length,
+          0,
+          20,
+        ),
+      ).toEqual([0, 1, 6, 7, 17, 18]);
+      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
+      client.clear();
+    },
+  );
+
+  it("stops polling Settings that answered off, and for good once a failed read on focus follows", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(linuxSettingsRequests()).toBe(1);
+    expect(await requestSeconds(linuxSettingsRequests, 1, 61)).toEqual([]);
+
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(linuxSettingsRequests()).toBe(3);
+
+    // The held answer says off, so the failed read does not start an interval.
+    expect(await requestSeconds(linuxSettingsRequests, 3, 300)).toEqual([]);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("keeps a stamped call's card, with the error, and reads its ready version at the backing-off rate once a later read has a state this app does not know", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    const ready = contentProposal("ready");
+    state.accountResponses.set("version", { status: 200, body: ready });
+    const client = appClientOnFakeTime();
+    renderAssistantTool(client, stampedProposeTool);
+    await settle();
+    const versionReads = () =>
+      state.accountCalls.filter((call) => call.operation === "version").length;
+    expect(versionReads()).toBe(1);
+
+    state.accountResponses.set("version", {
+      status: 200,
+      body: { ...ready, version: { ...ready.version, state: "merged" } },
+    });
+    // The answer was held at 0, and the same rule holds with it as without:
+    // a poll fails at 5 (retry at 6), then the gaps from each failed fetch
+    // double, 5 s (fetch at 11), 10 s (22) and 20 s (43).
+    expect(await requestSeconds(versionReads, 1, 45)).toEqual([
+      5, 6, 11, 12, 22, 23, 43, 44,
+    ]);
+    expect(stampedDrawing()).toBe("card");
+    expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
+
+    // The next fetch is due at 84 (44 + 40).
+    state.accountResponses.set("version", { status: 200, body: ready });
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(stampedDrawing()).toBe("card");
+    client.clear();
+  });
+
+  it("keeps Settings that said on, with the error, and reads them at the backing-off rate once a later answer does not parse", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { setup: { enabled: "yes" } },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 45),
+    ).toEqual([5, 6, 11, 12, 22, 23, 43, 44]);
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("keeps Settings that said on, with the error, and reads them again on the next poll after one poll is refused 403 setup_person_required, with no focus", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    state.accountResponses.set("settings", {
+      status: 403,
+      body: { statusCode: 403, code: "setup_person_required" },
+    });
+    await failedPollAndRetry();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("keeps a held builds list, with the error, and reads it at the backing-off rate once a later read is unavailable, then recovers with no focus", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    const builds = () => state.buildListCalls.length;
+
+    state.buildsReply = "unavailable";
+    expect(await requestSeconds(builds, builds(), 45)).toEqual([
+      5, 6, 11, 12, 22, 23, 43, 44,
+    ]);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    state.buildsReply = "ok";
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("starts the backoff of Settings that said on at 5 s again for a failed poll after a recovered failure streak", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    // A streak of two failed fetches, at 5 and 11 (each with its retry).
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 13),
+    ).toEqual([5, 6, 11, 12]);
+
+    // The fetch due at 22 (12 + 10) answers and ends the streak.
+    state.accountResponses.delete("settings");
+    const beforeRecovery = linuxSettingsRequests();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(linuxSettingsRequests()).toBe(beforeRecovery + 1);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    // From 23: the 5 s poll fails at 27 (retry at 28), and the new streak's
+    // next fetch comes 5 s after it, at 33, then 10 s after that, at 44. A
+    // streak counted from the first answer would wait 20 s, to 48.
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 26),
+    ).toEqual([4, 5, 10, 11, 21, 22]);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it("backs Settings off from 5 s, not sooner, after a reset while Settings was closed, whatever the failures before it", async () => {
+    const client = appClientOnFakeTime();
+    const view = renderSettings(client);
+    await settle();
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+
+    // Two failed fetches and a recovery record the streak's base at 2.
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 13),
+    ).toEqual([5, 6, 11, 12]);
+    state.accountResponses.delete("settings");
+    const beforeRecovery = linuxSettingsRequests();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(linuxSettingsRequests()).toBe(beforeRecovery + 1);
+
+    // With Settings closed, a reset restarts the query's error count at 0,
+    // then an answer and one failed fetch leave the count at 1, under the
+    // base recorded before the reset.
+    const answer = client.getQueryData(linuxSettings);
+    view.unmount();
+    await act(() => client.resetQueries({ queryKey: linuxSettings }));
+    client.setQueryData(linuxSettings, answer);
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const failedWhileClosed = client.refetchQueries({
+      queryKey: linuxSettings,
+      type: "inactive",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await failedWhileClosed;
+
+    // Reopened: its first fetch fails at 0, the second since the reset, so
+    // the next waits 10 s, to 11. A streak counted from the old base would
+    // come back about 2.5 s after the failure.
+    const seen = linuxSettingsRequests();
+    renderSettings(client);
+    expect(await requestSeconds(linuxSettingsRequests, seen, 13)).toEqual([
+      0, 1, 11, 12,
+    ]);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it("backs a failed decline read off, recovers on its own, then reads it again only on focus", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", {
+      status: 403,
+      body: { statusCode: 403, code: "setup_not_on_team" },
+    });
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    const declineReads = () =>
+      state.accountCalls.filter((call) => call.operation === "read-decline")
+        .length;
+    // No answer ever, whatever the refusal: fetches at 0 and 6.
+    expect(await requestSeconds(declineReads, 0, 10)).toEqual([0, 1, 6, 7]);
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+
+    // The next fetch is at 17; it answers.
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    await act(() => vi.advanceTimersByTimeAsync(7_000));
+    await settle();
+    expect(declineReads()).toBe(5);
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+
+    // An answered decline read is never polled; focus reads it once stale.
+    expect(await requestSeconds(declineReads, declineReads(), 61)).toEqual([]);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    expect(declineReads()).toBe(6);
+    client.clear();
+  });
+
+  it("reads a failed decline read 5 s after its failure, not after the answer's age, when it fails on focus after a long quiet answer, then recovers with no focus", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    const declineReads = () =>
+      state.accountCalls.filter((call) => call.operation === "read-decline")
+        .length;
+    await settle();
+    expect(declineReads()).toBe(1);
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+
+    // An answered decline read is not polled, so half an hour sends nothing.
+    expect(await requestSeconds(declineReads, 1, 1_800)).toEqual([]);
+    state.accountResponses.set("read-decline", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(declineReads()).toBe(3);
+    await settle();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+
+    // The next fetch is 5 s after that failure, whatever the answer's age.
+    expect(await requestSeconds(declineReads, 3, 4)).toEqual([]);
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await settle();
+    expect(declineReads()).toBe(4);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows the error beside the kept section about a minute into a hung builds poll", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    const section = screen
+      .getByRole("heading", { name: "Setup" })
+      .closest("section");
+
+    state.buildsReply = "hung";
+    // The poll that hangs starts here; it waits out its 30 s bound twice
+    // (the first try and its single retry, a second apart).
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(62_000));
+
+    expect(screen.getByText("Could not load setup.").closest("section")).toBe(
+      section,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Setup" }).closest("section"),
+    ).toBe(section);
+    client.clear();
+  });
+
+  it("stops polling the builds route after an answer of no such route", async () => {
+    state.buildsReply = "route-missing";
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(state.buildListCalls).toHaveLength(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(state.buildListCalls).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    client.clear();
+  });
+
+  it("reads nothing when Settings is opened again within a minute of its last answer", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+    });
+    const client = appClientOnFakeTime();
+    const first = renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const reads = () => state.accountCalls.length;
+    expect(reads()).toBe(2);
+
+    first.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(2);
+
+    cleanup();
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(4);
+    client.clear();
+  });
+
+  it("keeps Rebuild after a rebuild answered with a missing route", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.writeReply = "route-missing";
+    renderSettings(queryClient());
+
+    const [rebuild] = await screen.findAllByRole("button", { name: "Rebuild" });
+    fireEvent.click(rebuild);
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(state.rebuilds).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "Rebuild" }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("keeps Use this after a use answered with a missing route", async () => {
+    const runningVersionId = "33333333-3333-4333-8333-333333333333";
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, versionId: runningVersionId },
+        running: {
+          versionId: runningVersionId,
+          approvalNumber: 3,
+          buildNumber: 4,
+          heldLock: null,
+          repositories: [],
+        },
+      },
+    });
+    state.builds = [
+      setupBuild({
+        buildId: "linux-running",
+        versionId: runningVersionId,
+        os: "linux",
+        buildNumber: 4,
+        approvalNumber: 3,
+      }),
+      setupBuild({
+        buildId: "linux-old",
+        versionId,
+        os: "linux",
+        buildNumber: 3,
+        approvalNumber: 2,
+      }),
+    ];
+    state.writeReply = "route-missing";
+    renderSettings(queryClient());
+
+    const [use] = await screen.findAllByRole("button", { name: "Use this" });
+    fireEvent.click(use);
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(state.selectedBuilds).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "Use this" }).length,
+    ).toBeGreaterThan(0);
+  });
+});

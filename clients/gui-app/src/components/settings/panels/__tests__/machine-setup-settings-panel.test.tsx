@@ -32,7 +32,11 @@ vi.mock("sonner", async (importOriginal) => {
   return { ...actual, toast: { ...actual.toast, info: toastInfo } };
 });
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -96,6 +100,10 @@ interface Rig {
   readonly retries: unknown[];
   readonly attemptReads: () => number;
   readonly scriptReads: () => number;
+  /** Answers the runs reads held by `holdAttempts`. */
+  readonly releaseAttempts: () => void;
+  /** Settles once the first runs answer has been handed to the panel. */
+  readonly attemptsAnswerDelivered: Promise<void>;
 }
 
 interface RigOptions {
@@ -103,8 +111,12 @@ interface RigOptions {
   readonly methods: readonly string[] | null;
   readonly scripts: readonly SetupScript[];
   readonly attempts: readonly SetupAttempt[];
+  /** The runs answer's `scriptRetired`; `undefined` leaves it out, as an older host does. */
+  readonly scriptRetired: boolean | undefined;
   readonly failScripts: boolean;
   readonly failAttempts: boolean;
+  /** Holds every runs read unanswered until `releaseAttempts` is called. */
+  readonly holdAttempts: boolean;
   /** When set, a save loses to this dashboard change, which the host then holds. */
   readonly dashboardWins: SetupScript | null;
   readonly localOnly: boolean;
@@ -114,8 +126,10 @@ const DEFAULT_RIG: RigOptions = {
   methods: ALL_METHODS,
   scripts: [],
   attempts: [],
+  scriptRetired: undefined,
   failScripts: false,
   failAttempts: false,
+  holdAttempts: false,
   dashboardWins: null,
   localOnly: false,
 };
@@ -143,6 +157,12 @@ function renderPage(options: RigOptions): Rig {
   const retries: unknown[] = [];
   let attemptReads = 0;
   let scriptReads = 0;
+  let releaseAttempts = (): void => {};
+  const attemptsAnswered = options.holdAttempts
+    ? new Promise<void>((resolve) => {
+        releaseAttempts = resolve;
+      })
+    : Promise.resolve();
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": () => environmentStatusFixture({}),
     "environment.setup.get": () => {
@@ -172,12 +192,16 @@ function renderPage(options: RigOptions): Rig {
       }
       return Promise.resolve({ outcome: "saved" as const, revision });
     },
-    "environment.setup.attempts": () => {
+    "environment.setup.attempts": async () => {
       attemptReads += 1;
-      if (options.failAttempts) {
-        return Promise.reject(new Error("host is down"));
-      }
-      return Promise.resolve({ attempts: [...attempts] });
+      await attemptsAnswered;
+      if (options.failAttempts) throw new Error("host is down");
+      return {
+        attempts: [...attempts],
+        ...(options.scriptRetired === undefined
+          ? {}
+          : { scriptRetired: options.scriptRetired }),
+      };
     },
     "environment.setup.retry": (request) => {
       retries.push(request);
@@ -208,6 +232,23 @@ function renderPage(options: RigOptions): Rig {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  // The cache's success event and the panel's own update are queued in the
+  // same notify batch, the panel's first; a marker scheduled from the event
+  // runs only once the panel has been handed the answer.
+  const attemptsAnswerDelivered = new Promise<void>((resolve) => {
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        JSON.stringify(event.query.queryKey).includes(
+          "environment.setup.attempts",
+        )
+      ) {
+        unsubscribe();
+        notifyManager.schedule(resolve);
+      }
+    });
+  });
   render(
     <harness.Wrapper>
       <QueryClientProvider client={queryClient}>
@@ -222,6 +263,10 @@ function renderPage(options: RigOptions): Rig {
     retries,
     attemptReads: () => attemptReads,
     scriptReads: () => scriptReads,
+    releaseAttempts: () => {
+      releaseAttempts();
+    },
+    attemptsAnswerDelivered,
   };
 }
 
@@ -680,13 +725,7 @@ describe("<MachineSetupSettingsPanel /> runs on this host", () => {
       ],
     });
 
-    // The empty line also shows while the read is pending, so the read must
-    // have been answered before it can say the filtered list is empty.
-    await waitFor(() => {
-      expect(rig.attemptReads()).toBe(1);
-    });
-    await settle();
-    expect(screen.getByText("No runs on this host yet.")).toBeTruthy();
+    expect(await screen.findByText("No runs on this host yet.")).toBeTruthy();
     expect(screen.queryAllByTestId("setup-attempt")).toEqual([]);
     expect(retryButton().hasAttribute("disabled")).toBe(true);
     fireEvent.click(retryButton());
@@ -702,6 +741,76 @@ describe("<MachineSetupSettingsPanel /> runs on this host", () => {
     ).toBeTruthy();
     expect(screen.queryByText("No runs on this host yet.")).toBeNull();
     expect(retryButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("draws nothing of the runs section while its read is pending, and nothing once the host answers it retired the old script", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      scripts: [MAC],
+      scriptRetired: true,
+      holdAttempts: true,
+      attempts: [
+        attempt({
+          attemptId: "sandbox",
+          sandboxSetup: { trigger: "start", startNumber: 1 },
+        }),
+      ],
+    });
+
+    await waitFor(() => {
+      expect(rig.attemptReads()).toBe(1);
+    });
+    await settle();
+    expect(scriptField("macOS").value).toBe("brew bundle");
+    expect(screen.queryByTestId("setup-attempts")).toBeNull();
+    expect(screen.queryByText("Runs on this host")).toBeNull();
+
+    rig.releaseAttempts();
+    await act(async () => {
+      await rig.attemptsAnswerDelivered;
+    });
+    expect(screen.queryByTestId("setup-attempts")).toBeNull();
+    expect(screen.queryByText("No runs on this host yet.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("draws nothing of the runs section while its read is pending, then the empty line and a disabled Retry once the host answers it has not retired the script", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      scripts: [MAC],
+      scriptRetired: false,
+      holdAttempts: true,
+    });
+
+    await waitFor(() => {
+      expect(rig.attemptReads()).toBe(1);
+    });
+    await settle();
+    expect(scriptField("macOS").value).toBe("brew bundle");
+    expect(screen.queryByTestId("setup-attempts")).toBeNull();
+    expect(screen.queryByText("No runs on this host yet.")).toBeNull();
+
+    rig.releaseAttempts();
+    expect(await screen.findByText("No runs on this host yet.")).toBeTruthy();
+    expect(screen.getByText("Runs on this host")).toBeTruthy();
+    expect(retryButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("lists the runs and offers Retry on a host that has not retired the script", async () => {
+    const rig = renderPage({
+      ...DEFAULT_RIG,
+      scriptRetired: false,
+      attempts: RUNS,
+    });
+
+    const rows = await screen.findAllByTestId("setup-attempt");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.textContent).toContain("Failed (exit 2)");
+    expect(retryButton().hasAttribute("disabled")).toBe(false);
+    fireEvent.click(retryButton());
+    await waitFor(() => {
+      expect(rig.retries).toEqual([{}]);
+    });
   });
 
   it("is re-read at the fixed 5 s cadence the method's policy declares", () => {

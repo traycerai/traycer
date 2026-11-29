@@ -54,7 +54,6 @@ import {
   sandboxSetupTaskSubscribeOpen,
   sandboxSetupSetupEpicId,
   sandboxSetupVersionId,
-  sandboxSetupOfferCardSchemaPreOriginChat,
 } from "./__fixtures__/sandbox-setup";
 
 const CHAT_V147 = { major: 1, minor: 47 } as const;
@@ -176,7 +175,7 @@ describe("sandbox setup task subscription", () => {
     ).toEqual(sandboxSetupTaskFrames.review);
   });
 
-  it("keeps origin optional and strips task links for old peers", () => {
+  it("keeps the origin and the task links optional", () => {
     const linked = sandboxSetupOfferCards.linked;
     const originOnly = sandboxSetupOfferCards.originOnly;
     const unlinked = sandboxSetupOfferCards.unlinked;
@@ -214,9 +213,6 @@ describe("sandbox setup task subscription", () => {
       hasBinaryPayload: false,
       state: { cards: [originOnly], toolSwitches: [] },
     });
-    expect(sandboxSetupOfferCardSchemaPreOriginChat.parse(linked)).toEqual(
-      unlinked,
-    );
   });
 });
 
