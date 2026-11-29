@@ -105,7 +105,7 @@ export function TaskPanelArtifactsTab(props: {
       />
       {entries.length === 0 ? (
         <PanelEmpty
-          text="What the bots make in this task shows here."
+          text="Nothing yet. What the bots make for you to read shows up here."
           action={null}
         />
       ) : (
