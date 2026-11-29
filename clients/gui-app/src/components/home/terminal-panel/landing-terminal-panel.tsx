@@ -135,6 +135,7 @@ import {
   useStagedSandboxRunner,
 } from "@/components/composer/use-staged-sandbox-send";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
+import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useLandingDraftNamedHostId } from "@/stores/home/landing-draft-store";
 import { type LandingTerminalAvailability } from "./landing-terminal-availability";
 import {
@@ -975,6 +976,7 @@ export function LandingTerminalPanel(): ReactNode {
     target.draftId,
     useLandingDraftNamedHostId(target.draftId),
   );
+  const windowSurfaceKey = useComposerSurfaceHostKey();
   const runStaged = useStagedSandboxRunner();
   const createTerminalTab = useCallback(
     (routing: LandingTerminalTarget): string | null => {
@@ -1016,7 +1018,11 @@ export function LandingTerminalPanel(): ReactNode {
     // the terminal opens on the handoff. Never on the host the composer falls
     // back to meanwhile, and no new-tab chooser is left waiting for it. A
     // staged sandbox that is up already opens it there now.
-    const ask = openLandingStagedTerminal(composerSurfaceKey, runStaged);
+    const ask = openLandingStagedTerminal(
+      composerSurfaceKey,
+      windowSurfaceKey,
+      runStaged,
+    );
     if (ask.kind !== "not-taken") {
       dismissPlaceholder();
       return;
@@ -1079,6 +1085,7 @@ export function LandingTerminalPanel(): ReactNode {
     runStaged,
     setPanelOpen,
     target,
+    windowSurfaceKey,
   ]);
 
   const cancelDirectoryRequest = useCallback(() => {

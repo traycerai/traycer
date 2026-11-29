@@ -301,7 +301,7 @@ describe("useRecordSandboxSetupTask", () => {
     await waitFor(() =>
       expect(state.toastFromHostError).toHaveBeenCalledExactlyOnceWith(
         expect.any(Error),
-        "Couldn't link this task to its setup.",
+        "Could not save setup.",
       ),
     );
     queryClient.clear();

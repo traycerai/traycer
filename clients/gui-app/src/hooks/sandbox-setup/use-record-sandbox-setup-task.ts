@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSetupRecordTaskStartedRequest } from "@traycer/protocol/host/sandbox-setup";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { setupErrorText } from "@/components/sandbox-setup/sandbox-setup-error-text";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -51,8 +52,7 @@ export function useRecordSandboxSetupTask(draftId: string | null) {
     options: {
       mutationKey: sandboxSetupQueryKeys.recordTaskStarted(),
       retry: false,
-      onError: (error) =>
-        toastFromHostError(error, "Couldn't link this task to its setup."),
+      onError: (error) => toastFromHostError(error, setupErrorText.save),
     },
   });
   return useCallback(

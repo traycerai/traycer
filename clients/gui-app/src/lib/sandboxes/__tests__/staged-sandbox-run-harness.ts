@@ -27,6 +27,8 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 export const NEW_HOST_ID = "host-new";
+/** The window's composer key the run reads at its handoff. */
+export const WINDOW_SURFACE_KEY = "composer:window-test";
 export const SANDBOX_ID = "sbx_new";
 
 export const SHAPE = {
@@ -210,6 +212,7 @@ export function harness(
     wake,
     // An older host has no environment.status: the baseline fixtures keep their old reading.
     readSettings: () => Promise.resolve("unsupported"),
+    windowSurfaceKey: () => WINDOW_SURFACE_KEY,
     now: () => clock.now,
     sleep: (ms) => {
       clock.now += ms;
