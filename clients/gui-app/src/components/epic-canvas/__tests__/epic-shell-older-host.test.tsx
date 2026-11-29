@@ -243,9 +243,6 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
     variables: undefined,
   }),
 }));
-vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
-  EpicConnectionPill: () => null,
-}));
 vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
   EpicConnectionToasts: () => null,
 }));

@@ -8,7 +8,7 @@
  *
  * A region is a THING ON SCREEN, not a setting: `usageLimits` is the one
  * region the three old usage rows collapsed into (L-28), and the sidebar rail
- * is twelve regions rather than one list, because each icon is hoverable,
+ * is ten regions rather than one list, because each icon is hoverable,
  * selectable and separately shown or hidden.
  */
 
@@ -31,15 +31,12 @@ export type DockRegionId =
   | "todo";
 
 /**
- * The sidebar rail's twelve panels. Named for what they are rather than for
- * the panel ids they map onto (`chats` is titled "Bots"), which is what the
- * rail shows and what a person searching for one would type. `railAgents`
- * keeps the name saved layouts hold for the Bots panel.
+ * The sidebar rail's ten panels. Named for what they are rather than for the
+ * panel ids they map onto (`chats` is titled "Agents"), which is what the rail
+ * shows and what a person searching for one would type.
  */
 export type RailRegionId =
   | "railAgents"
-  | "railThreads"
-  | "railSkills"
   | "railTerminals"
   | "railBrowsers"
   | "railSimulators"

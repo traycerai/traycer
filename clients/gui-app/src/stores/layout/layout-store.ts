@@ -10,7 +10,6 @@ import {
   resolvePersistedArrangement,
 } from "@/lib/layout/arrangement-persist";
 import {
-  AGENTS_ARTIFACTS_STACK_ID,
   DEFAULT_RAIL,
   BROWSERS_SIMULATORS_STACK_ID,
   GIT_DIFF_PULL_REQUESTS_STACK_ID,
@@ -121,17 +120,14 @@ const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
  * - 8: this store's shape, written only by builds before a release, with
  *   File Tree on by default.
  * - 9: this shape, whose shipped defaults differ for a NEW install: the tabs
- *   at the left edge, the task sidebar on the right with Browsers stacked on
- *   Simulators, Git Diff stacked on Pull Requests and File Tree off, and the
- *   side strip listing agents. Every earlier version reads what its record does
- *   not say against the EARLIER defaults, so an install that exists keeps
- *   the layout it had. File Tree is a value, read through the record's
- *   delta, so no earlier record can leave it out: each is given it as shown.
- * - 10: this shape, whose rail opens on Bots, Threads, Artifacts and Skills.
- *   An earlier record whose rail is still one a build shipped drops the
- *   stack of the first panel on Artifacts that rail carried, since Bots
- *   stands alone; a rail the user arranged keeps it. The rail places Threads
- *   and Skills by their neighbours.
+ *   at the left edge, the task panel beside them on the left with Browsers
+ *   stacked on Simulators, Git Diff stacked on Pull Requests and File Tree
+ *   off, and the side strip listing agents. Every earlier version reads what
+ *   its record does not say against the EARLIER defaults, so an install that
+ *   exists keeps the layout it had. File Tree is a value, read through the
+ *   record's delta, so no earlier record can leave it out: each is given it
+ *   as shown. The arrangement is written whole, so a version-9 record from
+ *   while the panel shipped on the right keeps the right.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version
@@ -142,8 +138,7 @@ const MISSING_LAYOUT_VERSION = 0;
 const SHIPPED_LAYOUT_VERSION = 1;
 const EARLIER_DEFAULTS_LAYOUT_VERSION = 7;
 const FILE_TREE_ON_LAYOUT_VERSION = 8;
-const AGENTS_ON_ARTIFACTS_LAYOUT_VERSION = 9;
-const LAYOUT_PERSIST_VERSION = 10;
+const LAYOUT_PERSIST_VERSION = 9;
 
 /**
  * The fields whose shipped default changed after a release wrote records, as
@@ -173,27 +168,6 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
  * The record's own value for the panel, if it hid it, is laid over this.
  */
 const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
-
-/** The rail's panel order in every build before Bots. */
-const PRE_BOTS_RAIL_ORDER: ReadonlyArray<string> = [
-  "railAgents",
-  "railArtifacts",
-  "railTerminals",
-  "railBrowsers",
-  "railSimulators",
-  "railGitDiff",
-  "railPullRequests",
-  "railFileTree",
-  "railSharing",
-  "railComments",
-];
-
-/** Each stack a build before Bots shipped, by the panel it follows. */
-const PRE_BOTS_STACK_LEADS: ReadonlyMap<string, string> = new Map([
-  [AGENTS_ARTIFACTS_STACK_ID, "railAgents"],
-  [BROWSERS_SIMULATORS_STACK_ID, "railBrowsers"],
-  [GIT_DIFF_PULL_REQUESTS_STACK_ID, "railGitDiff"],
-]);
 
 seedMissingLayoutRecord();
 
@@ -409,10 +383,9 @@ function seedMissingLayoutRecord(): void {
  * with no layout data in it, and both take the values that shipped in the
  * settings and sidebar records alongside. 7 is this store's own record from
  * before `sidebarStartCollapsed`, and 8 adds that field. Both use the earlier
- * defaults when translating their records. 9 is this shape with the rail's
- * first panel stacked on Artifacts. Anything else - a pre-release 2 to 6, or
- * a newer build's record after a downgrade - resets to the defaults rather
- * than guessing at a shape this build never defined.
+ * defaults when translating their records. Anything else - a pre-release 2 to
+ * 6, or a newer build's record after a downgrade - resets to the defaults
+ * rather than guessing at a shape this build never defined.
  */
 function migrateLayoutPersistedState(
   persistedState: unknown,
@@ -434,72 +407,7 @@ function migrateLayoutPersistedState(
   ) {
     return fromEarlierDefaultsRecord(stored);
   }
-  if (version === AGENTS_ON_ARTIFACTS_LAYOUT_VERSION) {
-    return fromAgentsOnArtifactsRecord(stored);
-  }
   return DEFAULT_LAYOUT_SNAPSHOT;
-}
-
-/** A version-9 record, read as a rehydrate reads one, less the stack Bots leaves. */
-function fromAgentsOnArtifactsRecord(
-  stored: Record<string, unknown>,
-): LayoutSnapshot {
-  const basePreset = isLayoutPresetId(stored.basePreset)
-    ? stored.basePreset
-    : DEFAULT_LAYOUT_SNAPSHOT.basePreset;
-  return {
-    basePreset,
-    overrides: resolvePersistedRecordOverrides(stored.overrides, basePreset),
-    arrangement: resolvePersistedArrangement(
-      withoutAgentsArtifactsStack(recordOrEmpty(stored.arrangement)),
-    ),
-  };
-}
-
-/**
- * A stored arrangement without the two-panel stack of the rail's first panel
- * on Artifacts, when its rail is one a build shipped while that panel was
- * Agents ({@link isPreBotsShippedRail}). A rail the user arranged keeps the
- * stack, which is then Bots on Artifacts.
- */
-function withoutAgentsArtifactsStack(
-  arrangement: Record<string, unknown>,
-): Record<string, unknown> {
-  if (!Array.isArray(arrangement.rail)) return arrangement;
-  const rail: ReadonlyArray<unknown> = arrangement.rail;
-  if (!isPreBotsShippedRail(rail)) return arrangement;
-  return {
-    ...arrangement,
-    rail: rail.filter(
-      (entry) => !(isRecord(entry) && entry.id === AGENTS_ARTIFACTS_STACK_ID),
-    ),
-  };
-}
-
-/**
- * Whether a stored rail is still one a build before Bots shipped: its panels
- * in that order (a build that predates a panel lacks it), no dividers, and
- * only shipped stacks, each right after its first member. Arranging the rail
- * - moving a panel or a stack, adding a divider or a stack - leaves a rail
- * this does not match.
- */
-function isPreBotsShippedRail(rail: ReadonlyArray<unknown>): boolean {
-  const panels: string[] = [];
-  for (const entry of rail) {
-    if (!isRecord(entry) || typeof entry.id !== "string") return false;
-    if (entry.kind === "panel") {
-      panels.push(entry.id);
-      continue;
-    }
-    if (entry.kind !== "stack") return false;
-    const lead = PRE_BOTS_STACK_LEADS.get(entry.id);
-    if (lead === undefined || panels.at(-1) !== lead) return false;
-  }
-  const shippedOrder = PRE_BOTS_RAIL_ORDER.filter((id) => panels.includes(id));
-  return (
-    shippedOrder.length === panels.length &&
-    shippedOrder.every((id, index) => panels[index] === id)
-  );
 }
 
 /**
@@ -521,12 +429,10 @@ function fromEarlierDefaultsRecord(
       { ...EARLIER_INSTALL_OVERRIDES, ...recordOrEmpty(stored.overrides) },
       basePreset,
     ),
-    arrangement: resolvePersistedArrangement(
-      withoutAgentsArtifactsStack({
-        ...EARLIER_INSTALL_ARRANGEMENT,
-        ...recordOrEmpty(stored.arrangement),
-      }),
-    ),
+    arrangement: resolvePersistedArrangement({
+      ...EARLIER_INSTALL_ARRANGEMENT,
+      ...recordOrEmpty(stored.arrangement),
+    }),
   };
 }
 

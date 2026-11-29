@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { LineChart } from "lucide-react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -59,12 +62,10 @@ export function EpicUsageEntryPoint(props: {
 function EpicUsageEntryPointBody(props: {
   readonly epicId: string;
 }): ReactNode {
-  const hostId = useEpicSessionHostId();
-  const client = useHostClientForHostId(hostId);
-  const supported = useUsageSummarySupported(hostId);
+  const target = useEpicUsageTarget();
   const [open, setOpen] = useState(false);
 
-  if (hostId === null || !supported) return null;
+  if (target === null) return null;
 
   return (
     <>
@@ -89,11 +90,92 @@ function EpicUsageEntryPointBody(props: {
       </TooltipWrapper>
       <EpicUsageDialog
         epicId={props.epicId}
-        client={client}
+        client={target.client}
         open={open}
         onOpenChange={setOpen}
         chatTitles={null}
       />
     </>
   );
+}
+
+/**
+ * {@link EpicUsageEntryPoint} as a row of a menu, shown where the button
+ * would be. The dialog it opens is {@link EpicUsageMenuDialog}, mounted
+ * outside the menu so it outlives the menu closing.
+ */
+export function EpicUsageMenuItem(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="usage menu item">
+      <EpicUsageMenuItemBody onSelect={props.onSelect} />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicUsageMenuItemBody(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  if (useEpicUsageTarget() === null) return null;
+  return (
+    <DropdownMenuItem
+      data-testid="epic-usage-menu-item"
+      onSelect={props.onSelect}
+    >
+      <LineChart />
+      Usage
+    </DropdownMenuItem>
+  );
+}
+
+/** The dialog {@link EpicUsageMenuItem} opens. */
+export function EpicUsageMenuDialog(props: {
+  readonly epicId: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  return (
+    <StatusRowChromeBoundary label="usage dialog">
+      <EpicUsageMenuDialogBody
+        epicId={props.epicId}
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+      />
+    </StatusRowChromeBoundary>
+  );
+}
+
+function EpicUsageMenuDialogBody(props: {
+  readonly epicId: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  const target = useEpicUsageTarget();
+  if (target === null) return null;
+  return (
+    <EpicUsageDialog
+      epicId={props.epicId}
+      client={target.client}
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      chatTitles={null}
+    />
+  );
+}
+
+/** The session host Usage asks, while it can answer. */
+interface EpicUsageTarget {
+  readonly client: HostClient<HostRpcRegistry> | null;
+}
+
+/**
+ * The session host's client, or null where Usage is not offered: no session
+ * host yet, or one that has not negotiated the method.
+ */
+function useEpicUsageTarget(): EpicUsageTarget | null {
+  const hostId = useEpicSessionHostId();
+  const client = useHostClientForHostId(hostId);
+  const supported = useUsageSummarySupported(hostId);
+  return hostId === null || !supported ? null : { client };
 }

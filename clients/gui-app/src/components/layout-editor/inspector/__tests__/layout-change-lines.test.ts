@@ -398,7 +398,7 @@ describe("sessionChangeLines", () => {
         {},
         {
           ...DEFAULT_ARRANGEMENT,
-          sidebarSide: "left",
+          sidebarSide: "right",
         },
       );
 
@@ -407,16 +407,16 @@ describe("sessionChangeLines", () => {
       expect(lines.arrangement).toContainEqual({
         key: "sidebarSide",
         label: "Sidebar side",
-        before: "Right",
-        after: "Left",
+        before: "Left",
+        after: "Right",
         revert: {
           kind: "changes",
           changes: [
             {
               kind: "field",
               field: "sidebarSide",
-              current: "left",
-              baseline: "right",
+              current: "right",
+              baseline: "left",
             },
           ],
         },
@@ -484,7 +484,7 @@ describe("sessionChangeLines", () => {
       const entry = sessionSnapshot("default", {}, DEFAULT_ARRANGEMENT);
       const changed: LayoutArrangement = {
         ...DEFAULT_ARRANGEMENT,
-        sidebarSide: "left",
+        sidebarSide: "right",
       };
       const reverted: LayoutArrangement = {
         ...changed,
@@ -596,7 +596,7 @@ describe("revertSessionLine", () => {
         {},
         {
           ...DEFAULT_ARRANGEMENT,
-          sidebarSide: "left",
+          sidebarSide: "right",
           minimapSide: "left",
         },
       );
@@ -706,7 +706,7 @@ describe("revertSessionLine", () => {
         {},
         {
           ...DEFAULT_ARRANGEMENT,
-          sidebarSide: "left",
+          sidebarSide: "right",
         },
       );
       const lines = sessionChangeLines(entry, current);
@@ -717,7 +717,7 @@ describe("revertSessionLine", () => {
 
       expect(result.basePreset).toBe(entry.basePreset);
       expect(result.overrides).toEqual(entry.overrides);
-      expect(result.arrangement.sidebarSide).toBe("left");
+      expect(result.arrangement.sidebarSide).toBe("right");
 
       expect(styleKeys(result, entry)).toEqual([]);
       expect(arrangementKeys(result, entry)).toEqual(["sidebarSide"]);
@@ -733,7 +733,7 @@ describe("revertSession", () => {
       {},
       {
         ...DEFAULT_ARRANGEMENT,
-        sidebarSide: "left",
+        sidebarSide: "right",
         hiddenProviders: [USAGE_PROVIDER_IDS[0]],
       },
     );

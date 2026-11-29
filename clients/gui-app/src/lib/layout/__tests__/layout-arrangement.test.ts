@@ -42,6 +42,7 @@ import {
   areRailsEqual,
   BROWSERS_SIMULATORS_STACK_ID,
   DEFAULT_RAIL,
+  GIT_DIFF_PULL_REQUESTS_STACK_ID,
   isLastShownRailPanel,
   isRailStackDrawn,
   railDisplayEntries,
@@ -79,7 +80,7 @@ function stack(id: string): RailEntry {
 }
 
 /**
- * The twelve panels with no link and no divider.
+ * The ten panels with no link and no divider.
  *
  * What the reorder tests below are about is `placedBeside`, which places ONE
  * member by id; the shipped rail's stack (L-166) has its own describe, and
@@ -91,15 +92,16 @@ const FLAT_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
 );
 
 /**
- * The twelve panels with one stack, on the first two. The stacking and
- * unstacking cases below build on that single pair, so each expectation names
- * the one stack it is about.
+ * The shipped rail without its Browsers and Simulators and Git Diff and Pull
+ * Requests stacks: the one Agents and Artifacts stack an install from before
+ * the later stacks had. The stacking and unstacking cases below build on that
+ * single pair, so each expectation names the one stack it is about.
  */
-const ONE_STACK_RAIL: ReadonlyArray<RailEntry> = [
-  panel("railAgents"),
-  stack("stack:railAgents+railThreads"),
-  ...FLAT_RAIL.slice(1),
-];
+const ONE_STACK_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
+  (entry) =>
+    entry.id !== BROWSERS_SIMULATORS_STACK_ID &&
+    entry.id !== GIT_DIFF_PULL_REQUESTS_STACK_ID,
+);
 
 /** The rail as the ids it holds, panels and dividers alike, in order. */
 function idsOf(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
@@ -116,12 +118,11 @@ function withRail(rail: ReadonlyArray<RailEntry>): LayoutArrangement {
 }
 
 describe("the shipped rail (L-155, L-166)", () => {
-  it("is the twelve panels in order, with two stacks and no dividers", () => {
+  it("is the ten panels in order, with three stacks and no dividers", () => {
     expect(idsOf(DEFAULT_RAIL)).toEqual([
       "railAgents",
-      "railThreads",
+      "stack:railAgents+railArtifacts",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "stack:railBrowsers+railSimulators",
@@ -137,6 +138,7 @@ describe("the shipped rail (L-155, L-166)", () => {
       [],
     );
     expect(DEFAULT_RAIL.filter((entry) => entry.kind === "stack")).toEqual([
+      { kind: "stack", id: "stack:railAgents+railArtifacts" },
       { kind: "stack", id: "stack:railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
@@ -156,12 +158,10 @@ describe("the shipped rail (L-155, L-166)", () => {
     expect(added.rail[3]).toEqual(divider("divider:1"));
   });
 
-  it("reads back as the twelve panel ids", () => {
+  it("reads back as the ten panel ids", () => {
     expect(panelIdsOf(DEFAULT_RAIL)).toEqual([
       "chats",
-      "threads",
       "artifacts",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -208,9 +208,7 @@ describe("a panel moved within the rail", () => {
     ).toEqual([
       "railComments",
       "railAgents",
-      "railThreads",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -229,9 +227,7 @@ describe("a panel moved within the rail", () => {
         }).rail,
       ),
     ).toEqual([
-      "railThreads",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railAgents",
       "railBrowsers",
@@ -246,7 +242,7 @@ describe("a panel moved within the rail", () => {
 
   it("steps over a divider rather than taking it along", () => {
     // Terminals dragged in front of Agents crosses the divider the user put
-    // between Threads and Artifacts; the divider keeps its place.
+    // between Artifacts and Terminals; the divider keeps its place.
     const rail = [
       ...FLAT_RAIL.slice(0, 2),
       divider("divider:1"),
@@ -262,7 +258,7 @@ describe("a panel moved within the rail", () => {
           carry: "panel",
         }).rail,
       ).slice(0, 4),
-    ).toEqual(["railTerminals", "railAgents", "railThreads", "divider:1"]);
+    ).toEqual(["railTerminals", "railAgents", "railArtifacts", "divider:1"]);
   });
 
   it("moves nothing for a panel that is not in the rail it was handed", () => {
@@ -363,9 +359,7 @@ describe("railFromPanelIdOrder", () => {
     expect(idsOf(rail)).toEqual([
       "railComments",
       "railAgents",
-      "railThreads",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -451,12 +445,12 @@ describe("normalizeRail", () => {
 describe("the rail's move helpers", () => {
   it("moves a panel to a new index, dividers and all", () => {
     const withDivider = insertRailDivider(withRail(FLAT_RAIL), 2);
-    const arrangement = moveRailEntry(withDivider, "railArtifacts", 2);
+    const arrangement = moveRailEntry(withDivider, "railTerminals", 2);
 
     expect(idsOf(arrangement.rail).slice(0, 4)).toEqual([
       "railAgents",
-      "railThreads",
       "railArtifacts",
+      "railTerminals",
       "divider:1",
     ]);
   });
@@ -567,7 +561,7 @@ describe("a canvas drop written back into the full order (4.7)", () => {
     const next = moveCanvasOrderMember({
       arrangement: withDivider,
       group: "rail",
-      fromId: "railThreads",
+      fromId: "railArtifacts",
       toId: railDividerId(1),
       placeAfter: true,
     });
@@ -575,8 +569,8 @@ describe("a canvas drop written back into the full order (4.7)", () => {
     expect(idsOf(next.rail).slice(0, 4)).toEqual([
       "railAgents",
       "divider:1",
-      "railThreads",
       "railArtifacts",
+      "railTerminals",
     ]);
   });
 
@@ -586,14 +580,14 @@ describe("a canvas drop written back into the full order (4.7)", () => {
       arrangement: withDivider,
       group: "rail",
       fromId: railDividerId(1),
-      toId: "railArtifacts",
+      toId: "railTerminals",
       placeAfter: true,
     });
 
     expect(idsOf(next.rail).slice(0, 4)).toEqual([
       "railAgents",
-      "railThreads",
       "railArtifacts",
+      "railTerminals",
       "divider:1",
     ]);
   });
@@ -981,12 +975,10 @@ describe("resolvePersistedArrangement", () => {
     // piling up at the end. The stored divider survives with its id.
     expect(
       arrangement.rail.filter((entry) => entry.kind === "panel"),
-    ).toHaveLength(12);
+    ).toHaveLength(10);
     expect(idsOf(arrangement.rail)).toEqual([
       "railAgents",
-      "railThreads",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -1175,7 +1167,7 @@ describe("the status bar surface toggle (L-160)", () => {
 describe("a stack link, normalised (L-166)", () => {
   it("is dropped when one of its panels moves away", () => {
     const moved = moveRailPanelBeside(withRail(ONE_STACK_RAIL), {
-      sourcePanelId: "threads",
+      sourcePanelId: "artifacts",
       targetPanelId: "comments",
       placeAfter: true,
       carry: "panel",
@@ -1183,8 +1175,6 @@ describe("a stack link, normalised (L-166)", () => {
 
     expect(idsOf(normalizeRail(moved))).toEqual([
       "railAgents",
-      "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -1193,22 +1183,17 @@ describe("a stack link, normalised (L-166)", () => {
       "railFileTree",
       "railSharing",
       "railComments",
-      "railThreads",
+      "railArtifacts",
     ]);
   });
 
   it("is kept whole when a panel the record never named belongs between its members", () => {
-    // A record without Terminals joins Agents, Threads, Artifacts, Skills and
-    // Browsers. Insert Terminals after that stack instead of splitting its
-    // members.
+    // A record without Terminals joins Agents, Artifacts and Browsers.
+    // Insert Terminals after that stack instead of splitting its members.
     const stored = [
       panel("railAgents"),
-      stack(
-        "stack:railAgents+railThreads+railArtifacts+railSkills+railBrowsers",
-      ),
-      panel("railThreads"),
+      stack("stack:railAgents+railArtifacts+railBrowsers"),
       panel("railArtifacts"),
-      panel("railSkills"),
       panel("railBrowsers"),
       panel("railGitDiff"),
       panel("railPullRequests"),
@@ -1219,10 +1204,8 @@ describe("a stack link, normalised (L-166)", () => {
 
     expect(idsOf(normalizeRail(stored))).toEqual([
       "railAgents",
-      "stack:railAgents+railThreads+railArtifacts+railSkills+railBrowsers",
-      "railThreads",
+      "stack:railAgents+railArtifacts+railBrowsers",
       "railArtifacts",
-      "railSkills",
       "railBrowsers",
       "railSimulators",
       "railTerminals",
@@ -1235,21 +1218,21 @@ describe("a stack link, normalised (L-166)", () => {
   });
 
   it("survives its two panels trading places, re-minted for the current order (G3)", () => {
-    // Threads and Agents have swapped physical places, but the link still
-    // names them in their canonical order. The pair is a view group (G3), and
+    // Artifacts and Agents have swapped physical places, but the link still
+    // names them in their SHIPPED order. The pair is a view group (G3), and
     // reordering its members is how the user picks which icon the rail shows
     // - so the join is not read as "broken", it is re-minted for the order
     // the two panels now stand in.
     const traded = [
-      panel("railThreads"),
+      panel("railArtifacts"),
       panel("railAgents"),
-      stack("stack:railAgents+railThreads"),
+      stack("stack:railAgents+railArtifacts"),
       ...FLAT_RAIL.slice(2),
     ];
 
     expect(idsOf(normalizeRail(traded))).toEqual([
-      "railThreads",
-      "stack:railThreads+railAgents",
+      "railArtifacts",
+      "stack:railArtifacts+railAgents",
       "railAgents",
       ...idsOf(FLAT_RAIL).slice(2),
     ]);
@@ -1261,7 +1244,7 @@ describe("a stack link, normalised (L-166)", () => {
     // user's and survives, drawn where it belongs.
     expect(
       idsOf(
-        normalizeRail([stack("stack:railAgents+railThreads"), ...FLAT_RAIL]),
+        normalizeRail([stack("stack:railAgents+railArtifacts"), ...FLAT_RAIL]),
       ),
     ).toEqual(idsOf(ONE_STACK_RAIL));
   });
@@ -1269,7 +1252,7 @@ describe("a stack link, normalised (L-166)", () => {
   it("is broken by a divider between its two panels", () => {
     const parted = [
       FLAT_RAIL[0],
-      stack("stack:railAgents+railThreads"),
+      stack("stack:railAgents+railArtifacts"),
       divider("divider:1"),
       ...FLAT_RAIL.slice(1),
     ];
@@ -1284,9 +1267,9 @@ describe("a stack link, normalised (L-166)", () => {
   it("refuses a run of three: the second link on a claimed panel is dropped", () => {
     const three = [
       FLAT_RAIL[0],
-      stack("stack:railAgents+railThreads"),
+      stack("stack:railAgents+railArtifacts"),
       FLAT_RAIL[1],
-      stack("stack:railThreads+railArtifacts"),
+      stack("stack:railArtifacts+railTerminals"),
       ...FLAT_RAIL.slice(2),
     ];
 
@@ -1325,10 +1308,8 @@ describe("stacking and unstacking (L-168)", () => {
 
     expect(idsOf(normalizeRail(stacked.rail))).toEqual([
       "railAgents",
-      "stack:railAgents+railThreads",
-      "railThreads",
+      "stack:railAgents+railArtifacts",
       "railArtifacts",
-      "railSkills",
       "railBrowsers",
       "stack:railBrowsers+railTerminals",
       "railTerminals",
@@ -1345,10 +1326,8 @@ describe("stacking and unstacking (L-168)", () => {
     const arrangement = withRail(ONE_STACK_RAIL);
     const expected = [
       "railAgents",
-      "stack:railAgents+railThreads+railArtifacts",
-      "railThreads",
+      "stack:railAgents+railArtifacts+railTerminals",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -1362,7 +1341,7 @@ describe("stacking and unstacking (L-168)", () => {
     expect(
       idsOf(
         normalizeRail(
-          stackRailPanels(arrangement, "artifacts", "threads", "panel").rail,
+          stackRailPanels(arrangement, "terminals", "artifacts", "panel").rail,
         ),
       ),
     ).toEqual(expected);
@@ -1371,7 +1350,7 @@ describe("stacking and unstacking (L-168)", () => {
     expect(
       idsOf(
         normalizeRail(
-          stackRailPanels(arrangement, "artifacts", "chats", "panel").rail,
+          stackRailPanels(arrangement, "terminals", "chats", "panel").rail,
         ),
       ),
     ).toEqual(expected);
@@ -1384,10 +1363,10 @@ describe("stacking and unstacking (L-168)", () => {
   it("joins a fifth panel onto a stack of four: a stack has no cap (L-181)", () => {
     const fourMember: ReadonlyArray<RailEntry> = [
       panel("railAgents"),
-      stack("stack:railAgents+railThreads+railArtifacts+railSkills"),
-      panel("railThreads"),
+      stack("stack:railAgents+railArtifacts+railTerminals+railBrowsers"),
       panel("railArtifacts"),
-      panel("railSkills"),
+      panel("railTerminals"),
+      panel("railBrowsers"),
       ...FLAT_RAIL.slice(4),
     ];
     const arrangement = withRail(fourMember);
@@ -1403,29 +1382,35 @@ describe("stacking and unstacking (L-168)", () => {
       ),
     ).toEqual([
       "railAgents",
-      "stack:railAgents+railThreads+railArtifacts+railSkills+railGitDiff",
-      "railThreads",
+      "stack:railAgents+railArtifacts+railTerminals+railBrowsers+railGitDiff",
       "railArtifacts",
-      "railSkills",
-      "railGitDiff",
       "railTerminals",
       "railBrowsers",
+      "railGitDiff",
       "railSimulators",
-      ...idsOf(FLAT_RAIL).slice(8),
+      ...idsOf(FLAT_RAIL).slice(6),
     ]);
   });
 
   it("builds a stack one join at a time", () => {
     let arrangement = withRail(ONE_STACK_RAIL);
-    arrangement = stackRailPanels(arrangement, "artifacts", "threads", "panel");
-    arrangement = stackRailPanels(arrangement, "skills", "threads", "panel");
+    arrangement = stackRailPanels(
+      arrangement,
+      "terminals",
+      "artifacts",
+      "panel",
+    );
+    arrangement = stackRailPanels(
+      arrangement,
+      "browsers",
+      "artifacts",
+      "panel",
+    );
 
     expect(idsOf(normalizeRail(arrangement.rail))).toEqual([
       "railAgents",
-      "stack:railAgents+railThreads+railArtifacts+railSkills",
-      "railThreads",
+      "stack:railAgents+railArtifacts+railTerminals+railBrowsers",
       "railArtifacts",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -1438,24 +1423,22 @@ describe("stacking and unstacking (L-168)", () => {
   });
 
   it("lets a stacked SOURCE leave its pair and join a new one (L-170)", () => {
-    // Agents starts joined to Threads. Dropping it onto Artifacts is the
+    // Agents ships joined to Artifacts. Dropping it onto Terminals is the
     // first stacking gesture most users will try, and it has to mean what it
-    // says: the old join goes, the new one arrives, Threads stands alone.
+    // says: the old join goes, the new one arrives, Artifacts stands alone.
     // This is the section-header ("panel") carry: only Agents itself moves.
     const joined = stackRailPanels(
       withRail(ONE_STACK_RAIL),
       "chats",
-      "artifacts",
+      "terminals",
       "panel",
     );
 
     expect(idsOf(normalizeRail(joined.rail))).toEqual([
-      "railThreads",
       "railArtifacts",
-      "stack:railArtifacts+railAgents",
-      "railAgents",
-      "railSkills",
       "railTerminals",
+      "stack:railTerminals+railAgents",
+      "railAgents",
       "railBrowsers",
       "railSimulators",
       "railGitDiff",
@@ -1464,20 +1447,20 @@ describe("stacking and unstacking (L-168)", () => {
       "railSharing",
       "railComments",
     ]);
-    expect(isStackedRailPanel(normalizeRail(joined.rail), "railThreads")).toBe(
-      false,
-    );
+    expect(
+      isStackedRailPanel(normalizeRail(joined.rail), "railArtifacts"),
+    ).toBe(false);
   });
 
   it("leaves a rail holding no such link untouched", () => {
     const flat = withRail(FLAT_RAIL);
 
-    expect(unstackRail(flat, "stack:railAgents+railThreads")).toBe(flat);
+    expect(unstackRail(flat, "stack:railAgents+railArtifacts")).toBe(flat);
   });
 
   it("is not what a before or after drop does", () => {
     // Terminals dropped after Browsers really moves, and the two stay apart:
-    // the only stack is still the first pair.
+    // the only stack is still the shipped one.
     const after = moveRailPanelBeside(withRail(ONE_STACK_RAIL), {
       sourcePanelId: "terminals",
       targetPanelId: "browsers",
@@ -1487,21 +1470,19 @@ describe("stacking and unstacking (L-168)", () => {
 
     expect(idsOf(normalizeRail(after))).toEqual([
       "railAgents",
-      "stack:railAgents+railThreads",
-      "railThreads",
+      "stack:railAgents+railArtifacts",
       "railArtifacts",
-      "railSkills",
       "railBrowsers",
       "railTerminals",
-      ...idsOf(FLAT_RAIL).slice(6),
+      ...idsOf(FLAT_RAIL).slice(4),
     ]);
   });
 
   const THREE_MEMBER_RAIL: ReadonlyArray<RailEntry> = [
     panel("railAgents"),
-    stack("stack:railAgents+railThreads+railArtifacts"),
-    panel("railThreads"),
+    stack("stack:railAgents+railArtifacts+railTerminals"),
     panel("railArtifacts"),
+    panel("railTerminals"),
     ...FLAT_RAIL.slice(3),
   ];
 
@@ -1509,14 +1490,14 @@ describe("stacking and unstacking (L-168)", () => {
     it("moves a removed MIDDLE member to just after its former stack, keeping the rest stacked", () => {
       const result = unstackRailPanel(
         withRail(THREE_MEMBER_RAIL),
-        "railThreads",
+        "railArtifacts",
       ).rail;
 
       expect(idsOf(normalizeRail(result))).toEqual([
         "railAgents",
-        "stack:railAgents+railArtifacts",
+        "stack:railAgents+railTerminals",
+        "railTerminals",
         "railArtifacts",
-        "railThreads",
         ...idsOf(FLAT_RAIL).slice(3),
       ]);
     });
@@ -1528,7 +1509,7 @@ describe("stacking and unstacking (L-168)", () => {
         idsOf(normalizeRail(unstackRailPanel(paired, "railAgents").rail)),
       ).toEqual(idsOf(FLAT_RAIL));
       expect(
-        idsOf(normalizeRail(unstackRailPanel(paired, "railThreads").rail)),
+        idsOf(normalizeRail(unstackRailPanel(paired, "railArtifacts").rail)),
       ).toEqual(idsOf(FLAT_RAIL));
     });
 
@@ -1543,7 +1524,7 @@ describe("stacking and unstacking (L-168)", () => {
     it("removes a 3-member stack in one write, leaving every member in place", () => {
       const result = unstackRail(
         withRail(THREE_MEMBER_RAIL),
-        "stack:railAgents+railThreads+railArtifacts",
+        "stack:railAgents+railArtifacts+railTerminals",
       ).rail;
 
       expect(idsOf(result)).toEqual(
@@ -1562,14 +1543,12 @@ describe("stacking and unstacking (L-168)", () => {
       }).rail;
 
       expect(idsOf(normalizeRail(moved))).toEqual([
-        "railArtifacts",
-        "railSkills",
         "railTerminals",
         "railBrowsers",
         "railAgents",
-        "stack:railAgents+railThreads",
-        "railThreads",
-        ...idsOf(FLAT_RAIL).slice(6),
+        "stack:railAgents+railArtifacts",
+        "railArtifacts",
+        ...idsOf(FLAT_RAIL).slice(4),
       ]);
     });
 
@@ -1583,21 +1562,18 @@ describe("stacking and unstacking (L-168)", () => {
       expect(idsOf(moved)).toEqual([
         ...idsOf(FLAT_RAIL).slice(2),
         "railAgents",
-        "stack:railAgents+railThreads",
-        "railThreads",
+        "stack:railAgents+railArtifacts",
+        "railArtifacts",
       ]);
     });
 
     it("joins two whole stacks together, whatever their combined size", () => {
       const rail: ReadonlyArray<RailEntry> = [
         panel("railAgents"),
-        stack("stack:railAgents+railThreads+railArtifacts"),
-        panel("railThreads"),
+        stack("stack:railAgents+railArtifacts+railTerminals"),
         panel("railArtifacts"),
-        panel("railSkills"),
         panel("railTerminals"),
         panel("railBrowsers"),
-        panel("railSimulators"),
         panel("railGitDiff"),
         stack("stack:railGitDiff+railPullRequests"),
         panel("railPullRequests"),
@@ -1618,18 +1594,16 @@ describe("stacking and unstacking (L-168)", () => {
         "stack",
       );
       expect(idsOf(normalizeRail(joined.rail))).toEqual([
-        "railSkills",
-        "railTerminals",
         "railBrowsers",
         "railSimulators",
         "railGitDiff",
         "stack:railGitDiff+railPullRequests",
         "railPullRequests",
         "railFileTree",
-        "stack:railFileTree+railAgents+railThreads+railArtifacts",
+        "stack:railFileTree+railAgents+railArtifacts+railTerminals",
         "railAgents",
-        "railThreads",
         "railArtifacts",
+        "railTerminals",
         "railSharing",
         "railComments",
       ]);
@@ -1646,16 +1620,14 @@ describe("stacking and unstacking (L-168)", () => {
           ),
         ),
       ).toEqual([
-        "railSkills",
-        "railTerminals",
         "railBrowsers",
         "railSimulators",
         "railGitDiff",
-        "stack:railGitDiff+railPullRequests+railAgents+railThreads+railArtifacts",
+        "stack:railGitDiff+railPullRequests+railAgents+railArtifacts+railTerminals",
         "railPullRequests",
         "railAgents",
-        "railThreads",
         "railArtifacts",
+        "railTerminals",
         "railFileTree",
         "railSharing",
         "railComments",
@@ -1664,7 +1636,7 @@ describe("stacking and unstacking (L-168)", () => {
 
     it("lets a section-header drag of a MIDDLE member out, leaving the rest stacked", () => {
       const moved = moveRailPanelBeside(withRail(THREE_MEMBER_RAIL), {
-        sourcePanelId: "threads",
+        sourcePanelId: "artifacts",
         targetPanelId: "git-diff",
         placeAfter: true,
         carry: "panel",
@@ -1672,83 +1644,18 @@ describe("stacking and unstacking (L-168)", () => {
 
       expect(idsOf(normalizeRail(moved))).toEqual([
         "railAgents",
-        "stack:railAgents+railArtifacts",
-        "railArtifacts",
-        "railSkills",
+        "stack:railAgents+railTerminals",
         "railTerminals",
         "railBrowsers",
         "railSimulators",
         "railGitDiff",
-        "railThreads",
-        ...idsOf(FLAT_RAIL).slice(8),
+        "railArtifacts",
+        ...idsOf(FLAT_RAIL).slice(6),
       ]);
     });
 
     it("reorders WITHIN its own stack and stays a member", () => {
       const moved = moveRailPanelBeside(withRail(ONE_STACK_RAIL), {
-        sourcePanelId: "threads",
-        targetPanelId: "chats",
-        placeAfter: false,
-        carry: "panel",
-      }).rail;
-
-      expect(idsOf(normalizeRail(moved))).toEqual([
-        "railThreads",
-        "stack:railThreads+railAgents",
-        "railAgents",
-        ...idsOf(FLAT_RAIL).slice(2),
-      ]);
-    });
-
-    it("dropped beside a stacked target lands beside its WHOLE stack, never between its members", () => {
-      const moved = moveRailPanelBeside(withRail(ONE_STACK_RAIL), {
-        sourcePanelId: "git-diff",
-        targetPanelId: "threads",
-        placeAfter: true,
-        carry: "panel",
-      }).rail;
-
-      expect(idsOf(normalizeRail(moved))).toEqual([
-        "railAgents",
-        "stack:railAgents+railThreads",
-        "railThreads",
-        "railGitDiff",
-        "railArtifacts",
-        "railSkills",
-        "railTerminals",
-        "railBrowsers",
-        "railSimulators",
-        ...idsOf(FLAT_RAIL).slice(8),
-      ]);
-    });
-
-    it("returns the IDENTICAL rail for a 3-stack's middle member dropped where it already stands (L-170, L-181)", () => {
-      const arrangement = withRail(THREE_MEMBER_RAIL);
-
-      // Threads (the middle member) already stands directly after Agents.
-      expect(
-        moveRailPanelBeside(arrangement, {
-          sourcePanelId: "threads",
-          targetPanelId: "chats",
-          placeAfter: true,
-          carry: "panel",
-        }).rail,
-      ).toBe(arrangement.rail);
-      // And directly before Artifacts.
-      expect(
-        moveRailPanelBeside(arrangement, {
-          sourcePanelId: "threads",
-          targetPanelId: "artifacts",
-          placeAfter: false,
-          carry: "panel",
-        }).rail,
-      ).toBe(arrangement.rail);
-    });
-
-    it("moves a NON-adjacent reorder within a 3-stack, which the old pair-only early return wrongly refused", () => {
-      // Artifacts is the LAST member, dropped before the FIRST: a real move
-      // across the whole stack, not a swap of adjacent members.
-      const moved = moveRailPanelBeside(withRail(THREE_MEMBER_RAIL), {
         sourcePanelId: "artifacts",
         targetPanelId: "chats",
         placeAfter: false,
@@ -1757,9 +1664,70 @@ describe("stacking and unstacking (L-168)", () => {
 
       expect(idsOf(normalizeRail(moved))).toEqual([
         "railArtifacts",
-        "stack:railArtifacts+railAgents+railThreads",
+        "stack:railArtifacts+railAgents",
         "railAgents",
-        "railThreads",
+        ...idsOf(FLAT_RAIL).slice(2),
+      ]);
+    });
+
+    it("dropped beside a stacked target lands beside its WHOLE stack, never between its members", () => {
+      const moved = moveRailPanelBeside(withRail(ONE_STACK_RAIL), {
+        sourcePanelId: "git-diff",
+        targetPanelId: "artifacts",
+        placeAfter: true,
+        carry: "panel",
+      }).rail;
+
+      expect(idsOf(normalizeRail(moved))).toEqual([
+        "railAgents",
+        "stack:railAgents+railArtifacts",
+        "railArtifacts",
+        "railGitDiff",
+        "railTerminals",
+        "railBrowsers",
+        "railSimulators",
+        ...idsOf(FLAT_RAIL).slice(6),
+      ]);
+    });
+
+    it("returns the IDENTICAL rail for a 3-stack's middle member dropped where it already stands (L-170, L-181)", () => {
+      const arrangement = withRail(THREE_MEMBER_RAIL);
+
+      // Artifacts (the middle member) already stands directly after Agents.
+      expect(
+        moveRailPanelBeside(arrangement, {
+          sourcePanelId: "artifacts",
+          targetPanelId: "chats",
+          placeAfter: true,
+          carry: "panel",
+        }).rail,
+      ).toBe(arrangement.rail);
+      // And directly before Terminals.
+      expect(
+        moveRailPanelBeside(arrangement, {
+          sourcePanelId: "artifacts",
+          targetPanelId: "terminals",
+          placeAfter: false,
+          carry: "panel",
+        }).rail,
+      ).toBe(arrangement.rail);
+    });
+
+    it("moves a NON-adjacent reorder within a 3-stack, which the old pair-only early return wrongly refused", () => {
+      // Terminals is the LAST member, dropped before the FIRST: a real move
+      // across the whole stack, not a swap of adjacent members.
+      const moved = moveRailPanelBeside(withRail(THREE_MEMBER_RAIL), {
+        sourcePanelId: "terminals",
+        targetPanelId: "chats",
+        placeAfter: false,
+        carry: "panel",
+      }).rail;
+
+      expect(idsOf(normalizeRail(moved))).toEqual([
+        "railTerminals",
+        "stack:railTerminals+railAgents+railArtifacts",
+        "railAgents",
+        "railArtifacts",
         ...idsOf(FLAT_RAIL).slice(3),
       ]);
     });
@@ -1770,7 +1738,7 @@ describe("stacking and unstacking (L-168)", () => {
       const next = moveCanvasOrderMember({
         arrangement,
         group: "rail",
-        fromId: "railThreads",
+        fromId: "railArtifacts",
         toId: "railAgents",
         placeAfter: true,
       });
@@ -1789,16 +1757,18 @@ describe("stacking and unstacking (L-168)", () => {
 
     expect(idsOf(normalized).at(-1)).toBe("railAgents");
     expect(isStackedRailPanel(normalized, "railAgents")).toBe(false);
-    expect(isStackedRailPanel(normalized, "railThreads")).toBe(false);
+    expect(isStackedRailPanel(normalized, "railArtifacts")).toBe(false);
   });
 
   describe("the list's own join: stack with the panel below (L-168, L-181)", () => {
     it("offers the panel directly below, only from the LAST member of a block", () => {
       const rail = withRail(ONE_STACK_RAIL).rail;
 
-      // Agents is the FIRST member of the pair, not the last.
+      // Agents is the FIRST member of the shipped pair, not the last.
       expect(railPanelToStackBelow(rail, "railAgents")).toBeNull();
-      expect(railPanelToStackBelow(rail, "railThreads")).toBe("railArtifacts");
+      expect(railPanelToStackBelow(rail, "railArtifacts")).toBe(
+        "railTerminals",
+      );
       expect(railPanelToStackBelow(rail, "railBrowsers")).toBe(
         "railSimulators",
       );
@@ -1811,36 +1781,36 @@ describe("stacking and unstacking (L-168)", () => {
         ...FLAT_RAIL.slice(4),
       ];
 
-      expect(railPanelToStackBelow(withDivider, "railSkills")).toBeNull();
+      expect(railPanelToStackBelow(withDivider, "railBrowsers")).toBeNull();
       expect(railPanelToStackBelow(FLAT_RAIL, "railComments")).toBeNull();
     });
 
     it("offers the join below a stack of four: a stack has no cap", () => {
       const fourAboveOne: ReadonlyArray<RailEntry> = [
         panel("railAgents"),
-        stack("stack:railAgents+railThreads+railArtifacts+railSkills"),
-        panel("railThreads"),
+        stack("stack:railAgents+railArtifacts+railTerminals+railBrowsers"),
         panel("railArtifacts"),
-        panel("railSkills"),
+        panel("railTerminals"),
+        panel("railBrowsers"),
         ...FLAT_RAIL.slice(4),
       ];
 
-      expect(railPanelToStackBelow(fourAboveOne, "railSkills")).toBe(
-        "railTerminals",
+      expect(railPanelToStackBelow(fourAboveOne, "railBrowsers")).toBe(
+        "railSimulators",
       );
     });
 
     it("joins the two blocks with no member moving", () => {
       const joined = stackRailPanelWithBelow(
         withRail(ONE_STACK_RAIL),
-        "railThreads",
+        "railArtifacts",
       ).rail;
 
       expect(idsOf(normalizeRail(joined))).toEqual([
         "railAgents",
-        "stack:railAgents+railThreads+railArtifacts",
-        "railThreads",
+        "stack:railAgents+railArtifacts+railTerminals",
         "railArtifacts",
+        "railTerminals",
         ...idsOf(FLAT_RAIL).slice(3),
       ]);
     });
@@ -1860,8 +1830,8 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
     expect(railDisplayEntries(ONE_STACK_RAIL, () => true, "spacing")).toEqual([
       {
         kind: "stack",
-        id: "stack:railAgents+railThreads",
-        members: ["railAgents", "railThreads"],
+        id: "stack:railAgents+railArtifacts",
+        members: ["railAgents", "railArtifacts"],
       },
       ...idsOf(FLAT_RAIL)
         .slice(2)
@@ -1872,24 +1842,24 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
   it("draws a 3- or 4-member stack as one capsule listing every member, in order", () => {
     const fourMember: ReadonlyArray<RailEntry> = [
       panel("railAgents"),
-      stack("stack:railAgents+railThreads+railArtifacts+railSkills"),
-      panel("railThreads"),
+      stack("stack:railAgents+railArtifacts+railTerminals+railBrowsers"),
       panel("railArtifacts"),
-      panel("railSkills"),
+      panel("railTerminals"),
+      panel("railBrowsers"),
       ...FLAT_RAIL.slice(4),
     ];
 
     expect(railDisplayEntries(fourMember, () => true, "spacing")[0]).toEqual({
       kind: "stack",
-      id: "stack:railAgents+railThreads+railArtifacts+railSkills",
-      members: ["railAgents", "railThreads", "railArtifacts", "railSkills"],
+      id: "stack:railAgents+railArtifacts+railTerminals+railBrowsers",
+      members: ["railAgents", "railArtifacts", "railTerminals", "railBrowsers"],
     });
   });
 
   it("leaves the visible partner standing alone when one is hidden", () => {
     const drawn = railDisplayEntries(
       ONE_STACK_RAIL,
-      (regionId) => regionId !== "railThreads",
+      (regionId) => regionId !== "railArtifacts",
       "spacing",
     );
 
@@ -1899,8 +1869,8 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
 
   it("tells the body which panels share it", () => {
     expect(
-      railStackMembersFor(ONE_STACK_RAIL, "railThreads", () => true),
-    ).toEqual(["railAgents", "railThreads"]);
+      railStackMembersFor(ONE_STACK_RAIL, "railArtifacts", () => true),
+    ).toEqual(["railAgents", "railArtifacts"]);
     expect(
       railStackMembersFor(ONE_STACK_RAIL, "railTerminals", () => true),
     ).toEqual(["railTerminals"]);
@@ -1908,7 +1878,7 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
       railStackMembersFor(
         ONE_STACK_RAIL,
         "railAgents",
-        (regionId) => regionId !== "railThreads",
+        (regionId) => regionId !== "railArtifacts",
       ),
     ).toEqual(["railAgents"]);
   });
@@ -1916,9 +1886,7 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
 
 describe("the last shown rail panel (T3)", () => {
   const ONLY_AGENTS_SHOWN = effectiveLayoutValues("default", {
-    railThreads: { shown: "hidden" },
     railArtifacts: { shown: "hidden" },
-    railSkills: { shown: "hidden" },
     railTerminals: { shown: "hidden" },
     railBrowsers: { shown: "hidden" },
     railGitDiff: { shown: "hidden" },
@@ -2044,9 +2012,9 @@ describe("railStackMembers / railStackOf (L-181)", () => {
   });
 
   it("finds the stack a panel belongs to in a normalized rail, or null standing alone", () => {
-    expect(railStackOf(DEFAULT_RAIL, "railSimulators")).toEqual({
-      id: BROWSERS_SIMULATORS_STACK_ID,
-      members: ["railBrowsers", "railSimulators"],
+    expect(railStackOf(DEFAULT_RAIL, "railArtifacts")).toEqual({
+      id: "stack:railAgents+railArtifacts",
+      members: ["railAgents", "railArtifacts"],
     });
     expect(railStackOf(DEFAULT_RAIL, "railTerminals")).toBeNull();
   });
@@ -2186,9 +2154,9 @@ describe("resolvePersistedArrangement: the enum fields (L-133)", () => {
     },
     {
       field: "sidebarSide",
-      fallback: "right",
-      valid: ["left"],
-      junk: [0, "RIGHT", null, "top"],
+      fallback: "left",
+      valid: ["right"],
+      junk: [0, "LEFT", null, "top"],
     },
     {
       field: "readingWidth",

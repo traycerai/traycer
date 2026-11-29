@@ -20,7 +20,7 @@ import {
 } from "@/components/task-bots/task-panel/task-bots-model";
 import {
   openBotTab,
-  showTaskSidebarPanel,
+  showTaskPanel,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
 import { useMeetThreads } from "@/components/task-bots/task-panel/use-task-bots";
@@ -37,8 +37,6 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import {
   GUI_PROJECTS_EPIC_DOC_REPLICA,
   isChatVisibleToUser,
@@ -327,10 +325,9 @@ function TaskCardView(props: {
   ).length;
   const addBot = addBotAction;
   const contactChatId = useFactoryContactChatId(task.id);
-  const threadsShown = usePanelVisibilityOverrides().threads !== false;
-  const openPanel = (panelId: "chats" | "threads"): void => {
+  const openPanel = (view: "bots" | "threads"): void => {
     task.onOpen();
-    showTaskSidebarPanel(task.id, panelId);
+    showTaskPanel(task.id, view, null);
   };
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
@@ -351,7 +348,7 @@ function TaskCardView(props: {
         <PanelIconButton
           label="Open the full panel"
           onClick={() => {
-            openPanel("chats");
+            openPanel("bots");
           }}
         >
           <Maximize2 />
@@ -405,11 +402,11 @@ function TaskCardView(props: {
           needs={0}
           value={null}
           onClick={() => {
-            openPanel("chats");
+            openPanel("bots");
           }}
         />
       ) : null}
-      {threadsShown && (unread > 0 || needing.length > 0) ? (
+      {unread > 0 || needing.length > 0 ? (
         <CardLinkRow
           label="Threads"
           needs={needing.length}
@@ -426,7 +423,9 @@ function TaskCardView(props: {
                   ),
               )
             ) {
-              useLeftPanelStore.getState().setThreadFilter("all");
+              task.onOpen();
+              showTaskPanel(task.id, "threads", "all");
+              return;
             }
             openPanel("threads");
           }}

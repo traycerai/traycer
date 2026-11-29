@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  shownSwitcherCategory,
   switcherCategories,
   type SwitcherCategories,
 } from "@/components/epic-canvas/mobile/switcher-categories";
@@ -13,14 +12,7 @@ import {
   railStackId,
   visibleRailPanelIds,
 } from "@/lib/layout/rail";
-import { LEFT_PANEL_IDS, type LeftPanelId } from "@/lib/left-panel-ids";
-
-/** The panels the sheet has a body for: every one but Threads and Skills. */
-function listed(panelIds: ReadonlyArray<LeftPanelId>): ReadonlyArray<string> {
-  return panelIds.filter(
-    (panelId) => panelId !== "threads" && panelId !== "skills",
-  );
-}
+import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
 
 function ids(categories: SwitcherCategories): {
   bar: ReadonlyArray<string>;
@@ -37,9 +29,7 @@ describe("switcherCategories", () => {
     // No override is what `Auto` produces for Pull requests and Comments: the
     // phone reads it as shown rather than applying the rail's presence rule.
     const result = ids(switcherCategories(DEFAULT_RAIL, {}));
-    expect(result.bar).toEqual(
-      listed(visibleRailPanelIds(DEFAULT_RAIL, () => true)),
-    );
+    expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
     expect(result.bar).toContain("pull-requests");
     expect(result.bar).toContain("comments");
     expect(result.more).toEqual([]);
@@ -48,7 +38,7 @@ describe("switcherCategories", () => {
   it("follows the user's rail order, not a fixed one", () => {
     const reversed = [...LEFT_PANEL_IDS].reverse();
     const result = ids(switcherCategories(railFromPanelIdOrder(reversed), {}));
-    expect(result.bar).toEqual(listed(reversed));
+    expect(result.bar).toEqual(reversed);
   });
 
   it("moves only a panel explicitly turned off into More, in rail order", () => {
@@ -98,29 +88,19 @@ describe("switcherCategories", () => {
       "browsers",
     ]);
     expect(result.more).toEqual(["chats"]);
-    expect([...result.bar, ...result.more]).toHaveLength(
-      listed(LEFT_PANEL_IDS).length,
-    );
+    expect([...result.bar, ...result.more]).toHaveLength(LEFT_PANEL_IDS.length);
   });
 
-  it("keeps every panel it has a body for reachable, as a chip or under More, whatever is turned off", () => {
+  it("keeps every panel reachable, as a chip or under More, whatever is turned off", () => {
     const allOff = Object.fromEntries(
       LEFT_PANEL_IDS.map((panelId) => [panelId, false]),
     );
     for (const overrides of [{}, { chats: false }, allOff]) {
       const result = ids(switcherCategories(DEFAULT_RAIL, overrides));
       expect([...result.bar, ...result.more].sort()).toEqual(
-        [...listed(LEFT_PANEL_IDS)].sort(),
+        [...LEFT_PANEL_IDS].sort(),
       );
     }
-  });
-
-  it("shows its first category for a selection it does not list, and the selection itself when it does", () => {
-    const categories = switcherCategories(DEFAULT_RAIL, {});
-    expect(shownSwitcherCategory(categories, "threads")).toBe(
-      categories.bar.at(0)?.id,
-    );
-    expect(shownSwitcherCategory(categories, "terminals")).toBe("terminals");
   });
 
   it("reuses the registry's identity rather than forking the copy", () => {

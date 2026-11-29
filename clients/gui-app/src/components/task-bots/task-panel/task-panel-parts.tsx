@@ -4,11 +4,15 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
-/** A section's uppercase label, its count and, when given, its action. */
+/**
+ * A section's uppercase label and its count, with the section's add button
+ * right after the count and any other controls at the far end.
+ */
 export function PanelGroupHeading(props: {
   readonly label: string;
   readonly count: number | null;
-  readonly action: ReactNode;
+  readonly add: ReactNode;
+  readonly end: ReactNode;
 }): ReactNode {
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
@@ -18,8 +22,15 @@ export function PanelGroupHeading(props: {
           {String(props.count)}
         </span>
       )}
-      {props.action === null ? null : (
-        <span className="ms-auto flex shrink-0">{props.action}</span>
+      {props.add === null ? null : (
+        <span className="-my-1 flex shrink-0 tracking-normal normal-case">
+          {props.add}
+        </span>
+      )}
+      {props.end === null ? null : (
+        <span className="-my-1 ms-auto flex shrink-0 items-center gap-0.5 tracking-normal normal-case">
+          {props.end}
+        </span>
       )}
     </div>
   );
@@ -94,7 +105,7 @@ export function PanelRow(props: {
           {props.title}
         </span>
         {props.subtitle === null ? null : (
-          <span className="flex min-w-0 items-center gap-1 truncate text-ui-xs text-muted-foreground">
+          <span className="line-clamp-2 min-w-0 text-ui-xs break-words text-muted-foreground">
             {props.subtitle}
           </span>
         )}
