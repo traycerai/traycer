@@ -1,3 +1,6 @@
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   artifactSeedCoverageSchema,
   type ArtifactSeedCoverage,
@@ -53,4 +56,40 @@ export function compareArtifactSeedCoverage(
   return Y.equalDeleteSets(snapshot.ds, combinedDeletes)
     ? "covered"
     : "insufficient";
+}
+
+
+export type ArtifactSeedRequirement = NonNullable<
+  ArtifactBodyCarryManifest["seedRequirements"]
+>[number];
+
+export function seedCoversOutgoingBody(
+  requirement: ArtifactSeedRequirement,
+  receipt: ArtifactSeedCoverage | undefined,
+  seed: Y.Doc,
+): boolean {
+  const verdict =
+    requirement.receipt === null
+      ? "unknown"
+      : compareArtifactSeedCoverage(receipt, requirement.receipt);
+  if (verdict !== "unknown") return verdict === "covered";
+  if (requirement.coveredUpdate === null) return false;
+
+  // Unknown receipts have no bearing on the old peer's history. Compare the
+  // rendered base and seed once for this takeover, across their different
+  // Yjs identities, before accepting any local replay.
+  const covered = new Y.Doc();
+  try {
+    Y.applyUpdate(covered, requirement.coveredUpdate);
+    const name = artifactBodyFragmentName(requirement.artifactId);
+    const { serialize } = artifactDocumentBundle.markdown;
+    return (
+      serialize(covered.getXmlFragment(name)) ===
+      serialize(seed.getXmlFragment(name))
+    );
+  } catch {
+    return false;
+  } finally {
+    covered.destroy();
+  }
 }
