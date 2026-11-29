@@ -44,8 +44,12 @@ export function unreadFirst(
   );
 }
 
+/**
+ * An approval can be for any tool the bot calls, and the prompt's record does
+ * not say which, so its word stays true for all of them.
+ */
 const NEEDS_YOU_ASK = {
-  approval: "approve a command",
+  approval: "approve an action",
   reply: "answer a question",
   secret: "approve a secret",
 } as const;
